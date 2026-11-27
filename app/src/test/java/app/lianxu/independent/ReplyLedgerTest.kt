@@ -49,12 +49,12 @@ class ReplyLedgerTest {
         assertTrue("规矩和人设在同一条开头系统消息里",messages.first().role=="system"&&"[companion.reply.v1]" in messages.first().content)
         assertEquals("规矩只出现一次",1,messages.count{"[companion.reply.v1]" in it.content})
         assertEquals("用户原话", "在吗？美女",messages.last{it.role=="user"}.content)
-        assertEquals("时间参考",messages[messages.size-2],messages.single{it.turnContext})
-        assertTrue("最后一条是思考语言",messages.last().thinkingContext)
+        assertEquals("时间参考",messages.last(),messages.single{it.turnContext})
+        assertTrue("[思考语言]" in messages.first().content)
         val sent=CompanionPrompt.forSend(TextChatRequest(messages),emptyList()).messages
         assertEquals("发送时用户原话保持原样","在吗？美女",sent.last{it.role=="user"}.content)
-        assertEquals("时间参考之后是思考语言",sent[messages.size-2],sent.single{it.turnContext})
-        assertTrue(sent.last().thinkingContext)
+        assertEquals("末尾保留唯一时间参考",sent.last(),sent.single{it.turnContext})
+        assertTrue("[思考语言]" in sent.first().content)
     }
 
     @Test fun notesArePlainChineseWithoutJsonOrCodes(){

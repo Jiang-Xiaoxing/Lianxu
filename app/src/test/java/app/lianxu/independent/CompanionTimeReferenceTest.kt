@@ -17,8 +17,8 @@ class CompanionTimeReferenceTest {
             val wire=sent.messages.filter{it.sourceMessageId.isNotBlank()}
             assertEquals(80,wire.size);assertEquals(history.map{it.text},wire.map{it.content});assertEquals(history.map{it.id.toString()},wire.map{it.sourceMessageId})
             assertEquals(history.map{if(it.mine)"user"else"assistant"},wire.map{it.role});assertTrue(wire.all{it.sourcePrefix==0})
-            val reference=sent.messages.single{it.turnContext};assertEquals("system",reference.role);assertEquals(reference,sent.messages[sent.messages.size-2])
-            assertTrue(sent.messages.last().thinkingContext)
+            val reference=sent.messages.single{it.turnContext};assertEquals("system",reference.role);assertEquals(reference,sent.messages.last())
+            assertTrue(sent.messages.last().turnContext)
             assertTrue(reference.content.contains("第80条（我）：今天 18:00"));assertEquals(80,Regex("第[0-9]+条（").findAll(reference.content).count())
             assertTrue(result.boundaryReached)
         }
@@ -39,19 +39,19 @@ class CompanionTimeReferenceTest {
     }
     @Test fun toolContinuationKeepsOneReferenceAndRawHistory(){
         val history=listOf(Message(1,"a","在吗",true,now.minusSeconds(120).toEpochMilli()),Message(2,"a","在，刚泡好茶。",false,now.minusSeconds(60).toEpochMilli()))
-        val first=CompanionPrompt.forSend(ready(history).request,emptyList());val reference=first.messages.single{it.turnContext};val thinking=first.messages.single{it.thinkingContext}
+        val first=CompanionPrompt.forSend(ready(history).request,emptyList());val reference=first.messages.single{it.turnContext};val header=first.messages.first()
         val call=ChatToolCall("synthetic-call","agent_history_search","{}")
         val continued=CompanionPrompt.forSend(first.copy(messages=first.messages+WireMessage("assistant","",toolCalls=listOf(call))+WireMessage("tool","纯虚构工具结果",toolCallId=call.id,name=call.name)),emptyList())
         assertEquals(first.messages.filter{it.sourceMessageId.isNotBlank()},continued.messages.filter{it.sourceMessageId.isNotBlank()})
-        assertEquals(listOf(reference),continued.messages.filter{it.turnContext});assertEquals(listOf(thinking),continued.messages.filter{it.thinkingContext})
-        assertEquals(listOf(reference,thinking),continued.messages.takeLast(2))
+        assertEquals(listOf(reference),continued.messages.filter{it.turnContext});assertTrue(continued.messages.none{it.thinkingContext})
+        assertEquals(reference,continued.messages.last());assertEquals(header,continued.messages.first())
         assertEquals("纯虚构工具结果",continued.messages.single{it.role=="tool"}.content)
         assertEquals(continued.messages.indexOfFirst{it.role=="assistant"&&it.toolCalls.isNotEmpty()}+1,continued.messages.indexOfFirst{it.role=="tool"})
         assertEquals(first.messages.last{it.role=="user"},continued.messages.last{it.role=="user"})
         assertFalse(continued.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
         assertEquals(1,continued.messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()})
-        assertFalse(continued.messages.first().content.contains("[思考语言]"))
-        assertTrue(thinking.content.endsWith(CompanionPrompt.DEFAULT_THINKING_BODY))
+        assertTrue(continued.messages.first().content.contains("[思考语言]"))
+        assertTrue(header.content.contains(CompanionPrompt.DEFAULT_THINKING_BODY))
     }
     @Test fun blankRowsRemainUnmodifiedWithoutInventingSpokenTextOrBreakingNumbering(){
         val history=listOf(Message(1,"a","早",true,now.minusSeconds(120).toEpochMilli()),Message(2,"a"," \n ",false,now.minusSeconds(90).toEpochMilli()),Message(3,"a","再聊一句",true,now.minusSeconds(60).toEpochMilli()))
@@ -69,7 +69,7 @@ class CompanionTimeReferenceTest {
         val input="现在几点？请自然告诉我时分。";val sent=CompanionPrompt.forSend(ready(emptyList(),input).request,emptyList())
         assertEquals(input,sent.messages.single{it.role=="user"}.content)
         assertTrue(sent.messages.single{it.turnContext}.content.contains("当前设备时间：2026年11月14日 星期六 18:00"))
-        assertEquals(CompanionPrompt.thinkingLanguage(friend.name),sent.messages.last().content)
-        assertEquals(1,sent.messages.count{it.turnContext});assertEquals(1,sent.messages.count{it.thinkingContext})
+        assertTrue(sent.messages.first().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
+        assertEquals(1,sent.messages.count{it.turnContext});assertTrue(sent.messages.none{it.thinkingContext})
     }
 }

@@ -37,7 +37,7 @@ class ChatTimeFooterTest {
         val reply=m.first{it.sourceMessageId=="2"}
         assertEquals("assistant",reply.role);assertEquals("好的",reply.content);assertEquals(0,reply.sourcePrefix)
         assertTrue(reference.content.contains("第2条（我）：昨天 00:05"))
-        assertTrue(m.last().thinkingContext)
+        assertTrue(m.last().turnContext)
     }
     @Test fun footerAndHistoryUseTheSameExplicitTimezone(){
         for((tz,date,previousLabel) in listOf(Triple(ZoneId.of("Asia/Shanghai"),"2027年1月1日 星期五 08:05","[今天 07:55]"),Triple(ZoneId.of("America/Los_Angeles"),"2026年12月31日 星期四 16:05","[今天 15:55]"))){
@@ -66,6 +66,6 @@ class ChatTimeFooterTest {
         assertEquals(raw,m.last{it.role=="user"}.content)
         val previous=m.first{it.sourceMessageId=="1"}
         assertEquals(raw,previous.content.substring(previous.sourcePrefix))
-        assertEquals(1,m.count{it.turnContext});assertEquals(1,m.count{it.thinkingContext});assertTrue(m.last().thinkingContext)
+        assertEquals(1,m.count{it.turnContext});assertTrue(m.none{it.thinkingContext});assertTrue(m.last().turnContext)
     }
 }

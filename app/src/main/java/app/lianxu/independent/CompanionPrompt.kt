@@ -38,7 +38,7 @@ object CompanionPrompt {
     const val DEFAULT_THINKING_BODY = "用简体中文，完全站在「我」自己的性格、脾气、节奏和口吻里想，想到对方时就用平时的称呼，绝不叫「用户」，也不像助手那样分析任务。先抓住对方这句话真正想表达的意思和分量，小事顺着接，重要的事想透再回。拿不准的感受或回忆别当成事实。开口只留真正符合你本人分寸和口吻的话，别写成客服套话或空泛大道理。"
     private fun thinkingSection(body:String) = "[思考语言]\n$body"
     fun thinkingLanguage(roleName:String,addressee:String="对方") = thinkingSection(DEFAULT_THINKING_BODY)
-    /** One program-owned system message per request; custom text replaces the default, never appends. */
+    /** One section in the opening chat system message; custom text replaces the default, never appends. */
     internal fun thinkingText(friend:Friend,prompts:RolePrompts,persona:UserPersona)=
         thinkingSection(expand(prompts.thinkingPrompt.ifBlank{DEFAULT_THINKING_BODY},friend,persona))
     const val DEFAULT_EXPRESSION="默认像真人在日常聊天里那样自然说话，贴合你的性格、脾气、用词节奏和关系远近。少套话、官话和机械反问，别像客服或心理咨询师那样讲道理；不诱导排他依赖，没聊过的事不编造，也别替对方下结论。"
@@ -88,17 +88,11 @@ $historyHint"""
             if(body.isBlank()) null else message.copy(content=body.toString(),
                 capabilityRange=range?.let { it.first until it.first+capability.length },toolInstructions=instructions)
         }
-        // Time and [思考语言] are program-owned tail messages. Keep only the latest of
-        // each, and move them after this round's tool exchanges; older tails are removed
-        // instead of being restored. Appending after completed tool results keeps each
-        // assistant tool_calls message next to its tool result.
-        val tail=updated.currentTurnContext()
-        val body=updated.filterNot{it.turnContext||it.thinkingContext}
-        return request.copy(messages=if(tail.isEmpty())body else body+tail,tools=tools)
+        // Keep tool calls adjacent to their results. Discard obsolete standalone thinking messages.
+        val time = updated.lastOrNull { it.turnContext && !it.thinkingContext }
+        val body = updated.filterNot { it.turnContext || it.thinkingContext }
+        return request.copy(messages=body+listOfNotNull(time),tools=tools)
     }
-    /** Latest time reference then latest thinking prompt; earlier tails never accumulate. */
-    private fun List<WireMessage>.currentTurnContext():List<WireMessage> =
-        listOfNotNull(lastOrNull{it.turnContext},lastOrNull{it.thinkingContext})
     private fun expand(s:String,friend:Friend,persona:UserPersona)=UserPersona.expand(s,friend.name,persona)
     /** Shared, user-authored context. Never a source of observed events or tool permission. */
     internal fun profile(friend:Friend,prompts:RolePrompts,persona:UserPersona)=buildString{
@@ -129,6 +123,7 @@ $historyHint"""
         val fixed=buildString{
             append(profile(friend,prompts,persona))
             append(RoleConsistency.REPLY_RULES).append('\n')
+            append(thinkingText(friend,prompts,persona)).append('\n')
             if(openingEligible&&prompts.opening.isNotBlank())append("[预设开场，仅初次对话参考]\n这不是用户原话，不强制剧情，不要重复发送已展示的开场白。\n${expand(prompts.opening,friend,persona)}\n")
             append("[输出与执行边界]\n直接输出面向${persona.addressee()}的正文，不展示内部推理。目前没有可用的网页搜索或浏览工具，不能假称查过网页。")
             val start=length;append(NO_MEMORY_TOOLS);capabilityRange=start until length
@@ -160,7 +155,6 @@ $historyHint"""
             append("\n发送时间只供理解先后和间隔，不是角色原话或回复格式。不要自行给正文加时间标签；对方明确要求的时间、原话里的时间和自然的时间表达照常保留。")
             append(historyTimes)
         }
-        val thinking=thinkingText(friend,prompts,persona)
         fun compose(refs:List<PromptReference>,candidates:List<String>):List<WireMessage> = buildList{
             addAll(prefix)
             if(refs.isNotEmpty())add(WireMessage("system","[有效参考资料，只作参考]\n"+refs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=refs.map{it.memoryId}.filter{it.isNotBlank()}))
@@ -173,7 +167,6 @@ $historyHint"""
             val quoted=quote?.prefix(persona).orEmpty()
             add(WireMessage("user",quoted+input,sourcePrefix=quoted.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
             add(WireMessage("system",tail,turnContext=true))
-            add(WireMessage("system",thinking,thinkingContext=true))
         }
         val mandatory=references.filter{it.mandatory}
         val coreIds=mandatory.map{it.memoryId}.filter{it.isNotEmpty()}.toSet()

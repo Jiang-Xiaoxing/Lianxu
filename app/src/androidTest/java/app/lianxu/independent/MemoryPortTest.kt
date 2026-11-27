@@ -342,7 +342,7 @@ class MemoryPortTest {
         withTimeout(10000){while(runner.sending.isNotEmpty())delay(20)}
         assertEquals(2,calls);assertEquals(1,repo.memories("a").size);assertEquals(TurnState.COMPLETED,ChatLedger(store).all().single().state)
         // Assertions stay on the instrumentation thread; a mismatch must fail this test, not kill its process.
-        assertEquals(0,structuredCalls);assertTrue(firstReply!!.messages.single{it.turnContext}.content.contains("时间"));assertTrue(firstReply!!.messages.last().thinkingContext)
+        assertEquals(0,structuredCalls);assertTrue(firstReply!!.messages.single{it.turnContext}.content.contains("时间"));assertTrue(firstReply!!.messages.last().turnContext)
         assertEquals("我喜欢花园",firstReply!!.messages.last{it.role=="user"}.content)
         assertEquals("Synthetic final",store.messages().single{!it.mine}.text)
     }
@@ -368,7 +368,7 @@ class MemoryPortTest {
                 assertEquals(recall,CompanionRecallBudget.QUERY_RULES in system)
                 assertEquals(write,"[记忆工具编号]" in system)
                 assertEquals(write,"S1 ->" in system)
-                assertTrue(r.messages.single{it.turnContext}.content.contains("程序时间参考"));assertTrue(r.messages.last().thinkingContext);assertFalse(r.messages.last().content.contains("内部判断提示"))
+                assertTrue(r.messages.single{it.turnContext}.content.contains("程序时间参考"));assertTrue(r.messages.last().turnContext);assertFalse(r.messages.last().content.contains("内部判断提示"))
                 TextChatResult.Success("final")
             })
             assertTrue(result is TextChatResult.Success);assertTrue(ChatLedger(store).finish(t.id,t.attempt,"final"))
@@ -379,7 +379,7 @@ class MemoryPortTest {
             repo.saveMemoryRules(MemoryRules(proactiveRecall=true,recallRounds=2))
             val t=ChatLedger(store).begin("a","garden",config.id);val original=assembled();var calls=0
             val result=runtime(t).run(config,"synthetic-only",original,client{r->
-                assertEquals(original.messages.last(),r.messages.last());assertEquals(1,r.messages.count{it.turnContext});assertEquals(1,r.messages.count{it.thinkingContext})
+                assertEquals(original.messages.last(),r.messages.last());assertEquals(1,r.messages.count{it.turnContext});assertTrue(r.messages.none{it.thinkingContext})
                 assertFalse(r.messages.last().content.contains("内部判断提示"))
                 val pairs=r.messages.filter{it.role=="assistant"||it.role=="tool"}
                 assertEquals(calls*2,pairs.size)
