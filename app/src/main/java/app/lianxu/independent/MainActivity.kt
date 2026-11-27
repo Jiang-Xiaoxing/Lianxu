@@ -142,7 +142,7 @@ class MainActivity:ComponentActivity(){
             "role-archive"->RoleArchiveScreen(vm)
             "search"->RoleSearch(vm)
             "search-detail"->GeneratedRoleDetail(vm)
-            "models"->ModelConfigScreen(
+            "models"->ModelConfigScreen(initialTab=if(vm.voiceGuideNotice!=null) 2 else 0,voiceGuideNotice=vm.voiceGuideNotice,
                 onBack={if(creationConfigOpen){creationConfigOpen=false;vm.open("create")}else vm.back()},
                 saveForPurpose=if(creationConfigOpen)ModelPurpose.CHAT else null,
                 initialEditConfigId=if(creationConfigOpen)null else vm.modelsTargetConfigId,

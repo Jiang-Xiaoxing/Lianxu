@@ -153,6 +153,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var viewedImage by remember(friend.id){mutableStateOf<ChatMediaPreview?>(null)}
     val pendingVoice by ChatVoiceDelivery.pending.collectAsState()
     val voicePlayback = rememberChatVoicePlayback()
+    val speechAccount = rememberBreezeAccount()
+    val speech = rememberBubbleSpeech(friend.id,speechAccount,voicePlayback)
+    LaunchedEffect(vm.page,vm.activeId) { if(vm.page!="chat" || vm.activeId!=friend.id) speech.stop() }
     val voiceFileFor = LocalChatVoiceFile.current
     val voiceRevision by ChatVoiceDelivery.revision.collectAsState()
     val context=LocalContext.current
@@ -325,7 +328,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     val quoteFocus=Modifier.bringIntoViewRequester(reveal).then(if(message.id==quoteHighlight) Modifier.background(colors.primary.copy(alpha=.18f),shape) else Modifier)
                                     if(ordered!=null && voiceTurn!=null) {
                                         Column(Modifier.widthIn(max=width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,
+                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,speech,
                                                 shape,colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in highlightIds)highlightAlpha else 0f),
                                                 {}) { rect -> vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !rect.isEmpty && rect.overlaps(viewport) }
                                         }
@@ -369,7 +372,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 Modifier.clip(shape).background(if (group.mine) ChatUserBubble else ChatRoleBubble)
                                                     .background(colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in highlightIds)highlightAlpha else 0f)).padding(UiSpace.bubble)
                                             } else Modifier
-                                            Text(segment,Modifier.widthIn(max=width).bubbleActions(segment).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in highlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=if(group.mine)ChatUserText else ChatRoleText)
+                                            Text(segment,Modifier.widthIn(max=width).bubbleActions(segment,segmentIndex=index).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in highlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=if(group.mine)ChatUserText else ChatRoleText)
+                                            BubbleSpeechPill(speech,"${message.id}:$index")
                                         }
                                     }
                                     if(message.mine)RelationshipParameterCard(vm,friend,message,parameterCards)
@@ -447,12 +451,21 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }}
     }
     }
-    MessageMenuOverlay(menu,viewport,{ menu=null }) { action,item ->
+    MessageMenuOverlay(menu,viewport,speech.key,{ menu=null }) { action,item ->
         when(action) {
             "copy" -> {
                 val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("恋叙消息",item.text))
                 notice=System.nanoTime() to "已复制"
+            }
+            "speak" -> {
+                val id="${item.message.id}:${item.segmentIndex}"
+                if(speech.key==id) speech.stop()
+                else when(val status=speechAccount.manualSpeechStatus(friend.id)) {
+                    ManualSpeechStatus.NeedVoiceService -> vm.guideVoice(friend,true)
+                    ManualSpeechStatus.NeedRoleVoice -> vm.guideVoice(friend,false)
+                    is ManualSpeechStatus.Ready -> speech.start(id,item.text,status.target){ notice=System.nanoTime() to it }
+                }
             }
             "transcript" -> item.transcript?.invoke()
             "quote" -> { draftState.quote.value=ChatReplyQuote(item.message.id,item.message.mine,ChatReplyQuote.shorten(item.text),item.kind);draftVersion++ }

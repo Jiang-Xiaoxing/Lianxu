@@ -256,6 +256,12 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         modelsTargetConfigId=configId.ifBlank{null}
         modelsTargetPurpose=purpose
     }
+    internal var voiceGuideNotice by mutableStateOf<String?>(null); private set
+    internal fun guideVoice(friend: Friend, needsService: Boolean) {
+        if (needsService) openModelsFromChat(friend.id) else open("role-voice", friend.id)
+        voiceGuideNotice = if (needsService) "连好语音服务并准备好音色，返回聊天就能让 ${friend.name} 把消息念给你听。"
+            else "语音服务已连好，先给 ${friend.name} 选一个音色，返回聊天就能听她念出来。"
+    }
     internal fun clearModelsTarget(){
         modelsTargetConfigId=null
         modelsTargetPurpose=null
@@ -267,6 +273,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page == "detail") detailReturn = this.page
         if (page == "settings-memory") memorySettingsReturn = if(this.page in setOf("processing-role","role-learning","role-relationship")) this.page else "home"
         if (page in setOf("role-learning","role-relationship","processing-role")) processingReturn = if (this.page == "detail") "detail" else "home"
+        voiceGuideNotice = null
         modelsReturnChatId = null
         modelsTargetConfigId = null
         modelsTargetPurpose = null
@@ -277,6 +284,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     fun back() {
         goingBack=true
+        if(page=="role-voice" && voiceGuideNotice!=null){open("chat",activeId);goingBack=true;return}
         if(page=="models" && !modelsReturnChatId.isNullOrBlank()){
             val returnChat=modelsReturnChatId!!
             open("chat",returnChat);goingBack=true

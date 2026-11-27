@@ -56,6 +56,8 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     state:ModelConfigState=viewModel(),
     saveForPurpose:ModelPurpose?=null,
     initialEditConfigId:String?=null,
+    initialTab:Int=0,
+    voiceGuideNotice:String?=null,
     initialPurpose:ModelPurpose?=null,
     returnToChatOnDone:Boolean=false,
     startAtPurposes:Boolean=false,
@@ -70,7 +72,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     SideEffect { ProcessDiagnostics.view(when(screen) {
         "purposes" -> "models-purposes"; "edit" -> "model-editor"; "providers" -> "model-providers"; "voice-studio" -> "voice-studio"; else -> "models"
     }) }
-    val tabs=rememberPageTabs(4)
+    val tabs=rememberPageTabs(4,initialTab)
     val servicesScroll=rememberLazyListState()
     val purposesScroll=rememberLazyListState()
     val voiceScroll=rememberLazyListState()
@@ -214,7 +216,10 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                     }}
                     item("emb-hint"){Text("用于记住和回忆，不影响聊天",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
                 }
-                2->item("voice"){BreezeVoiceServiceSection { screen = "voice-studio" }}
+                2->{
+                    voiceGuideNotice?.let { item("guide"){ VoiceGuideBanner(it,"voice-guide-banner") } }
+                    item("voice"){BreezeVoiceServiceSection { screen = "voice-studio" }}
+                }
                 else->{
                     item("img-label"){SectionLabel("画图服务")}
                     item("img-list"){Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)){
