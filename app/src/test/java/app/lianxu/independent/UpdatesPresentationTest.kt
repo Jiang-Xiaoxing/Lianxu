@@ -5,12 +5,12 @@ import org.junit.Test
 
 class UpdatesPresentationTest {
     @Test fun release108HasThreeShortHighlightsAndPreservesPreviousEntry(){
-        val note=requireNotNull(LocalReleaseNotes.forVersion(69))
+        val note=requireNotNull(LocalReleaseNotes.forVersion(70))
         assertEquals("1.0.8",note.version)
         val highlights=UpdatesPresentation.noticeSummary(note)
         assertEquals(3,highlights.size)
         assertTrue(highlights.all{it.length<=32})
-        for(word in listOf("复制一份","复制成功","长按","朗读","语音引导")) assertTrue(word,highlights.any{word in it})
+        for(word in listOf("复制一份","复制成功","长按","朗读","语音引导","思考语言设定移回聊天开头")) assertTrue(word,highlights.any{word in it})
         assertTrue(note.limits.any{"不要卸载" in it})
         assertEquals("1.0.7",LocalReleaseNotes.forVersion(66)?.version)
     }

@@ -7,7 +7,7 @@ android {
         applicationId = "app.lianxu.independent"
         minSdk = 26
         targetSdk = 37
-        versionCode = localTestCode ?: 69
+        versionCode = localTestCode ?: 70
         versionName = if (localTestCode == null) "1.0.8" else
             "1.0.8-test.$localTestCode+" + providers.gradleProperty("lianxuSourceTree").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
