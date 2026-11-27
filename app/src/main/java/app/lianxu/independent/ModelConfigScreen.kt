@@ -100,6 +100,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     var query by remember {mutableStateOf("")};var advanced by remember {mutableStateOf(false)}
     var modelQuery by remember {mutableStateOf("")}
     var deleting by remember {mutableStateOf<ModelConfig?>(null)}
+    var duplicateToastId by remember { mutableStateOf<String?>(null) }
     val activity=LocalActivity.current ?: return
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun draft():ModelConfig{
@@ -109,6 +110,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     }
     fun back(){
         if(state.saving)return
+        duplicateToastId = null
         keyDraft.invalidate()
         state.clearResult()
         if(screen=="providers"){screen=providerReturn;return}
@@ -143,10 +145,11 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         }
     }
     DisposableEffect(lifecycle){
-        val observer=LifecycleEventObserver {_,event->if(event==Lifecycle.Event.ON_STOP){reveal=false;state.clearResult()}}
+        val observer=LifecycleEventObserver {_,event->if(event==Lifecycle.Event.ON_STOP){reveal=false;duplicateToastId=null;state.clearResult()}}
         lifecycle.addObserver(observer)
         onDispose{keyDraft.invalidate();lifecycle.removeObserver(observer);state.clearResult();activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     }
+    LaunchedEffect(screen) { if (screen != "edit") duplicateToastId = null }
     SideEffect{if(reveal)activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     SoftPage(screen,{from,to->if(to=="overview" || from=="edit" && to=="providers")-1 else 1}){panel->
     if (panel == "voice-studio") {
@@ -247,7 +250,8 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
             regionGroup?.let{group->AlertDialog(onDismissRequest={regionGroup=null},title={Text("${group.name} · 选择地域")},text={Column{group.regions.forEach{p->TextButton({regionGroup=null;choose(p)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("provider-region-${p.id}")){Text(regionName(p))}}}},confirmButton={TextButton({regionGroup=null}){Text("取消")}})}
             Text(if(embeddingEditor)"默认显示已核对文本向量接口；其他服务可手填。" else "预设不代表已连接；请选择对应地域的密钥。",Modifier.padding(20.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
         }else{
-            ModelEditorForm {
+            ModelEditorForm(toastId = duplicateToastId.takeIf { screen == "edit" && it == original?.id },
+                onToastFinished = { duplicateToastId = null }) {
                 if(embeddingEditor)Text("用于记忆语义检索，保存后指定为记忆向量；不会用于聊天或总结记忆。",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                 Row(Modifier.fillMaxWidth().clickable(enabled=!state.saving){keyDraft.invalidate();reveal=false;state.clearResult();modelQuery="";query="";providerReturn="edit";screen="providers"}.testTag("provider-picker").padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){ProviderMark(preset);Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(providerName(preset),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium);Text(providerDetail(preset),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)};Text("更换",color=ConfigGreen,style=MaterialTheme.typography.bodySmall)}
                 if(preset.id=="opencode-go")Notice(preset.hint,false) else if(preset.hint.isNotBlank())Text(preset.hint,style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
@@ -349,8 +353,18 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                         }
                         }
                 }
-                if(saveForPurpose==null)original?.let{saved->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){TextButton(onClick={state.makeDefault(saved)},enabled=!state.busy&&state.defaultId!=saved.id,modifier=Modifier.testTag("config-default-${saved.id}")){Text(if(state.defaultId==saved.id)"已为默认" else "设为默认",style=MaterialTheme.typography.bodySmall)};TextButton(onClick={deleting=saved},enabled=!state.busy,modifier=Modifier.testTag("config-delete-${saved.id}")){Text("删除配置",style=MaterialTheme.typography.bodySmall,color=ConfigErrorColor)}}}
-                Spacer(Modifier.height(12.dp))
+                if (saveForPurpose == null) original?.let { saved ->
+                    ModelEditorActions(
+                        id = saved.id, isDefault = state.defaultId == saved.id, enabled = !state.busy,
+                        makeDefault = { state.makeDefault(saved) }, delete = { deleting = saved },
+                        duplicate = {
+                            state.duplicate(saved) { copy ->
+                                edit(copy, embeddingEditor)
+                                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) duplicateToastId = copy.id
+                            }
+                        }
+                    )
+                }
             }
         }
     }}}
@@ -363,13 +377,29 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
 
 // Keep the editor and advanced fields in separate DEX methods from the navigation branches.
 @Composable
-private fun ModelEditorForm(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("config-editor")
-            .padding(horizontal = UiSpace.page, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        content = content
-    )
+private fun ModelEditorForm(toastId: String?, onToastFinished: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(toastId) {
+        if (toastId != null) {
+            withFrameNanos { }
+            scroll.scrollTo(scroll.maxValue)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).testTag("config-editor")
+                .padding(start = UiSpace.page, end = UiSpace.page, top = 12.dp,
+                    bottom = if (toastId == null) 12.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            content()
+            if (toastId == null) Spacer(Modifier.height(12.dp))
+        }
+        if (toastId != null) {
+            DuplicateSuccessToast(toastId, onToastFinished,
+                Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp))
+        }
+    }
 }
 
 @Composable

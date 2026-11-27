@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import java.security.MessageDigest
+import java.util.UUID
 
 enum class ProbePhase { UNTESTED, TESTING, REACHABLE, FAILED }
 data class ProbeDisplay(val phase:ProbePhase=ProbePhase.UNTESTED,val text:String="未测试")
@@ -98,6 +99,45 @@ class ModelConfigState @JvmOverloads constructor(
     fun save(config:ModelConfig,key:String,purpose:ModelPurpose?=null,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
         saveConfig(config,key,purpose,false,original,originalRevision,onSaved)
     }
+    fun duplicate(source: ModelConfig, onDuplicated: (ModelConfig) -> Unit) {
+        if (busy) return
+        saving = true
+        clearResult()
+        viewModelScope.launch {
+            var persisted = false
+            try {
+                val copy = withContext(Dispatchers.IO) {
+                    AppMutationGate.write {
+                        val rows = vault.list()
+                        val saved = rows.firstOrNull { it.id == source.id }
+                            ?: throw DuplicateInput("原配置已删除，请返回列表。")
+                        val secret = vault.secret(saved.id)
+                        if (secret.isBlank()) throw DuplicateInput("请先为原配置保存密钥。")
+                        val duplicate = saved.copy(
+                            id = UUID.randomUUID().toString(),
+                            name = duplicateModelName(saved.name, rows.map { it.name })
+                        )
+                        ConfigRules.validate(duplicate, secret)?.let { throw DuplicateInput(it) }
+                        vault.save(duplicate, secret)
+                        duplicate
+                    }
+                }
+                persisted = true
+                reload()
+                onDuplicated(copy)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DuplicateInput) {
+                message(e.reason, true)
+            } catch (_: Exception) {
+                message(if (persisted) "副本已保存，请返回列表重新打开。" else "复制失败，请返回列表核对原配置后重试。", true)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    private class DuplicateInput(val reason: String) : Exception()
     internal fun saveChatFromCreation(config:ModelConfig,key:String,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
         saveConfig(config,key,ModelPurpose.CHAT,true,original,originalRevision,onSaved)
     }
