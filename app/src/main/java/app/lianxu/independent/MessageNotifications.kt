@@ -59,6 +59,8 @@ internal object MessageNotifications {
         } else {
             paint.color = Color.rgb(255,248,240)
             canvas.drawRoundRect(bounds, 33f, 33f, paint)
+            canvas.save()
+            canvas.clipPath(Path().apply { addRoundRect(bounds, 33f, 33f, Path.Direction.CW) })
             paint.color = Color.rgb(216,199,168)
             canvas.drawCircle(64f, 49f, 28f, paint)
             canvas.drawPath(Path().apply {
@@ -67,6 +69,7 @@ internal object MessageNotifications {
                 cubicTo(87f,74f,105f,74f,105f,128f)
                 close()
             }, paint)
+            canvas.restore()
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f
             paint.color = Color.rgb(201,176,138)
