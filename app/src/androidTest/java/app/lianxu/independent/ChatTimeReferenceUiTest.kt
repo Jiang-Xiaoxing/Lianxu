@@ -35,15 +35,15 @@ class ChatTimeReferenceUiTest {
             assertTrue(request.messages.last().turnContext)
             assertFalse(request.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
             assertEquals(1,request.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
-            assertTrue(request.messages.first().content.contains("[思考语言]"))
-            assertTrue(request.messages.first().content.contains(CompanionPrompt.thinkingLanguage("林间")))
+            assertTrue(request.messages.last().content.contains("[思考语言]"))
+            assertTrue(request.messages.last().content.contains(CompanionPrompt.thinkingLanguage("林间")))
             val index=inputs.indexOf(request.latestUserText());assertTrue(index>=0)
             assertEquals(index*2,history.size);histories+=history.size
             if(index==0&&request.tools.any{toolNameOf(it)=="agent_recall_search"}){
                 if(request.messages.none{it.role=="tool"&&it.name=="agent_recall_search"})return TextChatResult.Success("",listOf(ChatToolCall("time-recall","agent_recall_search","""{"query":"合成陶杯"}""")))
                 afterRecall.incrementAndGet()
             }
-            if(index==1){val time=requireNotNull(Regex("当前设备时间：[^\\n]*?([0-9]{2}:[0-9]{2})").find(reference.content)).groupValues[1];replies[1]="现在是 $time。"}
+            if(index==1){val time=requireNotNull(Regex("时间] [^\\n]*?([0-9]{2}:[0-9]{2})").find(reference.content)).groupValues[1];replies[1]="现在是 $time。"}
             return TextChatResult.Success(replies[index])
         }
     }
@@ -65,7 +65,7 @@ class ChatTimeReferenceUiTest {
         }
         runBlocking{val store=Store(context,mock.database);try{assertEquals(baseline+inputs.zip(replies).flatMap{listOf(it.first,it.second)},store.messagesFor("seed-lin").map{it.text})}finally{store.close()}}
         assertTrue(histories.containsAll(listOf(0,2,4)))
-        assertTrue("至少一次查记忆结果后的请求保留了开头唯一的中文思考提示且用户原话不变",afterRecall.get()>0)
+        assertTrue("至少一次查记忆结果后的请求保留了末尾唯一的中文思考提示且用户原话不变",afterRecall.get()>0)
         ui.activityRule.scenario.onActivity{a->a.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(a.window.decorView.windowToken,0)}
         ui.waitForIdle();val folder=File(context.getExternalFilesDir(null),"chat-time-reference/ui").apply{mkdirs()};val bitmap=instrument.uiAutomation.takeScreenshot()
         File(folder,"three-synthetic-turns.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)};bitmap.recycle()

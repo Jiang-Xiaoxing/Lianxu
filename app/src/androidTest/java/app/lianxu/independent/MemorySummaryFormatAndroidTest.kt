@@ -23,6 +23,7 @@ class MemorySummaryFormatAndroidTest {
     private fun op(id:String,target:String,text:String="synthetic coffee fact")=JSONObject().put("id",id).put("op","ADD").put("target",target).put("category","STATE_FACT").put("about","USER").put("text",text).put("evidence",JSONArray().put("S1"))
     private fun client(receipt:(Int,JSONObject)->Unit={_,_->},reply:suspend(Int,JSONObject)->List<JSONObject>)=object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+            assertFalse(request.messages.any{it.turnContext || "[思考语言]" in it.content})
             assertTrue(request.jsonObject);assertTrue(request.messages.first().content.contains("完整格式示例"));assertTrue(request.messages.first().content.contains("example-op-1"))
             val d=JSONObject(request.messages.last().content);requests+=d;val ops=reply(requests.size,d)
             val saved=d.getJSONArray("already_saved_operations");val keys=(0 until saved.length()).map{saved.getJSONObject(it).getString("id")}.toMutableSet()

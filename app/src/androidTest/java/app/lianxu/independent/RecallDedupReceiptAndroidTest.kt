@@ -51,7 +51,7 @@ class RecallDedupReceiptAndroidTest {
             val tools=request.messages.filter{it.role=="tool"}
             if(tools.isEmpty()){
                 idSeenInReference=stored.id in request.messages.flatMap{it.memoryIds}
-                TextChatResult.Success("",listOf(ChatToolCall("read","agent_memory_read","""{"query":"意大利面"}""")),displayReasoning="先找。")
+                TextChatResult.Success("",listOf(ChatToolCall("read","agent_recall_search","""{"query":"意大利面"}""")),displayReasoning="先找。")
             }else{
                 readResult=tools[0].content
                 TextChatResult.Success("记得，你最喜欢吃意大利面。",displayReasoning="找到了。")
@@ -65,7 +65,7 @@ class RecallDedupReceiptAndroidTest {
         assertTrue("去重不是没找到：$raw",raw.contains("already_in_context"))
         val parsed=JSONObject(raw)
         assertTrue("命中的记忆要带编号",parsed.getJSONArray("results").getJSONObject(0).getString("content").startsWith("tool-"))
-        val receipt=turn.toolActivities.single{it.tool=="agent_memory_read"}
+        val receipt=turn.toolActivities.single{it.tool=="agent_recall_search"}
         assertEquals("success",receipt.state)
         assertEquals("想起来了",receipt.label())
         assertTrue("想起来了不能挂“没找到”小字",receipt.detail.isBlank())
@@ -73,7 +73,7 @@ class RecallDedupReceiptAndroidTest {
 
     @Test fun aRealMissShowsOneCleanNotFoundPill()=runBlocking{
         val r=runner{request->
-            if(request.messages.none{it.role=="tool"})TextChatResult.Success("",listOf(ChatToolCall("read","agent_memory_read","""{"query":"完全不存在的事"}""")),displayReasoning="翻一下。")
+            if(request.messages.none{it.role=="tool"})TextChatResult.Success("",listOf(ChatToolCall("read","agent_recall_search","""{"query":"完全不存在的事"}""")),displayReasoning="翻一下。")
             else TextChatResult.Success("好像没有。",displayReasoning="空的。")
         }
         assertTrue(r.send("a","你还记得完全不存在的事吗"){});idle(r)
@@ -85,8 +85,8 @@ class RecallDedupReceiptAndroidTest {
     @Test fun simultaneousCallsShareOnlyDisplayGroupAndTheNextTurnHasANewOne()=runBlocking{
         val r=runner{request->
             if(request.messages.none{it.role=="tool"})TextChatResult.Success("",listOf(
-                ChatToolCall("read-a","agent_memory_read","""{"query":"合成甲查询"}"""),
-                ChatToolCall("read-b","agent_memory_read","""{"query":"合成乙查询"}""")))
+                ChatToolCall("read-a","agent_recall_search","""{"query":"合成甲查询"}"""),
+                ChatToolCall("read-b","agent_recall_search","""{"query":"合成乙查询"}""")))
             else TextChatResult.Success("没有找到。")
         }
         assertTrue(r.send("a","第一次合成回想"){});idle(r)
@@ -103,8 +103,8 @@ class RecallDedupReceiptAndroidTest {
     }
     @Test fun twoModelResponsesWithoutThinkingStayInSeparateDisplayGroups()=runBlocking{
         val r=runner{request->when(request.messages.count{it.role=="tool"}){
-            0->TextChatResult.Success("",listOf(ChatToolCall("read-a","agent_memory_read","""{"query":"第一查询"}""")))
-            1->TextChatResult.Success("",listOf(ChatToolCall("read-b","agent_memory_read","""{"query":"第二查询"}""")))
+            0->TextChatResult.Success("",listOf(ChatToolCall("read-a","agent_recall_search","""{"query":"第一查询"}""")))
+            1->TextChatResult.Success("",listOf(ChatToolCall("read-b","agent_recall_search","""{"query":"第二查询"}""")))
             else->TextChatResult.Success("没有找到。")
         }}
         assertTrue(r.send("a","两次合成回想"){});idle(r)
@@ -123,7 +123,7 @@ class RecallDedupReceiptAndroidTest {
         val r=runner{request->
             if(request.messages.none{it.role=="tool"})TextChatResult.Success("",listOf(
                 ChatToolCall("history","agent_history_search","""{"query":"听雨合成线索","limit":8}"""),
-                ChatToolCall("memory","agent_memory_read","""{"query":"听雨合成线索"}""")))
+                ChatToolCall("memory","agent_recall_search","""{"query":"听雨合成线索"}""")))
             else{rawHistory=request.messages.first{it.role=="tool"&&it.name=="agent_history_search"}.content;TextChatResult.Success("找到了。")}
         }
         assertTrue(r.send("a","回想听雨合成线索"){});idle(r)

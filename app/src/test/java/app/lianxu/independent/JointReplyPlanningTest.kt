@@ -21,7 +21,7 @@ class JointReplyPlanningTest {
         val messages=result.request.messages
         assertEquals("用户原话紧邻时间参考","user",messages[messages.size-2].role)
         assertEquals("你好",messages[messages.size-2].content)
-        assertTrue("[思考语言]" in messages.first().content)
+        assertTrue("[思考语言]" in messages.last().content)
         assertTrue("最后一条是时间参考",messages.last().turnContext)
         assertFalse("Protocol C sends plain text, not a JSON envelope",result.request.jsonObject)
         assertEquals(1,result.request.messages.count{RoleConsistency.REPLY_RULES in it.content})

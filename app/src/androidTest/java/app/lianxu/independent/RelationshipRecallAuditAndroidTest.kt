@@ -92,7 +92,7 @@ class RelationshipRecallAuditAndroidTest {
             val tools=MemoryTools(repo,turn,"芒果",references.copy(valid=emptyList(),pending=emptyList()),active={true})
             var calls=0
             val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
-                if(calls++==0)return TextChatResult.Success("",listOf(ChatToolCall("m","agent_memory_read","""{"query":"芒果"}""")))
+                if(calls++==0)return TextChatResult.Success("",listOf(ChatToolCall("m","agent_recall_search","""{"query":"芒果"}""")))
                 val results=JSONObject(request.messages.last{it.role=="tool"}.content).getJSONArray("results")
                 assertEquals(if(expected.isEmpty())0 else 1,results.length())
                 if(results.length()>0){assertEquals(expected,results.getJSONObject(0).getString("content"));assertEquals(if(case.first>60)m.category.label else "",results.getJSONObject(0).getString("title"))}
@@ -118,16 +118,16 @@ class RelationshipRecallAuditAndroidTest {
             val tools=MemoryTools(repo,turn,"电影那件事",references,relationEnabled=true,active={true})
             var n=0
             val client=object:TextChatClient {override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
-                if(n++==0)return TextChatResult.Success("",listOf(ChatToolCall("relation","relation_event_search","{\"query\":\"电影\"}"),ChatToolCall("memory","agent_memory_read","{\"query\":\"电影\"}")))
+                if(n++==0)return TextChatResult.Success("",listOf(ChatToolCall("relation","relation_event_search","{\"query\":\"电影\"}"),ChatToolCall("memory","agent_recall_search","{\"query\":\"电影\"}")))
                 if(expected.isEmpty()){
                     val events=JSONObject(request.messages.last{it.role=="tool"&&it.name=="relation_event_search"}.content).getJSONArray("events")
                     assertEquals(0,events.length())
-                    assertEquals(0,JSONObject(request.messages.last{it.role=="tool"&&it.name=="agent_memory_read"}.content).getJSONArray("results").length())
+                    assertEquals(0,JSONObject(request.messages.last{it.role=="tool"&&it.name=="agent_recall_search"}.content).getJSONArray("results").length())
                     return TextChatResult.Success("合成最终回复")
                 }
                 val event=JSONObject(request.messages.last{it.role=="tool"&&it.name=="relation_event_search"}.content).getJSONArray("events").getJSONObject(0)
                 assertFalse(event.has("类型"));assertEquals(expected,event.getString("内容"));assertEquals(ref.turnId,event.getLong("消息"))
-                val recalled=JSONObject(request.messages.last{it.role=="tool"&&it.name=="agent_memory_read"}.content).getJSONArray("results").getJSONObject(0)
+                val recalled=JSONObject(request.messages.last{it.role=="tool"&&it.name=="agent_recall_search"}.content).getJSONArray("results").getJSONObject(0)
                 assertEquals(if(clarity>60)memory.category.label else "",recalled.getString("title"))
                 return TextChatResult.Success("合成最终回复")
             }}

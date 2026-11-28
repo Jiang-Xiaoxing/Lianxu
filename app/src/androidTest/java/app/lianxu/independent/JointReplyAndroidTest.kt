@@ -107,7 +107,7 @@ class JointReplyAndroidTest {
         assertFalse(followUp.messages.any{"[思考语言]" in it.content})
         assertEquals(listOf("你好"),requests.first().messages.filter{it.role=="user"}.map{it.content})
         assertEquals(1,requests.first().messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
-        assertTrue("[思考语言]" in requests.first().messages.first().content)
+        assertTrue("[思考语言]" in requests.first().messages.last().content)
         assertTrue(requests.first().messages.none{it.thinkingContext})
         assertTrue(requests.first().messages.last().turnContext)
         assertTrue(requests.first().messages.any{"只属于角色设定" in it.content})

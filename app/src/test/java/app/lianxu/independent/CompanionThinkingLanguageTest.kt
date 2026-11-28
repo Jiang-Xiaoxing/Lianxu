@@ -4,8 +4,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CompanionThinkingLanguageTest {
-    @Test fun defaultOrBlankUsesTheApprovedBodyOnceInTheHeader() {
-        val expected = "用简体中文，完全站在「我」自己的性格、脾气、节奏和口吻里想，想到对方时就用平时的称呼，绝不叫「用户」，也不像助手那样分析任务。先抓住对方这句话真正想表达的意思和分量，小事顺着接，重要的事想透再回。拿不准的感受或回忆别当成事实。开口只留真正符合你本人分寸和口吻的话，别写成客服套话或空泛大道理。"
+    @Test fun defaultOrBlankUsesTheApprovedBodyOnceInTheFooter() {
+        val expected = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回，拿不准的感受或回忆别当成事实。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正符合你本人分寸的话。"
         assertEquals(expected,CompanionPrompt.DEFAULT_THINKING_BODY)
         for (raw in listOf("", " \n\t")) {
             val sent = assemble(raw)
@@ -14,7 +14,7 @@ class CompanionThinkingLanguageTest {
         }
     }
 
-    @Test fun customReplacesDefaultInTheHeaderAndKeepsEvidenceAndBoundaries() {
+    @Test fun customReplacesDefaultInTheFooterAndKeepsEvidenceAndBoundaries() {
         val custom = "按 {{char}} 的习惯想，称呼 {{user}}。"
         val sent = assemble(custom)
         assertEquals("按 林间 的习惯想，称呼 小星。",thinkingBody(sent))
@@ -31,7 +31,7 @@ class CompanionThinkingLanguageTest {
         assertEquals(custom,RolePromptStore.decode(RolePromptStore.encode(RolePrompts(thinkingPrompt=custom))).thinkingPrompt)
     }
 
-    @Test fun toolContinuationKeepsTheHeaderAndOnlyTheLatestTime() {
+    @Test fun toolContinuationKeepsTheFooterAndOnlyTheLatestTime() {
         val original=assemble("")
         val time=original.messages.single{it.turnContext}
         val call=ChatToolCall("synthetic-call","agent_history_search","{}")
@@ -68,8 +68,7 @@ class CompanionThinkingLanguageTest {
         assertEquals(1,messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()})
         assertTrue(messages.none{it.thinkingContext})
         assertEquals(messages.single{it.turnContext},messages.last())
-        return messages.first().content.substringAfter(RoleConsistency.REPLY_RULES+"\n[思考语言]\n","")
-            .substringBefore("\n[输出与执行边界]")
+        return messages.last().content.substringAfter("[思考语言]\n","")
     }
 
     @Test fun languageAndMemoryRangesRemainValid() {
@@ -79,7 +78,7 @@ class CompanionThinkingLanguageTest {
                 RolePrompts(),emptyList(),"你好",refs) as PromptBuild.Ready).request
             val header=request.messages.first().content
             val language=CompanionPrompt.thinkingLanguage("林间")
-            assertTrue(header.contains(language))
+            assertTrue(request.messages.last().content.endsWith(language))
             assertFalse(language.contains('【'));assertFalse(language.contains('】'))
             val memory=if(remembered)CompanionPrompt.REMEMBERING_GUIDANCE else CompanionPrompt.REMEMBERING_EMPTY
             assertTrue(memory.contains("必要时可以翻一翻之前的聊天记录。"))

@@ -50,11 +50,11 @@ class ReplyLedgerTest {
         assertEquals("规矩只出现一次",1,messages.count{"[companion.reply.v1]" in it.content})
         assertEquals("用户原话", "在吗？美女",messages.last{it.role=="user"}.content)
         assertEquals("时间参考",messages.last(),messages.single{it.turnContext})
-        assertTrue("[思考语言]" in messages.first().content)
+        assertTrue("[思考语言]" in messages.last().content)
         val sent=CompanionPrompt.forSend(TextChatRequest(messages),emptyList()).messages
         assertEquals("发送时用户原话保持原样","在吗？美女",sent.last{it.role=="user"}.content)
         assertEquals("末尾保留唯一时间参考",sent.last(),sent.single{it.turnContext})
-        assertTrue("[思考语言]" in sent.first().content)
+        assertTrue("[思考语言]" in sent.last().content)
     }
 
     @Test fun notesArePlainChineseWithoutJsonOrCodes(){

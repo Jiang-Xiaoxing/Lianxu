@@ -34,7 +34,8 @@ class ChatTimeLabelsTest {
         val history=ready.request.messages.filter{it.sourceMessageId.isNotBlank()}
         assertEquals(recent.map{it.text},history.map{it.content})
         val reference=ready.request.messages.single{it.turnContext}.content
-        for(row in listOf("第1条（对方）：11月8日 22:10","第2条（我）：11月8日 22:11","第3条（对方）：今天 08:05，（隔了 2 天）","第4条（我）：今天 08:06"))assertTrue(reference,row in reference)
+        assertFalse("第1条" in reference)
+        assertEquals("距离上一条消息过去了 2 天",ready.request.messages[3].content)
         assertTrue(history.all{it.sourcePrefix==0})
         assertEquals(recent.map{it.text},history.map{it.content.substring(it.sourcePrefix)})
         assertEquals("早",recent[0].text)

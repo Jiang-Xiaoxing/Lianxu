@@ -16,12 +16,12 @@ class CompanionSendPromptTest {
         assertTrue(sent.messages.first().content.contains("目前没有可用的网页搜索或浏览工具，不能假称查过网页"))
         assertFalse(sent.messages.first().content.contains("只有对方开启主动联系后，你才有机会再考虑要不要找对方，不能保证准时联系或一定送到"))
         assertFalse(sent.messages.first().content.contains("没有开放联网、主动聊天或工具执行能力"))
-        assertEquals(original.messages.map{it.role},sent.messages.map{it.role})
-        val pending=sent.messages.single{it.content.startsWith("[拿不准的记忆")}
+        assertEquals(listOf("system","system","user","system"),sent.messages.map{it.role})
+        val pending=sent.messages.single{"[拿不准的记忆" in it.content}
         assertTrue("待确认事实" in pending.content)
         assertEquals(write in tools,"若本次提供记忆写入工具" in pending.content)
         assertEquals(read in tools,"必要时可以翻一翻之前的聊天记录。" in sent.messages.first().content)
-        assertEquals(original.messages.drop(1).filter{it.toolInstructions.isEmpty()},sent.messages.drop(1).filter{it.toolInstructions.isEmpty()})
+        assertEquals(listOf("M1"),pending.memoryIds);assertTrue("合成事实" in pending.content)
         assertEquals(tools,sent.tools)
         assertEquals("原话",original.messages.single{it.role=="user"}.content)
         assertEquals("原话",sent.messages.single{it.role=="user"}.content)
@@ -67,7 +67,7 @@ class CompanionSendPromptTest {
             current=CompanionPrompt.forSend(current,listOf(read))
             assertEquals(context,current.messages.last());assertEquals(1,current.messages.count{it.turnContext||it.thinkingContext})
             // The program-owned capability wording in the first message changes on the first send.
-            assertEquals(before.drop(1).filter{it.toolInstructions.isEmpty()},current.messages.dropLast(1).drop(1).filter{it.toolInstructions.isEmpty()})
+            assertEquals(before.filter{it.role!="system"},current.messages.filter{it.role!="system"})
             assertTrue(current.messages.first().content.contains("本次仅提供记忆回查工具"))
             assertEquals("原话",current.messages.single{it.role=="user"}.content)
             assertEquals(1,current.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
@@ -82,7 +82,7 @@ class CompanionSendPromptTest {
         val sent=CompanionPrompt.forSend(original,listOf(write))
         assertEquals(input,sent.messages.single{it.role=="user"}.content)
         assertFalse(sent.messages.last().content.contains("内部判断提示"))
-        assertTrue(sent.messages.single{it.turnContext}.content.contains("程序时间参考"))
+        assertTrue(sent.messages.single{it.turnContext}.content.contains("[当前时间]"))
         assertEquals(original.messages.last(),sent.messages.last())
     }
     @Test fun droppedToolsAndFallbackDoNotRetainPermissionClaims(){

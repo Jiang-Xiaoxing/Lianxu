@@ -181,7 +181,7 @@ class ChatVideosAndroidTest {
             val restoredRef=store.messages().single{it.friendId==restored&&it.mine}.image!!;assertEquals(ref.hash,restoredRef.hash);assertEquals(ref.hash,ChatImages.source(store.readableDatabase,restoredRef).hash());ChatVideos.thumbnail(ChatImages.source(store.readableDatabase,restoredRef)).recycle()
         }
     }
-    @Test fun realPromptFollowupResendsFullVideoOrReobservesWithSelectedReceiver():Unit=runBlocking{
+    @Test fun realPromptFollowupSendsDirectVideoOrReusesStoredObservation():Unit=runBlocking{
         for(aux in listOf(false,true))for(mode in ToolboxPreferences.VideoMode.entries){
             val role="follow-$aux-$mode";store.add(listOf(Friend(role,"合成追问角色","合成资料")),false);models("https://example.invalid/v1",aux);ToolboxPreferences.saveVideoMode(store,mode)
             var count=0;val receivers=mutableListOf<String>();var mediaCalls=0
@@ -200,7 +200,7 @@ class ChatVideosAndroidTest {
                 val route=ChatImageRoute(store,vault,mock,t,config(),AppMutationGate.epoch()){true};assertTrue(route.complete(config(),"synthetic-key-only",built.request) is TextChatResult.Success)
                 assertTrue(ledger.finishWithMemory(t.id,1,"合成回答",onCompleted={route.commit(it)}))
             }
-            assertEquals(2,mediaCalls);assertEquals(if(aux)4 else 2,count);assertEquals(if(aux)listOf("vision","chat","vision","chat")else listOf("chat","chat"),receivers)
+            assertEquals(if(aux)1 else 2,mediaCalls);assertEquals(if(aux)3 else 2,count);assertEquals(if(aux)listOf("vision","chat","chat")else listOf("chat","chat"),receivers)
             CompanionRepository(store).forget(role,firstRef!!.messageId)
             val next=ledger.begin(role,"忘记来源后","chat");val c=ledger.context(next.id);assertTrue(c.recent.none{it.image==firstRef})
             val route=ChatImageRoute(store,vault,mock,next,config(),AppMutationGate.epoch()){true};val error=runCatching{route.complete(config(),"synthetic-key-only",TextChatRequest(listOf(WireMessage("user","不许恢复来源",imageRefs=listOf(firstRef!!)))))}.exceptionOrNull()

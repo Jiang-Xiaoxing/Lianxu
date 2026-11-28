@@ -189,6 +189,13 @@ class ImmediateMemoryEvidenceTest {
         assertEquals("day",ImmediateMemoryEvidence.withDateType(args(time="明天",type=null),null).getString("date_type"))
         assertFalse(ImmediateMemoryEvidence.withDateType(args(time=null,type=null),"birthday").has("date_type"))
     }
+    @Test fun omittedOrEmptyEvidenceUsesOnlyVisibleCurrentUser(){
+        for(args in listOf(JSONObject(),JSONObject().put("evidence",org.json.JSONArray()))){
+            assertEquals(confirmation,ImmediateMemoryEvidence.select(args,mapOf("S1" to confirmation)))
+            rejected("EVIDENCE"){ImmediateMemoryEvidence.select(args,mapOf("S2" to birthday))}
+        }
+        rejected("EVIDENCE"){ImmediateMemoryEvidence.select(JSONObject().put("evidence","S1"),mapOf("S1" to confirmation))}
+    }
     @Test fun candidateConfirmationUsesProposalThenLaterOperationsUseJustWrittenVersion(){
         val original=StoredMemory("m","role",MemoryCategory.STATE_FACT,"旧生日",dateType="birthday",annualMonthDay="05-20",evidence=listOf(birthday))
         val proposed=original.copy(text="新候选生日",annualMonthDay="11-20")

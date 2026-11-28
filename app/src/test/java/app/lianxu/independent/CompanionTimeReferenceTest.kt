@@ -19,9 +19,16 @@ class CompanionTimeReferenceTest {
             assertEquals(history.map{if(it.mine)"user"else"assistant"},wire.map{it.role});assertTrue(wire.all{it.sourcePrefix==0})
             val reference=sent.messages.single{it.turnContext};assertEquals("system",reference.role);assertEquals(reference,sent.messages.last())
             assertTrue(sent.messages.last().turnContext)
-            assertTrue(reference.content.contains("第80条（我）：今天 18:00"));assertEquals(80,Regex("第[0-9]+条（").findAll(reference.content).count())
+            assertFalse(reference.content.contains("第80条"));assertEquals(2,sent.messages.count{it.role=="system"})
             assertTrue(result.boundaryReached)
         }
+    }
+    @Test fun longGapsAndShortMidnightCrossingsSitBetweenVerbatimMessages(){
+        val times=listOf("2026-11-13T15:55:00Z","2026-11-13T16:05:00Z","2026-11-13T16:06:00Z","2026-11-13T19:06:00Z")
+        val history=times.mapIndexed{i,time->Message(i+1L,"a","原话$i",i%2==0,Instant.parse(time).toEpochMilli())}
+        val rows=ready(history).request.messages.drop(1).dropLast(2)
+        assertEquals(listOf("原话0","距离上一条消息过去了 10 分钟","原话1","原话2","距离上一条消息过去了 3 小时","原话3"),rows.map{it.content})
+        assertTrue(rows.filter{it.content.startsWith("距离")}.all{it.role=="system" && it.sourceMessageId.isEmpty()})
     }
     @Test fun userRequestedBracketsAndAuthoredTimesAreNeverFiltered(){
         val history=listOf(Message(1,"a","[17:29] 请保留这段引用，明天下午三点见。",true,now.minusSeconds(120).toEpochMilli()),Message(2,"a","[17:29] [引用] 明天下午三点，我会把茶准备好。",false,now.minusSeconds(60).toEpochMilli()))
@@ -29,13 +36,13 @@ class CompanionTimeReferenceTest {
         val sent=CompanionPrompt.forSend(ready(history,input).request,emptyList())
         assertEquals(history.map{it.text},sent.messages.filter{it.sourceMessageId.isNotBlank()}.map{it.content})
         assertEquals(input,sent.messages.single{it.role=="user"&&it.sourceMessageId.isBlank()}.content)
-        val reference=sent.messages.single{it.turnContext}.content;assertTrue(reference.contains("对方明确要求的时间"));assertTrue(reference.contains("自然的时间表达照常保留"))
+        val reference=sent.messages.single{it.turnContext}.content;assertTrue(reference.contains("不要自行给正文加时间标签"))
         assertEquals("[17:29] [引用] 明天下午三点，我会把茶准备好。",history[1].text)
     }
     @Test fun futureClockWarningAndHistoricalTimeStaySeparateFromBody(){
         val history=listOf(Message(1,"a","原话里写着昨天晚上九点。",true,now.plusSeconds(60).toEpochMilli()))
         val sent=ready(history).request.messages;assertEquals(history.single().text,sent.single{it.sourceMessageId=="1"}.content)
-        val reference=sent.single{it.turnContext}.content;assertTrue(reference.contains("历史消息时间晚于当前设备时间"));assertTrue(reference.contains("第1条（对方）：今天 18:01"));assertFalse(reference.contains(history.single().text))
+        val reference=sent.single{it.turnContext}.content;assertFalse(reference.contains("距上条消息"));assertFalse(reference.contains("第1条"));assertFalse(reference.contains(history.single().text))
     }
     @Test fun toolContinuationKeepsOneReferenceAndRawHistory(){
         val history=listOf(Message(1,"a","在吗",true,now.minusSeconds(120).toEpochMilli()),Message(2,"a","在，刚泡好茶。",false,now.minusSeconds(60).toEpochMilli()))
@@ -50,14 +57,14 @@ class CompanionTimeReferenceTest {
         assertEquals(first.messages.last{it.role=="user"},continued.messages.last{it.role=="user"})
         assertFalse(continued.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
         assertEquals(1,continued.messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()})
-        assertTrue(continued.messages.first().content.contains("[思考语言]"))
-        assertTrue(header.content.contains(CompanionPrompt.DEFAULT_THINKING_BODY))
+        assertTrue(continued.messages.last().content.contains("[思考语言]"))
+        assertFalse(header.content.contains(CompanionPrompt.DEFAULT_THINKING_BODY))
     }
     @Test fun blankRowsRemainUnmodifiedWithoutInventingSpokenTextOrBreakingNumbering(){
         val history=listOf(Message(1,"a","早",true,now.minusSeconds(120).toEpochMilli()),Message(2,"a"," \n ",false,now.minusSeconds(90).toEpochMilli()),Message(3,"a","再聊一句",true,now.minusSeconds(60).toEpochMilli()))
         val sent=ready(history).request.messages;val wire=sent.filter{it.sourceMessageId.isNotBlank()}
         assertEquals(listOf("1","3"),wire.map{it.sourceMessageId});assertEquals(listOf("早","再聊一句"),wire.map{it.content});assertEquals(" \n ",history[1].text)
-        val reference=sent.single{it.turnContext}.content;assertTrue(reference.contains("第2条（对方）：今天 17:59"));assertFalse(reference.contains("第3条（"))
+        val reference=sent.single{it.turnContext}.content;assertFalse(reference.contains("第2条"));assertFalse(reference.contains("第3条（"))
     }
     @Test fun adaptiveSummaryCanReleaseTheTimeRowsTogetherWithOldRounds(){
         fun build(history:List<Message>)=CompanionPrompt.build(friend,RolePrompts(),history,"继续聊",now=now,zone=zone,adaptive=true,capacity=4096,outputLimit=1024)
@@ -68,8 +75,8 @@ class CompanionTimeReferenceTest {
     @Test fun explicitClockQuestionStillHasCurrentTimeAndNoUserSuffix(){
         val input="现在几点？请自然告诉我时分。";val sent=CompanionPrompt.forSend(ready(emptyList(),input).request,emptyList())
         assertEquals(input,sent.messages.single{it.role=="user"}.content)
-        assertTrue(sent.messages.single{it.turnContext}.content.contains("当前设备时间：2026年11月14日 星期六 18:00"))
-        assertTrue(sent.messages.first().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
+        assertTrue(sent.messages.single{it.turnContext}.content.contains("[当前时间] 2026年11月14日 星期六 18:00"))
+        assertTrue(sent.messages.last().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
         assertEquals(1,sent.messages.count{it.turnContext});assertTrue(sent.messages.none{it.thinkingContext})
     }
 }

@@ -36,7 +36,7 @@ class ChatReplyModeWireTest {
             responder = { raw ->
                 requests += JSONObject(raw)
                 if (!stream && requests.size == 1) {
-                    val fn = JSONObject().put("name","agent_memory_read").put("arguments", """{"query":"合成"}""")
+                    val fn = JSONObject().put("name","agent_recall_search").put("arguments", """{"query":"合成"}""")
                     val call = JSONObject().put("id","test-read").put("type","function").put("function",fn)
                     reply(JSONObject().put("content",JSONObject.NULL).put("tool_calls",JSONArray().put(call)), "tool_calls")
                 } else {
@@ -98,10 +98,10 @@ class ChatReplyModeWireTest {
                     assertArrayEquals(image,Base64.getDecoder().decode(media.substringAfter(',')))
                 }
                 if (!stream) {
-                    assertTrue(objects(requests.first().getJSONArray("tools")).any { it.getJSONObject("function").getString("name")=="agent_memory_read" })
+                    assertTrue(objects(requests.first().getJSONArray("tools")).any { it.getJSONObject("function").getString("name")=="agent_recall_search" })
                     val tool=objects(requests.last().getJSONArray("messages")).single{it.getString("role")=="tool"}
                     assertEquals("test-read",tool.getString("tool_call_id"))
-                    assertEquals("agent_memory_read",tool.getString("name"))
+                    assertEquals("agent_recall_search",tool.getString("name"))
                     assertTrue(JSONObject(tool.getString("content")).getBoolean("success"))
                 }
             }

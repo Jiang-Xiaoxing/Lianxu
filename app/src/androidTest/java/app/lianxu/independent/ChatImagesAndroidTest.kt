@@ -112,9 +112,9 @@ class ChatImagesAndroidTest {
             println("IMAGE_ROUTE_DIRECT hashes=${bodies.map{decodedHashes(it)}} second=${answer.text}")
         }
     }
-    @Test fun auxiliaryRouteReobservesPictureForSecondQuestionAndChatNeverGetsPixels():Unit=runBlocking{
+    @Test fun auxiliaryRouteReusesHistoricalObservationAndChatNeverGetsPixels():Unit=runBlocking{
         val bodies=Collections.synchronizedList(mutableListOf<String>());val chosen=image()
-        TextTlsMock(maxRequests=4,responder={raw->
+        TextTlsMock(maxRequests=3,responder={raw->
             bodies+=raw;val model=JSONObject(raw).getString("model");val detailed=raw.contains("符号和数字")
             success(if(model=="vision")if(detailed&&decodedHashes(raw)==listOf(chosen.hash))"右上角有蓝色三角形和数字7"else"一朵黄色的花"else if(raw.contains("蓝色三角形和数字7"))"右上角有蓝色三角形和数字7"else"一朵黄色的花")
         }).use{server->
@@ -123,16 +123,57 @@ class ChatImagesAndroidTest {
             val route=ChatImageRoute(store,vault,server.client(),first,config("chat",server.base),AppMutationGate.epoch()){true}
             val firstResult=route.complete(config("chat",server.base),"synthetic-key-only",request(first)) as TextChatResult.Success
             assertFalse(firstResult.text.contains("三角形"));assertTrue(ledger.finishWithMemory(first.id,1,firstResult.text,onCompleted={route.commit(it)}))
-            val second=ledger.begin("a","右上角的符号和数字是什么？","chat")
+            val second=ledger.begin("a","哎","chat")
             val next=ChatImageRoute(store,vault,server.client(),second,config("chat",server.base),AppMutationGate.epoch()){true}
             val result=next.complete(config("chat",server.base),"synthetic-key-only",request(second)) as TextChatResult.Success
-            assertTrue(result.text.contains("蓝色三角形和数字7"));assertTrue(ledger.finishWithMemory(second.id,1,result.text,onCompleted={next.commit(it)}))
+            assertEquals("一朵黄色的花",result.text);assertTrue(ledger.finishWithMemory(second.id,1,result.text,onCompleted={next.commit(it)}))
             val vision=bodies.filter{JSONObject(it).getString("model")=="vision"};val chat=bodies.filter{JSONObject(it).getString("model")=="chat"}
-            assertEquals(2,vision.size);assertEquals(2,chat.size);assertTrue(vision.all{decodedHashes(it)==listOf(chosen.hash)});assertTrue(chat.all{decodedHashes(it).isEmpty()&&!it.contains("data:image")})
-            val sources=repo.sources("a");assertTrue(sources.all{it.imageObservations.size==1});assertEquals("先说主体",sources[0].user.text)
+            assertEquals(1,vision.size);assertEquals(2,chat.size);assertTrue(vision.all{decodedHashes(it)==listOf(chosen.hash)});assertTrue(chat.all{decodedHashes(it).isEmpty()&&!it.contains("data:image")})
+            val rows=JSONObject(chat.last()).getJSONArray("messages")
+            val content=(0 until rows.length()).map{rows.getJSONObject(it).getString("content")}
+            assertTrue(content[content.indexOf("先说主体")+1].contains("辅助模型图片观察"))
+            assertFalse(content.drop(content.indexOf("哎")+1).any{"辅助模型图片观察" in it})
+            assertTrue(content.last().startsWith("[当前时间]"))
+            val sources=repo.sources("a");assertEquals(listOf(1,0),sources.map{it.imageObservations.size});assertEquals("先说主体",sources[0].user.text)
             assertEquals("image",MemoryNumberedReferences(sources,emptyList()).sourceRows().getJSONObject(2).getString("side"))
             println("IMAGE_ROUTE_AUX visionHashes=${vision.map{decodedHashes(it)}} chatImages=${chat.map{decodedHashes(it).size}} second=${result.text}")
         }
+    }
+    @Test fun historicalImageFromDirectChatIsObservedOnlyOnceAfterSwitch():Unit=runBlocking{
+        val chosen=ChatImages.prepare(pixels(width=307,height=251).inputStream())
+        val first=ledger.begin("a","以前发的图","chat",image=chosen)
+        assertTrue(ledger.finish(first.id,1,"看见了"))
+        val calls=mutableListOf<String>()
+        val client=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                calls+=config.id
+                if(config.id=="chat"){
+                    val source=request.messages.indexOfFirst{it.sourceMessageId==first.userMessageId.toString()}
+                    assertTrue(request.messages[source+1].content.endsWith("旧图的观察"))
+                    assertTrue(request.messages.last().turnContext)
+                }
+                return TextChatResult.Success(if(config.id=="vision")"旧图的观察" else "好")
+            }
+        }
+        configure("https://example.invalid",true)
+        for(input in listOf("第一次续聊","再次续聊")){
+            if(input=="再次续聊"){
+                // In this isolated fixture neither copy can supply bytes on the cache-hit turn.
+                val db=store.writableDatabase
+                val ref=requireNotNull(ChatImages.ref(db,first.userMessageId))
+                val extracted=requireNotNull(ChatImages.source(db,ref).file)
+                assertTrue(extracted.delete())
+                val emptyAsset=android.content.ContentValues().apply{put("data",byteArrayOf())}
+                assertEquals(1,db.update("role_assets",emptyAsset,"friend_id=? AND path=?",arrayOf("a",ref.path)))
+            }
+            val turn=ledger.begin("a",input,"chat")
+            val chat=config("chat","https://example.invalid")
+            val route=ChatImageRoute(store,vault,client,turn,chat,AppMutationGate.epoch()){true}
+            val reply=route.complete(chat,"synthetic",request(turn)) as TextChatResult.Success
+            assertTrue(ledger.finishWithMemory(turn.id,1,reply.text,onCompleted={route.commit(it)}))
+        }
+        assertEquals(listOf("vision","chat","chat"),calls)
+        assertEquals(listOf(0,1,0),repo.sources("a").map{it.imageObservations.size})
     }
     @Test fun actualHttpErrorsKeepStatusRedactPixelsAndNeverRetryOrFallback():Unit=runBlocking{
         for(status in listOf(400,401,402,403,413,415,422,429,500,503,302))TextTlsMock(status,response="{\"error\":\"synthetic image rejected data:image/jpeg;base64,PRIVATEPIXELS\"}").use{server->
@@ -261,7 +302,7 @@ class ChatImagesAndroidTest {
     @Test fun realRunnerStreamingTransportKeepsBothFollowupRoutes():Unit=runBlocking{
         for(aux in listOf(false,true)){
             val role=if(aux)"b"else"a";val chosen=image();val bodies=Collections.synchronizedList(mutableListOf<String>())
-            TextTlsMock(maxRequests=if(aux)4 else 2,responder={raw->
+            TextTlsMock(maxRequests=if(aux)3 else 2,responder={raw->
                 bodies+=raw;val model=JSONObject(raw).getString("model");val detail=raw.contains("符号和数字")
                 val hasPicture=decodedHashes(raw)==listOf(chosen.hash)
                 success(if(model=="vision")if(detail&&hasPicture)"蓝色三角形和数字7"else"黄色的花"else if((!aux&&detail&&hasPicture)||(aux&&raw.contains("蓝色三角形和数字7")))"蓝色三角形和数字7"else"黄色的花")
@@ -274,10 +315,10 @@ class ChatImagesAndroidTest {
                     return ledger.all().last().also{assertEquals(it.toString(),TurnState.COMPLETED,it.state)}
                 }
                 send("先说主体",chosen);send("右上角的符号和数字是什么？",null)
-                assertTrue(store.messages().last{it.friendId==role&&!it.mine}.text.contains("蓝色三角形和数字7"))
+                assertTrue(store.messages().last{it.friendId==role&&!it.mine}.text.contains(if(aux)"黄色的花" else "蓝色三角形和数字7"))
                 val chat=bodies.filter{JSONObject(it).getString("model")=="chat"};val vision=bodies.filter{JSONObject(it).getString("model")=="vision"}
                 assertEquals(2,chat.size);assertTrue(chat.all{JSONObject(it).getBoolean("stream")})
-                if(aux){assertEquals(2,vision.size);assertTrue(chat.all{decodedHashes(it).isEmpty()});assertTrue(vision.all{decodedHashes(it)==listOf(chosen.hash)})}
+                if(aux){assertEquals(1,vision.size);assertTrue(chat.all{decodedHashes(it).isEmpty()});assertTrue(vision.all{decodedHashes(it)==listOf(chosen.hash)})}
                 else{assertTrue(vision.isEmpty());assertTrue(chat.all{decodedHashes(it)==listOf(chosen.hash)})}
                 println("IMAGE_RUNNER_TWO_TURN auxiliary=$aux chat=${chat.size} aux=${vision.size} chatHashes=${chat.map{decodedHashes(it)}}")
             }

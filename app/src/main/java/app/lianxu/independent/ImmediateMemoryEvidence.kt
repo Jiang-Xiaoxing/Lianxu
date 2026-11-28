@@ -20,6 +20,7 @@ internal object ImmediateMemoryEvidence {
     }
     fun select(args:JSONObject,available:Map<String,MemoryEvidence>):MemoryEvidence {
         val e=args.optJSONArray("evidence")
+        if(!args.has("evidence") || e?.length()==0)return available["S1"]?:throw ProcessingRejected("EVIDENCE")
         rejectUnless(e?.length()==1,"EVIDENCE")
         val alias=e!!.opt(0) as? String?:throw ProcessingRejected("EVIDENCE")
         return available[alias]?:throw ProcessingRejected("EVIDENCE")
