@@ -43,6 +43,19 @@ class DailyContactTest {
         assertTrue(ContactPace(at("08:50"),0,0).skip(at("09:00")))
         assertFalse(ContactPace(at("08:45"),0,0).skip(at("09:00")))
     }
+    @Test fun dailySettingsRoundTripAndSchedule(){
+        val settings=DailyPlanSettings(false,375,5)
+        assertEquals(settings,DailyPlanSettings.decode(settings.encode()))
+        for(raw in listOf("1,5","2,480,0","0,1440,1","1,5,4","1,0,1,2"))assertThrows(IllegalArgumentException::class.java){DailyPlanSettings.decode(raw)}
+        assertEquals(at("06:15"),settings.nextPlanAt(at("05:00"),QuietHours(false),zone))
+        assertEquals(at("08:00"),settings.nextPlanAt(at("05:00"),QuietHours(),zone))
+        assertEquals(at("06:15")+86400000,settings.nextPlanAt(at("06:15"),QuietHours(false),zone))
+        assertFalse(ContactPace(0,2,8).skip(at("12:00"),0))
+        assertTrue(ContactPace(0,3,8).skip(at("12:00"),0))
+        assertTrue(ContactPace(at("11:46"),0,8).skip(at("12:00"),0))
+        val rows=(10..18).joinToString(","){"""{"when":"今天 ${it}:00","reason":"散步"}"""}
+        assertEquals(9,DailyAgenda.parse("""{"points":[$rows]}""",at("09:00"),QuietHours(),zone,10){0}.size)
+    }
     @Test fun retryStopsAfterThreeAndSkipsAuth(){
         assertEquals(listOf(300000L,900000L,1800000L,null),(0..3).map(ContactFailures::retryDelay))
         for(kind in listOf(ChatFailure.NETWORK,ChatFailure.RATE_LIMIT,ChatFailure.SERVER,ChatFailure.STRUCTURED_FORMAT))assertTrue(ContactFailures.transient(CompanionModelFailure(kind)))

@@ -188,7 +188,8 @@ class CompanionFlowUiTest {
         waitForEnabledCompanionSwitch()
         ui.onNodeWithTag("companion-enabled").performClick()
         ui.waitUntil(10000){vm().companionPolicy=="enabled"}
-        ui.onNodeWithTag("companion-background-hint").assertExists()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("companion-background-hint").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("companion-background-hint").assertIsDisplayed()
         backgroundSteps(android.os.Build.MANUFACTURER,android.os.Build.BRAND).lines().take(2).forEach { ui.onNodeWithText(it).assertIsDisplayed() }
         ui.onNodeWithText("不同系统版本的开关名称可能略有差异").assertIsDisplayed()
         ui.onNodeWithTag("companion-background-close").performClick()

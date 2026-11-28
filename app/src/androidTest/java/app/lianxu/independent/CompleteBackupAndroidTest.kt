@@ -61,6 +61,30 @@ class CompleteBackupAndroidTest {
             .addProperty(ChatReplyQuote.PREFIX+t.id,quote.copy(messageId=Long.MAX_VALUE).encode())
         assertTrue(runCatching { other.backup.preview(pack(export),"ADD") }.isFailure)
     }
+    @Test fun manualTimesSurviveEditsAndReplanningWithAutomaticPlanningOff()=runBlocking {
+        val at=java.time.LocalDate.now().atTime(23,30).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        var clock=at
+        val core=CompanionRepository(f.store){clock}
+        core.setPolicy("a",true,"test")
+        f.store.savePreference(DailyPlanSettings.KEY,DailyPlanSettings(false,480,1).encode())
+        core.addManualOpportunity("a",at+60000)
+        val manual=core.queuedForRole("a").single()
+        f.repo.tx{db->CompanionRepository.bump(db,"a")}
+        val planner=DailyPlanner(core)
+        assertTrue(planner.wakes().isEmpty())
+        val client=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                assertTrue(request.messages.last().content.contains("用户留下的联系时间"))
+                return TextChatResult.Success("""{"points":[{"when":"明天 10:00","reason":"散步"}]}""")
+            }
+        }
+        repeat(2){assertEquals(1,planner.run("a",ModelAccess(f.vault),client,forceNow=true))}
+        assertEquals(2,core.queuedForRole("a").size)
+        clock=manual.notBefore
+        assertNotNull(core.claim(manual.id,"test"))
+        core.setPolicy("a",false,"test")
+        assertTrue(core.queuedForRole("a").isEmpty())
+    }
     @Test fun dailyAgendaSurvivesBackupAsInactiveHistory()=runBlocking {
         val zone = java.time.ZoneId.systemDefault()
         val started = java.time.LocalDate.now(zone).plusDays(1).atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
@@ -69,6 +93,8 @@ class CompleteBackupAndroidTest {
         core.setPolicy("a",true,"test")
         val q=QuietHours(false,1310,430)
         f.store.savePreference(QuietHours.KEY,q.encode())
+        val settings=DailyPlanSettings(true,534,3)
+        f.store.savePreference(DailyPlanSettings.KEY,settings.encode())
         val planner=DailyPlanner(core)
         var calls = 0
         val client = object : TextChatClient {
@@ -87,6 +113,7 @@ class CompleteBackupAndroidTest {
             val target=fixture();roundTrip(target,all)
             val restored=CompanionRepository(target.store)
             assertTrue(restored.queued().isEmpty());assertTrue(DailyPlanner(restored).wakes().isEmpty())
+            if(all)assertEquals(settings,DailyPlanSettings.decode(target.store.preference(DailyPlanSettings.KEY,"")))
             if(all)assertEquals(q,QuietHours.decode(target.store.preference(QuietHours.KEY,"")))
         }
         now=point.notBefore

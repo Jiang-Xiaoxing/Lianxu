@@ -42,14 +42,32 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal var companionReceipts by mutableStateOf(emptyList<CompanionReceipt>());private set
     internal var companionPolicy by mutableStateOf("disabled")
     var notificationTarget by mutableStateOf<Long?>(null);private set
+    internal suspend fun dailyPlanSettings()=processing.read{DailyPlanSettings.read(it)}
+    internal suspend fun saveDailyPlanSettings(value:DailyPlanSettings){
+        processing.tx{db->
+            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(DailyPlanSettings.KEY,value.encode()))
+            refreshPlanDue(db,value,QuietHours.read(db))
+        }
+        settleCompanion()
+    }
+    private fun refreshPlanDue(db:android.database.sqlite.SQLiteDatabase,plan:DailyPlanSettings,quiet:QuietHours){
+        val due=plan.nextPlanAt(AppServices.companionClock(),quiet,java.time.ZoneId.systemDefault())
+        db.execSQL("UPDATE companion_state SET plan_due=? WHERE policy='enabled' AND plan_retry=0 AND plan_due>0",arrayOf<Any>(due))
+    }
+    internal suspend fun queuedContacts(role:String)=companion.queuedForRole(role)
+    internal suspend fun contactPlanStatus(role:String)=companion.planStatus(role)
+    internal suspend fun addManualContactTime(role:String,targetAt:Long){companion.addManualOpportunity(role,targetAt);settleCompanion()}
+    internal suspend fun cancelQueuedContact(role:String,id:String){companion.cancelOpportunity(role,id);settleCompanion()}
+    internal suspend fun replanDailyContacts(role:String):Int {
+        val count=withContext(Dispatchers.IO) { CompanionRuntime.mutex(role).withLock { DailyPlanner(companion).run(role,modelAccess,diagnosticClient,forceNow=true) } }
+        settleCompanion()
+        return count
+    }
     internal suspend fun quietHours()=QuietHours.decode(store.preference(QuietHours.KEY,QuietHours().encode()))
     internal suspend fun saveQuietHours(value:QuietHours){
         processing.tx{db->
-            val now=AppServices.companionClock()
-            val old=QuietHours.read(db)
             db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(QuietHours.KEY,value.encode()))
-            val zone=java.time.ZoneId.systemDefault()
-            db.execSQL("UPDATE companion_state SET plan_due=? WHERE policy='enabled' AND plan_retry=0 AND plan_due=?",arrayOf<Any>(value.nextMorning(now,zone),old.nextMorning(now,zone)))
+            refreshPlanDue(db,DailyPlanSettings.read(db),value)
         }
         settleCompanion()
     }

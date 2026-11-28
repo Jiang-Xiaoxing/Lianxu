@@ -64,6 +64,7 @@ internal fun contactPolicyText(policy:String)=when(policy){
                 if(index<vm.friends.lastIndex)HorizontalDivider(Modifier.padding(start=72.dp,end=18.dp),color=Line)
             }
         }
+        DailyPlanCard(vm)
         ContactHoursSettings(vm,edit=true)
         Text("应用通知",style=MaterialTheme.typography.titleMedium)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){MessageBannerEntry(toolbox=true)}
@@ -132,6 +133,7 @@ internal object CompanionHints {
                     }
                 }
             }
+            if(loaded && detail?.policy=="enabled")key(role){DailyPlanCard(vm,role)}
             ContactHoursSettings(vm,edit=false){backgroundHint=true}
             detail?.failure?.takeIf{loaded}?.let{ContactFailureCard(it)}
             if(loaded)Text(contactPolicyText(detail?.policy.orEmpty()),style=MaterialTheme.typography.bodySmall,color=Muted,modifier=Modifier.testTag("companion-policy-status"))
