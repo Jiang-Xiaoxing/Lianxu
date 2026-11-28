@@ -20,10 +20,11 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
-        70L->listOf(
+        71L->listOf(
             "模型点「复制一份」，复制成功后直接改参数",
             "长按角色文字可朗读，首次使用有语音引导",
-            "思考语言设定移回聊天开头"
+            "思考语言设定移回聊天开头",
+            "记忆总结卡住可重试，积压超限会暂停发送并保留草稿"
         )
         66L->listOf(
             "重做聊天长按暖纸胶囊菜单，支持复制、保存相册与引用回复。",
@@ -58,7 +59,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
-        70L->note.changes
+        71L->note.changes
         66L->listOf(
             "重做聊天长按暖纸细胶囊菜单，支持按气泡复制、语音转文字、保存相册与引用回复。思考随回复完成而收起，展开长文时边缘渐隐，工具节点执行中轻轻呼吸，结束后用柔绿或柔赭红提示结果。",
             "主动联系升级为每日轻规划，新增夜间免打扰、后台运行引导与柔和页面过渡。",
