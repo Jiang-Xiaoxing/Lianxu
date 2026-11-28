@@ -56,7 +56,7 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
         .combinedClickable(role=Role.Button,onClick=click,onLongClick=longPress,hapticFeedbackEnabled=false)
 }
 
-@Composable internal fun MessageMenuOverlay(target:BubbleAction?, viewport:Rect, speakingKey:String?, dismiss:()->Unit, act:(String,BubbleAction)->Unit) {
+@Composable internal fun MessageMenuOverlay(target:BubbleAction?, viewport:Rect, speakingKey:String?, canResend:Boolean, dismiss:()->Unit, act:(String,BubbleAction)->Unit) {
     var shown by remember { mutableStateOf<BubbleAction?>(null) }
     val progress=remember { Animatable(0f) }
     LaunchedEffect(target) {
@@ -98,6 +98,7 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
                 if(item.kind=="image"||item.kind=="video")add("save" to "保存")
                 if(item.text.isNotBlank())add("copy" to "复制")
                 add("quote" to "引用")
+                if(canResend)add("resend" to "重发")
                 if (!item.message.mine && item.kind=="text" && item.text.isNotBlank() && item.text!="【已撤回】")
                     add("speak" to if(speakingKey=="${item.message.id}:${item.segmentIndex}") "停止" else "朗读")
             }
@@ -121,6 +122,7 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
         "speak" -> "M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8 M19 5q7 7 0 14"
         "copy" -> "M8 8h12v13H8z M5 16H3V3h12v2"
         "quote" -> "M10 5 3 11l7 6 M4 11h10q6 0 7 8"
+        "resend" -> "M20 12A8 8 0 1 1 17.7 6.4 M20 4V9H15"
         "save" -> "M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5"
         else -> "M3 5h18v12H9l-5 4v-4H3Z M7 9h10 M7 13h6"
     }).toPath() }

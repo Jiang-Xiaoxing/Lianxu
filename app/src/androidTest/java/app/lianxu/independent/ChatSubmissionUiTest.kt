@@ -45,7 +45,7 @@ class ChatSubmissionUiTest {
     private fun delayedPersistenceKeepsNewDraft(replacement:String?,recreate:Boolean=false){
         holdFirst=true;val vm=open();val blocked=CompletableDeferred<Any?>()
         ui.runOnIdle{
-            val runner=AppState::class.java.getDeclaredField("runner").apply{isAccessible=true}.get(vm)
+            val runner=AppState::class.java.getDeclaredMethod("getRunner").apply{isAccessible=true}.invoke(vm)
             val queue=ConversationRunner::class.java.getDeclaredField("inputs").apply{isAccessible=true}.get(runner)
             @Suppress("UNCHECKED_CAST")
             val tails=ChatInputQueue::class.java.getDeclaredField("tails").apply{isAccessible=true}.get(queue) as MutableMap<String,Any>

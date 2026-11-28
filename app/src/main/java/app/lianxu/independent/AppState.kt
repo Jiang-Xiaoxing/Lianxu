@@ -366,6 +366,16 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(saving||friends.none{it.id==activeId}||summaryGuard(activeId, false).sendBlocked)return false
         return runner.sendImage(activeId,text,image,quote,onPersisted)
     }
+    fun resendMessage(message:Message):Boolean {
+        if(saving || message.friendId!=activeId ||
+            friends.none{it.id==activeId} || activeId in runner.sending || summaryGuard(activeId,false).sendBlocked)return false
+        val latest=turns.lastOrNull{it.friendId==activeId}
+        return when(message.resendAction(latest)){
+            MessageResend.RETRY -> runner.retry(requireNotNull(latest),allowEmptySuperseded=true)
+            MessageResend.SEND_TEXT -> send(message.text)
+            null -> false
+        }
+    }
     fun cancelChat(friendId:String){runner.cancel(friendId)}
     fun cancelProcessing(id:String){memory.cancel(id);manualMemoryJobs[id]?.cancel()}
     fun retryMemory(id:String){

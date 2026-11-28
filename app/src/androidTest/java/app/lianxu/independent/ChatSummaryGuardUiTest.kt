@@ -93,7 +93,10 @@ class ChatSummaryGuardUiTest {
         }
         ui.onNodeWithTag("send-message").assertIsNotEnabled()
         ui.onNodeWithTag("message-input").performImeAction()
-        ui.runOnIdle { assertFalse(vm.send("不能绕过")) }
+        ui.runOnIdle {
+            assertFalse(vm.send("不能绕过"))
+            assertFalse(vm.resendMessage(vm.messages.first{it.friendId==role&&it.mine}))
+        }
         ui.onNodeWithTag("chat-summary-send-guard").assertExists()
         ui.onNodeWithTag("chat-summary-model").performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithTag("config-name").fetchSemanticsNodes().isNotEmpty() }

@@ -389,7 +389,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             }
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
-                        group.messages.mapNotNull{message->vm.turns.firstOrNull{it.userMessageId==message.id&&it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED)}}.forEach{turn->
+                        group.messages.mapNotNull{message->vm.turns.firstOrNull{it.userMessageId==message.id&&it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED) &&
+                                (it.state!=TurnState.CANCELLED || it.assistantMessageId==null && it.toolActivities.isNotEmpty())}}.forEach{turn->
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
@@ -457,7 +458,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }}
     }
     }
-    MessageMenuOverlay(menu,viewport,speech.key,{ menu=null }) { action,item ->
+    val canResend=menu?.let{item->
+        item.text!="【已撤回】" && item.message.resendAction(openTurn)!=null
+    }==true
+    MessageMenuOverlay(menu,viewport,speech.key,canResend,{ menu=null }) { action,item ->
         when(action) {
             "copy" -> {
                 val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -472,6 +476,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     ManualSpeechStatus.NeedRoleVoice -> vm.guideVoice(friend,false)
                     is ManualSpeechStatus.Ready -> speech.start(id,item.text,status.target){ notice=System.nanoTime() to it }
                 }
+            }
+            "resend" -> when {
+                guard.sendBlocked -> notice=System.nanoTime() to "请先处理上方整理记忆提示"
+                vm.chatSending || !vm.chatInputAvailable -> notice=System.nanoTime() to "正在等待回复，请稍候"
+                else -> vm.resendMessage(item.message)
             }
             "transcript" -> item.transcript?.invoke()
             "quote" -> { draftState.quote.value=ChatReplyQuote(item.message.id,item.message.mine,ChatReplyQuote.shorten(item.text),item.kind);draftVersion++ }
