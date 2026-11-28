@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.toSize
 
 @Composable
 internal fun OrderedAssistantBubbles(parts:List<ReplyPart>,turn:ChatTurn,body:String,playback:ChatVoicePlayback,speech:ChatBubbleSpeech,
-    shape:Shape,highlight:Color,manage:()->Unit,visible:(Rect)->Boolean) {
+    shape:Shape,highlight:Color,manage:()->Unit,motion:@Composable (Int)->Modifier={Modifier},visible:(Rect)->Boolean) {
     val context=LocalContext.current
     val fileFor=LocalChatVoiceFile.current
     val revision by ChatVoiceDelivery.revision.collectAsState()
@@ -39,7 +39,7 @@ internal fun OrderedAssistantBubbles(parts:List<ReplyPart>,turn:ChatTurn,body:St
                     else -> {
                         if(part.voice && ChatVoiceDiagnostics.known(turn,index))
                             ObserveVoiceRow(turn,VoiceStatus.TEXT_RENDERED,null,index){ visible(bounds) }
-                        Text(part.text,Modifier.testTag("reply-part-$index").clip(shape).background(ChatRoleBubble)
+                        Text(part.text,motion(index).testTag("reply-part-$index").clip(shape).background(ChatRoleBubble)
                             .background(highlight).bubbleActions(part.text,segmentIndex=index,fallback=manage).padding(UiSpace.bubble),
                             style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
                     }
