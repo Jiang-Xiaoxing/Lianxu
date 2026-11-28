@@ -4,16 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
-    @Test fun release108HasFourShortHighlightsAndPreservesPreviousEntry(){
-        val note=requireNotNull(LocalReleaseNotes.forVersion(72))
+    @Test fun release108HasSixShortHighlightsAndPreservesPreviousEntry(){
+        val note=requireNotNull(LocalReleaseNotes.forVersion(73))
         assertEquals("1.0.8",note.version)
         val highlights=UpdatesPresentation.noticeSummary(note)
-        assertEquals(4,highlights.size)
+        assertEquals(6,highlights.size)
         assertTrue(highlights.all{it.length<=32})
-        for(word in listOf("复制一份","地址和密钥","长按","朗读","直达设置","思考提示移到末尾","图片和视频观察","记忆总结卡住","积压超限")) assertTrue(word,highlights.any{word in it})
+        for(word in listOf("复制一份","地址和密钥","长按","朗读","直达设置","思考提示移到末尾","图片和视频观察","记忆总结卡住","积压超限","逐字引用原话","按原话时间","停止免提示","自己气泡重发","就地重试","保留草稿")) assertTrue(word,highlights.any{word in it})
         val details=UpdatesPresentation.summary(note)
-        for(word in listOf("每批总结轮数","逐批补跑","主动消息","引用","时间参考","工具说明","最末尾","纯文字","辅助看图")) assertTrue(word,details.any{word in it})
-        assertTrue(note.limits.any{"不要卸载" in it})
+        for(word in listOf("每批总结轮数","逐批补跑","主动消息","引用","时间参考","工具说明","最末尾","纯文字","辅助看图","逐字引用","对应消息","就地重试","原样再发","输入框草稿")) assertTrue(word,details.any{word in it})
+        assertTrue(note.limits.any{"不要卸载" in it && "67 至 72" in it})
         assertEquals("1.0.7",LocalReleaseNotes.forVersion(66)?.version)
     }
 
