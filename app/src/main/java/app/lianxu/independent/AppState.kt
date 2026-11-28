@@ -53,7 +53,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }
         settleCompanion()
     }
-    internal suspend fun settleCompanion(){companionNotifications.reconcile();CompanionScheduler.enqueue(getApplication(),companion)}
+    internal suspend fun settleCompanion(){MessageNotifications.ensureChannel(getApplication<Application>().getSystemService(android.app.NotificationManager::class.java));companionNotifications.reconcile();CompanionScheduler.enqueue(getApplication(),companion)}
     internal suspend fun changeCompanionPermission(role:String,enabled:Boolean){
         LocalStep.COMPANION_PERMISSION.observe { companion.setPolicy(role,enabled,CompanionRuntime.owner) }
         if(!enabled)CompanionScheduler.cancel(getApplication(),role)
@@ -241,6 +241,30 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         modelVault.list() // Register persisted model credentials before accepting user input.
         store.preference(EXPORT_DETAIL_PREF,"1")=="1"
     };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload();markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { error="本地数据读取失败，请重试。" } } }
+    internal var unreadCounts by mutableStateOf(emptyMap<String, Int>())
+        private set
+    internal val totalUnreadCount get() = unreadCounts.values.sum()
+    private var settledByRole = emptyMap<String, List<Message>>()
+    private var watermarks = emptyMap<String, Long>()
+    private val readingAdvances = mutableMapOf<String, Long>()
+
+    internal fun latestSettledMessage(roleId: String) = ChatUnread.latest(settledByRole[roleId].orEmpty())
+
+    internal fun markChatRead(roleId: String) {
+        ChatReplyNotifications.cancelForRole(getApplication(), roleId)
+        val latest = latestSettledMessage(roleId)
+        if (latest <= (watermarks[roleId] ?: 0L)) return
+        watermarks = watermarks + (roleId to latest)
+        unreadCounts = unreadCounts + (roleId to 0)
+        readingAdvances[roleId] = latest
+        viewModelScope.launch {
+            processing.tx { db ->
+                db.execSQL("UPDATE preferences SET value=? WHERE key=? AND CAST(value AS INTEGER) < ? AND EXISTS(SELECT 1 FROM messages WHERE friend_id=? AND id=?)",
+                    arrayOf<Any>(latest.toString(), ChatUnread.KEY_PREFIX + roleId, latest, roleId, latest))
+            }
+        }
+    }
+
     private var reloadSerial=0L
     private val avatarCache=RoleAvatarCache()
     private var messagePrints=emptyMap<String,MessageFingerprint>()
@@ -263,7 +287,29 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
                 }
             }
         }
-        if(id==reloadSerial){summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
+        if (id != reloadSerial) return
+        val settled = ChatUnread.settled(m, t.filter { it.state == TurnState.PENDING }.mapNotNull { it.assistantMessageId }.toSet()).groupBy { it.friendId }
+        val unreadReceipts = receipts.filter { it.readAt == null }.map { it.messageId }.toSet()
+        val saved = processing.tx { db ->
+            f.associate { friend ->
+                val key = ChatUnread.KEY_PREFIX + friend.id
+                val stored = db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key)).use {
+                    if (it.moveToFirst()) it.getString(0).toLongOrNull() else null
+                }
+                friend.id to (stored ?: ChatUnread.initial(settled[friend.id].orEmpty(), unreadReceipts).also {
+                    db.execSQL("INSERT OR IGNORE INTO preferences(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM friends WHERE id=?)", arrayOf(key,it.toString(),friend.id))
+                })
+            }
+        }
+        if(id==reloadSerial){
+            settledByRole = settled
+            readingAdvances.entries.removeAll { (role, value) ->
+                value <= (saved[role] ?: 0L) || settled[role].orEmpty().none { it.id == value }
+            }
+            watermarks = saved.mapValues { (role, value) -> maxOf(value,readingAdvances[role] ?: 0L) }
+            unreadCounts = watermarks.mapValues { (role, value) -> ChatUnread.count(settled[role].orEmpty(), value) }
+            if (isReadingChat(activeId)) markChatRead(activeId)
+            summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
     private suspend fun loadMessages():Pair<List<Message>,Map<String,MessageFingerprint>>{
         // A discarded reload must not publish fingerprints for rows the UI never received.
         // Capture the accepted pair before suspension; publish the new pair together in reload.

@@ -106,6 +106,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val pendingBodies=vm.turns.filter{it.friendId==friend.id&&it.state==TurnState.PENDING&&vm.chatPreview?.let{p->p.turnId==it.id&&p.attempt==it.attempt}==true}.mapNotNull{it.assistantMessageId}.toSet()
     val messages=vm.messages.filter{it.friendId==friend.id&&it.id !in pendingBodies}
     val latestRoleMessageId=messages.lastOrNull{!it.mine}?.id
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val latestSettled = vm.latestSettledMessage(friend.id)
+    LaunchedEffect(friend.id, latestSettled, lifecycleState) {
+        if (vm.isReadingChat(friend.id)) vm.markChatRead(friend.id)
+    }
     val pills=vm.memoryPills.filter{it.friendId==friend.id}
     val timeline=remember(messages,pills){chatTimeline(messages,pills)}
     val openTurn=vm.turns.lastOrNull{it.friendId==friend.id}?.takeIf{it.state!=TurnState.COMPLETED}

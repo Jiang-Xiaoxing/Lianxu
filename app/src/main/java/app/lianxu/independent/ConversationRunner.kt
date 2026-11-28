@@ -243,7 +243,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
 
     private suspend fun notifySavedReply(turn: ChatTurn) {
         savedReplyNotification(turn, isReadingChat, { ledger.completedMessageId(turn) },
-            { id -> ChatReplyNotifications.post(store.applicationContext, turn, id) },
+            { id -> ChatReplyNotifications.post(store, turn, id, isReadingChat) },
             { error -> Diagnostics.failure("chat.reply.notification.failed", error) })
     }
 

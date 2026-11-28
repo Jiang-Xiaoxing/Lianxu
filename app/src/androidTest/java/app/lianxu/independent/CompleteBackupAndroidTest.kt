@@ -23,6 +23,7 @@ class CompleteBackupAndroidTest {
     private fun config(id:String="service",endpoint:String="https://example.invalid/v1")=ModelConfig(id,"合成服务","custom",endpoint,"fake-model",32000,1024)
     private suspend fun turn(id:String="a",body:String="合成原话"):SourceDialogue {val l=ChatLedger(f.store);val t=l.begin(id,body,"service");check(l.finish(t.id,1,"合成回复，这是完整测试回答。"));return f.repo.sources(id).last()}
     private suspend fun seed(){
+        f.store.setPreference(ChatUnread.KEY_PREFIX+"a","2")
         val source=turn();turn("b","其他角色的原话")
         val m=StoredMemory("memory-a","a",MemoryCategory.STATE_FACT,"合成事实",core=true,locked=true,about=MemoryAbout.USER,evidence=listOf(MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)))
         val n=m.copy(id="memory-b",text="另一条合成事实")
@@ -198,9 +199,10 @@ class CompleteBackupAndroidTest {
         assertEquals("",prompts("合成乙").thinkingPrompt)
     }
     @Test fun roleReplaceOnlyTouchesExplicitTarget()=runBlocking{
+        f.store.setPreference(ChatUnread.KEY_PREFIX+"b","99")
         val oldB=f.store.friends().first{it.id=="b"};val p=pack(f.backup.export("a"));assertTrue(runCatching{f.backup.preview(p,"REPLACE")}.isFailure)
         val plan=f.backup.preview(p,"REPLACE","b");assertTrue(runCatching{f.backup.commit(plan)}.isFailure);assertEquals(oldB,f.store.friends().first{it.id=="b"})
-        f.backup.commit(plan,true);assertEquals(2,f.repo.memories("b").size);assertEquals(2,f.repo.memories("a").size);assertEquals("synthetic-key-original",f.vault.secret("service"))
+        f.backup.commit(plan,true);assertEquals("",f.store.preference(ChatUnread.KEY_PREFIX+"b",""));assertEquals("2",f.store.preference(ChatUnread.KEY_PREFIX+"a",""));assertEquals(2,f.repo.memories("b").size);assertEquals(2,f.repo.memories("a").size);assertEquals("synthetic-key-original",f.vault.secret("service"))
     }
     @Test fun resourcesLargerThanCursorWindowRoundTripWithoutBlobFailure()=runBlocking{
         val resource=ByteArray(3*1024*1024){((it*31+7)%251).toByte()}
@@ -327,6 +329,7 @@ class CompleteBackupAndroidTest {
         val beforeOther=f.backup.export("b").root.toString();val vault=f.vault.stamp()
         val plan=f.backup.previewRoleDeletion("a")
         f.backup.deleteRole(plan,true)
+        assertEquals("",f.store.preference(ChatUnread.KEY_PREFIX+"a",""))
         assertEquals(listOf("b"),f.store.friends().map{it.id})
         assertEquals(beforeOther,f.backup.export("b").root.toString());assertEquals(vault,f.vault.stamp())
         assertEquals("合成用户",f.store.preference("nickname",""))
