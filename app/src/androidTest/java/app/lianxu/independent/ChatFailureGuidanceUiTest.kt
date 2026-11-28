@@ -1,6 +1,8 @@
 package app.lianxu.independent
 
 import android.os.SystemClock
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -37,7 +39,10 @@ class ChatFailureGuidanceUiTest {
 
     @Test fun connectionInterruptedAutoShowsGuidanceAndOpensAppSettings() {
         ui.waitUntil(15000){vm().ready}
-        ui.runOnIdle{vm().open("chat","seed-lin")}
+        val dark=mutableStateOf(false)
+        val app=vm()
+        ui.activityRule.scenario.onActivity { activity -> activity.setContent { LianxuTheme(dark.value) { Lianxu(app) } } }
+        ui.runOnIdle{app.open("chat","seed-lin")}
         ui.onNodeWithTag("message-input").performTextInput("测试后台断连引导")
         ui.onNodeWithTag("send-message").performClick()
 
@@ -46,6 +51,10 @@ class ChatFailureGuidanceUiTest {
         ui.onNodeWithTag("turn-failure-guidance-steps").assertIsDisplayed()
         ui.onNodeWithTag("turn-failure-detail").assertIsDisplayed()
         ui.onNodeWithTag("turn-failure-copy").assertIsDisplayed()
+        ui.captureSheet("02-chat-failure-light")
+        ui.runOnIdle { dark.value=true }
+        ui.captureSheet("02-chat-failure-dark")
+        ui.onNodeWithTag("turn-failure-copy").performClick().assertTextContains("已复制")
 
         ui.onNodeWithTag("turn-failure-action").performClick()
         val deadline=SystemClock.elapsedRealtime()+10000

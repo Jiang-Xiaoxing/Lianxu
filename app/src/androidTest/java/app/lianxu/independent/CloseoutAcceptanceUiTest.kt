@@ -136,7 +136,13 @@ class CloseoutAcceptanceUiTest {
         ui.runOnIdle { state.open("processing-role", "source-ui") }
         ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick()
         ui.onNodeWithTag("processing-sources").performScrollTo().performClick()
-        ui.onNodeWithText("编辑 / 撤回 / 历史").performClick()
+        ui.onNodeWithText("编辑 / 撤回原话").performClick()
+        ui.onNodeWithText("我的原话").assertIsDisplayed()
+        ui.onNodeWithText("角色原话").performClick()
+        ui.onNodeWithTag("source-text").assertTextContains("合成回复")
+        ui.onNodeWithText("我的原话").performClick()
+        ui.onNodeWithText("历史 v",substring=true).assertDoesNotExist()
+        if(choice==SourceMemoryChoice.KEEP)ui.captureSheet("05-source-editor-light")
         ui.onNodeWithTag("source-text").performTextReplacement("修订后的合成来源原话")
         hideIme()
         ui.onNodeWithText("保存修改").performClick()
@@ -146,7 +152,7 @@ class CloseoutAcceptanceUiTest {
         ui.onNodeWithText("确认影响范围").assertIsDisplayed()
         ui.onNodeWithText("普通来源记忆").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("受保护来源记忆").performScrollTo().assertIsDisplayed()
-        if (choice == SourceMemoryChoice.INVALIDATE) ui.onNodeWithText("整体作废").performScrollTo().performClick()
+        if (choice == SourceMemoryChoice.INVALIDATE) ui.onNodeWithText("连同相关自动记忆一起作废").performScrollTo().performClick()
         screenshot("03-source-${choice.name.lowercase()}-confirmation")
         ui.onNodeWithText("确认修改").performClick()
         ui.waitUntil(30_000) { runBlocking { repo.memories("source-ui").all { !it.valid } } }

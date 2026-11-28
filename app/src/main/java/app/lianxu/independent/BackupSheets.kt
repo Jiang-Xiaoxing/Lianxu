@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -26,10 +27,11 @@ internal val backupPanel = RoundedCornerShape(16.dp)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun BackupSheet(
     title: String, subtitle: String, close: () -> Unit,
+    modifier: Modifier = Modifier, subtitleModifier: Modifier = Modifier, badge: String? = null,
     lazyBody: Boolean = false, footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest=close, containerColor=Paper,
+    ModalBottomSheet(onDismissRequest=close, modifier=modifier, containerColor=Paper,
         sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
         Column(Modifier.fillMaxWidth().imePadding().padding(start=20.dp,end=20.dp,bottom=20.dp),
             verticalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -38,7 +40,8 @@ internal val backupPanel = RoundedCornerShape(16.dp)
                 Row(verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         Text(title,style=MaterialTheme.typography.titleLarge,color=Ink)
-                        Text(subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)
+                        if (badge != null) SheetBadge(badge)
+                        if (subtitle.isNotBlank()) Text(subtitle,subtitleModifier,style=MaterialTheme.typography.bodySmall,color=Muted)
                     }
                     IconButton(close,Modifier.size(36.dp).background(Chrome,CircleShape).semantics { contentDescription="关闭" }) {
                         Text("×",style=MaterialTheme.typography.titleLarge,color=Ink)
@@ -55,26 +58,48 @@ internal enum class BackupConfirmTone { NORMAL, OVERWRITE, PRIVACY }
 
 @Composable internal fun BackupActions(
     close:()->Unit, label:String, tag:String, enabled:Boolean=true,
-    tone:BackupConfirmTone=BackupConfirmTone.NORMAL, confirm:()->Unit
+    tone:BackupConfirmTone=BackupConfirmTone.NORMAL, cancelLabel:String="取消", cancelEnabled:Boolean=true, confirm:()->Unit
 ) {
+    SheetButtonRow {
+        BackupCancel(close,Modifier.weight(1f).fillMaxHeight(),cancelLabel,cancelEnabled)
+        SheetPrimary(label,confirm,Modifier.weight(1f).fillMaxHeight().testTag(tag),enabled,tone)
+    }
+}
+
+@Composable internal fun SheetButtonRow(content:@Composable RowScope.()->Unit) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp),content=content)
+}
+
+@Composable internal fun SheetPrimary(label:String,click:()->Unit,modifier:Modifier=Modifier,enabled:Boolean=true,
+    tone:BackupConfirmTone=BackupConfirmTone.NORMAL) {
     val background=when(tone) {
         BackupConfirmTone.NORMAL -> if(backupDark) Color(0xFF588A69) else Color(0xFF3F6B4E)
         BackupConfirmTone.OVERWRITE -> if(backupDark) Color(0xFFC95B4E) else Color(0xFFB84A3E)
         BackupConfirmTone.PRIVACY -> if(backupDark) Color(0xFF3F2724) else Color(0xFFF6E2DF)
     }
     val ink=if(tone!=BackupConfirmTone.PRIVACY) Color(0xFFFFFDF9) else if(backupDark) Color(0xFFF1B3AA) else Color(0xFF99352B)
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        BackupCancel(close,Modifier.weight(1f).fillMaxHeight())
-        Button(confirm,Modifier.weight(1f).fillMaxHeight().heightIn(min=48.dp).testTag(tag),enabled=enabled,shape=RoundedCornerShape(15.dp),
-            colors=ButtonDefaults.buttonColors(containerColor=background,contentColor=ink)) {
-            Text(label,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
-        }
+    Button(click,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(15.dp),
+        colors=ButtonDefaults.buttonColors(containerColor=background,contentColor=ink)) {
+        Text(label,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
     }
 }
 
-@Composable private fun BackupCancel(close:()->Unit,modifier:Modifier=Modifier) {
-    OutlinedButton(close,modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(13.dp),border=BorderStroke(1.dp,Line),
-        colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=Ink)) { Text("取消") }
+@Composable internal fun BackupCancel(close:()->Unit,modifier:Modifier=Modifier,label:String="取消",enabled:Boolean=true) {
+    OutlinedButton(close,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(13.dp),border=BorderStroke(1.dp,Line),
+        colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=Ink)) { Text(label,textAlign=TextAlign.Center) }
+}
+
+@Composable internal fun SheetBadge(label:String) {
+    Text(label,Modifier.background(backupGreenTint,CircleShape).padding(horizontal=8.dp,vertical=3.dp),color=GreenText,style=MaterialTheme.typography.labelSmall)
+}
+
+@Composable internal fun SheetPanel(modifier:Modifier=Modifier,accent:Boolean=false,content:@Composable ColumnScope.()->Unit) {
+    Box(modifier.fillMaxWidth().background(Chrome,backupPanel).border(.5.dp,Line,backupPanel)) {
+        if(accent) Box(Modifier.matchParentSize().padding(vertical=15.dp)) {
+            Spacer(Modifier.fillMaxHeight().width(3.5.dp).background(if(backupDark) Color(0xFFD27366) else Color(0xFFC96A5E),CircleShape))
+        }
+        Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp),content=content)
+    }
 }
 
 @Composable private fun BackupOption(title:String,body:String,tag:String,badge:String?=null,replace:Boolean=false,click:()->Unit) {
@@ -130,5 +155,13 @@ internal enum class BackupConfirmTone { NORMAL, OVERWRITE, PRIVACY }
                 Text("中途失败会自动回滚，不会损毁原数据。",style=MaterialTheme.typography.bodySmall,color=Muted)
             }
         }
+    }
+}
+
+@Composable internal fun SheetSettingRow(label:String,modifier:Modifier=Modifier,enabled:Boolean=true,click:()->Unit) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Chrome).clickable(enabled=enabled,role=Role.Button,onClick=click)
+        .heightIn(min=48.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
+        Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=Ink)
+        Text("›",Modifier.clearAndSetSemantics {},color=GreenText,style=MaterialTheme.typography.titleLarge)
     }
 }

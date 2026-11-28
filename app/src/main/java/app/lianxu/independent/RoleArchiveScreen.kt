@@ -110,12 +110,19 @@ private class PendingBackup(val archive:BackupRepository.Export?=null,val bytes:
                 BackupActionRow("import-file","从文件导入","从备份文件恢复数据","archive-open",!busy){open.launch(arrayOf("application/zip","application/octet-stream"))}
                 Text("备份可能包含私密资料，请妥善保管。",style=MaterialTheme.typography.bodySmall,color=Muted)
                 incoming?.let{pack->
-                    Text(if(pack.legacy!=null)"旧格式：${pack.legacy.name}。${pack.legacy.summary}"else if(pack.all)"全部备份：${pack.roles.size()} 个角色；${if(pack.includesKeys&&BackupKeySeal.sealed(pack.root))"包含密钥（已用备份密码加密）"else if(pack.includesKeys)"包含未加密的密钥，请勿分享"else"不包含密钥"}"else"单角色完整备份")
-                    Text("导入不自动调用模型，不恢复在途任务。旧格式缺少的资料无法凭空补齐。",style=MaterialTheme.typography.bodySmall,color=Muted)
-                    TextButton({chooseMode=true},enabled=!busy,modifier=Modifier.testTag("backup-choose-mode")){Text(if(mode.isBlank())"选择新增或覆盖"else if(mode=="ADD")"导入方式：新增"else"导入方式：覆盖")}
-                    if(mode=="REPLACE"&&!pack.all)vm.friends.forEach{f->TextButton({target=f.id;clearPreview()},enabled=!busy,modifier=Modifier.testTag("archive-target-${f.id}")){Text((if(target==f.id)"● "else"○ ")+"覆盖：${f.name}")}}
-                    if(mode.isNotBlank())Button({plan()},enabled=!busy&&(mode=="ADD"||pack.all||target.isNotBlank()),modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("archive-preview")){Text("下一步：查看导入范围")}
-                    if(impact!=null){Text("第 2 步：核对以下范围，确认后才会导入。",style=MaterialTheme.typography.titleSmall);Text(impact,modifier=Modifier.testTag("archive-impact"));Button({if(mode=="REPLACE")confirm=true else apply(false)},enabled=!busy,modifier=Modifier.testTag("archive-import")){Text(if(mode=="REPLACE")"继续确认覆盖"else"确认新增角色")}}
+                    val summary = when {
+                        pack.legacy != null -> "旧格式：${pack.legacy.name}。${pack.legacy.summary}"
+                        !pack.all -> "单角色完整备份"
+                        else -> "全部备份：${pack.roles.size()} 个角色；" + when {
+                            !pack.includesKeys -> "不包含密钥"
+                            BackupKeySeal.sealed(pack.root) -> "包含密钥（已用备份密码加密）"
+                            else -> "包含未加密的密钥，请勿分享"
+                        }
+                    }
+                    BackupImportCard(summary,mode,vm.friends,mode=="REPLACE"&&!pack.all,target,impact,!busy,
+                        chooseMode={chooseMode=true},selectTarget={target=it;clearPreview()},preview={plan()},
+                        apply={if(mode=="REPLACE")confirm=true else apply(false)})
+
                 }
                 }else{
                 BackupActionRow("document","导出诊断日志","生成并导出诊断日志文件","backup-export-diagnostics",!busy && output == null){

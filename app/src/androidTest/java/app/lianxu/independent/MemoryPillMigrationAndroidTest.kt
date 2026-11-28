@@ -17,6 +17,9 @@ class MemoryPillMigrationAndroidTest {
         val db=context.openOrCreateDatabase(name,0,null)
         db.execSQL("CREATE TABLE friends(id TEXT PRIMARY KEY, name TEXT NOT NULL, bio TEXT NOT NULL, prompt TEXT NOT NULL, tone INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, friend_id TEXT NOT NULL REFERENCES friends(id), body TEXT NOT NULL, mine INTEGER NOT NULL, created INTEGER NOT NULL)")
+        ChatLedger.createSchema(db)
+        db.execSQL("ALTER TABLE chat_turns ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE chat_turns ADD COLUMN source_zone TEXT NOT NULL DEFAULT 'UTC'")
         db.execSQL("CREATE TABLE memory_operations(batch_id TEXT NOT NULL,op_key TEXT NOT NULL,json TEXT NOT NULL,digest TEXT NOT NULL,result_id TEXT,result_version INTEGER,PRIMARY KEY(batch_id,op_key))")
         // v13/v14 already had this table; v16 adds failure columns to it. Keep its real old shape
         // so a pill migration fixture does not fail on an unrelated, fictitiously missing table.

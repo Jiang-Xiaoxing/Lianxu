@@ -58,7 +58,11 @@ class MemoryV2UiTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-link-film-rain").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-link-film-rain").performClick()
         ui.onNodeWithText("那天一直下雨").assertIsDisplayed()
-        ui.onNodeWithTag("memory-detail-menu").performClick();ui.onNodeWithTag("memory-lock-toggle").performClick()
+        ui.onNodeWithTag("memory-detail-menu").performClick()
+        ui.onNodeWithText("查看来源快照").assertIsDisplayed()
+        ui.onNodeWithText("版本历史").assertDoesNotExist()
+        ui.captureSheet("06-memory-detail-menu-light")
+        ui.onNodeWithTag("memory-lock-toggle").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="rain"}.locked}}
         ui.onNodeWithTag("back").performClick();ui.onNodeWithTag("memory-timeline").assertExists()
         ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
@@ -82,7 +86,10 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-save").assertIsDisplayed();shot("02-memory-editor-real-app");ui.onNodeWithTag("memory-save").performClick();ui.waitUntil(10000){runBlocking{repo.memories("modern-ui").size==6}}
         ui.onNodeWithText("她记下的").performClick();ui.onNodeWithText("还没有记下什么，多聊聊吧").assertExists();ui.onNodeWithText("我写的").performClick()
         ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢夜晚散步。"));ui.onNodeWithText("喜欢夜晚散步。").assertExists()
-        ui.onNodeWithTag("memory-list").performScrollToNode(hasTestTag("memory-$preferenceId"));ui.onNodeWithTag("memory-$preferenceId").performClick();shot("04-memory-detail-real-app");ui.onNodeWithTag("memory-edit").performClick();ui.onNodeWithTag("memory-text").performTextReplacement("清淡就好，不爱太甜。");hideIme();ui.onNodeWithTag("memory-save").performClick()
+        ui.onNodeWithTag("memory-list").performScrollToNode(hasTestTag("memory-$preferenceId"));ui.onNodeWithTag("memory-$preferenceId").performClick();shot("04-memory-detail-real-app");ui.onNodeWithTag("memory-edit").performClick()
+        ui.onNodeWithTag("memory-text").assertIsDisplayed()
+        ui.captureSheet("04-memory-editor-light")
+        ui.onNodeWithTag("memory-text").performTextReplacement("清淡就好，不爱太甜。");hideIme();ui.onNodeWithTag("memory-save").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories("modern-ui").single{it.id==preferenceId}.version==2}};ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("memory-filter-legacy").assertDoesNotExist()
         val original=runBlocking{repo.memories("modern-ui").single{it.id==legacyId}}

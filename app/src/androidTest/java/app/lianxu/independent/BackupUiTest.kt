@@ -108,6 +108,10 @@ class BackupUiTest {
         ui.onNodeWithTag("archive-preview").performScrollTo().performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}
         val impact=ui.onNodeWithTag("archive-impact").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        if (!dark) {
+            ui.onNodeWithTag("archive-import").performScrollTo().assertIsDisplayed()
+            ui.captureSheet("01-backup-import-card-light")
+        }
         ui.onNodeWithTag("archive-import").performScrollTo().performClick()
         ui.onNode(hasText(impact) and !hasTestTag("archive-impact")).assertIsDisplayed()
         sheetShot("05-confirm-overwrite-$mode")

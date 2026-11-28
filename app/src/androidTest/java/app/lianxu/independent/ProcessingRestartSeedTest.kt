@@ -17,7 +17,8 @@ class ProcessingRestartSeedTest {
             repo.manualSave(id,memory.id,"手动确认的重启记忆",MemoryCategory.PROMISE,true,true)
             val batches=MemoryBatchRepository(repo);val batch=batches.prepare(id,repo.sources(id),"synthetic-stamp");batches.beginAttempt(batch,"seed");assertTrue(batches.complete(batch,emptySet(),0,batch.id))
         }
-        assertEquals(3,repo.memories(id).single().version)
+        val current=repo.memories(id).single()
+        assertEquals(2,current.version);assertEquals("手动确认的重启记忆",current.text)
         assertTrue(repo.recentSources(id).isEmpty());store.close()
     }
 }

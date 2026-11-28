@@ -55,14 +55,19 @@ class LocalUpdateNoticeUiTest {
         note.limits.forEach{ui.onNodeWithText(it).assertDoesNotExist()}
         ui.onNodeWithText("查看完整更新").assertIsDisplayed()
         ui.onNodeWithText("知道了").assertIsDisplayed()
-        shot("startup-light")
+        ui.captureSheet("03-update-notice-light")
     }
     @Test fun fullUpdatesOpensExistingPageAndKeepsEveryOriginalDetail(){
         ui.onNodeWithText("查看完整更新").performClick()
         assertClosedAndRead()
         ui.onNodeWithTag("updates-page").assertIsDisplayed()
-        ui.onNodeWithTag("updates-details-current").performScrollTo().performClick()
-        note.changes.forEachIndexed{i,text->ui.onNodeWithTag("updates-item-original-current-${i+1}").performScrollTo().assertTextContains(text)}
+        val prefix=if(UpdatesPresentation.experienceFor(note.code)!=null) {
+            ui.onNodeWithTag("updates-published-toggle").performScrollTo().performClick()
+            "published"
+        } else "current"
+        ui.onNodeWithTag("updates-details-$prefix").performScrollTo().performClick()
+        val rows=if(UpdatesPresentation.summary(note)==note.changes)prefix else "original-$prefix"
+        note.changes.forEachIndexed{i,text->ui.onNodeWithTag("updates-item-$rows-${i+1}").performScrollTo().assertTextContains(text)}
         note.limits.forEach{ui.onNodeWithText(it).performScrollTo().assertIsDisplayed()}
         shot("full-record")
         recreate()
