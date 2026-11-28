@@ -32,10 +32,10 @@ class SourceChangesSequenceTest {
     private suspend fun saved(memory:StoredMemory)=repo.memories("a").single{it.id==memory.id}
     private suspend fun assertExcluded(memory:StoredMemory){assertFalse(repo.read{db->repo.usableMemories(db,"a").any{it.id==memory.id}})}
     private suspend fun assertStaleRetryDoesNotWrite(impact:SourceImpact,memory:StoredMemory){
-        val history=repo.history("a",memory.id);val sources=changes.history("a",impact.dialogue.user.id);val candidates=repo.candidates("a")
+        val history=saved(memory);val sources=store.messages().single{it.id==impact.dialogue.user.id};val candidates=repo.candidates("a")
         val error=runCatching{changes.confirm(impact)}.exceptionOrNull()
         assertTrue(error is ProcessingRejected);assertEquals("SOURCE_CHANGED",(error as ProcessingRejected).code)
-        assertEquals(history,repo.history("a",memory.id));assertEquals(sources,changes.history("a",impact.dialogue.user.id));assertEquals(candidates,repo.candidates("a"))
+        assertEquals(history,saved(memory));assertEquals(sources,store.messages().single{it.id==impact.dialogue.user.id});assertEquals(candidates,repo.candidates("a"))
     }
     private suspend fun keepThenInvalidate(retract:Boolean){
         val (source,memory)=seed()
@@ -43,16 +43,10 @@ class SourceChangesSequenceTest {
         assertEquals(memory.copy(version=2,valid=false),saved(memory));assertExcluded(memory)
         val second=change(source,"Synthetic second edit",SourceMemoryChoice.INVALIDATE,retract)
         assertEquals(memory.copy(version=3,valid=false,life=MemoryLife.RETRACTED),saved(memory))
-        assertEquals(listOf(3,2,1),repo.history("a",memory.id).map{it.version})
-        assertEquals(listOf(MemoryLife.RETRACTED,MemoryLife.ACTIVE,MemoryLife.ACTIVE),repo.history("a",memory.id).map{it.life})
-        assertEquals(listOf(false,false,true),repo.history("a",memory.id).map{it.valid})
-        assertTrue(repo.history("a",memory.id).all{it.text==memory.text&&it.evidence==memory.evidence})
-        val sourceHistory=changes.history("a",source.user.id)
-        assertEquals(listOf(3L,2L,1L),sourceHistory.map{it.revision});assertEquals(retract,sourceHistory.first().deleted)
         assertExcluded(memory);assertStaleRetryDoesNotWrite(second,memory)
         if(!retract){
             change(source,"Synthetic third edit",SourceMemoryChoice.INVALIDATE)
-            assertEquals(3,saved(memory).version);assertEquals(3,repo.history("a",memory.id).size)
+            assertEquals(3,saved(memory).version)
             change(source,"Synthetic fourth edit",SourceMemoryChoice.KEEP)
             assertEquals(memory.copy(version=3,valid=false,life=MemoryLife.RETRACTED),saved(memory));assertExcluded(memory)
         }
@@ -62,8 +56,8 @@ class SourceChangesSequenceTest {
     @Test fun repeatedKeepChangesSourceButNotUnchangedMemoryVersion()=runBlocking{
         val (source,memory)=seed();change(source,"First edit",SourceMemoryChoice.KEEP)
         val repeated=change(source,"Second edit",SourceMemoryChoice.KEEP)
-        assertEquals(memory.copy(version=2,valid=false),saved(memory));assertEquals(2,repo.history("a",memory.id).size)
-        assertEquals(3,changes.history("a",source.user.id).size);assertExcluded(memory);assertStaleRetryDoesNotWrite(repeated,memory)
+        assertEquals(memory.copy(version=2,valid=false),saved(memory))
+        assertEquals(3L,repo.sources("a").single().source.version);assertExcluded(memory);assertStaleRetryDoesNotWrite(repeated,memory)
     }
     @Test fun manualAndLockedRecordsRemainProtectedAcrossEditAndRetraction()=runBlocking{
         for(retract in listOf(false,true)){
@@ -74,7 +68,7 @@ class SourceChangesSequenceTest {
             val second=change(source,"Second protected edit",SourceMemoryChoice.INVALIDATE,retract)
             for(memory in protected){
                 assertEquals(memory.copy(version=2,valid=false),saved(memory))
-                assertEquals(listOf(2,1),repo.history("a",memory.id).map{it.version});assertExcluded(memory)
+                assertExcluded(memory)
                 val reviews=repo.candidates("a").filter{it.targetId==memory.id}
                 assertEquals(2,reviews.size);assertTrue(reviews.all{!it.valid&&it.targetVersion==2&&it.proposed.life==MemoryLife.ACTIVE})
                 assertStaleRetryDoesNotWrite(second,memory)

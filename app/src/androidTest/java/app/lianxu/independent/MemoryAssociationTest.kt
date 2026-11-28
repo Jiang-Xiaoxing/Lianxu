@@ -34,7 +34,7 @@ class MemoryAssociationTest {
     private suspend fun count(db:SQLiteDatabase,table:String)=db.rawQuery("SELECT COUNT(*) FROM $table",null).use{it.moveToFirst();it.getInt(0)}
     @Test fun receiptPublishesOnceAndRestartKeepsEvidenceAndRecall()=runBlocking{
         val(b,w)=work();val operation=op().put("links",JSONArray().put(link()));val id=b.apply(w,operation)
-        assertTrue(graph().isEmpty());assertEquals(id,b.apply(w,JSONObject(operation.toString())));assertEquals(1,repo.history("a",id).size)
+        assertTrue(graph().isEmpty());assertEquals(id,b.apply(w,JSONObject(operation.toString())));assertEquals(1,repo.memories("a").single{it.id==id}.version)
         assertTrue(b.complete(w,setOf("one"),1,w.id));assertEquals(1,graph().size);assertEquals(1,graph().single().sourceVersion)
         assertEquals(source.user.text,graph().single().quote);assertEquals(old.text,graph().single().targetQuote)
         assertTrue(references("a","garden",99).valid.any{it.memoryId==id&&it.label.startsWith("关联")})
@@ -45,7 +45,7 @@ class MemoryAssociationTest {
         val(b,w)=work();val operation=op().put("links",JSONArray().put(link()));val id=b.apply(w,operation);b.fail(w,"INCOMPLETE")
         assertTrue(graph().isEmpty());assertEquals(1,repo.recentSources("a").size);assertEquals(0L,repo.cursor("a"));assertEquals(2,store.messages().count{it.friendId=="a"})
         b.beginAttempt(w,"retry");assertEquals(id,b.apply(w,operation));assertTrue(b.complete(w,setOf("one"),1,w.id))
-        assertEquals(1,graph().size);assertEquals(1,repo.history("a",id).size)
+        assertEquals(1,graph().size);assertEquals(1,repo.memories("a").single{it.id==id}.version)
     }
     @Test fun malformedCrossRoleAndUnprovedLinksCannotBreakSummary()=runBlocking{
         val other=repo.manualSave("b",null,"garden walk",MemoryCategory.STATE_FACT,false,true,MemoryAbout.BOTH)
@@ -61,7 +61,7 @@ class MemoryAssociationTest {
     @Test fun editingTargetInvalidatesVersionedLinksAndDoesNotRewriteHistory()=runBlocking{
         val(b,w)=work();val id=b.apply(w,op().put("links",JSONArray().put(link())));b.complete(w,setOf("one"),1,w.id)
         repo.manualSave("a",old.id,"garden walk rescheduled",old.category,false,true,MemoryAbout.BOTH)
-        assertFalse(references("a","garden",99).valid.any{it.memoryId==id});assertEquals(2,repo.history("a",old.id).size)
+        assertFalse(references("a","garden",99).valid.any{it.memoryId==id});assertEquals(2,repo.memories("a").single{it.id==old.id}.version)
         assertEquals(1,graph().single().targetVersion)
     }
     @Test fun withdrawnSourceAndDisputedTargetAreExcluded()=runBlocking{

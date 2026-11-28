@@ -12,10 +12,10 @@ class MemoryForgettingAndroidTest {
         store().use{s->s.addConfigured(Friend("r","合成角色","成年虚构"),RolePrompts(characterDefinition="成年合成测试角色"));val repo=ProcessingRepository(s)
             val m=StoredMemory("m","r",MemoryCategory.EXPERIENCE_MEMORY,"合成原话",manual=true,about=MemoryAbout.BOTH,createdAt=0)
             repo.tx{repo.saveMemory(it,m)}
-            val before=repo.history("r","m").size
+            val before=repo.memories("r").single{it.id=="m"}.version
             repo.tx{MemoryForgetting.recalled(it,"r","m",86400000,RecallSource.PRIVATE_LIFE)}
             repo.tx{MemoryForgetting.recalled(it,"r","m",86400001,RecallSource.HISTORY_HIT)}
-            assertEquals(1,repo.read{MemoryForgetting.state(it,m,86400001).count});assertEquals(before,repo.history("r","m").size)
+            assertEquals(1,repo.read{MemoryForgetting.state(it,m,86400001).count});assertEquals(before,repo.memories("r").single{it.id=="m"}.version)
             try{repo.tx{MemoryForgetting.recalled(it,"r","m",2*86400000,RecallSource.TOOL_HIT);error("rollback")}}catch(_:IllegalStateException){}
             assertEquals(1,repo.read{MemoryForgetting.state(it,m,2*86400000).count})
         }
@@ -38,7 +38,7 @@ class MemoryForgettingAndroidTest {
                 val current=repo.memories("r").single{it.id==old.id}
                 assertEquals(old,current.copy(gist=null,trace=null,version=old.version))
                 assertEquals(old.version+1,current.version)
-                assertEquals(listOf(current,old),repo.history("r",old.id))
+                assertEquals(current,repo.memories("r").single{it.id==old.id})
                 assertEquals("她有样水果不能吃",MemoryForgetting.text(current,40.0){current.text})
                 assertEquals("芒果",MemoryForgetting.text(current,10.0){current.text})
                 assertEquals(3650.0,repo.read{MemoryForgetting.state(it,current,current.createdAt).halfLife},0.0)
@@ -58,7 +58,7 @@ class MemoryForgettingAndroidTest {
             val current=repo.memories("r").single()
             assertEquals(old.version+1,current.version);assertEquals(MemoryImportance.TRIVIAL,current.importance)
             assertEquals("新大意",current.gist);assertEquals("影",current.trace);assertEquals(old.text,current.text)
-            assertEquals(listOf(current,old),repo.history("r",old.id))
+            assertEquals(current,repo.memories("r").single{it.id==old.id})
             assertEquals(21.0,repo.read{MemoryForgetting.state(it,current,current.createdAt).halfLife},0.0)
         }
     }
@@ -75,7 +75,7 @@ class MemoryForgettingAndroidTest {
             val current=repo.memories("r").single()
             assertEquals(old.version+1,current.version);assertEquals(MemoryImportance.TRIVIAL,current.importance)
             assertEquals("新大意",current.gist);assertEquals("影",current.trace);assertEquals(old.text,current.text)
-            assertEquals(listOf(current,old),repo.history("r",old.id))
+            assertEquals(current,repo.memories("r").single{it.id==old.id})
             assertTrue(current.core);assertFalse(current.manual);assertFalse(current.locked)
             assertEquals(120.0,repo.read{MemoryForgetting.state(it,current,current.createdAt).halfLife},0.0)
         }

@@ -9,6 +9,22 @@ import java.util.zip.*
 class BackupArchiveTest {
     private fun root()=JsonParser.parseString("""{"scope":"all","roles":[],"preferences":{},"models":[],"selections":{},"includesKeys":false}""").asJsonObject
     private fun bytes(r:JsonObject=root(),files:Map<String,ByteArray> = emptyMap())=ByteArrayOutputStream().also{BackupArchive.write(r,files,it)}.toByteArray()
+    @Test fun everyRoleDropsOnlyRetiredHistoryInAnOldFullBackup() {
+        val full=root()
+        listOf("甲","乙").forEach { name ->
+            val tables=JsonParser.parseString("""{"messages":[{"body":"$name"}],"memory_history":[{}],"message_history":[{}]}""")
+            full["roles"].asJsonArray.add(JsonObject().apply { add("tables",tables);add("preferences",JsonObject()) })
+        }
+        BackupArchive.read(bytes(full).inputStream()).use { result ->
+            val roles=result.root["roles"].asJsonArray
+            assertEquals(2,roles.size())
+            roles.forEachIndexed { index,role ->
+                val kept=role.asJsonObject["tables"].asJsonObject
+                assertEquals(setOf("messages"),kept.keySet())
+                assertEquals(listOf("甲","乙")[index],kept["messages"].asJsonArray.single().asJsonObject["body"].asString)
+            }
+        }
+    }
     @Test fun cancelledOrFailedExportRemovesItsPartialSnapshot() {
         val parent = java.nio.file.Files.createTempDirectory("backup-export-test").toFile()
         val work = File(parent, "backup-work")

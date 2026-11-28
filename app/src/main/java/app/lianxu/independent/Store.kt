@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 21) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 22) {
     init {ImageDisk.cacheDirectory=context.applicationContext.cacheDir}
     internal val applicationContext=context.applicationContext
     internal val memorySummary=MemorySummaryGuard()
@@ -70,6 +70,10 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             db.execSQL("DROP TABLE old_contact_schedule")
         }
         if(oldVersion<21)dailyColumns(db)
+        if(oldVersion<22) {
+            db.execSQL("DROP TABLE IF EXISTS memory_history")
+            db.execSQL("DROP TABLE IF EXISTS message_history")
+        }
     }
     private fun dailyColumns(db:SQLiteDatabase){
         for(column in listOf("plan_due","plan_user","plan_retry","plan_ran_at"))if(!hasColumn(db,"companion_state",column))db.execSQL("ALTER TABLE companion_state ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")

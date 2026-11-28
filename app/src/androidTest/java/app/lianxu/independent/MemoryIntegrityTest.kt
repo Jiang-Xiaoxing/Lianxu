@@ -21,7 +21,7 @@ class MemoryIntegrityTest {
         val s=source();val b=MemoryBatchRepository(repo);val w=work(b,s);val first=op(s);val id=b.apply(w,first)
         assertEquals(id,b.apply(w,op(s,"two","new:two").put("core",true).put("tags",JSONArray().put("extra"))))
         assertEquals(id,b.apply(w,op(s,"three")));assertEquals(id,b.apply(w,first))
-        assertEquals(1,repo.memories("a").size);assertEquals(1,repo.history("a",id).size);assertFalse(repo.memories("a").single().core)
+        assertEquals(1,repo.memories("a").size);assertEquals(1,repo.memories("a").single{it.id==id}.version);assertFalse(repo.memories("a").single().core)
         rejected("OPERATION_CHANGED"){b.apply(w,op(s,"bad","new:two","Different fact"))}
         b.apply(w,op(s,"four","new:two","No coffee now").put("op","UPDATE"))
         assertEquals(2,repo.memories("a").single().version);assertEquals(1,repo.memories("a").single().evidence.size)
@@ -65,7 +65,7 @@ class MemoryIntegrityTest {
         assertTrue(ChatLedger(store).finishWithMemory(turn.id,turn.attempt,"reply",onCompleted={tools.commit(it)}))
         val m=repo.memories("a").single();assertEquals(1,m.version)
         val s=repo.sources("a").single();val b=MemoryBatchRepository(repo);val w=work(b,s)
-        assertEquals(m.id,b.apply(w,op(s)));assertTrue(b.complete(w,setOf("one"),1,w.id));assertEquals(1,repo.history("a",m.id).size)
+        assertEquals(m.id,b.apply(w,op(s)));assertTrue(b.complete(w,setOf("one"),1,w.id));assertEquals(1,repo.memories("a").single{it.id==m.id}.version)
     }
     @Test fun failedFinalReplyTransactionRollsBackToolsAndCanRetryWithoutLoss()=runBlocking {
         val (turn,tools)=stageTools("coffee and tea",listOf("No coffee","Likes tea"));val ledger=ChatLedger(store)
@@ -78,7 +78,7 @@ class MemoryIntegrityTest {
         val changes=SourceChanges(repo);val preview=changes.preview("a",s.source.turnId,"user","corrected",false)
         repo.tx{it.execSQL("CREATE TEMP TRIGGER integrity_failure BEFORE INSERT ON memory_current BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END")}
         assertTrue(runCatching{changes.confirm(preview)}.isFailure);repo.tx{it.execSQL("DROP TRIGGER integrity_failure")}
-        assertEquals(s,repo.sources("a").single());assertEquals(1,repo.history("a",id).size);assertTrue(repo.memories("a").single().valid)
+        assertEquals(s,repo.sources("a").single());assertEquals(1,repo.memories("a").single{it.id==id}.version);assertTrue(repo.memories("a").single().valid)
     }
     @Test fun retryReceiptDoesNotResendOldDerivedBodyAsCurrentContext()=runBlocking {
         val s=source();val b=MemoryBatchRepository(repo);val w=work(b,s);val id=b.apply(w,op(s,text="old-derived-sentinel"));b.fail(w,"INTERRUPTED")
@@ -154,7 +154,7 @@ class MemoryIntegrityTest {
                 return TextChatResult.Success(JSONObject().put("batch_id",data.getString("batch_id")).put("character_id","a").put("operations",JSONArray().put(second)).put("operation_count",2).put("complete",true).put("end_marker",data.getString("batch_id")).toString())
             }}
             assertTrue(MemoryEngine(scope,repo,ModelAccess(vault),client,{}).ensureRoom("a",forceOne=true,manualRetry=true).success)
-            assertTrue(called);assertEquals(setOf("No coffee","Likes tea"),repo.memories("a").map{it.text}.toSet());assertEquals(1,repo.history("a",id).size)
+            assertTrue(called);assertEquals(setOf("No coffee","Likes tea"),repo.memories("a").map{it.text}.toSet());assertEquals(1,repo.memories("a").single{it.id==id}.version)
         }finally{scope.cancel();vault.list().forEach{vault.delete(it.id)}}
     }
 }

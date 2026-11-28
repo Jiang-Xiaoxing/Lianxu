@@ -256,7 +256,7 @@ class CompanionPipelineAndroidTest {
         assertEquals(0,core.recall("b",listOf("爱好"),5).size)
         assertNotEquals(a.userMessageId,b.userMessageId)
     }
-    @Test fun forgottenSourceCannotReturnThroughManualHistoryOrPendingCandidate():Unit=runBlocking{
+    @Test fun withdrawalChecksCurrentEvidenceAndInvalidatesDependentCandidates():Unit=runBlocking{
         val t=event("合成不再使用的事实")
         val repo=ProcessingRepository(store);val source=repo.sources("a").single()
         val original=StoredMemory("historical-private","a",MemoryCategory.EXPERIENCE_MEMORY,"合成不再使用的事实",about=MemoryAbout.USER,
@@ -264,13 +264,12 @@ class CompanionPipelineAndroidTest {
         repo.tx{repo.saveMemory(it,original)}
         repo.manualSave("a",original.id,original.text,original.category,false,true,MemoryAbout.USER)
         val manual=repo.memories("a").single();assertTrue(manual.evidence.isEmpty())
-        repo.tx{repo.candidate(it,"a",manual.id,manual,"合成人工历史候选","old-candidate")}
+        repo.tx{repo.candidate(it,"a",manual.id,original,"合成人工历史候选","old-candidate")}
         core.forget("a",t.userMessageId)
-        assertFalse(repo.memories("a").single().valid)
+        assertEquals(manual,repo.memories("a").single())
         assertFalse(repo.candidates("a").single().valid)
-        assertTrue(runCatching{repo.restore("a",manual.id,manual.version)}.isFailure)
         assertTrue(runCatching{repo.resolveCandidate("a","old-candidate",true,repo.memories("a").single().version)}.isFailure)
-        assertTrue(repo.read{repo.usableMemories(it,"a").isEmpty()})
+        assertTrue(repo.read{repo.usableMemories(it,"a").any{m->m.id==manual.id}})
         assertTrue(store.messages().any{it.text==original.text})
     }
     @Test fun lateBackgroundResultCannotWriteAfterForgetOrPolicyChange():Unit=runBlocking{

@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
     var mode by rememberSaveable(friend.id){mutableStateOf(if(directMaintenance) "maintenance" else "browse")}
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editing by remember(friend.id){mutableStateOf(false)};var busy by remember(friend.id){mutableStateOf(false)};var error by remember(friend.id){mutableStateOf("")}
-    var versions by remember(friend.id){mutableStateOf<List<StoredMemory>?>(null)};var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
+    var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var sourceRows by remember(friend.id){mutableStateOf<List<SourceDialogue>?>(null)};var sourceEdit by remember(friend.id){mutableStateOf<SourceDialogue?>(null)};var demote by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var coreGoal by rememberSaveable(friend.id){mutableStateOf("")}
     var failure by remember(friend.id){mutableStateOf<MemoryBatchRepository.Failure?>(null)}
@@ -61,7 +61,6 @@ import kotlinx.coroutines.launch
             DropdownMenu(detailMenu,{detailMenu=false}){
                 DropdownMenuItem({Text(if(detail.core)"改为普通记忆" else "设为核心")},{detailMenu=false;if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},enabled=!summarizing)
                 DropdownMenuItem({Text(if(detail.locked)"解锁" else "锁定")},{detailMenu=false;action{repo.setLock(friend.id,detail.id,!detail.locked)}},enabled=!summarizing,modifier=Modifier.testTag("memory-lock-toggle"))
-                DropdownMenuItem({Text("版本历史")},{detailMenu=false;action{versions=repo.history(friend.id,detail.id)}})
                 DropdownMenuItem({Text("查看来源快照")},{detailMenu=false;evidence=detail})
             }
         } else if(mode=="browse"&&detail==null)Box{TextButton({listMenu=true}){Text(if(reviews.any{!it.acknowledged}||budget?.overGoal==true)"更多 •" else "更多")};DropdownMenu(listMenu,{listMenu=false}){DropdownMenuItem({Text("总结记忆与维护")},{listMenu=false;mode="maintenance"},modifier=Modifier.testTag("memory-maintenance"));if(candidates.isNotEmpty())DropdownMenuItem({Text("待核对 ${candidates.size} 条")},{listMenu=false;mode="candidates"},modifier=Modifier.testTag("memory-candidates"))}}})
@@ -166,7 +165,6 @@ import kotlinx.coroutines.launch
     if(editing)MemoryV2Editor(detail,{editing=false},!summarizing){text,c,a,t,d,l,core,lock,birthday->action{repo.manualSave(friend.id,detail?.id,text,c,core,lock,a,t,d,l,birthday);editing=false}}
     demote?.let{m->AlertDialog({demote=null},title={Text("改为普通记忆？")},text={Text("只取消核心标记，正文、来源、锁定和历史保留。")},confirmButton={TextButton({action{repo.chooseCore(friend.id,m.id,m.version,false);demote=null}},enabled=!summarizing,modifier=Modifier.testTag("core-demote-confirm")){Text("确认改为普通")}},dismissButton={TextButton({demote=null}){Text("取消")}})}
     evidence?.let{m->AlertDialog({evidence=null},title={Text("来源快照")},text={Column(Modifier.verticalScroll(rememberScrollState())){if(!m.category.modern)Text("原分类：${m.category.label}，原文与历史保留。 ");if(m.evidence.isEmpty())Text("人工记录，没有模型原话证据。");m.evidence.forEach{e->Text("${e.source.turnId}@${e.source.version} · ${if(e.side=="image")"模型图片或视频观察，非用户原话；原附件消息 ${e.image?.imageSource?.turnId}"else e.side}\n${e.snapshot}\n")};Text("已编辑或撤回的来源仅作历史快照。")}},confirmButton={TextButton({evidence=null}){Text("关闭")}})}
-    versions?.let{rows->AlertDialog({versions=null},title={Text("版本历史")},text={Column(Modifier.verticalScroll(rememberScrollState())){rows.forEach{m->Text("v${m.version} · ${m.text}");TextButton({action{repo.restore(friend.id,m.id,m.version);versions=null}},enabled=!summarizing){Text("恢复为新版本")}}}},confirmButton={TextButton({versions=null}){Text("关闭")}})}
     sourceRows?.let{rows->AlertDialog({sourceRows=null},title={Text("聊天原话")},text={Column(Modifier.verticalScroll(rememberScrollState())){rows.forEach{s->Text("${s.source.turnId}@${s.source.version}\n我：${s.user.text}\n${if(s.assistant==null)"" else friend.name+"："+s.assistant.text}");TextButton({sourceRows=null;sourceEdit=s}){Text("编辑 / 撤回 / 历史")}}}},confirmButton={TextButton({sourceRows=null}){Text("关闭")}})}
     sourceEdit?.let{s->SourceEditor(repo,s,{sourceEdit=null}){impact->action{SourceChanges(repo).confirm(impact);sourceEdit=null}}}
 }

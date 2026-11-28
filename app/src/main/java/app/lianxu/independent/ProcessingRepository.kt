@@ -76,7 +76,6 @@ class ProcessingRepository(val store:Store) {
         val recall=MemoryForgetting.ensure(db,old?:m,now)
         if(old!=null&&MemoryForgetting.importance(old)!=MemoryForgetting.importance(m))
             MemoryForgetting.put(db,m,MemoryForgetting.reclassify(recall,MemoryForgetting.importance(m),now))
-        db.insertOrThrow("memory_history",null,ContentValues().apply{put("memory_id",m.id);put("version",m.version);put("json",m.json().toString())})
         db.insertWithOnConflict("memory_current",null,ContentValues().apply{put("id",m.id);put("friend_id",m.friendId);put("json",m.json().toString());put("version",m.version);put("valid",if(m.valid)1 else 0)},SQLiteDatabase.CONFLICT_REPLACE)
         Diagnostics.event("memory.write.staged",mapOf("character" to m.friendId,"memory" to m.id,"version" to m.version,"text" to Diagnostics.raw(m.text),"valid" to m.valid,"manual" to m.manual,"locked" to m.locked))
     }
@@ -90,22 +89,6 @@ class ProcessingRepository(val store:Store) {
         saveMemory(db,value);value
     }
     suspend fun setLock(friendId:String,id:String,locked:Boolean)=tx{db->store.memorySummary.requireEditable(friendId);val old=memory(db,friendId,id)?:error("Unknown memory");saveMemory(db,old.copy(locked=locked,version=old.version+1))}
-    suspend fun history(friendId:String,id:String)=read{db->
-        check(memory(db,friendId,id)!=null)
-        db.rawQuery("SELECT json FROM memory_history WHERE memory_id=? ORDER BY version DESC",arrayOf(id)).use{c->buildList{while(c.moveToNext())add(StoredMemory.from(JSONObject(c.getString(0))))}}
-    }
-    suspend fun restore(friendId:String,id:String,version:Int)=tx{db->
-        store.memorySummary.requireEditable(friendId)
-        val current=memory(db,friendId,id)?:error("Unknown memory");rejectUnless(!current.userDeleted,"SOURCE_CHANGED")
-        val old=db.rawQuery("SELECT json FROM memory_history WHERE memory_id=? AND version=?",arrayOf(id,version.toString())).use{check(it.moveToFirst());StoredMemory.from(JSONObject(it.getString(0)))}
-        rejectUnless(old.evidence.all{evidenceValid(db,it)},"SOURCE_CHANGED")
-        val deniedHistory=db.rawQuery("SELECT json FROM memory_history WHERE memory_id=?",arrayOf(id)).use{c->var denied=false;while(c.moveToNext()){
-            val prior=StoredMemory.from(JSONObject(c.getString(0)))
-            if(prior.evidence.any{!CompanionRepository.aiAllowed(db,friendId,it.source.turnId)||(it.image!=null&&!CompanionRepository.aiAllowed(db,friendId,it.image.imageSource.turnId))})denied=true
-        };denied}
-        rejectUnless(!deniedHistory,"SOURCE_CHANGED")
-        check(old.friendId==friendId);saveMemory(db,old.copy(version=current.version+1,manual=true,locked=current.locked,valid=true,evidence=emptyList(),createdAt=current.createdAt))
-    }
     internal fun candidate(db:SQLiteDatabase,friendId:String,targetId:String?,proposed:StoredMemory,reason:String,id:String){
         check(proposed.friendId==friendId)
         val current=targetId?.let{memory(db,friendId,it)}

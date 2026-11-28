@@ -83,7 +83,7 @@ class MemoryV2UiTest {
         ui.onNodeWithText("她记下的").performClick();ui.onNodeWithText("还没有记下什么，多聊聊吧").assertExists();ui.onNodeWithText("我写的").performClick()
         ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢夜晚散步。"));ui.onNodeWithText("喜欢夜晚散步。").assertExists()
         ui.onNodeWithTag("memory-list").performScrollToNode(hasTestTag("memory-$preferenceId"));ui.onNodeWithTag("memory-$preferenceId").performClick();shot("04-memory-detail-real-app");ui.onNodeWithTag("memory-edit").performClick();ui.onNodeWithTag("memory-text").performTextReplacement("清淡就好，不爱太甜。");hideIme();ui.onNodeWithTag("memory-save").performClick()
-        ui.waitUntil(10000){runBlocking{repo.history("modern-ui",preferenceId).size==2}};ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){runBlocking{repo.memories("modern-ui").single{it.id==preferenceId}.version==2}};ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("memory-filter-legacy").assertDoesNotExist()
         val original=runBlocking{repo.memories("modern-ui").single{it.id==legacyId}}
         ui.onNodeWithTag("memory-list").performScrollToNode(hasTestTag("memory-$legacyId"));ui.onNodeWithTag("memory-$legacyId").performClick()

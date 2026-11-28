@@ -24,6 +24,40 @@ class RetiredRelationshipAndroidTest {
     private fun assertAbsent(store:Store){
         assertFalse(store.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE name IN ('relationship_state','relationship_history','relationship_jobs')",null).use{it.moveToFirst()})
     }
+    private val retiredHistory = listOf("memory_history", "message_history")
+    private fun addLegacyHistory(tables: JsonObject) {
+        retiredHistory.forEach { name ->
+            assertFalse(tables.has(name))
+            tables.add(name, JsonArray().apply { add(JsonObject().apply {
+                if (name == "memory_history") {
+                    addProperty("memory_id", "retired"); addProperty("version", 1); addProperty("json", "{}")
+                } else {
+                    addProperty("message_id", 1); addProperty("revision", 1); addProperty("body", "旧原话"); addProperty("deleted", 0)
+                }
+            }) })
+        }
+    }
+    @Test fun version21PreservesCurrentRecordsAndDropsBothHistoryTables()=runBlocking {
+        val name="history-migration-${System.nanoTime()}.db"
+        var store=Store(context,name)
+        try {
+            seed(store)
+            val messages=store.messages()
+            val memories=ProcessingRepository(store).memories("a")
+            val db=store.writableDatabase
+            retiredHistory.forEach {
+                db.execSQL("CREATE TABLE $it(body TEXT)")
+                db.execSQL("INSERT INTO $it VALUES('旧内容')")
+            }
+            db.version=21;store.close();store=Store(context,name)
+            assertEquals(22,store.readableDatabase.version)
+            retiredHistory.forEach {
+                assertFalse(store.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE name=?",arrayOf(it)).use { row->row.moveToFirst() })
+            }
+            assertEquals(messages,store.messages())
+            assertEquals(memories,ProcessingRepository(store).memories("a"))
+        } finally { store.close();context.deleteDatabase(name) }
+    }
     @Test fun versionEightUpgradeDeletesOnlySixDimensionalData()=runBlocking {
         val name="retire-upgrade-${System.nanoTime()}.db";var store=Store(context,name)
         try{
@@ -43,12 +77,13 @@ class RetiredRelationshipAndroidTest {
             assertTrue(store.readableDatabase.rawQuery("SELECT 1 FROM companion_state WHERE role='a'",null).use{it.moveToFirst()})
         }finally{store.close();context.deleteDatabase(name)}
     }
-    @Test fun oldBackupsCannotRestoreRemovedData()=runBlocking {
+    @Test fun oldBackupsCannotRestoreRemovedData():Unit=runBlocking {
         val name="retire-import-${System.nanoTime()}";val store=Store(context,"$name.db");val vault=ModelVault(context,name,store)
         try{
             seed(store);val repo=ProcessingRepository(store);val backup=BackupRepository(store,vault)
-            val old=backup.export("a")
+            val old=backup.export()
             val role=old.root["roles"].asJsonArray[0].asJsonObject
+            addLegacyHistory(role["tables"].asJsonObject)
             RetiredRelationshipData.tables.forEach{role["tables"].asJsonObject.add(it,JsonArray().apply{add(JsonObject().apply{addProperty("json","old-six-data")})})}
             val prefs=role["preferences"].asJsonObject
             val prompts=JSONObject(prefs[RolePromptStore.key("a")].asString).put("initialScores",JSONObject().put("TRUST",99))
@@ -61,12 +96,21 @@ class RetiredRelationshipAndroidTest {
             assertFalse(store.preference(RolePromptStore.key(id),"").contains("initialScores"))
             // The original portable v1 role format also strips retired fields on read.
             val legacy=RoleArchiveRepository(store).export("a",true)
+            addLegacyHistory(legacy["records"].asJsonObject)
             legacy["prompts"].asJsonObject.add("initialScores",JsonObject())
             RetiredRelationshipData.tables.forEach{legacy["records"].asJsonObject.add(it,JsonArray())}
             val legacyPack=RoleArchive.read(ByteArrayOutputStream().also{RoleArchive.write(legacy,it)}.toByteArray().inputStream())
             assertFalse(legacyPack.raw.contains("initialScores"));assertFalse(legacyPack.raw.contains("relationship_state"))
             val legacyRepo=RoleArchiveRepository(store);val copy=legacyRepo.commit(legacyRepo.preview(legacyPack,null))
             assertEquals(1,repo.memories(copy).size)
+            InstrumentationRegistry.getArguments().getString("legacyFixture")?.let { filename ->
+                val file=File(context.getExternalFilesDir(null),filename)
+                file.inputStream().use { input -> BackupArchive.read(input) }.use { oldPack ->
+                    val restored=backup.commit(backup.preview(oldPack,"ADD")).single()
+                    assertEquals(36,store.messages().count{it.friendId==restored})
+                    assertEquals(5,repo.memories(restored).size)
+                }
+            }
         }finally{vault.list().forEach{vault.delete(it.id)};store.close();context.deleteDatabase("$name.db");File(context.noBackupFilesDir,name).deleteRecursively()}
     }
     @Test fun obsoletePurposeIsRemovedWithoutChangingModelsKeysOrActiveRequestEpoch(){

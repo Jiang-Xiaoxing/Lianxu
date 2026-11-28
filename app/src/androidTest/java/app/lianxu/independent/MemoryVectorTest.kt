@@ -101,7 +101,7 @@ class MemoryVectorTest {
         val scores=index.scores("a","query");assertEquals(setOf("${u.id}@1","${v.id}@1"),scores.keys)
         val refs=repo.references("a","query",999,scores);val wire=(CompanionPrompt.build(Friend("a","A","Synthetic"),RolePrompts(),emptyList(),"query",refs.valid,refs.pending) as PromptBuild.Ready).request.messages
         assertFalse(wire.any{"old-coffee-sentinel" in it.content});assertTrue(wire.any{"unrelated garden" in it.content})
-        assertEquals(a,repo.history("a",a.id).last());assertEquals(u,repo.memories("a").first{it.id==u.id})
+        assertEquals(a.copy(version=a.version+1,valid=false),repo.memories("a").single{it.id==a.id});assertEquals(u,repo.memories("a").first{it.id==u.id})
         repo.read{db->val graph=MemoryAssociations(repo);assertEquals(2,graph.read(db,"a").size);assertEquals(1,graph.verified(db,"a",repo.usableMemories(db,"a")).size)}
     }
 }

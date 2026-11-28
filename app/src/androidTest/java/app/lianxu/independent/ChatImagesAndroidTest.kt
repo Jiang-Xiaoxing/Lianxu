@@ -263,7 +263,7 @@ class ChatImagesAndroidTest {
         repo.manualSave(restoredId,restored.id,"人工历史文字",MemoryCategory.EXPERIENCE_MEMORY,false,false,MemoryAbout.CHARACTER)
         val manualVersion=repo.memories(restoredId).single().version
         CompanionRepository(store).forget(restoredId,restored.evidence.single().image!!.imageSource.turnId)
-        assertTrue(runCatching{repo.restore(restoredId,restored.id,manualVersion)}.isFailure)
+        assertEquals(manualVersion,repo.memories(restoredId).single().version)
         val impact=SourceChanges(repo).preview("a",first.userMessageId,"user","修改合成附文",false);assertEquals(listOf(id),impact.memories.map{it.id})
         SourceChanges(repo).confirm(impact);val invalid=repo.memories("a").single();assertFalse(invalid.valid);assertTrue(invalid.locked);assertTrue(repo.candidates("a").isNotEmpty())
     }

@@ -36,7 +36,7 @@ class MemorySummaryGuardAndroidTest {
             val otherRepo=ProcessingRepository(store)
             blocked{otherRepo.manualSave("a",null,"new",m.category,false,true,MemoryAbout.USER)}
             blocked{otherRepo.manualSave("a",m.id,"edited",m.category,true,true,MemoryAbout.USER,life=MemoryLife.RETRACTED)}
-            blocked{otherRepo.setLock("a",m.id,false)};blocked{otherRepo.restore("a",m.id,1)}
+            blocked{otherRepo.setLock("a",m.id,false)}
             blocked{otherRepo.chooseCore("a",m.id,m.version,false)}
             blocked{otherRepo.resolveCandidate("a","synthetic",false)};blocked{otherRepo.resolveCandidate("a","synthetic",true)}
             blocked{MemoryBatchRepository(otherRepo).keepCurrent("a","synthetic",m.id,m.version)}

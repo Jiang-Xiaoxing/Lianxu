@@ -18,9 +18,7 @@ internal object RoleArchive {
         "messages" to "id friend_id body mine created",
         "chat_turns" to "id friend_id user_message_id assistant_message_id state attempt config_id error_code owner_session source_revision source_zone",
         "message_state" to "message_id revision deleted",
-        "message_history" to "message_id revision body deleted",
         "memory_current" to "id friend_id json version valid",
-        "memory_history" to "memory_id version json",
         "memory_candidates" to "id friend_id target_id json resolved created",
         "memory_retired" to "friend_id source_user_id source_version batch_id",
         "memory_progress" to "friend_id cursor"

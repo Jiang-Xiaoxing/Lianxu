@@ -31,8 +31,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun rows(db:SQLiteDatabase,table:String,id:String,budget:Budget):JsonArray {
         val predicate=when(table){
             in companionTables->"role=?"
-            "message_state","message_history","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)"
-            "memory_history"->"memory_id IN (SELECT id FROM memory_current WHERE friend_id=?)"
+            "message_state","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)"
             "memory_operations","memory_batch_reviews"->"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
             else->"friend_id=?"
         }
@@ -315,7 +314,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         companionTables.reversed().forEach{db.delete(it,"role=?",arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             val predicate=when(table){
-            "message_state","message_history","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)";"memory_history"->"memory_id IN (SELECT id FROM memory_current WHERE friend_id=?)";"memory_operations","memory_batch_reviews"->"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)";else->"friend_id=?"}
+            "message_state","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)";"memory_operations","memory_batch_reviews"->"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)";else->"friend_id=?"}
             db.delete(table,predicate,arrayOf(id))
         }
         db.delete("role_assets","friend_id=?",arrayOf(id))
@@ -324,7 +323,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun clearAll(db:SQLiteDatabase){
         ImageDisk.clearReadCache()
         // Foreign key order also removes in-flight rows; none are imported or restarted.
-        (companionTables.reversed()+listOf("image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","message_history","memory_history","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends","preferences")).forEach{db.delete(it,null,null)}
+        (companionTables.reversed()+listOf("image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends","preferences")).forEach{db.delete(it,null,null)}
     }
     private fun restore(db:SQLiteDatabase,role:JsonObject,id:String,files:Map<String,ByteArray>,checkpoint:()->Unit,hashes:Map<String,String>){
         val oldId=role["character"].asJsonObject["id"].asString;val tables=role["tables"].asJsonObject

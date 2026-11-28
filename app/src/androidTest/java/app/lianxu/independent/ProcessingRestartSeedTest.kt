@@ -13,8 +13,8 @@ class ProcessingRestartSeedTest {
         val id="synthetic-restart-011";store.add(listOf(Friend(id,"合成·重启验收","专用模拟器数据，非真实用户。")),false)
         if(repo.sources(id).isEmpty()){
             val ledger=ChatLedger(store);val turn=ledger.begin(id,"合成重启原话","no-network");assertTrue(ledger.finish(turn.id,turn.attempt,"合成保存回复"))
-            val memory=repo.manualSave(id,null,"手动确认的重启记忆",MemoryCategory.PROMISE,true,true)
-            repo.manualSave(id,memory.id,"合成第二版本",MemoryCategory.PROMISE,true,true);repo.restore(id,memory.id,1)
+            val memory=repo.manualSave(id,null,"合成第一版本",MemoryCategory.PROMISE,true,true)
+            repo.manualSave(id,memory.id,"手动确认的重启记忆",MemoryCategory.PROMISE,true,true)
             val batches=MemoryBatchRepository(repo);val batch=batches.prepare(id,repo.sources(id),"synthetic-stamp");batches.beginAttempt(batch,"seed");assertTrue(batches.complete(batch,emptySet(),0,batch.id))
         }
         assertEquals(3,repo.memories(id).single().version)

@@ -16,8 +16,7 @@ internal class RoleArchiveRepository(private val store:Store) {
     private val order=RoleArchive.tables.keys.toList()
     private fun rows(db:SQLiteDatabase,table:String,id:String):JsonArray {
         val predicate=when(table){
-            "message_state","message_history"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)"
-            "memory_history"->"memory_id IN (SELECT id FROM memory_current WHERE friend_id=?)"
+            "message_state"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)"
             else->"friend_id=?"
         }
         return db.rawQuery("SELECT * FROM $table WHERE $predicate ORDER BY rowid",arrayOf(id)).use{c->JsonArray().apply{while(c.moveToNext())add(JsonObject().apply{c.columnNames.forEachIndexed{i,key->
@@ -108,7 +107,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         db.delete("chat_images","friend_id=?",arrayOf(id))
         picturePaths.forEach{db.delete("role_assets","friend_id=? AND path=?",arrayOf(id,it))}
         for(table in order.reversed()){
-            val predicate=when(table){"message_state","message_history"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)";"memory_history"->"memory_id IN (SELECT id FROM memory_current WHERE friend_id=?)";else->"friend_id=?"}
+            val predicate=when(table){"message_state"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)";else->"friend_id=?"}
             db.delete(table,predicate,arrayOf(id))
         }
         listOf("memory-associations-v1:$id","memory-vectors-v1:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
@@ -131,9 +130,8 @@ internal class RoleArchiveRepository(private val store:Store) {
             when(table){
                 "messages"->{val old=row.remove("id").asLong;messageIds[old]=db.insertOrThrow(table,null,values(row));continue}
                 "chat_turns"->{row.addProperty("id",UUID.randomUUID().toString());row.addProperty("user_message_id",msg(row["user_message_id"].asLong));if(!row["assistant_message_id"].isJsonNull)row.addProperty("assistant_message_id",msg(row["assistant_message_id"].asLong));row.addProperty("config_id","");row.addProperty("owner_session","")}
-                "message_state","message_history"->row.addProperty("message_id",msg(row["message_id"].asLong))
+                "message_state"->row.addProperty("message_id",msg(row["message_id"].asLong))
                 "memory_current"->{row.addProperty("id",newMemory(row["id"].asString));row.addProperty("json",memory(row["json"].asString))}
-                "memory_history"->{row.addProperty("memory_id",newMemory(row["memory_id"].asString));row.addProperty("json",memory(row["json"].asString))}
                 "memory_candidates"->{row.addProperty("id",UUID.randomUUID().toString());if(!row["target_id"].isJsonNull)row.addProperty("target_id",newMemory(row["target_id"].asString));val j=JSONObject(row["json"].asString);j.put("proposed",JSONObject(memory(j.getJSONObject("proposed").toString())));row.addProperty("json",j.toString())}
                 "memory_retired"->{row.addProperty("source_user_id",msg(row["source_user_id"].asLong));row.addProperty("batch_id","archive-"+UUID.randomUUID())}
                 "memory_progress"->row.addProperty("cursor",msg(row["cursor"].asLong))
@@ -159,8 +157,6 @@ internal class RoleArchiveRepository(private val store:Store) {
         messages.values.forEach{require(it["mine"].asLong in 0..1&&it["created"].asLong>=0);RoleArchive.text(it,"body",64000,true)}
         val states=records.getValue("message_state").associateBy{it["message_id"].asLong}
         states.forEach{(m,s)->require(m in messages&&s["revision"].asLong>0&&s["deleted"].asLong in 0..1)}
-        val history=records.getValue("message_history")
-        history.forEach{require(it["message_id"].asLong in messages&&it["revision"].asLong>0&&it["deleted"].asLong in 0..1)}
         val turns=records.getValue("chat_turns").associateBy{it["user_message_id"].asLong};require(turns.size==records.getValue("chat_turns").size)
         val assistants=hashSetOf<Long>()
         turns.forEach{(u,t)->require(messages[u]?.get("mine")?.asLong==1L&&t["source_revision"].asLong>0)
@@ -187,12 +183,10 @@ internal class RoleArchiveRepository(private val store:Store) {
                 val mid=if(e.side=="user")e.source.turnId else t["assistant_message_id"].asLong
                 require(e.sourceAt==messages.getValue(mid)["created"].asLong && e.zone==t["source_zone"].asString){"来源时间或时区不一致"}
                 if(e.source.version==t["source_revision"].asLong)require(messages.getValue(mid)["body"].asString==e.snapshot){"当前来源快照不一致"}
-                require(messages[mid]?.get("body")?.asString==e.snapshot||history.any{it["message_id"].asLong==mid&&it["body"].asString==e.snapshot}){"来源快照与包内原话不一致"}
             };return m
         }
         val memories=records.getValue("memory_current").associateBy{it["id"].asString}
         memories.forEach{(key,r)->val m=memory(r["json"].asString,true);require(m.id==key&&m.version==r["version"].asInt&&m.valid==(r["valid"].asInt==1)&&r["valid"].asInt in 0..1)}
-        records.getValue("memory_history").forEach{r->val m=memory(r["json"].asString);require(m.id==r["memory_id"].asString&&m.id in memories&&m.version==r["version"].asInt&&m.version<=memories.getValue(m.id)["version"].asInt)}
         records.getValue("memory_candidates").forEach{r->val j=JSONObject(r["json"].asString);memory(j.getJSONObject("proposed").toString());if(!r["target_id"].isJsonNull)require(r["target_id"].asString in memories);require(r["resolved"].asInt in 0..1);j.getString("reason")}
         fun cursor(n:Long){require(n==0L||n in turns){"记录游标不在包内"}}
         records.getValue("memory_progress").forEach{cursor(it["cursor"].asLong)}
