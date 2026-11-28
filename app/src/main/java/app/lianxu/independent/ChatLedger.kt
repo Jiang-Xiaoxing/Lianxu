@@ -14,6 +14,22 @@ data class ChatTurn(val id:String,val friendId:String,val userMessageId:Long,val
 /** Local exactly-once persistence, not a promise of remote provider billing idempotency. */
 class ChatLedger(private val store:Store,private val session:String=processSession) {
     companion object {
+        internal const val RECENT_PROACTIVE = """
+            WITH retired AS (
+                SELECT source_user_id, source_version FROM memory_retired WHERE friend_id=?1
+            ), cutoff AS (
+                SELECT MAX(MAX(t.user_message_id, COALESCE(t.assistant_message_id, t.user_message_id))) AS last_id
+                FROM retired r JOIN chat_turns t ON t.friend_id=?1
+                    AND t.user_message_id=r.source_user_id AND t.source_revision=r.source_version
+            )
+            SELECT m.id,m.friend_id,m.body,m.mine,m.created,o.source_id,o.revision,o.id
+            FROM messages m JOIN companion_receipts r ON r.message_id=m.id
+            JOIN companion_opportunities o ON o.id=r.opportunity_id
+            WHERE m.friend_id=?1 AND m.id>COALESCE((SELECT last_id FROM cutoff),0)
+              AND NOT EXISTS(SELECT 1 FROM retired WHERE source_user_id=o.source_id AND source_version=o.revision)
+              AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id=m.id AND s.deleted=1)
+            ORDER BY m.id
+        """
         private val processSession=UUID.randomUUID().toString()
         /** The provider's own words for a failed turn (keys already masked). Local only: never backed up or archived. */
         const val ERROR_PREFIX="chat-error:"
@@ -242,7 +258,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     suspend fun context(id:String):Context=withContext(Dispatchers.IO){atomic{snapshot(it,id)}}
     private fun completed(db:SQLiteDatabase,friendId:String):List<Message> {
         val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0))))}}
-        val proactive=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,o.source_id,o.revision,o.id FROM messages m JOIN companion_receipts r ON r.message_id=m.id JOIN companion_opportunities o ON o.id=r.opportunity_id WHERE m.friend_id=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id=m.id AND s.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
+        val proactive=db.rawQuery(RECENT_PROACTIVE,arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
             val allowed=if(c.isNull(5)) c.getString(7).startsWith("daily:") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
         }}}

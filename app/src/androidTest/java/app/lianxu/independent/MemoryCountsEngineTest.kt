@@ -23,6 +23,78 @@ class MemoryCountsEngineTest{
         turns(101);val sizes=mutableListOf<Int>();val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{sizes+=JSONObject(request.messages.last().content).getJSONArray("target_dialogue").length();return receipt(request)}}
         assertTrue(MemoryEngine(scope,repo,ModelAccess(vault),client,{}).ensureRoom("a").success);assertEquals(listOf(20,20,20,20),sizes);assertEquals(21,repo.recentSources("a").size);assertEquals(202,store.messages().count{it.friendId=="a"})
     }
+    @Test fun manualCatchUpGivesEachBatchAFreshDeadline() = runBlocking {
+        repo.saveMemoryRules(MemoryRules(2,1))
+        turns(5)
+        var calls = 0
+        val client = object : TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                calls++
+                delay(2100)
+                return receipt(request)
+            }
+        }
+        val engine = MemoryEngine(scope,repo,ModelAccess(vault),client,{},summaryTimeoutMillis=5000)
+        assertTrue(engine.catchUp("a",forceFirst=true,manualRetry=true).success)
+        assertEquals(3,calls)
+        assertEquals(2,repo.recentSources("a").size)
+    }
+
+    @Test fun recoveryResumesPendingBatchAndObservesNewRuleAfterNextCommit() = runBlocking {
+        repo.saveMemoryRules(MemoryRules(2,1))
+        turns(6)
+        val batches = MemoryBatchRepository(repo)
+        val work = batches.prepare("a",repo.recentSources("a").take(1),"old")
+        batches.beginAttempt(work,"previous-process")
+        var calls = 0
+        val client = object : TextChatClient {
+            override suspend fun complete(config: ModelConfig,key: String,request: TextChatRequest): TextChatResult {
+                calls++
+                return receipt(request)
+            }
+        }
+        val engine = MemoryEngine(scope,repo,ModelAccess(vault),client,{
+            if (calls == 2 && repo.recentSources("a").size == 4) {
+                repo.saveMemoryRules(MemoryRules(4,1))
+            }
+        })
+        engine.recover()
+        withTimeout(15000) {
+            while (repo.memoryRules().first.recentRounds != 4 || "a" in engine.catchUpRoles.value) delay(10)
+        }
+        assertEquals(2,calls)
+        assertEquals(4,repo.recentSources("a").size)
+    }
+
+    @Test fun oldProactiveMessagesRetireWithTheirDialogueAndRemainQuotable() = runBlocking {
+        val ledger = ChatLedger(store)
+        suspend fun contact(label: String, source: Long? = null): Long = repo.tx { db ->
+            val message = db.insertOrThrow("messages",null,android.content.ContentValues().apply {
+                put("friend_id","a"); put("body",label); put("mine",0); put("created",1L)
+            })
+            val opportunity = "daily:$label"
+            db.execSQL("INSERT INTO companion_opportunities(id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?, 'a', ?, 1, 1, 1, 0, 1, 'fixture', 'sent')",
+                arrayOf<Any?>(opportunity,source))
+            db.execSQL("INSERT INTO companion_receipts(message_id,role,opportunity_id,delivery) VALUES(?,'a',?,'sent')",
+                arrayOf<Any>(message,opportunity))
+            message
+        }
+        val old = contact("old")
+        turns(1)
+        val source = repo.recentSources("a").single().source
+        val linked = contact("linked",source.turnId)
+        val fresh = contact("fresh")
+        val before = ledger.completedMessages("a").map { it.id }
+        assertTrue(before.containsAll(listOf(old,linked,fresh)))
+        repo.tx { db -> db.execSQL("INSERT INTO memory_retired VALUES(?,?,?,?)",
+            arrayOf<Any>("a",source.turnId,source.version,"fixture")) }
+        assertEquals(listOf(fresh),ledger.completedMessages("a").map { it.id })
+        assertTrue(store.messages().map { it.id }.containsAll(listOf(old,linked,fresh)))
+        val quote = ChatReplyQuote(old,false,"old")
+        val turn = ledger.begin("a","引用","synthetic",quote=quote)
+        assertEquals(quote,ledger.context(turn.id).quote)
+    }
+
     @Test fun backgroundCheckStartsOnlyAfterFortyFirstSavedReply()=runBlocking{
         turns(40);val calls=java.util.concurrent.atomic.AtomicInteger();val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{calls.incrementAndGet();return receipt(request)}}
         val e=MemoryEngine(scope,repo,ModelAccess(vault),client,{});e.afterChat("a");delay(200);assertEquals(0,calls.get());turns(1);e.afterChat("a")

@@ -130,7 +130,27 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         avatarCache.reset();messagePrints=emptyMap();reload();markFailureGuidesSeen(turns);persona=store.persona();refreshUserAvatar();ids
     }}
     internal val memory:MemoryEngine get()=chatBinding.memory
-    private val manualMemoryJobs=mutableMapOf<String,Job>()
+    private val manualMemoryJobs=mutableStateMapOf<String,Job>()
+    private data class SummarySnapshot(val rules: MemoryRules, val rounds: Int,
+                                       val failure: MemoryBatchRepository.Failure?, val review: Boolean)
+    private var summarySnapshots by mutableStateOf(emptyMap<String, SummarySnapshot>())
+
+    internal fun summaryGuard(role: String, summarizing: Boolean, showRunning: Boolean = false): ChatSummaryGuard {
+        val snapshot = summarySnapshots[role] ?: return ChatSummaryGuard()
+        return ChatSummaryGuard.evaluate(snapshot.rules, snapshot.rounds, snapshot.failure, summarizing,
+            snapshot.review, showRunning || role in manualMemoryJobs)
+    }
+
+    internal var maintenanceTarget by mutableStateOf<String?>(null)
+    internal fun openMaintenance(role: String) {
+        open("processing-role", role)
+        maintenanceTarget = role
+        processingReturn = "chat"
+    }
+    internal fun openMemoryModel(role: String) {
+        val configId = modelVault.purposeId(ModelPurpose.MEMORY).ifBlank { modelVault.purposeId(ModelPurpose.CHAT) }
+        openModelsFromChat(role, configId = configId, purpose = ModelPurpose.MEMORY)
+    }
     private val chatBinding=ChatRunnerBinding.acquire(store,modelVault,diagnosticClient,processing,this)
     private val runner get()=chatBinding.runner
     internal suspend fun refreshChat(){reload()}
@@ -225,7 +245,25 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val avatarCache=RoleAvatarCache()
     private var messagePrints=emptyMap<String,MessageFingerprint>()
     init {viewModelScope.launch{CompanionRuntime.revision.collect{if(ready)reload()}}}
-    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val avatars=loadAvatars(f);if(id==reloadSerial){friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
+    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val avatars=loadAvatars(f)
+        val rules = processing.memoryRules().first
+        val batches = MemoryBatchRepository(processing)
+        val turnCounts = t.groupingBy { it.friendId }.eachCount()
+        val summaries = buildMap {
+            for (friend in f) {
+                val role = friend.id
+                val failure = batches.failure(role)
+                val review = batches.reviews(role).any { !it.acknowledged }
+                // A role with fewer total turns than its allowance cannot have an overflow.
+                // Avoid materializing the full dialogue and its media on every ordinary reload.
+                val couldOverflow = !rules.adaptiveContext && turnCounts.getOrDefault(role, 0) >
+                    rules.recentRounds.toLong() + rules.summaryRounds
+                if (couldOverflow || failure != null || review || role in manualMemoryJobs || role in store.memorySummary.roles.value || memory.catchUpRoles.value[role] == true) {
+                    put(role, SummarySnapshot(rules, processing.recentSources(role).size, failure, review))
+                }
+            }
+        }
+        if(id==reloadSerial){summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
     private suspend fun loadMessages():Pair<List<Message>,Map<String,MessageFingerprint>>{
         // A discarded reload must not publish fingerprints for rows the UI never received.
         // Capture the accepted pair before suspension; publish the new pair together in reload.
@@ -273,6 +311,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page == "detail") detailReturn = this.page
         if (page == "settings-memory") memorySettingsReturn = if(this.page in setOf("processing-role","role-learning","role-relationship")) this.page else "home"
         if (page in setOf("role-learning","role-relationship","processing-role")) processingReturn = if (this.page == "detail") "detail" else "home"
+        maintenanceTarget = null
         voiceGuideNotice = null
         modelsReturnChatId = null
         modelsTargetConfigId = null
@@ -324,15 +363,15 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     fun send(text:String,onPersisted:()->Unit={}):Boolean=sendImage(text,null,onPersisted=onPersisted)
     fun sendImage(text:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,onPersisted:()->Unit={}):Boolean {
-        if(saving||friends.none{it.id==activeId})return false
+        if(saving||friends.none{it.id==activeId}||summaryGuard(activeId, false).sendBlocked)return false
         return runner.sendImage(activeId,text,image,quote,onPersisted)
     }
     fun cancelChat(friendId:String){runner.cancel(friendId)}
-    fun cancelProcessing(id:String){memory.cancel(id)}
+    fun cancelProcessing(id:String){memory.cancel(id);manualMemoryJobs[id]?.cancel()}
     fun retryMemory(id:String){
-        if(id in store.memorySummary.roles.value||friends.none{it.id==id})return
+        if(id in manualMemoryJobs||id in store.memorySummary.roles.value||friends.none{it.id==id})return
         error=""
-        val job=viewModelScope.launch(start=CoroutineStart.LAZY){try{val result=memory.ensureRoom(id,forceOne=true,manualRetry=true);if(!result.success)error=processingMessage(result.code);reload()}finally{if(manualMemoryJobs[id]===currentCoroutineContext().job)manualMemoryJobs.remove(id)}}
+        val job=viewModelScope.launch(start=CoroutineStart.LAZY){try{val result=memory.catchUp(id,forceFirst=true,manualRetry=true);if(!result.success)error=processingMessage(result.code);reload()}finally{if(manualMemoryJobs[id]===currentCoroutineContext().job)manualMemoryJobs.remove(id)}}
         manualMemoryJobs[id]=job;job.start()
     }
     internal suspend fun previewRoleDeletion(id:String)=backup.previewRoleDeletion(id)

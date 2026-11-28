@@ -69,6 +69,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         save = { if (it == "purposes") it else "overview" }, restore = { it }
     )) { mutableStateOf(if(startAtPurposes)"purposes" else "overview") }
     var openedDirectlyToEdit by remember {mutableStateOf(false)}
+    var directPurposes by rememberSaveable {mutableStateOf(false)}
     SideEffect { ProcessDiagnostics.view(when(screen) {
         "purposes" -> "models-purposes"; "edit" -> "model-editor"; "providers" -> "model-providers"; "voice-studio" -> "voice-studio"; else -> "models"
     }) }
@@ -116,7 +117,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         keyDraft.invalidate()
         state.clearResult()
         if(screen=="providers"){screen=providerReturn;return}
-        if(screen=="purposes"){if(startAtPurposes)onBack() else screen="overview";return}
+        if(screen=="purposes"){if(startAtPurposes||directPurposes)onBack() else screen="overview";return}
         key="";reveal=false
         if(screen=="edit"){
             val directReturn=returnToChatOnDone&&openedDirectlyToEdit
@@ -144,6 +145,9 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         if(target!=null){
             openedDirectlyToEdit=true
             edit(target,embedding=ProviderCatalog.modelKind(target)==ProviderModelKind.TEXT_EMBEDDING)
+        } else if(initialPurpose==ModelPurpose.MEMORY) {
+            directPurposes=returnToChatOnDone
+            screen="purposes"
         }
     }
     DisposableEffect(lifecycle){
@@ -233,7 +237,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         }else if(panel=="purposes"){
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                 if(state.status.isNotBlank())Notice(state.status,state.statusError)
-                PurposeSelection(state)
+                PurposeSelection(state, only = if (directPurposes) ModelPurpose.MEMORY else null)
             }
         }else if(panel=="providers"){
             OutlinedTextField(query,{query=it.take(80)},placeholder={Text("搜索服务商")},singleLine=true,leadingIcon={ControlIcon("search")},modifier=Modifier.fillMaxWidth().padding(horizontal=UiSpace.page,vertical=12.dp).testTag("provider-search"),shape=RoundedCornerShape(16.dp),colors=OutlinedTextFieldDefaults.colors(unfocusedContainerColor=Paper,focusedContainerColor=Paper,unfocusedBorderColor=Color.Transparent))

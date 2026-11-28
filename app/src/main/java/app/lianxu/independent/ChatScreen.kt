@@ -241,8 +241,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
             pacedShown++
         }
     }
+    val summaryRoles by vm.processing.store.memorySummary.roles.collectAsState()
+    val catchUps by vm.memory.catchUpRoles.collectAsState()
+    val catchingUp = catchUps[friend.id] == true
+    val guard = vm.summaryGuard(friend.id, friend.id in summaryRoles || catchingUp, catchingUp)
     val typing=vm.chatSending
-    fun send(sent:String=draft,version:Long=draftVersion){if((sent.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable&&
+    fun send(sent:String=draft,version:Long=draftVersion){if(!guard.sendBlocked&&(sent.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable&&
         (version>submittedVersion||version==submittedVersion&&!vm.chatSending&&version>persistedVersion)){
         val previous=submittedVersion
         submittedVersion=version
@@ -271,6 +275,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
             IconButton(onClick={vm.open("detail",friend.id)},modifier=Modifier.size(UiSpace.action).testTag("chat-role-detail").semantics{contentDescription="角色资料"}){ControlIcon("more")}
         }
+        ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{val p=it.localToWindow(Offset.Zero);viewport=Rect(p,it.size.toSize())}){
             val width=minOf(320.dp,maxWidth*.78f-32.dp)
             val historyHeight=maxHeight
@@ -405,6 +410,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     .testTag("chat-action-toast").padding(horizontal = 16.dp, vertical = 8.dp), color = Ink)
             }
         }
+        if (guard.sendBlocked) ChatSummarySendHint(guard)
         androidx.compose.animation.AnimatedVisibility(draftState.quote.value!=null) {
             draftState.quote.value?.let { QuoteStrip(it,friend.name,Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 2.dp).testTag("chat-composer-quote"),true) {
                 draftState.quote.value=null; draftVersion++
@@ -428,7 +434,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             placeholder={Text("说点什么…",style=MaterialTheme.typography.bodyLarge)},shape=shape,colors=fieldColors,contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp))
                     })
                 val stopping=vm.chatSending&&draft.isBlank()&&selectedImage==null
-                val enabled=stopping||(draft.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable
+                val enabled=stopping||!guard.sendBlocked&&(draft.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable
                 val dark=Paper.luminance()<.5f
                 val actionColor=when{
                     stopping->if(dark)Color(0xFFE9B6B1)else Color(0xFF915753)
