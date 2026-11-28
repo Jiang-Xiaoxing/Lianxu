@@ -114,6 +114,7 @@ class CompanionFlowUiTest {
         requireExistingNotificationPermission()
         openCompanionPage();waitForEnabledCompanionSwitch();ui.onNodeWithTag("companion-enabled").performClick()
         ui.waitUntil(10000){vm().companionPolicy=="enabled"}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("companion-background-close").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("companion-background-close").performClick()
         open();ui.onNodeWithTag("message-input").performTextInput("【合成测试】今天做一个练习面试")
         ui.onNodeWithTag("send-message").performClick()

@@ -5,16 +5,16 @@ import org.junit.Test
 
 class UpdatesPresentationTest {
     @Test fun release108HasShortHighlightsAndPreservesPreviousEntry(){
-        val note=requireNotNull(LocalReleaseNotes.forVersion(75L))
+        val note=requireNotNull(LocalReleaseNotes.forVersion(76L))
         assertEquals("1.0.8",note.version)
         val highlights=UpdatesPresentation.noticeSummary(note)
         assertTrue(highlights.size in 6..7)
         assertTrue(highlights.all{it.length<=32})
-        for(word in listOf("按机型","测试横幅","底部展开","核对范围","最新版","旧备份","头像和正文","未读数字","回弹","向右弹入","原话时间","重发","复制一份","朗读"))
+        for(word in listOf("按机型","测试横幅","每日主动规划","双列时间抽屉","流式读写","取消固定上限","工具包的应用通知","头像和正文","未读数字","回弹","向右弹入","原话时间","重发","复制一份","朗读"))
             assertTrue(word,highlights.any{word in it})
         val details=UpdatesPresentation.summary(note)
         for(word in listOf("后台运行提示","顶部横幅与锁屏显示","步骤卡","来源快照","版本 22","角色包","每批总结轮数","逐批补跑","主动消息","引用","时间参考","工具说明","最末尾","纯文字","辅助看图","逐字引用","对应消息","就地重试","原样再发","输入框草稿")) assertTrue(word,details.any{word in it})
-        assertTrue(note.limits.any{"不要卸载" in it && "67 至 74" in it})
+        assertTrue(note.limits.any{"不要卸载" in it && "67 至 75" in it})
         assertEquals("1.0.7",LocalReleaseNotes.forVersion(66)?.version)
     }
 
