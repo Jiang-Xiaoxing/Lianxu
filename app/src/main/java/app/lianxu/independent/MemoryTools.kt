@@ -108,16 +108,16 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     private fun writeDefinition():Map<String,Any> {
         fun field(type:String,description:String)=mapOf("type" to type,"description" to description)
-        return mapOf("type" to "function","function" to mapOf("name" to "agent_memory_update","description" to "依据用户原话写记忆，随回复提交，保留人工保护。S1是当前句，S2起按可用历史用户原话从早到晚编号。相对日期按来源时间和时区计算。",
+        return mapOf("type" to "function","function" to mapOf("name" to "agent_memory_update","description" to "依据可见的用户原话写记忆，随回复提交，保留人工保护。把要记住的用户原话逐字填进 quote（当前句或前面可见的用户原话均可），系统会自动匹配来源并按该句发送时间与时区计算相对日期。",
             "parameters" to mapOf("type" to "object","properties" to mapOf(
                 "op" to mapOf("type" to "string","enum" to listOf("add","update","cancel","complete","retract")),
                 "target" to field("string","已有记忆或待确认的M编号；add不填"),"content" to field("string","仅概括所引用户事实"),
-                "quote" to field("string","逐字引用对应事实，默认整句。日期事实须含完整时间词，不绑定无关日期"),
+                "quote" to field("string","逐字引用要记住的用户原话（当前句或前面可见的用户原话），默认当前整句；日期事实须含完整时间词，不绑定无关日期"),
                 "category" to mapOf("type" to "string","enum" to MemoryCategory.entries.filter{it.modern}.map{it.name}),
                 "about" to mapOf("type" to "string","enum" to MemoryAbout.entries.map{it.name}),
                 "importance" to mapOf("type" to "string","enum" to MemoryImportance.entries.map{it.name}),"gist" to field("string","40字内的大意，不带数字、地名和原句细节"),"trace" to field("string","8字内印象"),
-                "evidence" to mapOf("type" to "array","items" to mapOf("type" to "string","description" to "来源编号，默认S1"),"maxItems" to 1),
-                "time_text" to field("string","逐字引用所选S原话的时间词；日期类事实必填，非日期事实可空"),"date_type" to mapOf("type" to "string","enum" to listOf("day","habit","birthday"),"description" to "生日不猜年份；habit仅用于无具体日期的习惯"),
+                "evidence" to mapOf("type" to "array","items" to mapOf("type" to "string","description" to "通常不填，系统按 quote 自动定位可见用户原话；仅兼容显式 S 编号"),"maxItems" to 1),
+                "time_text" to field("string","逐字引用所引用户原话中的时间词；日期类事实必填，非日期事实可空"),"date_type" to mapOf("type" to "string","enum" to listOf("day","habit","birthday"),"description" to "生日不猜年份；habit仅用于无具体日期的习惯"),
                 "tags" to mapOf("type" to "array","items" to mapOf("type" to "string")),"doubt" to field("string","仍拿不准时填写理由，不能伪装成已确定事实")),"required" to listOf("op"))))
     }
     suspend fun run(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?=null,onEvent:(suspend(TextStreamEvent)->Unit)?=null,onToolActivity:(suspend(ChatToolActivity)->Unit)?=null):TextChatResult = runLoop(config,key,request,client,onResponseStart,onEvent,onToolActivity)
