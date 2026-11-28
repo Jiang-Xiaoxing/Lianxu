@@ -62,6 +62,66 @@ class BackupUiTest {
     private fun exportAll(keys:Boolean){val n=saves.size;ui.onNodeWithTag("backup-export-all").performScrollTo().performClick();ui.onNodeWithText("是否包含 API 密钥？").assertExists();assertEquals(n,saves.size);ui.onNodeWithTag(if(keys)"backup-with-keys"else"backup-without-keys").performClick();if(keys){ui.onNodeWithTag("backup-password").performTextInput("synthetic-test-password");ui.onNodeWithTag("backup-password-again").performTextInput("synthetic-test-password");ui.onNodeWithTag("backup-password-ok").performClick()};waitSaved(n)}
     private fun open(mode:String){openUri=saves.last();ui.onNodeWithTag("archive-open").performScrollTo().performClick();returnFromPicker();ui.waitUntil(30000){ui.onAllNodesWithTag("archive-mode-add").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithTag(if(mode=="ADD")"archive-mode-add"else"archive-mode-replace").performClick();ui.onNodeWithTag("archive-preview").performScrollTo().performClick();ui.waitUntil(30000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}}
     private fun shot(label:String){ui.mainClock.advanceTimeBy(600);ui.waitForIdle();instrument.waitForIdleSync();SystemClock.sleep(350);val b=if(label=="replace-confirm"||label=="role-picker-in-page"||label=="backup-help-sheet")instrument.uiAutomation.takeScreenshot()else ui.onNodeWithTag("backup-test-container").captureToImage().asAndroidBitmap();File(instrument.targetContext.filesDir,"backup-ui-$label.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}
+    private fun sheetShot(label:String) {
+        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
+        instrument.uiAutomation.waitForIdle(300,4000)
+        val image=instrument.uiAutomation.takeScreenshot()
+        try {
+            File(instrument.targetContext.getExternalFilesDir("v75-backup-screenshots"),"$label.png").outputStream().use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+            }
+        } finally { image.recycle() }
+    }
+
+    @Test fun lightSheetsPreserveSelectionsAndCancelSafely() = verifySheets(false)
+    @Test fun darkConfirmationsKeepPrivacyAndOverwriteDistinct() = verifySheets(true)
+
+    private fun verifySheets(dark:Boolean) {
+        show(dark=dark)
+        val mode=if(dark) "dark" else "light"
+        val before=vm.friends
+        if(!dark) {
+            ui.onNodeWithTag("backup-role-entry").performClick()
+            ui.onNodeWithTag("archive-export-seed-lin").performClick().assertIsSelected()
+            sheetShot("01-role-picker-light")
+            ui.onNodeWithText("取消").performClick()
+            ui.onNodeWithTag("backup-export-all").performClick()
+            sheetShot("02-keys-choice-light")
+            ui.onNodeWithTag("backup-with-keys").performClick()
+            sheetShot("03-password-light")
+            ui.onNodeWithTag("backup-password-ok").performClick()
+            ui.onNodeWithText("密码至少 ${BackupKeySeal.MIN_PASSWORD} 位").assertIsDisplayed()
+            ui.onNodeWithTag("backup-password-visibility").performClick().assertContentDescriptionEquals("隐藏密码")
+            ui.onNodeWithTag("backup-password").performTextInput("test-only")
+            ui.onNodeWithTag("backup-password-ok").assertIsDisplayed()
+            ui.onNodeWithText("取消").performClick()
+            assertTrue(saves.isEmpty())
+        }
+        exportAll(false)
+        openUri=saves.last()
+        ui.onNodeWithTag("archive-open").performScrollTo().performClick()
+        returnFromPicker()
+        ui.waitUntil(15000){ui.onAllNodesWithTag("archive-mode-replace").fetchSemanticsNodes().isNotEmpty()}
+        if(!dark) sheetShot("04-import-mode-light")
+        ui.onNodeWithTag("archive-mode-replace").performClick()
+        ui.onNodeWithTag("archive-preview").performScrollTo().performClick()
+        ui.waitUntil(15000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}
+        val impact=ui.onNodeWithTag("archive-impact").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        ui.onNodeWithTag("archive-import").performScrollTo().performClick()
+        ui.onNode(hasText(impact) and !hasTestTag("archive-impact")).assertIsDisplayed()
+        sheetShot("05-confirm-overwrite-$mode")
+        ui.onNodeWithContentDescription("关闭").performClick()
+        assertEquals(before,vm.friends)
+        ui.onNodeWithTag("backup-tab-diagnostics").performClick()
+        ui.onNodeWithTag("backup-detailed").performScrollTo().performClick()
+        ui.onNodeWithTag("backup-export-diagnostics").performScrollTo().performClick()
+        ui.onNodeWithTag("confirm-detailed-export").assertIsDisplayed()
+        sheetShot("06-diagnostic-export-$mode")
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(1,saves.size)
+    }
+
     private fun swipeTab(left:Boolean){ui.onNodeWithTag("role-archive-page").performTouchInput{swipe(Offset(width*(if(left).8f else .2f),height*.5f),Offset(width*(if(left).2f else .8f),height*.5f),400)}}
     @Test fun swipeDirectionsBoundariesAndClicksKeepSelectedTabAndPanelTogether(){
         show()
@@ -143,12 +203,11 @@ class BackupUiTest {
         assertEquals("1",runBlocking{vm.processing.store.preference(EXPORT_DETAIL_PREF,"0")});vm.diagnosticPersist=null
     }
     @Test fun detailedExportConfirmationUsesDarkThemeAndKeepsBothActions() {
-        var errorColor = 0
+        val privacyColor = androidx.compose.ui.graphics.Color(0xFF3F2724).toArgb()
         var cancelled = false
         var confirmed = false
         ui.setContent {
             LianxuTheme(true) {
-                errorColor = androidx.compose.material3.MaterialTheme.colorScheme.error.toArgb()
                 DiagnosticExportDialog({ cancelled = true }, { confirmed = true })
             }
         }
@@ -157,7 +216,7 @@ class BackupUiTest {
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         bitmap.recycle()
-        assertTrue(pixels.count { it == errorColor } > pixels.size / 4)
+        assertTrue(pixels.count { it == privacyColor } > pixels.size / 4)
         ui.onNodeWithText("取消").performClick()
         ui.runOnIdle { assertTrue(cancelled); assertFalse(confirmed) }
         button.performClick()
@@ -315,7 +374,11 @@ class BackupUiTest {
         export.performClick()
         ui.onNodeWithText("继续导出").assertIsDisplayed()
         ui.waitUntil(5000) { !ui.activity.hasWindowFocus() }
-        instrument.uiAutomation.executeShellCommand("input tap 2 80").close()
+        val screen = instrument.targetContext.resources.displayMetrics
+        val outsideX = screen.widthPixels / 2
+        val outsideY = screen.heightPixels / 4
+        val tap = instrument.uiAutomation.executeShellCommand("input tap $outsideX $outsideY")
+        ParcelFileDescriptor.AutoCloseInputStream(tap).use { it.readBytes() }
         ui.waitUntil(5000) { ui.onAllNodesWithText("继续导出").fetchSemanticsNodes().isEmpty() }
         assertEquals(n,saves.size)
         export.performClick()
@@ -323,7 +386,7 @@ class BackupUiTest {
         ui.onNodeWithText("继续导出").performClick()
         assertEquals(n,saves.size)
         export.performClick()
-        ui.onNodeWithText("密钥和登录凭据不会写入日志。").assertIsDisplayed()
+        ui.onNodeWithText("API 密钥与登录凭据不会写入日志").assertIsDisplayed()
         ui.waitForIdle()
         SystemClock.sleep(500) // Let the native dialog window finish fading in before capturing it.
         instrument.uiAutomation.takeScreenshot().let { bitmap ->

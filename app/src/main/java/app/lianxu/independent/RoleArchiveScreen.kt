@@ -14,9 +14,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import java.io.FilterOutputStream
@@ -143,25 +140,15 @@ private class PendingBackup(val archive:BackupRepository.Export?=null,val bytes:
     }
     if(help)BackupHelpDialog(section==1){help=false}
     if(chooseRole)BackupRoleDialog(vm.friends,selected,{selected=it},{chooseRole=false}){chooseRole=false;export(selected,false)}
-    if(chooseKeys)AlertDialog(onDismissRequest={chooseKeys=false},title={Text("是否包含 API 密钥？")},text={Text("不包含密钥也会备份服务和模型设置，不用设密码。包含密钥时要设一个备份密码，密钥会用它加密；在其他手机覆盖导入时输入同一密码，就能直接使用你的 API 密钥。密码忘了就取不回密钥，只能重新填。返回可取消。")},confirmButton={TextButton({chooseKeys=false;export(null,false)},modifier=Modifier.testTag("backup-without-keys")){Text("不包含密钥（推荐）")}},dismissButton={TextButton({chooseKeys=false;exportPassword=true},modifier=Modifier.testTag("backup-with-keys")){Text("包含密钥（设密码）")}})
-    if(exportPassword)BackupPasswordDialog("设置备份密码","密钥会用这个密码加密。导入时要输入同一个密码，忘了就取不回密钥。",twice=true,dismiss={exportPassword=false}){pw->exportPassword=false;export(null,true,pw)}
-    if(importPassword)BackupPasswordDialog("输入备份密码","这份备份里的密钥加了密码，请输入导出时设的密码。",twice=false,dismiss={importPassword=false}){pw->importPassword=false;apply(true,pw)}
-    if(chooseMode)AlertDialog(onDismissRequest={chooseMode=false},title={Text("第 1 步：选择导入方式")},text={Text("新增只添加包内角色及其资料，保留当前角色和模型设置，不启用包内凭据。覆盖单角色需明确选择目标；覆盖全部备份会替换整个软件的数据和设置，下一步先预览范围。")},confirmButton={TextButton({chooseMode=false;mode="ADD";target="";clearPreview()},modifier=Modifier.testTag("archive-mode-add")){Text("新增（推荐）")}},dismissButton={TextButton({chooseMode=false;mode="REPLACE";target="";clearPreview()},modifier=Modifier.testTag("archive-mode-replace")){Text("覆盖")}})
-    if(confirm&&impact!=null)AlertDialog(onDismissRequest={confirm=false},title={Text("确认按预览范围覆盖？")},text={Column(Modifier.verticalScroll(rememberScrollState())){Text(impact);Text("请先保存可用备份。取消不会改动资料；失败时事务回滚，不向任何服务自动发送。")}},confirmButton={TextButton({confirm=false;val p=preview;if(p!=null&&p.pack.all&&BackupKeySeal.sealed(p.pack.root))importPassword=true else apply(true)},modifier=Modifier.testTag("archive-confirm-overwrite")){Text("确认覆盖")}},dismissButton={TextButton({confirm=false}){Text("取消")}})
-}
-
-@Composable private fun BackupPasswordDialog(title:String,note:String,twice:Boolean,dismiss:()->Unit,done:(CharArray)->Unit){
-    var first by remember{mutableStateOf("")};var second by remember{mutableStateOf("")};var problem by remember{mutableStateOf("")}
-    val hidden=PasswordVisualTransformation();val keyboard=KeyboardOptions(keyboardType=KeyboardType.Password)
-    AlertDialog(onDismissRequest={first="";second="";dismiss()},title={Text(title)},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        Text(note,style=MaterialTheme.typography.bodySmall,color=Muted)
-        OutlinedTextField(first,{first=it;problem=""},label={Text("备份密码")},singleLine=true,visualTransformation=hidden,keyboardOptions=keyboard,modifier=Modifier.fillMaxWidth().testTag("backup-password"))
-        if(twice)OutlinedTextField(second,{second=it;problem=""},label={Text("再输一次")},singleLine=true,visualTransformation=hidden,keyboardOptions=keyboard,modifier=Modifier.fillMaxWidth().testTag("backup-password-again"))
-        if(problem.isNotEmpty())Text(problem,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-    }},confirmButton={TextButton({
-        val a=first.toCharArray();val b=(if(twice)second else first).toCharArray()
-        val issue=if(twice)BackupKeySeal.passwordProblem(a,b) else if(a.isEmpty())"请输入备份密码" else null
-        b.fill('\u0000')
-        if(issue!=null){a.fill('\u0000');problem=issue}else{first="";second="";done(a)}
-    },modifier=Modifier.testTag("backup-password-ok")){Text("确定",color=GreenText)}},dismissButton={TextButton({first="";second="";dismiss()}){Text("取消")}})
+    if(chooseKeys) BackupKeysSheet({chooseKeys=false},{chooseKeys=false;export(null,false)},{chooseKeys=false;exportPassword=true})
+    if(exportPassword) BackupPasswordDialog(twice=true,dismiss={exportPassword=false}) { pw -> exportPassword=false;export(null,true,pw) }
+    if(importPassword) BackupPasswordDialog(twice=false,dismiss={importPassword=false}) { pw -> importPassword=false;apply(true,pw) }
+    if(chooseMode) BackupImportModeSheet({chooseMode=false}) { choice ->
+        chooseMode=false;mode=choice;target="";clearPreview()
+    }
+    if(confirm && impact!=null) BackupOverwriteSheet(impact,{confirm=false}) {
+        confirm=false
+        val p=preview
+        if(p!=null && p.pack.all && BackupKeySeal.sealed(p.pack.root)) importPassword=true else apply(true)
+    }
 }
