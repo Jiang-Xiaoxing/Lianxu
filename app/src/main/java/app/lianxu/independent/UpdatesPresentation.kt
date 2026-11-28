@@ -20,16 +20,14 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
-        74L->listOf(
-            "新消息横幅显示角色头像和正文，进聊天清除后台回复通知",
-            "聊天列表与底栏显示未读数字，旧聊天和导入记录不误报",
-            "发送按钮轻按回弹，新气泡向右弹入，翻看历史不重播",
-            "当场记忆逐字引用原话，自动对上来源，按原话时间算日期",
-            "出字前停止免提示；长按自己气泡重发，最新未回复就地重试，保留草稿",
-            "模型配置可「复制一份」，换同家模型不用重填地址和密钥",
-            "长按角色文字可朗读，缺语音服务或音色时可直达设置",
-            "记忆总结卡住可重试，积压超限会暂停发送并保留草稿",
-            "思考提示移到末尾，发纯文字可复用之前的图片和视频观察"
+        75L->listOf(
+            "开启通知后可按机型核对横幅和锁屏开关，当场发测试横幅",
+            "备份、诊断、报错和记忆编辑从底部展开，导入前可核对范围",
+            "记忆与原话只留最新版，胶囊同步更新，旧备份仍能导入",
+            "新消息横幅带头像和正文，聊天列表和底栏显示未读数字",
+            "发送按钮轻按回弹，新消息气泡向右弹入",
+            "当场记忆按原话时间记录，长按自己的消息可重发",
+            "模型配置可复制一份，长按角色文字可朗读"
         )
         66L->listOf(
             "重做聊天长按暖纸胶囊菜单，支持复制、保存相册与引用回复。",
@@ -64,7 +62,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
-        74L->note.changes
+        75L->note.changes
         66L->listOf(
             "重做聊天长按暖纸细胶囊菜单，支持按气泡复制、语音转文字、保存相册与引用回复。思考随回复完成而收起，展开长文时边缘渐隐，工具节点执行中轻轻呼吸，结束后用柔绿或柔赭红提示结果。",
             "主动联系升级为每日轻规划，新增夜间免打扰、后台运行引导与柔和页面过渡。",
