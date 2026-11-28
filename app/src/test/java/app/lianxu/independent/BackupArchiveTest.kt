@@ -54,11 +54,12 @@ class BackupArchiveTest {
         val failure=runCatching{BackupArchive.read(stream)}.exceptionOrNull()
         assertNotNull(failure);assertTrue(failure!!.message.orEmpty().contains("ZIP结尾"))
     }
-    @Test fun zipBombJsonIsStoppedAtEightMiB(){
-        val out=ByteArrayOutputStream();ZipOutputStream(out).use{z->z.putNextEntry(ZipEntry("backup.json"));val block=ByteArray(8192){' '.code.toByte()}
-            repeat(BackupArchive.MAX_JSON/block.size+1){z.write(block)};z.closeEntry()}
-        assertTrue(out.size()<100000)
-        assertTrue(runCatching{BackupArchive.read(out.toByteArray().inputStream())}.isFailure)
+    @Test fun exaggeratedCentralSizeFailsBeforeInflation(){
+        val forged=bytes()
+        val central=(0..forged.size-46).first{forged[it]==0x50.toByte() && forged[it+1]==0x4b.toByte() && forged[it+2]==1.toByte() && forged[it+3]==2.toByte()}
+        java.nio.ByteBuffer.wrap(forged).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(central+24,64*1024*1024)
+        val failure=runCatching{BackupArchive.read(forged.inputStream())}.exceptionOrNull()
+        assertTrue(failure.toString(),failure?.message.orEmpty().contains("膨胀"))
     }
     @Test fun writerRejectsReservedAndNoncanonicalAssetPathsBeforeWriting(){
         for(name in listOf("backup.json","manifest.json","assets/../0.bin","assets\\0.bin","assets/a.bin")){
@@ -68,7 +69,7 @@ class BackupArchiveTest {
         var largestRead=0
         val files=object:BackupAssets(){
             override val names=(0..2).map{"assets/$it.bin"}.toSet()
-            override fun length(name:String)=BackupArchive.MAX_FILE.toLong()
+            override fun length(name:String)=48_000_000L
             override fun get(key:String):ByteArray?=error("whole-resource materialization is forbidden")
             override fun open(name:String)=object:InputStream(){var left=length(name)
                 override fun read():Int=if(left-->0)0 else -1
@@ -77,20 +78,23 @@ class BackupArchiveTest {
             override fun close()=Unit
         }
         val out=ByteArrayOutputStream();BackupArchive.write(root(),files,out)
-        BackupArchive.read(out.toByteArray().inputStream()).use{pack->assertTrue(pack.files is ZipBackupAssets);assertEquals(120_000_000L,BackupAssetIO.total(pack.files));assertEquals(3,pack.files.size)}
+        BackupArchive.read(out.toByteArray().inputStream()).use{pack->assertTrue(pack.files is ZipBackupAssets);assertEquals(144_000_000L,BackupAssetIO.total(pack.files));assertEquals(3,pack.files.size)}
         assertTrue(largestRead<=BackupAssetIO.BUFFER)
     }
-    @Test fun writerRejectsOversizeJsonBeforeWriting(){
-        val r=root();val same="x".repeat(2*1024*1024);repeat(4){r["preferences"].asJsonObject.addProperty("synthetic-$it",same)}
-        val out=ByteArrayOutputStream();assertTrue(runCatching{BackupArchive.write(r,emptyMap(),out)}.isFailure);assertEquals(0,out.size())
+    @Test fun dailyPlanSettingInFullArchiveKeepsItsEncoding(){
+        val plan=DailyPlanSettings(false,22*60+15,3)
+        val settings=root().apply { getAsJsonObject("preferences").addProperty(DailyPlanSettings.KEY,plan.encode()) }
+        BackupArchive.read(bytes(settings).inputStream()).use {
+            assertTrue(it.all)
+            assertEquals(plan,DailyPlanSettings.decode(it.root.getAsJsonObject("preferences")[DailyPlanSettings.KEY].asString))
+        }
     }
-    @Test fun finalPreflightRejectsAvatarThatPushesOtherwiseValidDataOverLimit(){
-        val r=root();val payload="x".repeat(1_950_000);repeat(4){r["preferences"].asJsonObject.addProperty("synthetic-$it",payload)}
-        BackupArchive.preflight(r,emptyMap())
+    @Test fun largeMetadataAndAvatarRoundTrip(){
+        val r=root()
+        val payload="x".repeat(1024*1024)
+        repeat(10){r["preferences"].asJsonObject.addProperty("synthetic-$it",payload)}
         r["preferences"].asJsonObject.addProperty(UserAvatarData.KEY,UserAvatarData.encode(ByteArray(UserAvatarData.MAX_BYTES)))
-        val original="existing synthetic backup".toByteArray();val destination=ByteArrayOutputStream().apply{write(original)}
-        val failure=runCatching{BackupArchive.preflight(r,emptyMap());BackupArchive.write(r,emptyMap(),destination)}.exceptionOrNull()
-        assertNotNull(failure);assertTrue(failure!!.message.orEmpty().contains("8 MiB"));assertArrayEquals(original,destination.toByteArray())
+        BackupArchive.read(bytes(r).inputStream()).use{assertEquals(r,it.root)}
     }
     @Test fun legacyRulesRemainStrictAndValidLegacyStillReads(){
         val r=JsonParser.parseString("""{"scope":"role","character":{"id":"synthetic","name":"林澈","bio":"虚构成年人","prompt":"测试","tone":0},"prompts":{},"records":{}}""").asJsonObject

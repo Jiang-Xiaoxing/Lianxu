@@ -38,24 +38,24 @@ internal class RoleArchiveRepository(private val store:Store) {
         data["chat_turns"]?.asJsonArray?.forEach{v->v.asJsonObject.apply{addProperty("config_id","");addProperty("owner_session","")}}
         return JsonObject().apply{addProperty("scope",if(records)"records" else "role");add("character",friend);add("prompts",prompts);add("records",data)}
     }
-    suspend fun export(id:String,records:Boolean):JsonObject=atomic{db->if(records)require(!db.rawQuery("SELECT 1 FROM chat_images WHERE friend_id=? LIMIT 1",arrayOf(id)).use{it.moveToFirst()}){"聊天含图片或视频，请使用设置中的完整数据备份"};idle(db,id);snapshot(db,id,records).also{validate(db,RoleArchive.validate(it.toString().toByteArray()))}}
+    suspend fun export(id:String,records:Boolean):JsonObject=atomic{db->if(records)require(!db.rawQuery("SELECT 1 FROM chat_images WHERE friend_id=? LIMIT 1",arrayOf(id)).use{it.moveToFirst()}){"聊天含图片或视频，请使用设置中的完整数据备份"};idle(db,id);snapshot(db,id,records).also{validate(db,RoleArchive.validateRoot(it))}}
     suspend fun preview(archive:RoleArchive.Package,target:String?):Preview=atomic{db->
         validate(db,archive)
         if(target==null)Preview(archive,null,null,"新增独立角色，不修改任何现有角色。\n${archive.summary}")
         else {idle(db,target);val old=snapshot(db,target,true);val f=old["character"].asJsonObject
             val counts=old["records"].asJsonObject
-            Preview(archive,target,RoleArchive.hash(old.toString().toByteArray()),if(archive.scope=="role")
+            Preview(archive,target,BackupJson.measure(old).second,if(archive.scope=="role")
                 "覆盖「${f["name"].asString}」的名字、介绍、角色提示和表达设置。保留聊天和记忆记录；关系性格和起点保持不变；取消该角色旧处理任务。"
                 else "覆盖「${f["name"].asString}」全部角色资料及记录：本地聊天 ${counts["messages"].asJsonArray.size()} 条、记忆 ${counts["memory_current"].asJsonArray.size()} 条将由包内资料替换。旧任务与派生缓存会清理，无法在此撤销，请先导出备份。\n${archive.summary}")
         }
     }
     suspend fun commit(preview:Preview,confirmOverwrite:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={}):String=atomic(mutation=true){db->
         check(lease.isActive()){"导入已取消"}
-        val archive=RoleArchive.validate(preview.archive.raw.toByteArray());require(archive.digest==preview.archive.digest)
+        val archive=RoleArchive.validateRoot(preview.archive.root());require(archive.digest==preview.archive.digest)
         validate(db,archive)
         val target=preview.target
         if(target!=null){store.memorySummary.requireEditable(target);require(confirmOverwrite){"覆盖需要再次确认"};idle(db,target)
-            require(RoleArchive.hash(snapshot(db,target,true).toString().toByteArray())==preview.fingerprint){"本地资料已变化，请重新预览"}
+            require(BackupJson.measure(snapshot(db,target,true)).second==preview.fingerprint){"本地资料已变化，请重新预览"}
         }
         val root=archive.root()
         val id=target?:UUID.randomUUID().toString()

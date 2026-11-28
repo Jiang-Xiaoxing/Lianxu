@@ -23,19 +23,14 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private val globalKeys=setOf(DailyPlanSettings.KEY,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
     private val legacy=RoleArchiveRepository(store)
     private val repo=ProcessingRepository(store)
-    private class Budget {
-        private var json=0L
-        fun json(value:JsonElement){json+=value.toString().toByteArray(Charsets.UTF_8).size;require(json<=BackupArchive.MAX_JSON){"备份文字资料超过8 MiB，请先减少资料后重试"}}
-        fun asset(size:Int){require(size in 0..BackupArchive.MAX_FILE){"单个资源超过安全上限"}}
-    }
-    private fun rows(db:SQLiteDatabase,table:String,id:String,budget:Budget):JsonArray {
+    private fun rows(db:SQLiteDatabase,table:String,id:String):JsonArray {
         val predicate=when(table){
             in companionTables->"role=?"
             "message_state","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)"
             "memory_operations","memory_batch_reviews"->"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
             else->"friend_id=?"
         }
-        return db.rawQuery("SELECT * FROM $table WHERE $predicate ORDER BY rowid",arrayOf(id)).use{c->JsonArray().apply{while(c.moveToNext())add(row(c).also{budget.json(it)})}}
+        return db.rawQuery("SELECT * FROM $table WHERE $predicate ORDER BY rowid",arrayOf(id)).use{c->JsonArray().apply{while(c.moveToNext())add(row(c))}}
     }
     private fun row(c:Cursor)=JsonObject().apply{c.columnNames.forEachIndexed{i,k->when(c.getType(i)){Cursor.FIELD_TYPE_NULL->add(k,JsonNull.INSTANCE);Cursor.FIELD_TYPE_INTEGER->addProperty(k,c.getLong(i));Cursor.FIELD_TYPE_STRING->addProperty(k,c.getString(i));Cursor.FIELD_TYPE_FLOAT->addProperty(k,c.getDouble(i));else->error("资料含不支持的列类型")}}}
     private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,value FROM preferences ORDER BY key",null).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
@@ -48,9 +43,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      */
     private val derivedPrefixes=listOf("relationship-cache:","memory-core-set:")
     private fun ignored(key:String)=key.startsWith(ChatUnread.KEY_PREFIX)||derivedPrefixes.any{key.startsWith(it)}||key.startsWith(ChatToolJournal.PREFIX)||key.startsWith(ChatReplyQuote.PREFIX)||key.startsWith(OrderedChatReply.PREFIX)||key.startsWith("memory-tools:")||key.startsWith(ChatLedger.ERROR_PREFIX)||key.startsWith(ContactFailures.ERROR_PREFIX)||key.startsWith(ModelStatusStore.PREFIX)||key.startsWith("memory-batch-failure:")||key.startsWith("memory-vectors-v1:")||key.startsWith("model-vault-generation:")
-    private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,budget:Budget=Budget(),valid:()->Unit={}):JsonObject {
-        val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it).also(budget::json)}
-        val tables=JsonObject();order.forEach{table->tables.add(table,rows(db,table,id,budget))}
+    private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
+        val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
+        val tables=JsonObject();order.forEach{table->tables.add(table,rows(db,table,id))}
         // A pill whose anchor message is not in this export could never be placed after restore.
         run{
             val messageIds=tables["messages"].asJsonArray.map{it.asJsonObject["id"].asLong}.toSet()
@@ -75,10 +70,10 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val preferences=JsonObject();prefs(db).filterKeys{roleKey(it,id,turns,batches)}.forEach{(k,raw)->
             val v=if(k.startsWith(ChatToolJournal.PREFIX))ChatToolJournal.forBackup(raw,memoryIds,tables["messages"].asJsonArray.map{it.asJsonObject["id"].asLong}.toSet()) else raw
             // Retired example records remain opaque history; there is no picker to resume.
-            budget.json(JsonPrimitive(v));preferences.addProperty(k,v)
+            preferences.addProperty(k,v)
         }
         val assets=JsonArray();db.rawQuery("SELECT path,kind,mime,length(data) FROM role_assets WHERE friend_id=? ORDER BY path",arrayOf(id)).use{c->while(c.moveToNext()){
-            valid();val path=c.getString(0);val size=c.getInt(3);budget.asset(size);require(files.size<BackupArchive.MAX_ENTRIES-2){"备份资源数量超过安全上限"};val name="assets/${files.size}.bin";files[name]=BackupAssetSource(size.toLong()){RoleAssets.stream(db,id,path,size,valid)}
+            valid();val path=c.getString(0);val size=c.getInt(3);require(size>=0);val name="assets/${files.size}.bin";files[name]=BackupAssetSource(size.toLong()){RoleAssets.stream(db,id,path,size,valid)}
             assets.add(JsonObject().apply{addProperty("path",c.getString(0));addProperty("kind",c.getString(1));addProperty("mime",c.getString(2));addProperty("entry",name)})
         }}
         return JsonObject().apply{add("character",friend);add("tables",tables);add("preferences",preferences);add("assets",assets)}
@@ -89,7 +84,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         require(!includeKeys||password!=null&&password.size>=BackupKeySeal.MIN_PASSWORD){"包含密钥时需要设置至少 ${BackupKeySeal.MIN_PASSWORD} 位的备份密码"}
         val ids=if(id!=null)listOf(id)else db.rawQuery("SELECT id FROM friends ORDER BY rowid",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
         require(ids.size<=100){"一次最多备份100个角色"}
-        val budget=Budget();val sources=linkedMapOf<String,BackupAssetSource>();val roles=JsonArray();ids.forEach{valid();roles.add(snapshot(db,it,sources,budget,valid))}
+        val sources=linkedMapOf<String,BackupAssetSource>();val roles=JsonArray();ids.forEach{valid();roles.add(snapshot(db,it,sources,valid))}
         val settings=JsonObject();if(id==null){
             val represented=roles.flatMap{it.asJsonObject["preferences"].asJsonObject.keySet()}.toSet()
             prefs(db).forEach{(k,v)->when{ k in globalKeys->settings.addProperty(k,v);k in represented||ignored(k)->Unit;else->error("存在尚未分类的持久设置，已停止以避免生成不完整备份") }}
@@ -113,17 +108,16 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);LocalUpdateReceipt.KEY->LocalUpdateReceipt.decode(v.asString);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
         val configs=models(root);require(configs.map{it.config.id}.distinct().size==configs.size)
         backupPurposeSelections(root["selections"].asJsonObject).values.forEach{id->require(id.isEmpty() || configs.any{it.config.id==id})}
-        val ids=hashSetOf<String>();val used=hashSetOf<String>();var total=0
+        val ids=hashSetOf<String>();val used=hashSetOf<String>()
         root["roles"].asJsonArray.forEach{v->val role=v.asJsonObject;require(role.keySet()==setOf("character","tables","preferences","assets"));val id=role["character"].asJsonObject["id"].asString;require(ids.add(id))
             val tables=role["tables"].asJsonObject
             // These tables may be absent from backups made before they existed.
             val optional=setOf("message_reasoning","memory_recall_state","chat_memory_pills","chat_images","image_observations")
             val requiredExtra=extra-optional;val keys=tables.keySet()
             require(keys.all{it in (base+requiredExtra+companionTables+optional).toSet()}&&(base+requiredExtra).all{it in keys})
-            total+=base.sumOf{tables[it].asJsonArray.size()};require(total<=200000){"备份记录超过200000行"}
-            val old=JsonObject().apply{addProperty("scope","records");add("character",role["character"]);add("prompts",JsonParser.parseString(role["preferences"].asJsonObject[RolePromptStore.key(id)]?.asString?:"{}"));add("records",JsonObject().apply{base.forEach{add(it,tables[it].deepCopy())}})}
+            val old=JsonObject().apply{addProperty("scope","records");add("character",role["character"]);add("prompts",JsonParser.parseString(role["preferences"].asJsonObject[RolePromptStore.key(id)]?.asString?:"{}"));add("records",JsonObject().apply{base.forEach{add(it,if(it=="chat_turns")tables[it].deepCopy() else tables[it])}})}
             old["records"].asJsonObject["chat_turns"].asJsonArray.forEach{it.asJsonObject.addProperty("config_id","")}
-            legacy.validateForBackup(db,RoleArchive.validate(old.toString().toByteArray()),tables["image_observations"]?.asJsonArray?:JsonArray())
+            legacy.validateForBackup(db,RoleArchive.validateRoot(old),tables["image_observations"]?.asJsonArray?:JsonArray())
             val turns=tables["chat_turns"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet();val batches=tables["memory_batches"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
             val messageIds=tables["messages"].asJsonArray.map{it.asJsonObject["id"].asLong}.toSet()
             val assistantIds=tables["messages"].asJsonArray.map{it.asJsonObject}.filter{it["mine"].asInt==0}.map{it["id"].asLong}.toSet()
@@ -137,7 +131,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 if(k==LearningControls.key(id))LearningControls.decode(value.asString)
                 if(k.startsWith(ChatToolJournal.PREFIX))ChatToolJournal.validateBackup(value.asString,memoryIds,tables["messages"].asJsonArray.map{it.asJsonObject["id"].asLong}.toSet())}
             for(table in extra+companionTables){if(!tables.has(table))continue;val schema=db.rawQuery("PRAGMA table_info($table)",null).use{c->buildMap{while(c.moveToNext())put(c.getString(1),c.getString(2))}}
-                val rows=tables[table].asJsonArray;total+=rows.size();require(total<=200000)
+                val rows=tables[table].asJsonArray
                 rows.forEach{r->val j=r.asJsonObject;require(j.keySet().all{it in schema.keys});j.entrySet().forEach{(k,x)->if(!x.isJsonNull){if(schema[k]=="INTEGER")RoleArchive.integer(x)else if(schema[k]=="REAL")require(x.isJsonPrimitive&&x.asJsonPrimitive.isNumber&&x.asDouble.isFinite())else require(x.isJsonPrimitive&&x.asJsonPrimitive.isString)}};if(j.has("friend_id"))require(j["friend_id"].asString==id)
                     if(table in companionTables){
                         require(j["role"].asString==id)
@@ -166,7 +160,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 }
             }
             valid();validateImages(role,files,valid)
-            val paths=hashSetOf<String>();role["assets"].asJsonArray.forEach{a->val j=a.asJsonObject;require(j.keySet()==setOf("path","kind","mime","entry"));val path=RoleArchive.entryName(j["path"].asString);require(path.length<=240&&paths.add(path)&&j["kind"].asString in setOf("avatar","attachment")&&j["mime"].asString.length in 1..100);val entry=j["entry"].asString;require(used.add(entry)&&files.containsKey(entry)&&BackupAssetIO.length(files,entry)<=BackupArchive.MAX_FILE)}
+            val paths=hashSetOf<String>();role["assets"].asJsonArray.forEach{a->val j=a.asJsonObject;require(j.keySet()==setOf("path","kind","mime","entry"));val path=RoleArchive.entryName(j["path"].asString);require(path.length<=240&&paths.add(path)&&j["kind"].asString in setOf("avatar","attachment")&&j["mime"].asString.length in 1..100);val entry=j["entry"].asString;require(used.add(entry)&&files.containsKey(entry)&&BackupAssetIO.length(files,entry)>=0)}
         }
         require(used==files.keys){"资源清单不完整"}
     }
@@ -196,7 +190,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                     val manifest=OriginalChunks.parse(bytes,image["path"].asString);require(manifest.hash==image["hash"].asString)
                     OriginalChunks.extract(manifest,temporary){part->valid();val chunk=assets[part.path]?:error("备份缺少原件资源块");require(chunk["kind"].asString=="attachment"&&chunk["mime"].asString=="application/octet-stream");val key=chunk["entry"].asString;require(key in files&&BackupAssetIO.length(files,key)==part.size.toLong());BackupAssetIO.open(files,key).use{BackupArchive.bounded(it,OriginalChunks.CHUNK)}};ImageSource(temporary)
                 }else{
-                    require(BackupAssetIO.length(files,entry) in 1..BackupArchive.MAX_FILE.toLong()&&asset["mime"].asString==image["mime"].asString)
+                    require(BackupAssetIO.length(files,entry)>0&&asset["mime"].asString==image["mime"].asString)
                     BackupAssetIO.open(files,entry).use{input->temporary.outputStream().use{output->
                         val checked=object:java.io.FilterOutputStream(output){override fun write(b:ByteArray,off:Int,len:Int){ImageDisk.space(temporary.parentFile!!,len.toLong());out.write(b,off,len)}}
                         BackupAssetIO.copy(input,checked,BackupAssetIO.length(files,entry),valid)
@@ -251,7 +245,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }}
     private fun assetHashes(files:Map<String,ByteArray>,valid:()->Unit)=files.keys.associateWith{BackupAssetIO.hash(files,it,valid)}
     private fun contentDigest(pack:BackupArchive.Package,hashes:Map<String,String>):String {
-        val hash=java.security.MessageDigest.getInstance("SHA-256");hash.update(pack.root.toString().toByteArray(Charsets.UTF_8))
+        val hash=java.security.MessageDigest.getInstance("SHA-256");BackupJson.updateDigest(pack.root,hash)
         hashes.toSortedMap().forEach{(name,value)->hash.update(name.toByteArray(Charsets.UTF_8));hash.update(0.toByte());hash.update(value.toByteArray(Charsets.US_ASCII))}
         return hash.digest().joinToString(""){"%02x".format(it)}
     }
@@ -268,8 +262,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             check(lease.isActive()){ "导入已取消" };LocalStep.RECHECK.observe { require(contentDigest(pack,assetHashes(pack.files,valid))==plan.contentDigest){"备份内容已变化，请重新预览"};require(fingerprint(db,valid)==plan.fingerprint){"资料或配置已变化，请重新预览"};validate(db,pack.root,pack.files,valid) }
             val pages=db.rawQuery("PRAGMA page_count",null).use{it.moveToFirst();it.getLong(0)}
             val pageSize=db.rawQuery("PRAGMA page_size",null).use{it.moveToFirst();it.getLong(0)}
-            val resources=BackupAssetIO.total(pack.files);val metadata=pack.root.toString().toByteArray(Charsets.UTF_8).size.toLong()
-            val needed=Math.addExact(Math.multiplyExact(resources,2),Math.addExact(metadata*4,if(plan.mode=="REPLACE")Math.multiplyExact(pages,pageSize)else 0))
+            val resources=BackupAssetIO.total(pack.files);val metadata=BackupJson.measure(pack.root).first
+            val needed=Math.addExact(Math.multiplyExact(resources,2),Math.addExact(Math.multiplyExact(metadata,4),if(plan.mode=="REPLACE")Math.multiplyExact(pages,pageSize)else 0))
             LocalStep.CHECK_SPACE.observe { ImageDisk.space(store.applicationContext.filesDir,needed,availableSpace(store.applicationContext.filesDir)) };valid()
             val restoredAvatar=if(plan.mode=="REPLACE"&&pack.all)pack.root["preferences"].asJsonObject[UserAvatarData.KEY]?.asString?.let(UserAvatarData::forRestore)else null
             if(plan.mode=="REPLACE"&&pack.all){staged=LocalStep.STAGE_MODELS.observe { vault.prepareRestore(models(keysRoot),backupPurposeSelections(pack.root["selections"].asJsonObject),pack.includesKeys) };clearAll(db);checkpoint()}

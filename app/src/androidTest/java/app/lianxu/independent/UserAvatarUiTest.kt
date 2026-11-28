@@ -152,7 +152,7 @@ class UserAvatarUiTest {
         val texture=IntArray(1024*1024){i->val x=i%1024;val y=i/1024;Color.rgb((x/4%2)*255,(y/4%2)*255,(x+y)%256)}
         b.setPixels(texture,0,1024,0,3584,1024,1024)
         val bytes=try{ByteArrayOutputStream().also{b.compress(Bitmap.CompressFormat.JPEG,90,it)}.toByteArray()}finally{b.recycle()}
-        assertTrue(bytes.size<BackupArchive.MAX_FILE)
+        assertTrue(bytes.size<AVATAR_INPUT_LIMIT)
         val decoded=requireNotNull(decodeAvatar(bytes,128));assertEquals(256,decoded.width);assertEquals(256,decoded.height);assertTrue(decoded.allocationByteCount<1024*1024)
         val full=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=4})
         val expected=Bitmap.createBitmap(full,0,(full.height-full.width)/2,full.width,full.width)

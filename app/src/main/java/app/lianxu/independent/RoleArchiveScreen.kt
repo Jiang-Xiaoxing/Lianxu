@@ -43,7 +43,7 @@ private class PendingBackup(val archive:BackupRepository.Export?=null,val bytes:
     fun clearPreview(){preview=null;legacyPreview=null;confirm=false}
     var importTrace by remember { mutableStateOf<String?>(null) }
     fun work(trace:String = java.util.UUID.randomUUID().toString(), block:suspend(ChatAttemptLease)->Unit){if(busy)return;busy=true;error="";status="";val active=ChatAttemptLease();lease=active
-        job=scope.launch(Diagnostics.context("backup.page", trace)){try{block(active)}catch(e:CancellationException){status=if(active.wasCommitted())"导入已完成，资料已刷新；取消到达时事务已经提交。"else"已取消，已保存资料保留。";throw e}catch(e:OutOfMemoryError){error="本机内存不足，处理未完成；请保留原文件重试。"}catch(e:Exception){Diagnostics.failure("backup.page.failed",e);error=if(e is BackupKeySeal.WrongPassword||e is BackupKeySeal.NeedsPassword)e.message.orEmpty() else if(e.message?.contains("重新预览")==true)"资料、配置或备份内容已变化，请重新预览。"else"处理未完成，请检查文件格式、文件权限与可用空间后重试。"}finally{busy=false;lease=null}}
+        job=scope.launch(Diagnostics.context("backup.page", trace)){try{block(active)}catch(e:CancellationException){status=if(active.wasCommitted())"导入已完成，资料已刷新；取消到达时事务已经提交。"else"已取消，已保存资料保留。";throw e}catch(e:OutOfMemoryError){error=if(active.wasCommitted())"导入已完成，内存不足，请重新打开页面核对资料。" else "内存不足，无法校验备份；原资料未改动"}catch(e:Exception){Diagnostics.failure("backup.page.failed",e);error=if(e is BackupKeySeal.WrongPassword||e is BackupKeySeal.NeedsPassword)e.message.orEmpty() else if(e.cause is OutOfMemoryError)"内存不足，无法校验备份；原资料未改动" else if(e.message?.contains("重新预览")==true)"资料、配置或备份内容已变化，请重新预览。"else"处理未完成，请检查文件格式、文件权限与可用空间后重试。"}finally{busy=false;lease=null}}
     }
     BackHandler(busy){lease?.cancel();job?.cancel()}
     DisposableEffect(Unit){onDispose{lease?.cancel();output?.clear();incoming?.close()}}

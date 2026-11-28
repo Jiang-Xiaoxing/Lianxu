@@ -507,7 +507,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         save{
             val raw=withContext(Dispatchers.IO){
                 val resolver=getApplication<Application>().contentResolver
-                requireNotNull(resolver.openInputStream(uri)).use{UserAvatarData.prepare(BackupArchive.bounded(it,BackupArchive.MAX_FILE))}
+                requireNotNull(resolver.openInputStream(uri)).use{UserAvatarData.prepare(BackupArchive.bounded(it,AVATAR_INPUT_LIMIT))}
             }
             LocalStep.AVATAR.observe(result = LocalResult::insert) { store.savePreference(UserAvatarData.KEY,raw) }
             refreshUserAvatar()

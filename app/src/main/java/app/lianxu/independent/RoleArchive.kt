@@ -12,7 +12,6 @@ import java.util.zip.*
 internal object RoleArchive {
     const val FORMAT = "lianxu-role"
     const val MAX_BYTES = 32 * 1024 * 1024
-    const val MAX_ROWS = 50000
     const val EXTENSION = "lianxu.zip"
     val tables = linkedMapOf(
         "messages" to "id friend_id body mine created",
@@ -23,8 +22,10 @@ internal object RoleArchive {
         "memory_retired" to "friend_id source_user_id source_version batch_id",
         "memory_progress" to "friend_id cursor"
     ).mapValues { it.value.split(' ').toSet() }
-    data class Package(val raw: String, val digest: String, val name: String, val scope: String, val counts: Map<String, Int>) {
-        fun root(): JsonObject = JsonParser.parseString(raw).asJsonObject
+    data class Package(private val data: JsonObject, val digest: String, val name: String, val scope: String, val counts: Map<String, Int>) {
+        override fun toString() = "RolePackage(redacted)"
+        val raw get() = data.toString()
+        fun root(): JsonObject = data.deepCopy()
         val summary get() = if(scope=="role") "仅角色设定和表达提示；不含聊天和记忆记录" else
             "聊天 ${counts["messages"] ?: 0} 条 · 记忆 ${counts["memory_current"] ?: 0} 条 · 待确认 ${counts["memory_candidates"] ?: 0} 条"
     }
@@ -63,29 +64,40 @@ internal object RoleArchive {
         val manifest=JsonObject().apply {addProperty("format",FORMAT);addProperty("version",1);addProperty("scope",checked.scope);addProperty("size",raw.size);addProperty("sha256",hash(raw))}
         ZipOutputStream(output).use { z -> listOf("manifest.json" to manifest.toString().toByteArray(),"role.json" to raw).forEach{(name,data)->z.putNextEntry(ZipEntry(name));z.write(data);z.closeEntry()} }
     }
-    /** Strict, depth/budget bounded JSON; duplicate names and trailing content are rejected. */
-    fun parse(bytes: ByteArray): JsonObject {
-        require(bytes.size<=MAX_BYTES){"资料过大"}
-        val text=Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-        var nodes=0
-        JsonReader(StringReader(text)).use { r ->
-            r.strictness=Strictness.STRICT
-            fun scan(depth:Int){require(depth<=32 && ++nodes<=1000000){"资料结构过深或过多"}
-                when(r.peek()){
-                    JsonToken.BEGIN_OBJECT->{val keys=hashSetOf<String>();r.beginObject();while(r.hasNext()){require(keys.add(r.nextName())){"JSON字段重复"};scan(depth+1)};r.endObject()}
-                    JsonToken.BEGIN_ARRAY->{r.beginArray();while(r.hasNext())scan(depth+1);r.endArray()}
-                    JsonToken.STRING,JsonToken.NUMBER->{require(r.nextString().length<=2*1024*1024){"单项内容过长"}}
-                    JsonToken.BOOLEAN->r.skipValue();JsonToken.NULL->r.nextNull();else->error("JSON格式无效")
+    fun parse(bytes: ByteArray): JsonObject = parseStream(bytes.inputStream())
+    fun parseStream(input: InputStream): JsonObject = JsonReader(InputStreamReader(input, Charsets.UTF_8.newDecoder())).use { reader ->
+        reader.strictness = Strictness.STRICT
+        fun value(depth: Int): JsonElement {
+            require(depth <= 32) { "资料结构过深" }
+            return when (reader.peek()) {
+                JsonToken.BEGIN_OBJECT -> JsonObject().apply {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val name = reader.nextName()
+                        require(!has(name)) { "JSON字段重复" }
+                        add(name, value(depth + 1))
+                    }
+                    reader.endObject()
                 }
+                JsonToken.BEGIN_ARRAY -> JsonArray().apply {
+                    reader.beginArray()
+                    while (reader.hasNext()) add(value(depth + 1))
+                    reader.endArray()
+                }
+                JsonToken.NUMBER -> JsonPrimitive(com.google.gson.internal.LazilyParsedNumber(reader.nextString()))
+                JsonToken.STRING -> JsonPrimitive(reader.nextString())
+                JsonToken.BOOLEAN -> JsonPrimitive(reader.nextBoolean())
+                JsonToken.NULL -> { reader.nextNull(); JsonNull.INSTANCE }
+                else -> error("JSON格式无效")
             }
-            scan(0);require(r.peek()==JsonToken.END_DOCUMENT){"JSON结尾无效"}
         }
-        return JsonParser.parseString(text).asJsonObject
+        value(0).asJsonObject.also { require(reader.peek() == JsonToken.END_DOCUMENT) { "JSON结尾无效" } }
     }
     fun integer(v:JsonElement):Long {require(v.isJsonPrimitive&&v.asJsonPrimitive.isNumber&&v.asString.matches(Regex("-?[0-9]+"))){"数值必须为整数"};return v.asString.toLong()}
     fun text(o:JsonObject,key:String,max:Int,blank:Boolean=false):String {val v=o[key];require(v!=null&&v.isJsonPrimitive&&v.asJsonPrimitive.isString){"缺少文字字段：$key"};return v.asString.also{require(it.length<=max&&(blank||it.isNotBlank())){"文字字段长度无效：$key"}}}
-    fun validate(raw:ByteArray):Package {
-        val root=parse(raw);RetiredRelationshipData.stripRole(root);require(root.keySet()==setOf("scope","character","prompts","records")){"角色包字段不支持"}
+    fun validate(raw:ByteArray)=validateRoot(parse(raw))
+    fun validateRoot(root:JsonObject):Package {
+        RetiredRelationshipData.stripRole(root);require(root.keySet()==setOf("scope","character","prompts","records")){"角色包字段不支持"}
         val scope=text(root,"scope",10);require(scope in setOf("role","records")){"角色包范围不支持"}
         val f=root["character"].asJsonObject;require(f.keySet()==setOf("id","name","bio","prompt","tone")){"角色字段不支持"}
         text(f,"id",200);val name=text(f,"name",30);text(f,"bio",500);text(f,"prompt",4000,true);require(integer(f["tone"]) in 0..10)
@@ -101,12 +113,12 @@ internal object RoleArchive {
         p["examples"]?.asJsonArray?.let{require(it.size()<=10);it.forEach{v->val e=v.asJsonObject;require(e.keySet()==setOf("user","assistant"));text(e,"user",8000);text(e,"assistant",16000)}}
         val records=root["records"].asJsonObject
         require(records.keySet()==if(scope=="role")emptySet<String>() else tables.keys){"记录类别缺失或不支持"}
-        var total=0;val counts=linkedMapOf<String,Int>()
-        records.entrySet().forEach{(table,value)->val rows=value.asJsonArray;total+=rows.size();require(total<=MAX_ROWS){"记录过多，最多50000行"};counts[table]=rows.size()
+        val counts=linkedMapOf<String,Int>()
+        records.entrySet().forEach{(table,value)->val rows=value.asJsonArray;counts[table]=rows.size()
             rows.forEach{r->val o=r.asJsonObject;require(o.keySet()==tables.getValue(table)){"记录字段不符：$table"};o.entrySet().forEach{(_,v)->require(v.isJsonNull||v.isJsonPrimitive){"记录字段必须为基础值"}}
                 if(o.has("friend_id"))require(o["friend_id"]==f["id"]){"记录属于其他角色"}
             }
         }
-        val normalized=root.toString();return Package(normalized,hash(normalized.toByteArray(Charsets.UTF_8)),name,scope,counts)
+        return Package(root,BackupJson.measure(root).second,name,scope,counts)
     }
 }
