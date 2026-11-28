@@ -29,7 +29,7 @@ private fun label(minutes:Int)=String.format(Locale.ROOT,"%02d:%02d",minutes/60,
         catch(_:Exception){error="保存失败，请重试。"}
         finally{busy=false}
     }}
-    Text(if(edit)"夜间免打扰" else "后台运行与提醒",style=MaterialTheme.typography.titleMedium)
+    Text(if(edit)"夜间免打扰" else "后台运行",style=MaterialTheme.typography.titleMedium)
     Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(UiSpace.radius)).padding(16.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){Text(if(edit)"免打扰" else "夜间免打扰",Modifier.weight(1f))
             if(edit)Switch(q.enabled,{save(q.copy(enabled=it))},enabled=!busy,modifier=Modifier.testTag("quiet-enabled"))
@@ -62,7 +62,6 @@ private fun label(minutes:Int)=String.format(Locale.ROOT,"%02d:%02d",minutes/60,
                 Text("系统电池设置", Modifier.weight(1f))
                 Text(if (allowed) "已不受电池限制" else "建议设置 ›", color = GreenText)
             }
-            MessageBannerEntry(toolbox=false)
         }
         if(error.isNotEmpty())Text(error,color=MaterialTheme.colorScheme.error)
     }
