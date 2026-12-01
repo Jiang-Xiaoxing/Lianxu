@@ -371,17 +371,18 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val memoryScores=vectors.scores(friendId,originalInput,queryCache)
         val initialRules=processing.memoryRules().first
         val stateBudget=((credentials.config.contextTokens-credentials.config.outputTokens)*(if(initialRules.adaptiveContext)0.35 else 1.0)).toInt().coerceAtLeast(0)
-        var companionState=companion.snapshot(friendId,originalInput,tokenBudget=stateBudget)
+        val historyCache=RoleReplayCache()
+        var companionState=companion.snapshot(friendId,originalInput,tokenBudget=stateBudget,cache=historyCache)
         val profile=companionState.roleProfile
         val profileStamp=RoleConsistency.appraisalStamp(profile)
-        suspend fun replySnapshot(budget:Int=stateBudget)=companion.snapshot(friendId,originalInput,tokenBudget=budget).also{
+        suspend fun replySnapshot(budget:Int=stateBudget)=companion.snapshot(friendId,originalInput,tokenBudget=budget,cache=historyCache).also{
             if(it.roleProfile!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         }
         val cached=companion.cached(current)
         var executedControl=cached?.takeIf{it.controlChecked&&it.control!="none"}
         var interpretation=cached?.takeUnless{it.interpretationUnknown||it.controlChecked}?:ExperienceProposal(interpretationUnknown=true)
         val source=companion.sourceFor(current)
-        var roleState=companion.roleContext(friendId,source)
+        var roleState=companion.roleContext(friendId,source,historyCache)
         val reusable=interpretation.understanding?.takeIf{flow->interpretation.appraisalProfileStamp==profileStamp&&roleState.entries.any{it.source==source&&it.flow==flow}}
         val needsPlan=interpretation.control=="none"&&!interpretation.controlChecked&&reusable==null
         if(needsPlan)interpretation=interpretation.copy(understanding=null)
@@ -433,9 +434,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         // Freeze this request's exposure. If the switch turns off after it is sent, contact() still rejects the old schedule.
         val contactScheduling=companionState.policy=="enabled"
         val contactTool:suspend(String)->Map<String,Any> = {raw->
-            val request=ImmediateContact.parse(raw,originalInput,companion.roleContext(friendId,source),appraisalTime,contactZone,contactScheduling)
+            val request=ImmediateContact.parse(raw,originalInput,companion.roleContext(friendId,source,historyCache),appraisalTime,contactZone,contactScheduling)
             companion.contact(current,request,companionState,appraisalTime,::modelCurrent).also{
-                companionState=replySnapshot();roleState=companion.roleContext(friendId,source)
+                companionState=replySnapshot();roleState=companion.roleContext(friendId,source,historyCache)
                 settled()
             }
         }
@@ -455,7 +456,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
         freshControlContext={
             context=ledger.context(current.id);refs=processing.references(friendId,context.input,current.userMessageId,memoryScores)
-            companionState=replySnapshot();roleState=companion.roleContext(friendId,source)
+            companionState=replySnapshot();roleState=companion.roleContext(friendId,source,historyCache)
             val fresh=build()
             check(fresh is PromptBuild.Ready){"context_capacity_after_control"}
             fresh.request to refs
@@ -483,7 +484,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             ReplyGate.enter(friendId);st.gated=true
             if(!run.success){ledger.fail(current.id,current.attempt,memoryFailureFor(run.code));changed();return}
             context=ledger.context(current.id);prompts=RolePromptStore.decode(context.rawPrompts);rules=processing.memoryRules().first
-            refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source);fitExperiences();built=build()
+            refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source,historyCache);fitExperiences();built=build()
             if(context.recent.map{it.id}==before){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_CAPACITY);changed();return}
         }
         if(built is PromptBuild.Blocked){ledger.fail(current.id,current.attempt,built.reason);changed();return}

@@ -54,7 +54,12 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         return db.rawQuery("SELECT epoch,policy_version,policy FROM companion_state WHERE role=?",arrayOf(role)).use{it.moveToFirst();Triple(it.getLong(0),it.getLong(1),it.getString(2))}
     }
     internal fun refCurrent(db:SQLiteDatabase,r:SourceRef)=!db.rawQuery("SELECT 1 FROM companion_blocks WHERE role=? AND source_id=?",arrayOf(r.characterId,r.turnId.toString())).use{it.moveToFirst()}&&db.rawQuery("SELECT 1 FROM chat_turns t LEFT JOIN message_state ms ON ms.message_id=t.user_message_id WHERE t.friend_id=? AND t.user_message_id=? AND t.source_revision=? AND COALESCE(ms.deleted,0)=0",arrayOf(r.characterId,r.turnId.toString(),r.version.toString())).use{it.moveToFirst()}
-    private fun sourceRefs(db:SQLiteDatabase,role:String)=db.rawQuery("SELECT t.user_message_id,t.source_revision FROM chat_turns t WHERE t.friend_id=? AND (t.state='COMPLETED' OR EXISTS(SELECT 1 FROM companion_sources s WHERE s.role=t.friend_id AND s.source_id=t.user_message_id AND s.revision=t.source_revision)) ORDER BY t.user_message_id",arrayOf(role)).use{c->buildList{while(c.moveToNext()){val r=SourceRef(role,c.getLong(0),c.getLong(1));if(refCurrent(db,r))add(r)}}}
+    private fun sourceRefs(db:SQLiteDatabase,role:String)=db.rawQuery("""SELECT t.user_message_id,t.source_revision FROM chat_turns t
+        LEFT JOIN message_state m ON m.message_id=t.user_message_id
+        LEFT JOIN companion_blocks b ON b.role=t.friend_id AND b.source_id=t.user_message_id
+        WHERE t.friend_id=? AND COALESCE(m.deleted,0)=0 AND b.source_id IS NULL AND (t.state='COMPLETED' OR EXISTS(
+        SELECT 1 FROM companion_sources s WHERE s.role=t.friend_id AND s.source_id=t.user_message_id AND s.revision=t.source_revision))
+        ORDER BY t.user_message_id""",arrayOf(role)).use{c->buildList{while(c.moveToNext())add(SourceRef(role,c.getLong(0),c.getLong(1)))}}
     suspend fun sourceFor(turn:ChatTurn):SourceRef=repo.read{db->db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=? AND friend_id=? AND user_message_id=? AND state='PENDING' AND attempt=?",arrayOf(turn.id,turn.friendId,turn.userMessageId.toString(),turn.attempt.toString())).use{check(it.moveToFirst());SourceRef(turn.friendId,turn.userMessageId,it.getLong(0))}}
     suspend fun beginInput(role:String)=repo.tx{db->
         state(db,role)
@@ -90,12 +95,12 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         while(c.moveToNext()){val source=SourceRef(role,c.getLong(0),c.getLong(1));val p=gson.fromJson(c.getString(2),ExperienceProposal::class.java)
             if(refCurrent(db,source)&&p.memory.isNotBlank())add(CompanionExperience(source,p.memory,p.quote))}
     }}
-    suspend fun snapshot(role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE):CompanionSnapshot=repo.tx{db->snapshot(db,role,query,semantic,tokenBudget)}
-    private fun snapshot(db:SQLiteDatabase,role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE):CompanionSnapshot {
-        val s=state(db,role);val refs=sourceRefs(db,role)
+    suspend fun snapshot(role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null):CompanionSnapshot=repo.tx{db->snapshot(db,role,query,semantic,tokenBudget,cache)}
+    private fun snapshot(db:SQLiteDatabase,role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null):CompanionSnapshot {
+        val s=state(db,role);val refs=sourceRefs(db,role);val currentRefs=refs.toHashSet()
         val rows=db.rawQuery("SELECT source_id,revision,created,proposal,committed FROM companion_sources WHERE role=? ORDER BY created",arrayOf(role)).use{c->buildList{while(c.moveToNext()){
             val ref=SourceRef(role,c.getLong(0),c.getLong(1))
-            if(refCurrent(db,ref))add(Triple(ref,c.getLong(2),gson.fromJson(c.getString(3),ExperienceProposal::class.java) to (c.getInt(4)==1)))
+            if(ref in currentRefs)add(Triple(ref,c.getLong(2),gson.fromJson(c.getString(3),ExperienceProposal::class.java) to (c.getInt(4)==1)))
         }}}
         val latest=rows.lastOrNull{it.third.first.emotion!="unknown"}
         val support=rows.filter{it.third.second&&it.third.first.relationship=="appreciation"}
@@ -106,7 +111,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val materialNow=now()
         var remaining=tokenBudget.coerceAtLeast(0)
         val selected=ranked.take(repo.memoryRules(db).first.relatedCount).filter{r->val cost=ConservativeTokens.tokens(ExperiencePresentation.experience(r.first,r.second,r.third.first.memory,materialNow)+"\n");if(cost<=remaining){remaining-=cost;true}else false}
-        val roleState=roleContext(db,role)
+        val roleState=roleContext(db,role,cache=cache)
         val relation=relationship(db,role)
         // The reply round uses this body without the tone line; the control lookup keeps the full body.
         // Reply and proactive contact share the same state/evidence, without a prescribed tone.
