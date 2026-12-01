@@ -1,5 +1,11 @@
 package app.lianxu.independent
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.ensureActive
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -13,21 +19,35 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.sqrt
 
+/** Return control at the caller's deadline even while a platform read is unwinding. */
+private suspend fun <T> cancellableIndexRead(abort:()->Unit={},block:suspend ()->T):T =
+    suspendCancellableCoroutine { caller ->
+        val job=CoroutineScope(caller.context.minusKey(Job)+Dispatchers.IO).launch {
+            caller.resumeWith(runCatching { block() })
+        }
+        caller.invokeOnCancellation { job.cancel();abort() }
+    }
+
 internal interface MemoryEmbeddingClient {suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>}
 /** Independent adapter using the project's HTTPS validation/auth rules; no upstream network client copied. */
 internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFactory=HttpsConnectionFactory{it.openConnection() as HttpsURLConnection}):MemoryEmbeddingClient {
     override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray> = withContext(Diagnostics.networkContext("embedding")){
       val diagnosticRequest=Diagnostics.requestState()
       try{
-       val result=withContext(Dispatchers.IO){
+       val open=AtomicReference<HttpsURLConnection?>()
+       val result=withTimeoutOrNull(timeout.toLong()){cancellableIndexRead(abort={
+           open.getAndSet(null)?.let{c->Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext,Runnable{runCatching{c.disconnect()}})}
+       }){
         Diagnostics.registerSecret(credential.key);val start=System.nanoTime()
         Diagnostics.event("embedding.http.request",mapOf("endpoint" to credential.config.baseUrl,"provider" to credential.config.providerId,"model" to credential.config.modelId,"input_count" to texts.size,"input_chars" to texts.map{it.length},"timeout_ms" to timeout),secrets=listOf(credential.key))
         require(ProviderCatalog.modelKind(credential.config)!=ProviderModelKind.OTHER_PROTOCOL){"embedding_protocol_not_adapted"}
         require(ConfigRules.validate(credential.config,credential.key)==null&&texts.size in 1..2048)
         diagnosticRequest?.phase("open_connection_object")
         val c=try{factory.open(URL(credential.config.baseUrl.trimEnd('/')+"/embeddings"))}catch(e:Exception){diagnosticRequest?.failure("embedding.http.open_failed",e);throw e}
+        open.set(c)
         var failureStage="request"
         try{
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             c.instanceFollowRedirects=false;c.connectTimeout=timeout;c.readTimeout=timeout;c.requestMethod="POST";c.doOutput=true
             val p=ProviderPresets.get(credential.config.providerId);c.setRequestProperty(p.authHeader,if(p.authHeader=="Authorization")"Bearer ${credential.key}" else credential.key)
             c.setRequestProperty("Content-Type","application/json; charset=utf-8")
@@ -59,8 +79,8 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
             val indexed=(0 until rows.length()).map{rows.getJSONObject(it)}.associateBy{it.getInt("index")};require(indexed.keys==(texts.indices).toSet())
             texts.indices.map{i->val a=indexed.getValue(i).getJSONArray("embedding");DoubleArray(a.length()){a.getDouble(it)}.also{require(MemoryVectorIndex.valid(it))}}
                 .also{require(it.map{v->v.size}.distinct().size==1);Diagnostics.event("embedding.http.parsed",mapOf("vectors" to it.size,"dimensions" to it.firstOrNull()?.size))}
-        }catch(e:Exception){diagnosticRequest?.failure(when(failureStage){"parse"->"embedding.http.parse_failed";"status"->"embedding.http.status_rejected";"request_size"->"embedding.http.request_size_rejected";"response_size"->"embedding.http.response_size_rejected";else->"embedding.http.transport_failed"},e);throw e}finally{diagnosticRequest?.transferEnd(null);try{c.disconnect()}catch(e:Exception){diagnosticRequest?.failure("embedding.http.disconnect_failed",e)}}
-       }
+        }catch(e:Exception){diagnosticRequest?.failure(when(failureStage){"parse"->"embedding.http.parse_failed";"status"->"embedding.http.status_rejected";"request_size"->"embedding.http.request_size_rejected";"response_size"->"embedding.http.response_size_rejected";else->"embedding.http.transport_failed"},e);throw e}finally{open.compareAndSet(c,null);diagnosticRequest?.transferEnd(null);try{c.disconnect()}catch(e:Exception){diagnosticRequest?.failure("embedding.http.disconnect_failed",e)}}
+       }} ?: throw java.net.SocketTimeoutException("embedding deadline")
        if(diagnosticRequest?.finish("SUCCESS")!=false)Diagnostics.event("embedding.http.result",mapOf("status" to "success"))
        result
       }catch(e:CancellationException){diagnosticRequest?.cancel(e);if(diagnosticRequest?.finish("CANCELLED")!=false)Diagnostics.event("embedding.http.cancelled");throw e}
@@ -134,19 +154,21 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     /** Foreground: cached documents only; one query embedding at most; no fallback provider. */
     suspend fun scores(friend:String,query:String,queryCache:QueryEmbeddingCache?=null):Map<String,Double> {
         if(query.isBlank())return emptyMap()
-        return try{withTimeoutOrNull(1500){
-            val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "not_configured"));return@withTimeoutOrNull emptyMap()}
+        return try{withTimeoutOrNull(1500){cancellableIndexRead {
+            val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "not_configured"));return@cancellableIndexRead emptyMap()}
+            val queryContext=kotlinx.coroutines.currentCoroutineContext()
             val cached=repo.read{db->
+                queryContext.ensureActive()
                 val usable=repo.usableMemories(db,friend)
-                val vectors=MemoryVectorStore.read(db,friend,credentials.stamp,usable.associate{it.id to fingerprint(it)})
+                val vectors=MemoryVectorStore.read(db,friend,credentials.stamp,usable.associate{it.id to fingerprint(it)}){queryContext.ensureActive()}
                 usable.mapNotNull{m->vectors[m.id]?.let{m to it}}
             }
-            if(cached.isEmpty()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@withTimeoutOrNull emptyMap()}
+            if(cached.isEmpty()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@cancellableIndexRead emptyMap()}
             val text=query.take(8000)
             val q=queryCache?.vector(credentials,text,1000,client)?:client.embed(credentials,listOf(text),1000).single();require(valid(q))
-            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@withTimeoutOrNull emptyMap()
+            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
             cached.filter{it.second.size==q.size}.associate{(m,v)->"${m.id}@${m.version}" to cosine(q,v).coerceIn(0.0,1.0)}.also{Diagnostics.event("embedding.query.scored",mapOf("character" to friend,"score_count" to it.size))}
-        }.also{if(it==null)Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "timeout"))}?:emptyMap()}catch(e:CancellationException){Diagnostics.event("embedding.query.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.query.fallback",e,mapOf("character" to friend));emptyMap()}
+        }}.also{if(it==null)Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "timeout"))}?:emptyMap()}catch(e:CancellationException){Diagnostics.event("embedding.query.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.query.fallback",e,mapOf("character" to friend));emptyMap()}
     }
     companion object {
         private val mutexes=ConcurrentHashMap<String,Mutex>()

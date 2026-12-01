@@ -67,4 +67,9 @@ class MemoryEvidenceRulesTest {
         assertEquals("M1",decoded.memoryRef("middle-shown"));assertEquals("M2",decoded.memoryRef("z-shown"))
         selected.keys.forEach{assertEquals(sent.memoryRef(it),decoded.memoryRef(it))};assertFalse("a-hidden" in work.existingVersions)
     }
+    @Test fun datesUseBoundariesAtTheQuotedOccurrenceInTheOriginal(){
+        assertFalse(containsDateExpression("1月2日做检查","1月2日","1月2日放假，11月2日做检查"))
+        assertFalse(containsDateExpression("计划1月2","1月2","计划1月20日"))
+        assertTrue(containsDateExpression("1月2日做检查","1月2日","11月2日做检查，改成1月2日做检查"))
+    }
 }

@@ -12,14 +12,21 @@ data class MemoryWork(val id:String,val friendId:String,val targets:List<SourceD
 }
 /** [detail] carries model-facing validation feedback; the message stays the stable code. */
 class ProcessingRejected(val code:String,val detail:String=""):Exception(code)
-internal fun containsDateExpression(quote:String,expression:String):Boolean {
-    if(expression.isEmpty())return false
-    var match=quote.indexOf(expression)
-    while(match>=0){
-        val left=expression.first().isDigit()&&quote.getOrNull(match-1)?.isDigit()==true
-        val right=expression.last().isDigit()&&quote.getOrNull(match+expression.length)?.isDigit()==true
-        if(!left&&!right)return true
-        match=quote.indexOf(expression,match+1)
+internal fun containsDateExpression(quote:String,expression:String,snapshot:String=quote):Boolean {
+    if(expression.isEmpty() || quote.isEmpty())return false
+    if(app.lianxu.independent.time.TimeWordEngine.hasExpression(expression))
+        return app.lianxu.independent.time.TimeWordEngine.isWholeExpression(expression,snapshot,quote)
+    var start=snapshot.indexOf(quote)
+    while(start>=0){
+        var offset=quote.indexOf(expression)
+        while(offset>=0){
+            val position=start+offset
+            val left=expression.first().isDigit() && snapshot.getOrNull(position-1)?.isDigit()==true
+            val right=expression.last().isDigit() && snapshot.getOrNull(position+expression.length)?.isDigit()==true
+            if(!left && !right)return true
+            offset=quote.indexOf(expression,offset+1)
+        }
+        start=snapshot.indexOf(quote,start+1)
     }
     return false
 }
@@ -168,15 +175,15 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         if(about==MemoryAbout.BOTH&&proof.any{it.side=="image"})rejectUnless(proof.any{it.side=="user"},"USER_EVIDENCE")
         val dateType=if(op.has("date_type"))op.getString("date_type").also{rejectUnless(it in setOf("day","habit","birthday"))} else old?.dateType
         val expression=if(op.optString("date_type")=="habit")null else if(!op.has("date_expression"))old?.dateExpression else if(op.isNull("date_expression"))null else op.optString("date_expression").takeIf{it.isNotBlank()}
-        if(expression!=null&&op.has("date_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,expression)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
-        val dates=proof.filter{expression!=null&&containsDateExpression(it.quote,expression)}.map{MemoryDates.resolve(expression,it.sourceAt,it.zone)}.toSet()
+        if(expression!=null&&op.has("date_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,expression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
+        val dates=proof.filter{expression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,expression,it.snapshot)}.map{MemoryDates.resolve(expression,it.sourceAt,it.zone)}.toSet()
         val birthday=if(dateType=="birthday")MemoryDates.birthday(expression) else null
         val annual=if(birthday!=null)birthday.second else if(!op.has("date_type")&&!op.has("date_expression"))old?.annualMonthDay else null
         val date=if(birthday!=null)birthday.first else if(op.optString("date_type")=="habit")null else if(!op.has("date_expression"))old?.eventDate else if(dates.size==1)dates.first() else null
         rejectUnless(!op.has("due_date"),"DATE_EVIDENCE")
         val dueExpression=if(!op.has("due_expression"))old?.dueExpression else if(op.isNull("due_expression"))null else op.getString("due_expression").takeIf{it.isNotBlank()}
-        if(dueExpression!=null&&op.has("due_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,dueExpression)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
-        val dueDates=proof.filter{dueExpression!=null&&containsDateExpression(it.quote,dueExpression)}.map{MemoryDates.resolve(dueExpression,it.sourceAt,it.zone)}.toSet()
+        if(dueExpression!=null&&op.has("due_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,dueExpression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
+        val dueDates=proof.filter{dueExpression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,dueExpression,it.snapshot)}.map{MemoryDates.resolve(dueExpression,it.sourceAt,it.zone)}.toSet()
         val dueDate=if(!op.has("due_expression"))old?.dueDate else if(dueDates.size==1)dueDates.first() else null
         val life=when(kind){"CANCEL"->MemoryLife.CANCELLED;"COMPLETE"->MemoryLife.COMPLETED;"RETRACT"->MemoryLife.RETRACTED;else->old?.life?:MemoryLife.ACTIVE}
         val fact=StoredMemory(id,work.friendId,category,text,life,dateExpression=expression,eventDate=date,about=about,dueExpression=dueExpression,dueDate=dueDate,expiresAt=old?.expiresAt,dateType=dateType,annualMonthDay=annual)

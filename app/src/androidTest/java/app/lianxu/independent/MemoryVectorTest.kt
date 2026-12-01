@@ -21,6 +21,22 @@ class MemoryVectorTest {
         var action:suspend(List<String>)->List<DoubleArray> = {rows->rows.map{doubleArrayOf(1.0,0.0)}}
         override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>{requests+=texts;return action(texts)}
     }
+    @Test fun queryDeadlineDisconnectsBlockedResponseBeforeReturningToChat():Unit=runBlocking {
+        memory();vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val access=ModelAccess(vault);MemoryVectorIndex(repo,access,Fake()).index("a")
+        val entered=java.util.concurrent.CountDownLatch(1);val closed=java.util.concurrent.CountDownLatch(1)
+        val http=HttpsMemoryEmbeddingClient(HttpsConnectionFactory{url->object:ProviderMockConnection(url,""){
+            override fun getInputStream()=object:java.io.InputStream(){
+                override fun read():Int {entered.countDown();closed.await(8,java.util.concurrent.TimeUnit.SECONDS);return -1}
+            }
+            override fun disconnect(){closed.countDown()}
+        }})
+        val start=android.os.SystemClock.elapsedRealtime()
+        assertTrue(MemoryVectorIndex(repo,access,http).scores("a","new query").isEmpty())
+        assertEquals(0L,entered.count)
+        assertTrue("request stayed blocked",android.os.SystemClock.elapsedRealtime()-start<2700)
+        assertTrue("connection was not closed",closed.await(1,java.util.concurrent.TimeUnit.SECONDS))
+    }
     @Test fun backgroundBailianV4IndexesAllTwentyOneMemories()=runBlocking{
         vault.save(config.copy(providerId="bailian-cn",baseUrl="https://dashscope.aliyuncs.com/compatible-mode/v1",modelId="text-embedding-v4"),"synthetic-only")
         repeat(21){memory("garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)

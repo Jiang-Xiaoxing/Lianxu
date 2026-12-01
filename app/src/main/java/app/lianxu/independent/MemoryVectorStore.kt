@@ -18,11 +18,12 @@ internal object MemoryVectorStore {
             buildMap { while(c.moveToNext()) put(c.getString(0),c.getString(1)) }
         }
 
-    fun read(db:SQLiteDatabase, role:String, model:String, expected:Map<String,String>):Map<String,DoubleArray> {
+    fun read(db:SQLiteDatabase, role:String, model:String, expected:Map<String,String>,checkActive:()->Unit={}):Map<String,DoubleArray> {
         if(expected.isEmpty()) return emptyMap()
         return db.rawQuery("SELECT memory_id,fingerprint,vector FROM memory_vectors WHERE friend_id=? AND model=?",arrayOf(role,model)).use { c ->
             buildMap {
                 while(c.moveToNext()) {
+                    checkActive()
                     val id=c.getString(0)
                     if(expected[id]!=c.getString(1)) continue
                     val bytes=Base64.getDecoder().decode(c.getString(2))
