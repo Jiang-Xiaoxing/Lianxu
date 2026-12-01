@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 22) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 23) {
     init {ImageDisk.cacheDirectory=context.applicationContext.cacheDir}
     internal val applicationContext=context.applicationContext
     internal val memorySummary=MemorySummaryGuard()
@@ -47,6 +47,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         MemoryForgetting.migrate(db,AppServices.companionClock())
         ChatImages.create(db)
         ReceivedChatReply.create(db)
+        MemoryVectorStore.create(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { if(oldVersion<2)ChatLedger.createSchema(db);if(oldVersion<5)ProcessingSchema.create(db);if(oldVersion<7)CompanionRepository.create(db);if(oldVersion in 7 until 8)CompanionRepository.create(db);if(oldVersion<9)RetiredRelationshipMigration.remove(db);if(oldVersion<10)createReasoningSchema(db);if(oldVersion<11){
         db.execSQL("ALTER TABLE companion_opportunities RENAME TO relation_old_opportunities")
@@ -73,6 +74,10 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         if(oldVersion<22) {
             db.execSQL("DROP TABLE IF EXISTS memory_history")
             db.execSQL("DROP TABLE IF EXISTS message_history")
+        }
+        if(oldVersion<23){
+            MemoryVectorStore.create(db)
+            db.execSQL("DELETE FROM preferences WHERE key GLOB 'memory-vectors-v1:*'")
         }
     }
     private fun dailyColumns(db:SQLiteDatabase){

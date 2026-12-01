@@ -22,7 +22,6 @@ internal fun deletionExperience(raw:String):String? {
     return gson.toJson(p.copy(quote="",memory="",emotion="unknown",valence=0,relationship="none",relationInput=null))
 }
 internal fun deletionVersion(m:StoredMemory,at:Long=AppServices.companionClock())=m.copy(version=m.version+1,valid=false,life=MemoryLife.RETRACTED,userDeleted=true,deletedAt=at)
-internal fun deletionVectors(raw:String,id:String)=JSONObject(raw).apply{remove(id)}.toString()
 internal fun deletionEdges(raw:String,id:String):String {
     val graph=JSONArray(raw);val kept=JSONArray()
     for(i in 0 until graph.length()){val edge=graph.getJSONObject(i);if(edge.optString("source")!=id&&edge.optString("target")!=id)kept.put(edge)}
@@ -51,17 +50,10 @@ suspend fun ProcessingRepository.deleteMemory(friend:String,id:String)=tx{db->
     }
     detach(id)
     db.delete("memory_recall_state","friend_id=? AND memory_id=?",arrayOf(friend,id))
-    val vectorKey="memory-vectors-v1:$friend"
-    val raw=db.rawQuery("SELECT length(value) FROM preferences WHERE key=?",arrayOf(vectorKey)).use{c->
-        if(!c.moveToFirst())null else buildString{
-            val size=c.getInt(0)
-            for(start in 1..size step 65536)db.rawQuery("SELECT substr(value,?,65536) FROM preferences WHERE key=?",arrayOf(start.toString(),vectorKey)).use{part->check(part.moveToFirst());append(part.getString(0))}
-        }
-    }
-    if(raw!=null){val value=deletionVectors(raw,id);db.update("preferences",ContentValues().apply{put("value",value.toString())},"key=?",arrayOf(vectorKey))}
+    db.delete("memory_vectors","friend_id=? AND memory_id=?",arrayOf(friend,id))
     val kept=deletionEdges(MemoryAssociations(this).raw(db,friend),id)
     db.update("preferences",ContentValues().apply{put("value",kept.toString())},"key=?",arrayOf(MemoryAssociations.key(friend)))
-    val pending=candidates(db,friend).filter{it.targetId==id||it.proposed.id==id||deletedText(it.proposed.text)==deletedText(old.text)}
+    val pending=candidates(db,friend).filter{it.targetId==id||it.proposed.id==id}
     pending.forEach{candidate->
         db.delete("candidate_injections","friend_id=? AND candidate_id=?",arrayOf(friend,candidate.id))
         db.delete("memory_candidates","friend_id=? AND id=?",arrayOf(friend,candidate.id))

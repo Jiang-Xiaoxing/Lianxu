@@ -27,6 +27,36 @@ class MemoryVectorTest {
         val fake=Fake();MemoryVectorIndex(repo,ModelAccess(vault),fake).index("a")
         assertEquals(listOf(10,10,1),fake.requests.map{it.size})
     }
+    @Test fun upgrading22DropsOnlyRebuildableVectorRows()=runBlocking {
+        val m=memory()
+        val db=store.writableDatabase
+        db.execSQL("DROP TABLE memory_vectors")
+        db.execSQL("INSERT INTO preferences VALUES(?,?)",arrayOf("memory-vectors-v1:a","x".repeat(3*1024*1024)))
+        db.execSQL("INSERT INTO preferences VALUES('retained-setting','kept')")
+        db.version=22;store.close()
+        store=Store(c,name);repo=ProcessingRepository(store)
+        assertEquals(23,store.readableDatabase.version)
+        assertEquals("kept",store.preference("retained-setting",""))
+        assertEquals("",store.preference("memory-vectors-v1:a",""))
+        assertEquals(m.id,repo.memories("a").single().id)
+        assertTrue(MemoryVectorStore.fingerprints(store.readableDatabase,"a","model").isEmpty())
+    }
+    @Test fun threeHundredTwentyEmbeddingsRemainSearchableAcrossCursorWindows()=runBlocking {
+        repo.tx{db->repeat(320){n->repo.saveMemory(db,StoredMemory("row-$n","a",MemoryCategory.STATE_FACT,"garden $n",about=MemoryAbout.USER))}}
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake().apply{action={rows->rows.map{DoubleArray(1024){(it+1)/1025.0}}}}
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        repeat(10){index.index("a")}
+        assertEquals(320,MemoryVectorStore.fingerprints(store.readableDatabase,"a",ModelAccess(vault).credential(ModelPurpose.EMBEDDING)!!.stamp).size)
+        assertEquals(320,index.scores("a","query").size)
+    }
+    @Test fun oversizedDocumentDoesNotBlockShortDocuments()=runBlocking {
+        vault.save(config.copy(providerId="qianfan",baseUrl="https://qianfan.baidubce.com/v2",modelId="embedding-v1"),"synthetic-only")
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        repeat(35){memory("中".repeat(1100)+it)}
+        memory("short garden");val fake=Fake();MemoryVectorIndex(repo,ModelAccess(vault),fake).index("a")
+        assertEquals(listOf("short garden"),fake.requests.flatten().map{it.trim()})
+    }
     @Test fun unconfiguredVectorPurposeNeverCallsBackend()=runBlocking{
         memory();val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
         index.index("a");assertTrue(index.scores("a","garden").isEmpty());assertTrue(fake.requests.isEmpty())

@@ -4,6 +4,19 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 class MemoryDeletionAndroidTest {
+ @Test fun equalTextCandidateForAnotherMemorySurvives():Unit=runBlocking {
+  val context=InstrumentationRegistry.getInstrumentation().targetContext
+  val name="candidate-isolation-${System.nanoTime()}.db"
+  try { Store(context,name).use { s ->
+   s.addConfigured(Friend("r","合成","测试"),RolePrompts(characterDefinition="合成测试"))
+   val repo=ProcessingRepository(s)
+   val a=repo.manualSave("r",null,"周五复查",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+   val b=repo.manualSave("r",null,"下周复查",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+   repo.tx{db->repo.candidate(db,"r",b.id,b.copy(text=a.text),"待核对","keep");repo.candidate(db,"r",a.id,a,"待核对","drop")}
+   repo.deleteMemory("r",a.id)
+   assertEquals(listOf("keep"),repo.read{db->repo.candidates(db,"r").map{it.id}})
+  } } finally {context.deleteDatabase(name)}
+ }
  @Test fun deletionPersistsAndRejectsDuringSummary():Unit=runBlocking {
   Store(InstrumentationRegistry.getInstrumentation().targetContext,"deletion-${System.nanoTime()}.db").use { s ->
    s.addConfigured(Friend("r","合成角色","成年虚构"),RolePrompts(characterDefinition="成年合成测试角色"))
@@ -13,7 +26,7 @@ class MemoryDeletionAndroidTest {
    assertEquals("MEMORY_SUMMARIZING",(runCatching{repo.deleteMemory("r",m.id)}.exceptionOrNull() as ProcessingRejected).code)
    s.memorySummary.finish(ticket)
    repo.tx{db->
-    db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf("memory-vectors-v1:r","{\"${m.id}\":{},\"other\":{}}"))
+    MemoryVectorStore.put(db,"r",m.id,"model","stamp",doubleArrayOf(1.0))
     db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(MemoryAssociations.key("r"),"[{\"source\":\"${m.id}\",\"target\":\"other\"}]"))
    }
    val original=ChatLedger(s).begin("r","聊天原话","synthetic")
@@ -21,7 +34,7 @@ class MemoryDeletionAndroidTest {
    repo.deleteMemory("r",m.id)
    repo.read{db->
     assertEquals("[]",MemoryAssociations(repo).raw(db,"r"))
-    db.rawQuery("SELECT value FROM preferences WHERE key='memory-vectors-v1:r'",null).use{c->assertTrue(c.moveToFirst());assertFalse(org.json.JSONObject(c.getString(0)).has(m.id))}
+    assertTrue(MemoryVectorStore.fingerprints(db,"r","model").isEmpty())
     assertTrue(MemoryForgetting.core(repo,db,"r",repo.memories(db,"r"),emptyMap()).isEmpty())
     assertNull(repo.memory(db,"r",m.id))
    }
