@@ -63,7 +63,7 @@ internal object BackupArchive {
                     return n
                 }
             }
-            RoleArchive.parseStream(checked).also{
+            RoleArchive.parseStream(checked, backupTables = entry.name == "backup.json").also{
                 require(count==entry.size && crc.value==entry.crc){"备份文件长度或CRC错误"}
                 if(digest!=null)require(digest.digest().joinToString(""){"%02x".format(it)}==expectedHash){"备份校验失败"}
             }

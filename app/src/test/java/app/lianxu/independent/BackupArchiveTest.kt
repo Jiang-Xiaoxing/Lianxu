@@ -25,6 +25,35 @@ class BackupArchiveTest {
             }
         }
     }
+    private fun oldTablesArchive(rows: String, hash: String? = null): ByteArray {
+        val json = """{"scope":"all","roles":[{"tables":{"companion_uses":[$rows],"memory_history":[$rows],"message_history":[$rows],"messages":[{"body":"保留"}]},"preferences":{}}],"models":[],"selections":{},"preferences":{},"includesKeys":false}""".toByteArray()
+        val digest = hash ?: RoleArchive.hash(json)
+        val manifest = """{"format":"lianxu-backup","version":2,"files":[{"path":"backup.json","size":${json.size},"sha256":"$digest"}]}"""
+        return ByteArrayOutputStream().also { output -> ZipOutputStream(output).use { zip ->
+            for ((name, data) in listOf("manifest.json" to manifest.toByteArray(), "backup.json" to json)) {
+                zip.putNextEntry(ZipEntry(name)); zip.write(data); zip.closeEntry()
+            }
+        } }.toByteArray()
+    }
+    @Test fun obsoleteRowsAreConsumedUnderTheirOriginalChecksum() {
+        val rows = (1..20000).joinToString(",") { """{"source_id":$it,"extra":["old",{"version":1}]}""" }
+        BackupArchive.read(oldTablesArchive(rows).inputStream()).use {
+            val tables = it.roles.single().asJsonObject["tables"].asJsonObject
+            assertEquals(setOf("messages","companion_uses"),tables.keySet())
+            assertTrue(tables["companion_uses"].asJsonArray.isEmpty)
+            assertEquals("保留",tables["messages"].asJsonArray.single().asJsonObject["body"].asString)
+        }
+        assertTrue(runCatching { BackupArchive.read(oldTablesArchive(rows, "0".repeat(64)).inputStream()).use {} }.isFailure)
+    }
+    @Test fun discardedRowsStillRequireUniqueKeysValidSyntaxAndBoundedDepth() {
+        for (bad in listOf("""{"outer":{"n":1,"n":2}}""","""{"a":[1,]}""","[".repeat(32)+"1"+"]".repeat(32))) {
+            assertTrue(runCatching { BackupArchive.read(oldTablesArchive(bad).inputStream()).use {} }.isFailure)
+        }
+        val other = """{"tables":{"companion_uses":[{"n":1}]},"roles":[{"other":{"companion_uses":[1]}}]}"""
+        val parsed = RoleArchive.parseStream(other.byteInputStream(),backupTables=true)
+        assertEquals(1,parsed["tables"].asJsonObject["companion_uses"].asJsonArray.size())
+        assertEquals(1,parsed["roles"].asJsonArray.single().asJsonObject["other"].asJsonObject["companion_uses"].asJsonArray.size())
+    }
     @Test fun cancelledOrFailedExportRemovesItsPartialSnapshot() {
         val parent = java.nio.file.Files.createTempDirectory("backup-export-test").toFile()
         val work = File(parent, "backup-work")

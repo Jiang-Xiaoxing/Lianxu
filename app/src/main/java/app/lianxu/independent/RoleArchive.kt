@@ -65,34 +65,67 @@ internal object RoleArchive {
         ZipOutputStream(output).use { z -> listOf("manifest.json" to manifest.toString().toByteArray(),"role.json" to raw).forEach{(name,data)->z.putNextEntry(ZipEntry(name));z.write(data);z.closeEntry()} }
     }
     fun parse(bytes: ByteArray): JsonObject = parseStream(bytes.inputStream())
-    fun parseStream(input: InputStream): JsonObject = JsonReader(InputStreamReader(input, Charsets.UTF_8.newDecoder())).use { reader ->
-        reader.strictness = Strictness.STRICT
-        fun value(depth: Int): JsonElement {
-            require(depth <= 32) { "资料结构过深" }
-            return when (reader.peek()) {
-                JsonToken.BEGIN_OBJECT -> JsonObject().apply {
-                    reader.beginObject()
-                    while (reader.hasNext()) {
-                        val name = reader.nextName()
-                        require(!has(name)) { "JSON字段重复" }
-                        add(name, value(depth + 1))
+    private enum class Path { ROOT, ROLES, ROLE, TABLES, OTHER }
+
+    fun parseStream(input: InputStream, backupTables: Boolean = false): JsonObject =
+        JsonReader(InputStreamReader(input, Charsets.UTF_8.newDecoder())).use { reader ->
+            reader.strictness = Strictness.STRICT
+            fun value(depth: Int, path: Path, keep: Boolean): JsonElement? {
+                require(depth <= 32) { "资料结构过深" }
+                return when (reader.peek()) {
+                    JsonToken.BEGIN_OBJECT -> {
+                        val obj = if (keep) JsonObject() else null
+                        val discardedNames = if (keep) null else HashSet<String>()
+                        reader.beginObject()
+                        while (reader.hasNext()) {
+                            val name = reader.nextName()
+                            require(discardedNames?.add(name) ?: !obj!!.has(name)) { "JSON字段重复" }
+                            val child = when {
+                                path == Path.ROOT && name == "roles" -> Path.ROLES
+                                path == Path.ROLE && name == "tables" -> Path.TABLES
+                                else -> Path.OTHER
+                            }
+                            if (path == Path.TABLES && name in retiredStreamTables) {
+                                require(reader.peek() == JsonToken.BEGIN_ARRAY) { "旧表格式无效" }
+                                value(depth + 1, Path.OTHER, false)
+                                obj!!.add(name, JsonArray())
+                            } else {
+                                val field = value(depth + 1, child, keep)
+                                if (obj != null) obj.add(name, field)
+                            }
+                        }
+                        reader.endObject()
+                        obj
                     }
-                    reader.endObject()
+                    JsonToken.BEGIN_ARRAY -> {
+                        val array = if (keep) JsonArray() else null
+                        val child = if (path == Path.ROLES) Path.ROLE else Path.OTHER
+                        reader.beginArray()
+                        while (reader.hasNext()) {
+                            val item = value(depth + 1, child, keep)
+                            if (array != null) array.add(item)
+                        }
+                        reader.endArray()
+                        array
+                    }
+                    JsonToken.NUMBER, JsonToken.STRING, JsonToken.BOOLEAN, JsonToken.NULL -> if (!keep) {
+                        reader.skipValue()
+                        null
+                    } else when (reader.peek()) {
+                        JsonToken.NUMBER -> JsonPrimitive(com.google.gson.internal.LazilyParsedNumber(reader.nextString()))
+                        JsonToken.STRING -> JsonPrimitive(reader.nextString())
+                        JsonToken.BOOLEAN -> JsonPrimitive(reader.nextBoolean())
+                        else -> { reader.nextNull(); JsonNull.INSTANCE }
+                    }
+                    else -> error("JSON格式无效")
                 }
-                JsonToken.BEGIN_ARRAY -> JsonArray().apply {
-                    reader.beginArray()
-                    while (reader.hasNext()) add(value(depth + 1))
-                    reader.endArray()
-                }
-                JsonToken.NUMBER -> JsonPrimitive(com.google.gson.internal.LazilyParsedNumber(reader.nextString()))
-                JsonToken.STRING -> JsonPrimitive(reader.nextString())
-                JsonToken.BOOLEAN -> JsonPrimitive(reader.nextBoolean())
-                JsonToken.NULL -> { reader.nextNull(); JsonNull.INSTANCE }
-                else -> error("JSON格式无效")
+            }
+            value(0, if (backupTables) Path.ROOT else Path.OTHER, true)!!.asJsonObject.also {
+                require(reader.peek() == JsonToken.END_DOCUMENT) { "JSON结尾无效" }
             }
         }
-        value(0).asJsonObject.also { require(reader.peek() == JsonToken.END_DOCUMENT) { "JSON结尾无效" } }
-    }
+
+    private val retiredStreamTables = setOf("companion_uses", "memory_history", "message_history")
     fun integer(v:JsonElement):Long {require(v.isJsonPrimitive&&v.asJsonPrimitive.isNumber&&v.asString.matches(Regex("-?[0-9]+"))){"数值必须为整数"};return v.asString.toLong()}
     fun text(o:JsonObject,key:String,max:Int,blank:Boolean=false):String {val v=o[key];require(v!=null&&v.isJsonPrimitive&&v.asJsonPrimitive.isString){"缺少文字字段：$key"};return v.asString.also{require(it.length<=max&&(blank||it.isNotBlank())){"文字字段长度无效：$key"}}}
     fun validate(raw:ByteArray)=validateRoot(parse(raw))
