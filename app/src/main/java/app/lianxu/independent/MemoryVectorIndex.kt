@@ -81,7 +81,9 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             stored.mapNotNull{m->byId[m.id]?.let{text(m) to it}}.toMap().toMutableMap()
         }
         val missing=facts.map{ text(it.memory) }.distinct().filter{it !in cached}
-        val groups=MemoryEmbeddingLimits.of(credential.config).batches(credential.config,missing)
+        val limits=MemoryEmbeddingLimits.of(credential.config)
+        val allowed=missing.filter{limits.accepts(credential.config,it)}
+        val groups=limits.batches(credential.config,allowed)
         for(batch in groups){
             rejectUnless(taskCurrent()&&access.current(ModelPurpose.EMBEDDING,credential.stamp),"CANCELLED")
             val vectors=client.embed(credential,batch,5000)
@@ -90,8 +92,8 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         }
         rejectUnless(taskCurrent()&&access.current(ModelPurpose.EMBEDDING,credential.stamp),"CANCELLED")
         require(cached.values.map{it.size}.distinct().size<=1)
-        Diagnostics.event("memory.semantic.vectors",mapOf("character" to friend,"documents" to facts.size,"missing_texts" to missing.size,"embedding_calls" to groups.size))
-        return facts.associate{it.ref to cached.getValue(text(it.memory))}
+        Diagnostics.event("memory.semantic.vectors",mapOf("character" to friend,"documents" to facts.size,"missing_texts" to missing.size,"oversized_count" to (missing.size-allowed.size),"embedding_calls" to groups.size))
+        return facts.mapNotNull{fact->cached[text(fact.memory)]?.let{fact.ref to it}}.toMap()
     }
     internal suspend fun rememberSemantic(friend:String,snapshots:List<StoredMemory>,byText:Map<String,DoubleArray>,credential:ModelCredential,taskCurrent:()->Boolean)=repo.tx{db->
         if(!taskCurrent()||!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx

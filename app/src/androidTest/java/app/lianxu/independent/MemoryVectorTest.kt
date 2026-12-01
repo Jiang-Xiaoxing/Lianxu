@@ -42,7 +42,7 @@ class MemoryVectorTest {
         assertTrue(MemoryVectorStore.fingerprints(store.readableDatabase,"a","model").isEmpty())
     }
     @Test fun threeHundredTwentyEmbeddingsRemainSearchableAcrossCursorWindows()=runBlocking {
-        repo.tx{db->repeat(320){n->repo.saveMemory(db,StoredMemory("row-$n","a",MemoryCategory.STATE_FACT,"garden $n",about=MemoryAbout.USER))}}
+        repo.tx{db->repeat(320){n->repo.saveMemory(db,StoredMemory("row-$n","a",MemoryCategory.STATE_FACT,"garden $n",manual=true,about=MemoryAbout.USER))}}
         vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
         val fake=Fake().apply{action={rows->rows.map{DoubleArray(1024){(it+1)/1025.0}}}}
         val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
@@ -54,8 +54,12 @@ class MemoryVectorTest {
         vault.save(config.copy(providerId="qianfan",baseUrl="https://qianfan.baidubce.com/v2",modelId="embedding-v1"),"synthetic-only")
         vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
         repeat(35){memory("中".repeat(1100)+it)}
-        memory("short garden");val fake=Fake();MemoryVectorIndex(repo,ModelAccess(vault),fake).index("a")
+        val short=memory("short garden");val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        index.index("a")
         assertEquals(listOf("short garden"),fake.requests.flatten().map{it.trim()})
+        val facts=repo.memories("a").map{SemanticFact(it.id,it)}
+        assertEquals(setOf(short.id),index.semanticVectors("a",facts,ModelAccess(vault).credential(ModelPurpose.EMBEDDING)!!){true}.keys)
+        assertEquals(1,fake.requests.size)
     }
     @Test fun unconfiguredVectorPurposeNeverCallsBackend()=runBlocking{
         memory();val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
