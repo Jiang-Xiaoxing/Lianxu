@@ -4,7 +4,10 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
-internal data class RelationRestoreReport(val skipped:Int){val message:String? get()=if(skipped==0)null else "有 $skipped 条关系记录对不上，已跳过"}
+internal data class RelationRestoreReport(val skipped:Int){
+    val message:String? get()=if(skipped==0)null else "有 $skipped 条来源对不上的关系记录已跳过。"
+    val previewMessage:String? get()=if(skipped==0)null else "有 $skipped 条来源对不上的关系记录会被跳过。"
+}
 internal object RelationshipBackup {
     /** Mutates only relation fields of a private preview copy; unrelated archive validation stays strict. */
     fun sanitize(root:JsonObject):RelationRestoreReport {

@@ -39,11 +39,11 @@ private class PendingBackup(val archive:BackupRepository.Export?=null,val bytes:
     // Backup password: set twice when keys are exported, asked again when a sealed backup replaces everything.
     var exportPassword by remember{mutableStateOf(false)};var importPassword by remember{mutableStateOf(false)}
     var preview by remember{mutableStateOf<BackupRepository.Preview?>(null)};var legacyPreview by remember{mutableStateOf<RoleArchiveRepository.Preview?>(null)}
-    val impact=preview?.impact?:legacyPreview?.impact
+    val impact=preview?.let{listOfNotNull(it.impact,it.relationReport.previewMessage).joinToString("\n")}?:legacyPreview?.impact
     fun clearPreview(){preview=null;legacyPreview=null;confirm=false}
     var importTrace by remember { mutableStateOf<String?>(null) }
     fun work(trace:String = java.util.UUID.randomUUID().toString(), block:suspend(ChatAttemptLease)->Unit){if(busy)return;busy=true;error="";status="";val active=ChatAttemptLease();lease=active
-        job=scope.launch(Diagnostics.context("backup.page", trace)){try{block(active)}catch(e:CancellationException){status=if(active.wasCommitted())"导入已完成，资料已刷新；取消到达时事务已经提交。"else"已取消，已保存资料保留。";throw e}catch(e:OutOfMemoryError){error=if(active.wasCommitted())"导入已完成，内存不足，请重新打开页面核对资料。" else "内存不足，无法校验备份；原资料未改动"}catch(e:Exception){Diagnostics.failure("backup.page.failed",e);error=if(e is BackupKeySeal.WrongPassword||e is BackupKeySeal.NeedsPassword)e.message.orEmpty() else if(e.cause is OutOfMemoryError)"内存不足，无法校验备份；原资料未改动" else if(e.message?.contains("重新预览")==true)"资料、配置或备份内容已变化，请重新预览。"else"处理未完成，请检查文件格式、文件权限与可用空间后重试。"}finally{busy=false;lease=null}}
+        job=scope.launch(Diagnostics.context("backup.page", trace)){try{block(active)}catch(e:CancellationException){status=if(active.wasCommitted())"导入已完成，资料已刷新；取消到达时事务已经提交。"else"已取消，已保存资料保留。";throw e}catch(e:OutOfMemoryError){error=if(active.wasCommitted())"导入已完成，内存不足，请重新打开页面核对资料。" else "内存不足，无法校验备份；原资料未改动"}catch(e:Exception){Diagnostics.failure("backup.page.failed",e);error=if(e is BackupKeySeal.WrongPassword||e is BackupKeySeal.NeedsPassword||e is BackupKeySeal.EndpointChanged)e.message.orEmpty() else if(e.cause is OutOfMemoryError)"内存不足，无法校验备份；原资料未改动" else if(e.message?.contains("重新预览")==true)"资料、配置或备份内容已变化，请重新预览。"else"处理未完成，请检查文件格式、文件权限与可用空间后重试。"}finally{busy=false;lease=null}}
     }
     BackHandler(busy){lease?.cancel();job?.cancel()}
     DisposableEffect(Unit){onDispose{lease?.cancel();output?.clear();incoming?.close()}}
@@ -92,7 +92,7 @@ private class PendingBackup(val archive:BackupRepository.Export?=null,val bytes:
     fun plan(){val pack=incoming?:return;work(importTrace ?: Diagnostics.traceId()){clearPreview();if(pack.legacy!=null)legacyPreview=vm.roleArchive.preview(pack.legacy,if(mode=="REPLACE")target else null)else preview=vm.backup.preview(pack,mode,if(mode=="REPLACE"&&!pack.all)target else null)}}
     fun apply(confirmed:Boolean,password:CharArray?=null){val p=preview;val old=legacyPreview;work(importTrace ?: Diagnostics.traceId()){active->
         if(p!=null)try{vm.importBackup(p,confirmed,active,password)}finally{password?.fill('\u0000')}else if(old!=null)vm.importRoleArchive(old,confirmed,active)else error("预览已过期")
-        incoming?.close();incoming=null;clearPreview();mode="";status=if(confirmed)"已按预览范围恢复，未自动请求模型。"else"已新增包内角色，当前角色和模型设置保留。"
+        incoming?.close();incoming=null;clearPreview();mode="";status=listOfNotNull(if(confirmed)"已按预览范围恢复，未自动请求模型。"else"已新增包内角色，当前角色和模型设置保留。",p?.relationReport?.message).joinToString("\n")
     }}
     Column(Modifier.fillMaxSize()){
         AppTopBar("备份与诊断",{if(!busy)vm.back()},enabled=!busy,extra={IconButton({help=true},enabled=!busy,modifier=Modifier.size(UiSpace.action).testTag("backup-page-help").semantics{contentDescription=if(section==0)"备份与恢复说明"else"诊断日志说明"}){ControlIcon("info")}})

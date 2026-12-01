@@ -23,7 +23,7 @@ class RelationshipBackupTest {
             val root=archive();val rows=root["roles"].asJsonArray[0].asJsonObject["tables"].asJsonObject["companion_sources"].asJsonArray
             val first=rows[0].asJsonObject;val p=JsonParser.parseString(first["proposal"].asString).asJsonObject
             mutate(p["relationInput"].asJsonObject);first.addProperty("proposal",p.toString())
-            val report=RelationshipBackup.sanitize(root);assertEquals(1,report.skipped);assertEquals("有 1 条关系记录对不上，已跳过",report.message)
+            val report=RelationshipBackup.sanitize(root);assertEquals(1,report.skipped);assertEquals("有 1 条来源对不上的关系记录已跳过。",report.message)
             val restored=Gson().fromJson(first["proposal"].asString,ExperienceProposal::class.java)
             assertEquals("独立事实",restored.memory);assertNull(restored.relationInput)
             assertNotNull(Gson().fromJson(rows[1].asJsonObject["proposal"].asString,ExperienceProposal::class.java).relationInput)
@@ -31,7 +31,7 @@ class RelationshipBackupTest {
     }
     @Test fun goodArchiveHasNoSkipNoticeAndIsUnchanged(){
         val root=archive();val original=root.toString();val report=RelationshipBackup.sanitize(root)
-        assertEquals(0,report.skipped);assertNull(report.message);assertEquals(original,root.toString())
+        assertEquals(0,report.skipped);assertNull(report.message);assertNull(report.previewMessage);assertEquals(original,root.toString())
     }
     @Test fun disposableRelationshipCacheIsRemovedWithoutCountingAsLostInput(){
         val root=archive();val prefs=root["roles"].asJsonArray[0].asJsonObject["preferences"].asJsonObject

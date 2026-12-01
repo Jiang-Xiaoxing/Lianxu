@@ -439,6 +439,22 @@ class CompleteBackupAndroidTest {
         val keys=f.backup.export(null,false).root["roles"].asJsonArray.flatMap{it.asJsonObject["preferences"].asJsonObject.keySet()}
         assertTrue(ChatToolJournal.key(turn.id) in keys);assertTrue(keys.none{it.startsWith("relationship-cache:")||it.startsWith("memory-core-set:")})
     }
+    @Test fun replaceClearsOnlyTargetVoiceAndStartsAtTheRestoredWatermark()=runBlocking{
+        val turn=turn()
+        val voice=BreezeVoiceAccount(context)
+        val prefs=context.getSharedPreferences("breezeblue-roles",android.content.Context.MODE_PRIVATE)
+        val target="replace-target"
+        f.store.add(listOf(Friend(target,"旧角色","测试")),false)
+        voice.enable(target,true)
+        prefs.edit().putString("voice:old:$target","fixture").putString("blocked:old:$target","fixture").apply()
+        try{
+            val plan=f.backup.preview(pack(f.backup.export("a")),"REPLACE",target)
+            f.backup.commit(plan,true)
+            assertFalse(voice.enabled(target));assertFalse(prefs.contains("voice:old:$target"));assertFalse(prefs.contains("blocked:old:$target"))
+            assertTrue(f.store.messagesFor(target).any{it.text==turn.user.text})
+            assertEquals(f.store.messagesFor(target).maxOf{it.id}.toString(),f.store.preference(ChatUnread.KEY_PREFIX+target,""))
+        }finally{voice.clearRole(target)}
+    }
     @Test fun unknownPreferenceStillBlocksExportWithOversizedCache()=runBlocking{
         f.store.setPreference("relationship-cache:a","x".repeat(3*1024*1024))
         f.store.setPreference("unclassified-setting","value")

@@ -57,7 +57,7 @@ class RelationshipV3AndroidTest {
                 entry.addProperty("proposal",proposal.toString())
             }
             val target=BackupRepository(dest,ModelVault(context,"$name-copy",dest));val pack=BackupArchive.Package(root,exported.files,"synthetic")
-            val preview=target.preview(pack,"ADD");assertEquals(6,preview.relationReport.skipped);assertEquals("有 6 条关系记录对不上，已跳过",preview.relationReport.message)
+            val preview=target.preview(pack,"ADD");assertEquals(6,preview.relationReport.skipped);assertEquals("有 6 条来源对不上的关系记录已跳过。",preview.relationReport.message)
             val result=target.commitWithReport(preview);assertEquals(6,result.relationReport.skipped);val roleId=result.roles.single()
             assertEquals(14,dest.messages().size);assertEquals(1,CompanionRepository(dest){now}.relationship(roleId).inputs.size)
             assertEquals(1,CompanionRepository(dest).relationshipChangeHistory(roleId).size)

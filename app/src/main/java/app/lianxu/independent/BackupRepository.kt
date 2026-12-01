@@ -227,8 +227,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val hash=java.security.MessageDigest.getInstance("SHA-256")
         fun add(value:String){val bytes=value.toByteArray(Charsets.UTF_8);hash.update((bytes.size.toString()+":").toByteArray());hash.update(bytes)}
         for(table in listOf("friends")+order+listOf("preferences")){
-            val filter=if(table=="preferences")" WHERE key NOT LIKE 'relationship-cache:%'"else ""
-            add(table);db.rawQuery("SELECT * FROM $table$filter ORDER BY rowid",null).use{c->while(c.moveToNext())add(row(c).toString())}
+            val filter=if(table=="preferences")" WHERE "+derivedPrefixes.joinToString(" AND "){"key NOT GLOB ?"} else ""
+            val args=if(table=="preferences")derivedPrefixes.map{it+"*"}.toTypedArray() else null
+            add(table);db.rawQuery("SELECT * FROM $table$filter ORDER BY rowid",args).use{c->while(c.moveToNext())add(row(c).toString())}
         }
         db.rawQuery("SELECT friend_id,path,kind,mime,length(data) FROM role_assets ORDER BY friend_id,path",null).use{c->while(c.moveToNext()){
             add(c.getString(0));add(c.getString(1));add(c.getString(2));add(c.getString(3));add(RoleAssets.stream(db,c.getString(0),c.getString(1),c.getInt(4),valid).use{BackupAssetIO.digest(it,valid)})
@@ -267,12 +268,18 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val needed=Math.addExact(Math.multiplyExact(resources,2),Math.addExact(Math.multiplyExact(metadata,4),if(plan.mode=="REPLACE")Math.multiplyExact(pages,pageSize)else 0))
             LocalStep.CHECK_SPACE.observe { ImageDisk.space(store.applicationContext.filesDir,needed,availableSpace(store.applicationContext.filesDir)) };valid()
             val restoredAvatar=if(plan.mode=="REPLACE"&&pack.all)pack.root["preferences"].asJsonObject[UserAvatarData.KEY]?.asString?.let(UserAvatarData::forRestore)else null
+            val replaced=when{
+                plan.mode!="REPLACE"->emptyList()
+                pack.all->db.rawQuery("SELECT id FROM friends",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
+                else->listOf(requireNotNull(plan.target))
+            }
             if(plan.mode=="REPLACE"&&pack.all){staged=LocalStep.STAGE_MODELS.observe { vault.prepareRestore(models(keysRoot),backupPurposeSelections(pack.root["selections"].asJsonObject),pack.includesKeys) };clearAll(db);checkpoint()}
             val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);target} }
             if(plan.mode=="REPLACE"&&pack.all){pack.root["preferences"].asJsonObject.entrySet().forEach{(k,v)->if(k==UserAvatarData.KEY){restoredAvatar?.let{pref(db,k,it)}}else pref(db,k,v.asString)};pref(db,vault.generationKey,staged!!.generation)
                 // This database already has the current schema; an older backup without the marker must not reopen proactive recall later.
                 pref(db,MemoryForgetting.RECALL_DEFAULT_MIGRATED,"true")}
             checkpoint();LocalStep.COMMIT.observe { check(lease.commit{db.setTransactionSuccessful();true}){ "导入已取消" };db.endTransaction() };committed=true
+            if(replaced.isNotEmpty())replaced.forEach(BreezeVoiceAccount(store.applicationContext)::clearRole)
             staged?.let{ LocalStep.FINISH_MODELS.observe { vault.finishRestore(it) } }
             imported
         }finally{
@@ -298,6 +305,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 clearRole(db,plan.friendId);checkpoint()
                 check(lease.commit{db.setTransactionSuccessful();true}){"删除已取消"}
             }finally{db.endTransaction()}
+            BreezeVoiceAccount(store.applicationContext).clearRole(plan.friendId)
         }
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
@@ -345,6 +353,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             db.insertOrThrow(table,null,cv(row))
         }}
         role["preferences"].asJsonObject.entrySet().forEach{(key,value)->pref(db,map.preferenceKey(key),if(key.startsWith(ChatToolJournal.PREFIX))map.toolDisplayValue(value.asString) else map.preferenceValue(value.asString))}
+        ChatUnread.markRestored(db,id)
         CompanionRepository(store).relationship(db,id)
     }
     private fun pref(db:SQLiteDatabase,key:String,value:String){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",value)},SQLiteDatabase.CONFLICT_REPLACE)}

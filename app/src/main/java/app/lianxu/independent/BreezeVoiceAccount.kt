@@ -53,6 +53,13 @@ internal class BreezeVoiceAccount(context: Context) {
         @Volatile private var switching = false
     }
 
+    fun clearRole(role:String)=synchronized(stateLock){
+        val edit=prefs.edit().remove("allow:$role").remove("gen:$role")
+        prefs.all.keys.filter{key->
+            (key.startsWith("voice:")||key.startsWith("blocked:")) && key.split(':',limit=3).getOrNull(2)==role
+        }.forEach(edit::remove)
+        edit.apply()
+    }
     fun enabled(role: String) = prefs.getBoolean("allow:$role", false)
     fun enable(role: String, on: Boolean) = synchronized(stateLock) {
         prefs.edit().putBoolean("allow:$role", on).putLong("gen:$role", System.nanoTime()).apply()

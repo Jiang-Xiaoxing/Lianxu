@@ -75,13 +75,13 @@ internal class RoleArchiveRepository(private val store:Store) {
         putPreference(db,RolePromptStore.key(id),prompts.toString())
         // Retain imported example text, but never resume selection or activate historical dialogue.
         db.delete("preferences","key=?",arrayOf("role-examples:$id"))
-        if(archive.scope=="records")restore(db,root["records"].asJsonObject,id,checkpoint)
+        if(archive.scope=="records"){restore(db,root["records"].asJsonObject,id,checkpoint);ChatUnread.markRestored(db,id)}
         // No import can activate paid evaluation or restore model selection.
         db.delete("processing_policies","friend_id=?",arrayOf(id))
         db.insertOrThrow("processing_policies",null,ContentValues().apply{put("friend_id",id);put("json",ProcessingPolicy().json().toString());put("version",1)})
         if(target==null&&archive.scope=="role")store.seedOpening(db,id,RolePromptStore.decode(prompts.toString()).opening)
         checkpoint();check(lease.commit{true}){"导入已取消"};id
-    }
+    }.also{preview.target?.let(BreezeVoiceAccount(store.applicationContext)::clearRole)}
     private fun clearJobs(db:SQLiteDatabase,id:String){
         listOf("memory_operations","memory_batch_reviews").forEach{db.delete(it,"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)",arrayOf(id))}
         db.delete("memory_batches","friend_id=?",arrayOf(id))

@@ -24,6 +24,13 @@ internal class ChatDraftState(text:String="",version:Long=0){
 
 class AppState @JvmOverloads constructor(application: Application, client:TextChatClient=AppServices.createTextClient(),vaultNamespace:String=AppServices.vaultNamespace) : AndroidViewModel(application) {
     internal val chatDrafts=mutableMapOf<String,ChatDraftState>()
+    private fun clearChatDraft(role:String){
+        if(imagePickerRole==role)imagePickerRole=null
+        chatDrafts.remove(role)?.apply{
+            text.value="";quote.value=null;image.value?.close();image.value=null
+            importing.value=false;version.longValue++
+        }
+    }
     override fun onCleared(){chatBinding.detach(this);chatDrafts.values.forEach{it.image.value?.close()};super.onCleared()}
     internal var imagePickerRole:String?=null
     private val store = Store(application,AppServices.databaseName)
@@ -131,7 +138,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun notificationShown(){notificationTarget=null}
     internal val roleArchive=RoleArchiveRepository(store)
     internal suspend fun importRoleArchive(preview:RoleArchiveRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease=ChatAttemptLease()):String {
-        return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};avatarCache.reset();messagePrints=emptyMap();reload();id}
+        return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();id}
     }
     internal suspend fun exportBackup(id:String?,includeKeys:Boolean,password:CharArray?=null)=Diagnostics.span("backup.export",mapOf("scope" to if(id==null)"all" else "role","include_keys" to includeKeys)) {backup.export(id,includeKeys,password)}
     internal suspend fun importBackup(plan:BackupRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease,password:CharArray?=null):List<String> = withContext(NonCancellable){Diagnostics.span("backup.import",mapOf("mode" to plan.mode,"scope" to if(plan.pack.all)"all" else "role")) {
@@ -143,7 +150,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }else backup.commit(plan,confirmed,lease,password=password)
         if(plan.mode=="REPLACE"){
             val replaced=if(plan.pack.all)friends.map{it.id}else listOf(requireNotNull(plan.target))
-            replaced.forEach{runner.cancel(it,"backup_replacement");memory.cancel(it)}
+            replaced.forEach{clearChatDraft(it);runner.cancel(it,"backup_replacement");memory.cancel(it)}
         }
         avatarCache.reset();messagePrints=emptyMap();reload();markFailureGuidesSeen(turns);persona=store.persona();refreshUserAvatar();ids
     }}
@@ -455,6 +462,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             val id=plan.friendId
             store.memorySummary.requireEditable(id)
             backup.deleteRole(plan,true)
+            clearChatDraft(id)
             runner.cancel(id,"role_deleted");memory.cancel(id);manualMemoryJobs[id]?.cancel()
             if(activeId==id){activeId="";page="home"}
             reload()

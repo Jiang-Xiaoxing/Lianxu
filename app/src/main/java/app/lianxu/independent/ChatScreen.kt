@@ -183,6 +183,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     candidate=context.contentResolver.openInputStream(uri)?.let{if(video)ChatVideos.prepare(it,context.cacheDir,extract){jobContext.ensureActive()}else ChatImages.prepare(it,context.cacheDir)}?:error("无法打开图片或视频")
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if(vm.chatDrafts[friend.id]!==draftState)return@launch
                 selectedImage?.close();selectedImage=requireNotNull(candidate);candidate=null;draftVersion++;imageError=""
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){imageError=e.message?:"无法读取图片或视频，请重新选择"}
