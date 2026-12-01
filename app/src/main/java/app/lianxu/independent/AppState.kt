@@ -263,11 +263,17 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             if(written==null){Diagnostics.event("diagnostic.preference.failed");selectDetailedExport(savedDiagnosticDetailed)}
         }
     }
-    init { viewModelScope.launch { runCatching { val savedDetailed=withContext(Dispatchers.IO){
-        Diagnostics.startLocalRecording(application, vaultNamespace)
+    private var startupJob: Job? = null
+    var startupFailed by mutableStateOf(false); private set
+    init { retryStartup() }
+    fun retryStartup() {
+        if(ready || startupJob?.isActive==true)return
+        startupFailed=false;error=""
+        startupJob=viewModelScope.launch { runCatching { val savedDetailed=withContext(Dispatchers.IO){
+        Diagnostics.startLocalRecording(getApplication(), modelVault.statusNamespace)
         modelVault.list() // Register persisted model credentials before accepting user input.
         store.preference(EXPORT_DETAIL_PREF,"1")=="1"
-    };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload();markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { error="本地数据读取失败，请重试。" } } }
+    };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload();markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { if(it is CancellationException)throw it;startupFailed=!ready;error="本地数据读取失败，请重试。" } } }
     internal var unreadCounts by mutableStateOf(emptyMap<String, Int>())
         private set
     internal val totalUnreadCount get() = unreadCounts.values.sum()
@@ -445,7 +451,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val latest=turns.lastOrNull{it.friendId==activeId}
         return when(message.resendAction(latest)){
             MessageResend.RETRY -> runner.retry(requireNotNull(latest),allowEmptySuperseded=true)
-            MessageResend.SEND_TEXT -> send(message.text)
+            MessageResend.SEND_TEXT -> if(message.text.length>2000){error="这条原话超过 2,000 字，请缩短后再重发。";false}else send(message.text)
             null -> false
         }
     }
@@ -484,7 +490,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(savedCreationId==id){save{openSavedCompanion(id)};return}
         if(name.isBlank()||definition.isBlank()){error="请填写名字和角色设定。";return}
         if(name.trim().length>30||initialRelationship.length>4000||listOf(definition,expression,opening,extra).any{it.length>8000}){error="请检查角色资料长度。";return}
-        val body=definition.trim();val summary=body.take(500).let{if(it.lastOrNull()?.isHighSurrogate()==true)it.dropLast(1)else it}
+        val body=definition.trim();val summary=characterSummary(body)
         val f=Friend(id,name.trim(),summary,"")
         save{
             if(store.friends().none{it.id==f.id})store.addConfigured(f,RolePrompts(expression=expression,extra=extra,characterDefinition=body,opening=opening,initialRelationship=initialRelationship.trim()))

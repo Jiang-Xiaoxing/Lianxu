@@ -127,6 +127,16 @@ class ChatMessageMenuUiTest {
         ui.onNodeWithTag("chat-composer-quote").assertExists()
         assertNull(vm.turns.last{it.friendId==original.friendId}.replyQuote)
     }
+    @Test fun editedLongMessageShowsResendLengthFeedback(){
+        open(false)
+        val old=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
+        val edits=SourceChanges(vm.processing)
+        runBlocking{edits.confirm(edits.preview(old.friendId,old.id,"user","长".repeat(2001),false))}
+        runBlocking{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){vm.refreshChat()}};ui.waitUntil(10000){vm.messages.any{it.id==old.id && it.text.length==2001}}
+        ui.onNodeWithTag("bubble-${old.id}-0",true).performScrollTo().performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-resend").performClick()
+        ui.onNodeWithText("这条原话超过 2,000 字，请缩短后再重发。").assertIsDisplayed()
+    }
     @Test fun lightMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(false)
     @Test fun darkMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(true)
 

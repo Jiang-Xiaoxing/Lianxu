@@ -75,6 +75,14 @@ class CompleteBackupAndroidTest {
         val other=fixture();val role=roundTrip(other).single()
         assertEquals(200,ChatLedger(other.store).all().single{it.friendId==role}.toolActivities.size)
     }
+    @Test fun settingsEditsRefreshGeneratedBioAndRetainAnImportedIndependentBio()=runBlocking {
+        for((id,bio) in listOf("generated" to "原设定","custom" to "独立简介")){
+            f.store.addConfigured(Friend(id,id,bio),RolePrompts(characterDefinition="原设定"))
+            f.store.saveConfigured(id,id){it.copy(characterDefinition="新设定")}
+        }
+        val friends=f.store.friends().associateBy{it.id}
+        assertEquals("新设定",friends.getValue("generated").bio);assertEquals("独立简介",friends.getValue("custom").bio)
+    }
     @Test fun sourceChangeCancelsOnlyUnverifiedAutomaticPlans()=runBlocking{
         val turn=f.repo.sources("a").first()
         val unrelated=turn(body="另一条约定").source

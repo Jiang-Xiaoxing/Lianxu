@@ -210,8 +210,12 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         val db=writableDatabase;db.beginTransaction()
         try{
             val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(id))).use{if(it.moveToFirst())it.getString(0)else""}
-            val p=change(RolePromptStore.decode(raw));require(p.characterDefinition.isNotBlank()&&p.initialRelationship.length<=4000&&listOf(p.characterDefinition,p.expression,p.opening,p.extra,p.thinkingPrompt).all{it.length<=8000})
-            check(db.update("friends",ContentValues().apply{put("name",name.trim())},"id=?",arrayOf(id))==1)
+            val previous=RolePromptStore.decode(raw)
+            val p=change(previous);require(p.characterDefinition.isNotBlank()&&p.initialRelationship.length<=4000&&listOf(p.characterDefinition,p.expression,p.opening,p.extra,p.thinkingPrompt).all{it.length<=8000})
+            db.compileStatement("UPDATE friends SET name=?,bio=CASE WHEN bio=? THEN ? ELSE bio END WHERE id=?").use{statement->
+                statement.bindAllArgsAsStrings(arrayOf(name.trim(),characterSummary(previous.characterDefinition),characterSummary(p.characterDefinition),id))
+                check(statement.executeUpdateDelete()==1)
+            }
             db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",RolePromptStore.key(id));put("value",RolePromptStore.encode(p))},SQLiteDatabase.CONFLICT_REPLACE)
             seedOpening(db,id,p.opening);db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -220,5 +224,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         writableDatabase.insertWithOnConflict("preferences",null,ContentValues().apply { put("key",key); put("value",value) },SQLiteDatabase.CONFLICT_REPLACE)
     }
 }
+
+internal fun characterSummary(definition:String)=definition.trim().take(500).dropLastWhile{it.isHighSurrogate()}
 
 data class MessageFingerprint(val friendId:String,val count:Int,val maxId:Long,val deletedSum:Long,val revisionSum:Long,val reasoningChars:Long,val bodyChars:Long)
