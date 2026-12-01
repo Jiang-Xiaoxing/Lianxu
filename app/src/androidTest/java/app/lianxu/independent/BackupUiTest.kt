@@ -44,17 +44,18 @@ class BackupUiTest {
     }
     @get:Rule(order=1)val ui=createAndroidComposeRule<ComponentActivity>()
     private fun config(endpoint:String="https://example.invalid/v1")=ModelConfig("service","合成服务","custom",endpoint,"synthetic",32000,1024)
-    private fun show(dark:Boolean=false,big:Boolean=false,small:Boolean=false){
+    private fun show(dark:Boolean=false,big:Boolean=false,small:Boolean=false,navigation:Boolean=false){
         ui.runOnUiThread{vm=ViewModelProvider(ui.activity,object:ViewModelProvider.Factory{override fun <T:androidx.lifecycle.ViewModel> create(modelClass:Class<T>):T { @Suppress("UNCHECKED_CAST") return AppState(ui.activity.application,object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{calls.incrementAndGet();return TextChatResult.Failure(ChatFailure.NETWORK)}},name) as T}})[AppState::class.java]}
         ui.waitUntil(30000){vm.ready};vault=ModelVault(instrument.targetContext,name,vm.processing.store);vault.save(config(),"synthetic-ui-key-only");vault.setPurpose(ModelPurpose.CHAT,"service")
         runBlocking{vm.processing.store.setPreference("nickname","原昵称");RoleAssets(vm.processing).put("seed-lin",RoleAssets.Asset("avatar.png","avatar","image/png",byteArrayOf(1,2,3)))}
+        if(navigation) runBlocking { LocalUpdateRepository(vm.processing.store).acknowledge(InstalledBuild.read(instrument.targetContext).versionCode) }
         val owner=object:ActivityResultRegistryOwner{override val activityResultRegistry=object:ActivityResultRegistry(){override fun <I,O> onLaunch(requestCode:Int,contract:ActivityResultContract<I,O>,input:I,options:ActivityOptionsCompat?){
             val uri=if(input is String)Uri.parse("content://${archiveFixtureAuthority()}/saved/capture-${System.nanoTime()}").also{saves+=it}else openUri
             // A real user returns from the system picker after the export coroutine has finished.
             // Keep the synthetic result pending until the test reaches that same boundary.
             pickerResults.add{dispatchResult(requestCode,if(uri==null)Activity.RESULT_CANCELED else Activity.RESULT_OK,Intent().setData(uri))}
         }}}
-        ui.setContent{val density=LocalDensity.current;CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner,LocalDensity provides Density(density.density,if(big)1.6f else 1f)){LianxuTheme(dark){androidx.compose.material3.Surface(androidx.compose.ui.Modifier.widthIn(max=if(small)320.dp else androidx.compose.ui.unit.Dp.Infinity).fillMaxSize().testTag("backup-test-container"),color=Chrome){androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.safeDrawingPadding()){RoleArchiveScreen(vm)}}}}}
+        ui.setContent{val density=LocalDensity.current;CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner,LocalDensity provides Density(density.density,if(big)1.6f else 1f)){LianxuTheme(dark){androidx.compose.material3.Surface(androidx.compose.ui.Modifier.widthIn(max=if(small)320.dp else androidx.compose.ui.unit.Dp.Infinity).fillMaxSize().testTag("backup-test-container"),color=Chrome){androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.safeDrawingPadding()){if(navigation)Lianxu(vm) else RoleArchiveScreen(vm)}}}}}
     }
     private fun returnFromPicker(){ui.waitUntil(30000){pickerResults.isNotEmpty()&&ui.onAllNodesWithTag("backup-progress").fetchSemanticsNodes().isEmpty()};ui.runOnIdle{requireNotNull(pickerResults.poll()).invoke()}}
     private fun waitSaved(previous:Int){returnFromPicker();try{ui.waitUntil(30000){saves.size>previous&&ui.onAllNodesWithText("已保存。备份和详细日志可能含私密资料，请妥善保管。").fetchSemanticsNodes().isNotEmpty()}}catch(t:Throwable){println("synthetic_namespace=$name saves=${saves.size} previous=$previous");println(ui.onRoot().printToString());shot("failed-save");throw t}}
@@ -206,6 +207,49 @@ class BackupUiTest {
         ui.onNodeWithTag("backup-detailed").performClick();ui.waitUntil(15000){vm.diagnosticDetailed}
         assertEquals("1",runBlocking{vm.processing.store.preference(EXPORT_DETAIL_PREF,"0")});vm.diagnosticPersist=null
     }
+    @Test fun leavingChatReplacingRoleAndReturningDropsSavedDraftAndQuote(){
+        show(navigation=true)
+        val role="seed-lin"
+        val oldSlot=vm.chatSlot(role)
+        val turn=runBlocking {
+            val ledger=ChatLedger(vm.processing.store)
+            val t=ledger.begin(role,"合成引用原话","service")
+            assertTrue(ledger.finish(t.id,t.attempt,"可以引用这一句"))
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){vm.refreshChat()}
+            ledger.all().single{it.id==t.id}
+        }
+        fun enterChat(){ui.runOnIdle{vm.open("chat",role)};ui.waitUntil(20000){ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().isNotEmpty()}}
+        enterChat()
+        val bubble="bubble-${turn.assistantMessageId}-0"
+        ui.waitUntil(20000){ui.onAllNodesWithTag(bubble,true).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag(bubble,useUnmergedTree=true).performScrollTo().performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-quote").performClick()
+        ui.onNodeWithTag("message-input").performTextInput("覆盖前的草稿")
+        ui.onNodeWithTag("chat-composer-quote").assertExists()
+        ui.runOnIdle{vm.back()}
+        ui.waitUntil(20000){ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().isEmpty()}
+        ui.runOnIdle{vm.open("role-archive")}
+        ui.onNodeWithTag("backup-role-entry").performScrollTo().performClick()
+        ui.onNodeWithTag("archive-export-seed-lin").performScrollTo().performClick()
+        ui.onNodeWithTag("archive-export").performClick()
+        waitSaved(0)
+        openUri=saves.last()
+        ui.onNodeWithTag("archive-open").performScrollTo().performClick()
+        returnFromPicker()
+        ui.waitUntil(20000){ui.onAllNodesWithTag("archive-mode-replace").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("archive-mode-replace").performClick()
+        ui.onNodeWithTag("archive-target-$role").performScrollTo().performClick()
+        ui.onNodeWithTag("archive-preview").performScrollTo().performClick()
+        ui.waitUntil(20000){ui.onAllNodesWithTag("archive-import").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("archive-import").performScrollTo().performClick()
+        ui.onNodeWithTag("archive-confirm-overwrite").performClick()
+        ui.waitUntil(30000){vm.chatSlot(role)!=oldSlot}
+        enterChat()
+        assertEquals("",ui.onNodeWithTag("message-input").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.onNodeWithTag("chat-composer-quote").assertDoesNotExist()
+        assertEquals(0,calls.get())
+    }
+
     @Test fun replacingOrDeletingRoleReleasesOnlyItsDraftAndAttachment(){
         show()
         val role="seed-lin"

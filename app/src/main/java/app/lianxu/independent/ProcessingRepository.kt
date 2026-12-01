@@ -49,6 +49,17 @@ class ProcessingRepository(val store:Store) {
     }
     internal fun sources(db:SQLiteDatabase,friendId:String,after:Long=0,boundary:Long=Long.MAX_VALUE):List<SourceDialogue> = db.rawQuery("SELECT t.id,t.user_message_id,t.assistant_message_id,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id LEFT JOIN message_state us ON us.message_id=u.id LEFT JOIN message_state ats ON ats.message_id=a.id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND t.user_message_id>? AND t.user_message_id<=? AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0 ORDER BY t.user_message_id",arrayOf(friendId,after.toString(),boundary.toString())).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(1)))add(SourceDialogue(c.getString(0),SourceRef(friendId,c.getLong(1),c.getLong(3)),Message(c.getLong(1),friendId,c.getString(5),true,c.getLong(6),image=ChatImages.ref(db,c.getLong(1))),if(c.isNull(2))null else Message(c.getLong(2),friendId,c.getString(7),false,c.getLong(8)),c.getString(4),ImageMemory.observations(db,SourceRef(friendId,c.getLong(1),c.getLong(3)))))}}
     internal fun recentSources(db:SQLiteDatabase,friendId:String):List<SourceDialogue> = sources(db,friendId).filter{source->!db.rawQuery("SELECT 1 FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?",arrayOf(friendId,source.source.turnId.toString(),source.source.version.toString())).use{it.moveToFirst()}}
+    internal suspend fun recentSourceCount(friendId:String):Int=read{db->
+        db.rawQuery("""SELECT count(*) FROM chat_turns t
+            JOIN messages u ON u.id=t.user_message_id
+            LEFT JOIN message_state us ON us.message_id=t.user_message_id
+            LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id
+            WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND t.user_message_id>0
+            AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=t.friend_id AND b.source_id=t.user_message_id)
+            AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id
+                AND r.source_version=t.source_revision)""",arrayOf(friendId)).use{it.moveToFirst();it.getInt(0)}
+    }
     suspend fun recentSources(friendId:String)=read{recentSources(it,friendId)}
     suspend fun sources(friendId:String,after:Long=0,boundary:Long=Long.MAX_VALUE)=read{sources(it,friendId,after,boundary)}
     internal fun sourcesMatch(db:SQLiteDatabase,targets:List<SourceDialogue>):Boolean {

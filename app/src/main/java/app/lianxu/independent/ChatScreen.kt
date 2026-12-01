@@ -325,13 +325,19 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                         // first shown at; the stored reply carries the same accumulated text,
                                         // so the finished message shows thinking A, receipt, thinking B.
                                         val placed=placedReceipts(activities,turn?.attempt)
-                                        val interleaved=placed.isNotEmpty()&&message.displayReasoning.isNotBlank()
+                                        val reasoning=if(message.hasStoredReasoning) {
+                                            val loaded by produceState(message.displayReasoning,message){
+                                                value=vm.processing.store.reasoning(friend.id,message.id)
+                                            }
+                                            loaded
+                                        } else ""
+                                        val interleaved=placed.isNotEmpty()&&reasoning.isNotBlank()
                                         val outside=if(interleaved)activities.filterNot{it in placed} else activities
                                         CompositionLocalProvider(LocalChatCapsuleOwner provides turn?.id.orEmpty()){
                                         ChatToolActivities(outside,Modifier.width(width),loadMemory=memoryReader,loadRecall=recallReader)
-                                        if(interleaved)ChatThinkingStream("message-${message.id}",message.displayReasoning,false,
+                                        if(interleaved)ChatThinkingStream("message-${message.id}",reasoning,false,
                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.width(width),loadMemory=memoryReader,loadRecall=recallReader)
-                                        else ChatReasoningPanel("message-${message.id}",message.displayReasoning,false,Modifier.width(width))
+                                        else ChatReasoningPanel("message-${message.id}",reasoning,false,Modifier.width(width))
                                         }
                                     }
                                     val voiceTurn=if(message.mine)null else vm.turns.firstOrNull{it.assistantMessageId==message.id}

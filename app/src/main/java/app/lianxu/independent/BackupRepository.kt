@@ -35,28 +35,19 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }
     private fun row(c:Cursor)=JsonObject().apply{c.columnNames.forEachIndexed{i,k->when(c.getType(i)){Cursor.FIELD_TYPE_NULL->add(k,JsonNull.INSTANCE);Cursor.FIELD_TYPE_INTEGER->addProperty(k,c.getLong(i));Cursor.FIELD_TYPE_STRING->addProperty(k,c.getString(i));Cursor.FIELD_TYPE_FLOAT->addProperty(k,c.getDouble(i));else->error("资料含不支持的列类型")}}}
     private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,value FROM preferences WHERE ${excludedPrefs.joinToString(" AND "){"key NOT GLOB ?"}} ORDER BY key",excludedPrefs.map{it+"*"}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
-    private val turnPreferencePrefixes = listOf("memory-recall-usage:", ChatToolJournal.PREFIX,
-        ChatReplyQuote.PREFIX, OrderedChatReply.PREFIX, ReplyAccountingQueue.PREFIX, ReplyAccountingQueue.READ_PREFIX)
     private fun roleKey(key:String,id:String,turns:Set<String>,batches:Set<String>):Boolean {
         if (key.startsWith("memory-dropped:")) return key.removePrefix("memory-dropped:") in batches
-        for (prefix in turnPreferencePrefixes) if (key.startsWith(prefix)) return key.removePrefix(prefix) in turns
+        if (storedTurnKey(key,turns)) return true
         return key == RolePromptStore.key(id) || key == RelationStorage.key(id) || key == ReplyAccountingQueue.batchKey(id) ||
             key == "role-examples:$id" || key == MemoryAssociations.key(id) || key == LearningControls.key(id) ||
             key.startsWith("memory-reference-v1:$id:")
-    }
-    private fun transientTurnKey(key:String, turns:Set<String>):Boolean {
-        for (prefix in listOf(ChatLedger.ERROR_META_PREFIX, ChatLedger.ERROR_PREFIX))
-            if (key.startsWith(prefix) && key.removePrefix(prefix) in turns) return true
-        if (!key.startsWith("memory-tools:")) return false
-        val suffix=key.removePrefix("memory-tools:")
-        return suffix.indices.any { suffix[it]==':' && suffix.substring(0,it) in turns }
     }
     /**
      * Rebuildable rows that a backup leaves out: relationship caches and the derived core-memory selection
      * are recomputed from the restored data. Per-turn tool receipts (the pills shown on old rounds) cannot be
      * recomputed, so they travel with their role; only receipts whose turn belongs to no role are skipped.
      */
-    private val derivedPrefixes=listOf("relationship-cache:","memory-core-set:","memory-vectors-v1:")
+    private val derivedPrefixes=listOf(Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:")
     private val excludedPrefs=derivedPrefixes+listOf(ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
     private fun ignored(key:String)=listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
@@ -289,7 +280,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 else->listOf(requireNotNull(plan.target))
             }
             if(plan.mode=="REPLACE"&&pack.all){staged=LocalStep.STAGE_MODELS.observe { vault.prepareRestore(models(keysRoot),backupPurposeSelections(pack.root["selections"].asJsonObject),pack.includesKeys) };clearAll(db);checkpoint()}
-            val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);target} }
+            val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);if(plan.mode=="REPLACE"&&!pack.all)Store.replaceDraftGeneration(db,target);target} }
             if(plan.mode=="REPLACE"&&pack.all){pack.root["preferences"].asJsonObject.entrySet().forEach{(k,v)->if(k==UserAvatarData.KEY){restoredAvatar?.let{pref(db,k,it)}}else pref(db,k,v.asString)};pref(db,vault.generationKey,staged!!.generation)
                 // This database already has the current schema; an older backup without the marker must not reopen proactive recall later.
                 pref(db,MemoryForgetting.RECALL_DEFAULT_MIGRATED,"true")}
@@ -324,7 +315,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         }
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
-        db.delete("preferences","key=?",arrayOf(ChatUnread.KEY_PREFIX+id))
+        db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id))
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
@@ -406,4 +397,16 @@ internal class BackupRemapper(private val old:String,private val id:String,priva
     }
     fun toolDisplayValue(raw:String)=runCatching{ChatToolJournal.remapBackup(raw,strings,messages)}.getOrElse{error("角色设置格式无效")}
     fun preferenceValue(raw:String)=runCatching{json(JsonParser.parseString(raw)).toString()}.getOrElse{error("角色设置格式无效")}
+}
+
+private val turnPreferencePrefixes = listOf("memory-recall-usage:", ChatToolJournal.PREFIX,
+    ChatReplyQuote.PREFIX, OrderedChatReply.PREFIX, ReplyAccountingQueue.PREFIX, ReplyAccountingQueue.READ_PREFIX)
+internal fun storedTurnKey(key:String,turns:Set<String>)=turnPreferencePrefixes.any{prefix->key.startsWith(prefix) && key.removePrefix(prefix) in turns}
+
+internal fun transientTurnKey(key:String, turns:Set<String>):Boolean {
+    for (prefix in listOf(ChatLedger.ERROR_META_PREFIX, ChatLedger.ERROR_PREFIX))
+        if (key.startsWith(prefix) && key.removePrefix(prefix) in turns) return true
+    if (!key.startsWith("memory-tools:")) return false
+    val suffix=key.removePrefix("memory-tools:")
+    return suffix.indices.any { suffix[it]==':' && suffix.substring(0,it) in turns }
 }

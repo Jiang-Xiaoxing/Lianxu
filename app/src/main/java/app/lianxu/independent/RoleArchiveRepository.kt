@@ -61,7 +61,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         val id=target?:UUID.randomUUID().toString()
         if(target!=null&&archive.scope=="records")clearRecords(db,id)
         // Old job snapshots must never commit into newly imported character settings.
-        if(target!=null)clearJobs(db,id)
+        if(target!=null){clearJobs(db,id);Store.replaceDraftGeneration(db,id)}
         val friend=root["character"].asJsonObject.deepCopy().apply{addProperty("id",id)}
         if(target==null)db.insertOrThrow("friends",null,values(friend)) else db.update("friends",values(friend),"id=?",arrayOf(id))
         checkpoint()
@@ -90,9 +90,9 @@ internal class RoleArchiveRepository(private val store:Store) {
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
         db.delete("preferences","key=?",arrayOf(ChatUnread.KEY_PREFIX+id))
         val view=CompanionRepository(store).relationship(db,id)
-        val turns=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=?",arrayOf(id)).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
+        val turns=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val transientKeys=db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext()){val key=c.getString(0)
-            if(key==ReplyAccountingQueue.batchKey(id)||turns.any{key=="memory-recall-usage:$it"||key.startsWith("memory-tools:$it:")||key==ChatReplyQuote.PREFIX+it||key==OrderedChatReply.PREFIX+it||key==ChatToolJournal.key(it)||key==ChatLedger.errorKey(it)||key==ChatLedger.errorMetaKey(it)||key==ReplyAccountingQueue.key(it)||key==ReplyAccountingQueue.readsKey(it)})add(key)}}}
+            if(key==ReplyAccountingQueue.batchKey(id)||storedTurnKey(key,turns)||transientTurnKey(key,turns))add(key)}}}
         transientKeys.forEach{db.delete("preferences","key=?",arrayOf(it))}
         listOf("companion_action_learning","companion_receipts","companion_opportunities","companion_uses","companion_blocks","companion_sources","companion_vectors","companion_state").forEach{db.delete(it,"role=?",arrayOf(id))}
         db.delete("relationship_snapshots","role=?",arrayOf(id))

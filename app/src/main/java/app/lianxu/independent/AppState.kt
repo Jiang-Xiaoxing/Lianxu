@@ -23,6 +23,8 @@ internal class ChatDraftState(text:String="",version:Long=0){
 }
 
 class AppState @JvmOverloads constructor(application: Application, client:TextChatClient=AppServices.createTextClient(),vaultNamespace:String=AppServices.vaultNamespace) : AndroidViewModel(application) {
+    private var draftGenerations by mutableStateOf(emptyMap<String,String>())
+    internal fun chatSlot(role:String)=draftGenerations[role]?.let{"$role:$it"}?:role
     internal val chatDrafts=mutableMapOf<String,ChatDraftState>()
     private fun clearChatDraft(role:String){
         if(imagePickerRole==role)imagePickerRole=null
@@ -294,7 +296,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val avatarCache=RoleAvatarCache()
     private var messagePrints=emptyMap<String,MessageFingerprint>()
     init {viewModelScope.launch{CompanionRuntime.revision.collect{if(ready)reload()}}}
-    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val avatars=loadAvatars(f)
+    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val generations=store.draftGenerations();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val avatars=loadAvatars(f)
         val rules = processing.memoryRules().first
         val batches = MemoryBatchRepository(processing)
         val turnCounts = t.groupingBy { it.friendId }.eachCount()
@@ -308,7 +310,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
                 val couldOverflow = !rules.adaptiveContext && turnCounts.getOrDefault(role, 0) >
                     rules.recentRounds.toLong() + rules.summaryRounds
                 if (couldOverflow || failure != null || review || role in manualMemoryJobs || role in store.memorySummary.roles.value || memory.catchUpRoles.value[role] == true) {
-                    put(role, SummarySnapshot(rules, processing.recentSources(role).size, failure, review))
+                    put(role, SummarySnapshot(rules, processing.recentSourceCount(role), failure, review))
                 }
             }
         }
@@ -334,15 +336,15 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             watermarks = saved.mapValues { (role, value) -> maxOf(value,readingAdvances[role] ?: 0L) }
             unreadCounts = watermarks.mapValues { (role, value) -> ChatUnread.count(settled[role].orEmpty(), value) }
             if (isReadingChat(activeId)) markChatRead(activeId)
-            summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
+            draftGenerations=generations;summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
     private suspend fun loadMessages():Pair<List<Message>,Map<String,MessageFingerprint>>{
         // A discarded reload must not publish fingerprints for rows the UI never received.
         // Capture the accepted pair before suspension; publish the new pair together in reload.
         val currentMessages=messages;val previousPrints=messagePrints
         val prints=store.messageFingerprints()
-        if(currentMessages.isEmpty())return store.messages() to prints
+        if(currentMessages.isEmpty())return store.messages(includeReasoning=false) to prints
         val stale=MessageReload.friendsToReload(previousPrints,prints)
-        val reloaded=stale.associateWith{store.messagesFor(it)}
+        val reloaded=stale.associateWith{store.messagesFor(it,includeReasoning=false)}
         return MessageReload.merge(currentMessages,reloaded,prints) to prints
     }
     private suspend fun loadAvatars(f:List<Friend>):Map<String,ByteArray> = withContext(Dispatchers.IO){

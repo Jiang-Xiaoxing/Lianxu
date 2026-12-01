@@ -89,9 +89,9 @@ class MainActivity:ComponentActivity(){
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val chatState=rememberSaveableStateHolder()
     var rememberedChatIds by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
-    LaunchedEffect(vm.ready,vm.friends,vm.page,vm.activeId){if(vm.ready){
-        val live=vm.friends.map{it.id}.toSet()
-        val known=rememberedChatIds.toSet()+(if(vm.page=="chat")setOf(vm.activeId)else emptySet())
+    LaunchedEffect(vm.ready,vm.friends.map{vm.chatSlot(it.id)},vm.page,vm.activeId){if(vm.ready){
+        val live=vm.friends.map{vm.chatSlot(it.id)}.toSet()
+        val known=rememberedChatIds.toSet()+(if(vm.page=="chat")setOf(vm.chatSlot(vm.activeId))else emptySet())
         (known-live).forEach{chatState.removeState("chat-$it")}
         rememberedChatIds=known.intersect(live).toList()
     }}
@@ -128,7 +128,7 @@ class MainActivity:ComponentActivity(){
             if(route.second!=vm.activeId && route.first!="home")return@SoftPage
             when(route.first){
             "home"->Home(vm)
-            "chat"->chatState.SaveableStateProvider("chat-${vm.activeId}"){Chat(vm)}
+            "chat"->chatState.SaveableStateProvider("chat-${vm.chatSlot(vm.activeId)}"){Chat(vm)}
             "detail"->Detail(vm)
             "role-prompts"->RolePromptsScreen(vm)
             "role-learning","role-relationship","processing-role"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
