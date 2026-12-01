@@ -6,6 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
 
+internal fun deletedOperationJson(raw:String)=JSONObject().put("op",JSONObject(raw).getString("op")).toString()
+
 internal fun deletedText(text:String)=Normalizer.normalize(text,Normalizer.Form.NFKC).trim().replace('。','.').replace('、',',')
 /** 删掉的记忆可以因为新聊天重新记下（新编号，不复活墓碑）；只拦旧来源补回：目标就是已删那条，或同文本且证据用的是删除前的旧轮次。 */
 internal fun deletionBlocks(m:StoredMemory,friend:String,id:String,text:String,proof:List<MemoryEvidence>)=m.userDeleted&&m.friendId==friend&&(m.id==id||deletedText(m.text)==deletedText(text)&&deletionStaleProof(m,proof))
@@ -44,15 +46,21 @@ suspend fun ProcessingRepository.deleteMemory(friend:String,id:String)=tx{db->
     val roleBatches="batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
     db.delete("memory_batch_reviews","memory_id=? AND $roleBatches",arrayOf(id,friend))
     // Keep distinct historical writes countable without a live memory reference.
-    val receipt="deleted:"+java.util.UUID.randomUUID()
     fun detach(result:String){
-        db.execSQL("UPDATE memory_operations SET result_id=? WHERE result_id=? AND $roleBatches",arrayOf(receipt,result,friend))
+        val receipt="deleted:"+java.util.UUID.randomUUID()
+        val ops=db.rawQuery("SELECT batch_id,op_key,json FROM memory_operations WHERE result_id=? AND $roleBatches",arrayOf(result,friend)).use{c->
+            buildList{while(c.moveToNext())add(Triple(c.getString(0),c.getString(1),deletedOperationJson(c.getString(2))))}
+        }
+        for((batch,key,summary) in ops){
+            db.execSQL("UPDATE memory_operations SET result_id=?,json=? WHERE batch_id=? AND op_key=?",
+                arrayOf(receipt,summary,batch,key))
+        }
     }
     detach(id)
     db.delete("memory_recall_state","friend_id=? AND memory_id=?",arrayOf(friend,id))
     db.delete("memory_vectors","friend_id=? AND memory_id=?",arrayOf(friend,id))
     val kept=deletionEdges(MemoryAssociations(this).raw(db,friend),id)
-    db.update("preferences",ContentValues().apply{put("value",kept.toString())},"key=?",arrayOf(MemoryAssociations.key(friend)))
+    db.update("preferences",ContentValues().apply{put("value",kept)},"key=?",arrayOf(MemoryAssociations.key(friend)))
     val pending=candidates(db,friend).filter{it.targetId==id||it.proposed.id==id}
     pending.forEach{candidate->
         db.delete("candidate_injections","friend_id=? AND candidate_id=?",arrayOf(friend,candidate.id))

@@ -43,6 +43,52 @@ class CompleteBackupAndroidTest {
     private fun pw()="合成备份密码-synthetic-0123456789".toCharArray()
     private fun pack(export:BackupRepository.Export):BackupArchive.Package=BackupArchive.read(ByteArrayOutputStream().also{BackupArchive.write(export.root,export.files,it)}.toByteArray().inputStream())
     private suspend fun roundTrip(target:Fixture,all:Boolean=false,keys:Boolean=false):List<String>{val p=pack(f.backup.export(if(all)null else "a",keys,if(keys)pw()else null));return target.backup.commit(target.backup.preview(p,if(all)"REPLACE"else"ADD"),all,password=if(keys)pw()else null)}
+    @Test fun replacingOrDeletingARoleRemovesOnlyItsPostedChatNotifications():Unit=runBlocking{
+        val manager=context.getSystemService(android.app.NotificationManager::class.java)
+        check(manager.areNotificationsEnabled()){"此用例需要专属模拟器测试包的通知权限"}
+        MessageNotifications.ensureChannel(manager)
+        val ids=listOf(700001,700002)
+        suspend fun present(id:Int)=manager.activeNotifications.any{it.tag==ChatReplyNotifications.TAG&&it.id==id}
+        fun post(id:Int,role:String){
+            val extras=android.os.Bundle().apply{putString(CompanionNotifications.ROLE,role)}
+            manager.notify(ChatReplyNotifications.TAG,id,android.app.Notification.Builder(context,CompanionNotifications.CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("合成回复").addExtras(extras).build())
+        }
+        try{
+            val p=pack(f.backup.export("a"))
+            post(ids[0],"a");post(ids[1],"b")
+            withTimeout(5000){while(!present(ids[0])||!present(ids[1]))delay(25)}
+            f.backup.commit(f.backup.preview(p,"REPLACE","a"),true)
+            withTimeout(5000){while(present(ids[0]))delay(25)};assertTrue(present(ids[1]))
+            f.backup.deleteRole(f.backup.previewRoleDeletion("b"),true)
+            withTimeout(5000){while(present(ids[1]))delay(25)}
+        }finally{ids.forEach{manager.cancel(ChatReplyNotifications.TAG,it)}}
+    }
+    @Test fun theTwoHundredAndFirstToolReceiptStillRoundTrips():Unit=runBlocking{
+        val turn=f.repo.sources("a").first()
+        fun receipt(n:Int)=ChatToolActivity("r$n",1,"读取","success",kind=ChatToolActivity.READ)
+        f.repo.tx{db->
+            db.execSQL("INSERT OR REPLACE INTO preferences VALUES(?,?)",arrayOf(ChatToolJournal.key(turn.requestId),Gson().toJson((1..200).map(::receipt))))
+            ChatToolJournal.put(db,turn.requestId,receipt(201))
+            assertEquals((2..201).map{"r$it"},ChatToolJournal.read(db,turn.requestId).map{it.id})
+        }
+        val other=fixture();val role=roundTrip(other).single()
+        assertEquals(200,ChatLedger(other.store).all().single{it.friendId==role}.toolActivities.size)
+    }
+    @Test fun restorePreservesRealReadTimesAndSetsOnlyLocalWatermark()=runBlocking{
+        val source=turn(body="带已读事实的原话")
+        val previous=f.repo.sources("a").first()
+        f.repo.tx{db->for((row,time) in listOf(previous to null,source to 12345L)){
+            db.insertOrThrow("companion_receipts",null,ContentValues().apply{
+                put("role","a");put("message_id",row.assistant!!.id);put("delivery","unknown");put("read_at",time)
+            })
+        }}
+        val target=fixture();val role=roundTrip(target).single()
+        val times=target.repo.read{db->db.rawQuery("SELECT read_at FROM companion_receipts WHERE role=? ORDER BY message_id",arrayOf(role)).use{c->buildList{while(c.moveToNext())add(if(c.isNull(0))null else c.getLong(0))}}}
+        assertEquals(listOf(null,12345L),times)
+        val messages=target.store.messagesFor(role);val watermark=target.store.preference(ChatUnread.KEY_PREFIX+role,"0").toLong()
+        assertEquals(messages.maxOf{it.id},watermark);assertEquals(0,ChatUnread.count(ChatUnread.settled(messages,emptySet()),watermark))
+    }
     @Test fun quoteSurvivesRoleImportAndRejectsMissingTarget()=runBlocking {
         val ledger=ChatLedger(f.store)
         val original=turn(body="需要引用的旧消息").user
@@ -301,8 +347,10 @@ class CompleteBackupAndroidTest {
         assertTrue(runCatching{f.backup.commit(plan,true,checkpoint={error("synthetic transaction interruption")},password=pw())}.isFailure)
         assertEquals(friends,f.store.friends());assertEquals(before,f.vault.stamp());assertEquals("synthetic-key-original",f.vault.secret("service"))
     }
-    @Test fun stalePreviewAndMutatedPackageDoNotWrite()=runBlocking{
-        val p=pack(f.backup.export("a"));val plan=f.backup.preview(p,"ADD");f.store.setPreference("nickname","新昵称");assertTrue(runCatching{f.backup.commit(plan)}.isFailure)
+    @Test fun unrelatedChangesLeaveSingleRolePreviewsValidAndContentChangesAreRejected()=runBlocking{
+        val p=pack(f.backup.export("a"));val plan=f.backup.preview(p,"ADD");f.store.setPreference("nickname","新昵称");turn("b","预览期间收到的其他角色原话");assertEquals(1,f.backup.commit(plan).size)
+        val replace=f.backup.preview(p,"REPLACE","a");turn("b","其他角色的新消息");assertEquals(listOf("a"),f.backup.commit(replace,true))
+        val stale=f.backup.preview(p,"REPLACE","a");turn("a","目标角色的新消息");assertTrue(runCatching{f.backup.commit(stale,true)}.isFailure)
         val next=f.backup.preview(p,"ADD");p.roles[0].asJsonObject["character"].asJsonObject.addProperty("name","外部原包变化")
         assertNotEquals("外部原包变化",next.pack.roles[0].asJsonObject["character"].asJsonObject["name"].asString)
         next.pack.roles[0].asJsonObject["character"].asJsonObject.addProperty("name","篡改预览副本");assertTrue(runCatching{f.backup.commit(next)}.isFailure)

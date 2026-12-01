@@ -24,17 +24,24 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private val globalKeys=setOf(DailyPlanSettings.KEY,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
     private val legacy=RoleArchiveRepository(store)
     private val repo=ProcessingRepository(store)
-    private fun rows(db:SQLiteDatabase,table:String,id:String):JsonArray {
-        val predicate=when(table){
+    private fun ownerFilter(table:String)=when(table){
             in companionTables->"role=?"
             "message_state","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)"
             "memory_operations","memory_batch_reviews"->"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
             else->"friend_id=?"
         }
-        return db.rawQuery("SELECT * FROM $table WHERE $predicate ORDER BY rowid",arrayOf(id)).use{c->JsonArray().apply{while(c.moveToNext())add(row(c))}}
+    private fun rows(db:SQLiteDatabase,table:String,id:String):JsonArray {
+        return db.rawQuery("SELECT * FROM $table WHERE ${ownerFilter(table)} ORDER BY rowid",arrayOf(id)).use{c->JsonArray().apply{while(c.moveToNext())add(row(c))}}
+    }
+    // Earlier versions retained the derived text even after anonymizing the operation ID.
+    private fun portableOperation(row:JsonObject):JsonObject {
+        val result=row["result_id"]?.takeUnless{it.isJsonNull}?.asString?:return row
+        return if(deletedReceiptId.matches(result))row.shallowCopy().apply{
+            addProperty("json",deletedOperationJson(row["json"].asString))
+        }else row
     }
     private fun row(c:Cursor)=JsonObject().apply{c.columnNames.forEachIndexed{i,k->when(c.getType(i)){Cursor.FIELD_TYPE_NULL->add(k,JsonNull.INSTANCE);Cursor.FIELD_TYPE_INTEGER->addProperty(k,c.getLong(i));Cursor.FIELD_TYPE_STRING->addProperty(k,c.getString(i));Cursor.FIELD_TYPE_FLOAT->addProperty(k,c.getDouble(i));else->error("资料含不支持的列类型")}}}
-    private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,value FROM preferences WHERE ${excludedPrefs.joinToString(" AND "){"key NOT GLOB ?"}} ORDER BY key",excludedPrefs.map{it+"*"}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
+    private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,CASE WHEN length(CAST(value AS BLOB))<262144 THEN value END FROM preferences WHERE ${excludedPrefs.joinToString(" AND "){"key NOT GLOB ?"}} ORDER BY key",excludedPrefs.map{it+"*"}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getString(0),if(c.isNull(1))requireNotNull(preferenceText(db,c.getString(0)))else c.getString(1))}}
     private fun roleKey(key:String,id:String,turns:Set<String>,batches:Set<String>):Boolean {
         if (key.startsWith("memory-dropped:")) return key.removePrefix("memory-dropped:") in batches
         if (storedTurnKey(key,turns)) return true
@@ -59,6 +66,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val kept=JsonArray();tables["chat_memory_pills"].asJsonArray.forEach{r->if(r.asJsonObject["after_message_id"].asLong in messageIds)kept.add(r)}
             tables.add("chat_memory_pills",kept)
         }
+        val operations=tables["memory_operations"].asJsonArray
+        for(i in 0 until operations.size())operations.set(i,portableOperation(operations[i].asJsonObject))
         tables["chat_turns"].asJsonArray.forEach{v->v.asJsonObject.apply{addProperty("owner_session","");if(get("state").asString=="PENDING"){addProperty("state","INTERRUPTED");addProperty("error_code","INTERRUPTED")}}}
         for(table in listOf("memory_batches"))tables[table].asJsonArray.forEach{v->v.asJsonObject.apply{
             if(has("owner_session"))addProperty("owner_session","")
@@ -107,7 +116,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         if (cfg.has("streamReplies")) require(cfg["streamReplies"].isJsonPrimitive && cfg["streamReplies"].asJsonPrimitive.isBoolean) { "模型回复方式无效" }
         else cfg.addProperty("streamReplies", true)
         val config=Gson().fromJson(cfg,ModelConfig::class.java)
-        require(config.id.matches(Regex("[a-zA-Z0-9-]{1,80}"))&&config.name.length<=200&&config.modelId.length<=200&&config.baseUrl.length<=2000&&ConfigRules.validate(config,"validation-placeholder")==null&&ThinkingMode.entries.any{it.key==config.thinkingMode}&&config.thinkingCustom.length<=4000&&ThinkingFields.customError(config.thinkingCustom)==null){"模型配置无效"}
+        require(validModelMetadata(config)){"模型配置无效"}
         val key=if(j.has("key"))j["key"].asString else null;require(key==null||key.length<=4096&&key.none{it.isWhitespace()||it.code<32}){"密钥字段格式无效"};BackupModel(config,key)
     }
     private fun validate(db:SQLiteDatabase,root:JsonObject,files:Map<String,ByteArray>,valid:()->Unit={}){
@@ -122,8 +131,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val optional=setOf("message_reasoning","memory_recall_state","chat_memory_pills","chat_images","image_observations")
             val requiredExtra=extra-optional;val keys=tables.keySet()
             require(keys.all{it in (base+requiredExtra+companionTables+optional).toSet()}&&(base+requiredExtra).all{it in keys})
-            val old=JsonObject().apply{addProperty("scope","records");add("character",role["character"]);add("prompts",JsonParser.parseString(role["preferences"].asJsonObject[RolePromptStore.key(id)]?.asString?:"{}"));add("records",JsonObject().apply{base.forEach{add(it,if(it=="chat_turns")tables[it].deepCopy() else tables[it])}})}
-            old["records"].asJsonObject["chat_turns"].asJsonArray.forEach{it.asJsonObject.addProperty("config_id","")}
+            val old=JsonObject().apply{addProperty("scope","records");add("character",role["character"]);add("prompts",JsonParser.parseString(role["preferences"].asJsonObject[RolePromptStore.key(id)]?.asString?:"{}"));add("records",JsonObject().apply{base.forEach{add(it,tables[it])}})}
             legacy.validateForBackup(db,RoleArchive.validateRoot(old),tables["image_observations"]?.asJsonArray?:JsonArray())
             val turns=tables["chat_turns"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet();val batches=tables["memory_batches"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
             val messageIds=tables["messages"].asJsonArray.map{it.asJsonObject["id"].asLong}.toSet()
@@ -229,27 +237,46 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             require(row["source_revision"].asLong in 1..(turns[row["message_id"].asLong]?.get("source_revision")?.asLong?:0)&&row["question_revision"].asLong in 1..(turns[row["question_message_id"].asLong]?.get("source_revision")?.asLong?:0)){"图片观察引用了不存在或未来版本的轮次"}
         }
     }
-    private fun fingerprint(db:SQLiteDatabase,valid:()->Unit={}):String {
+    private fun fingerprint(db:SQLiteDatabase,mode:String,all:Boolean,target:String?,valid:()->Unit):String {
+        if(mode=="ADD")return ""
+        val role=if(all)null else requireNotNull(target)
         val hash=java.security.MessageDigest.getInstance("SHA-256")
-        fun add(value:String){val bytes=value.toByteArray(Charsets.UTF_8);hash.update((bytes.size.toString()+":").toByteArray());hash.update(bytes)}
-        for(table in listOf("friends")+(order-"companion_uses")+listOf("preferences")){
-            val filter=if(table=="preferences")" WHERE "+derivedPrefixes.joinToString(" AND "){"key NOT GLOB ?"} else ""
-            val args=if(table=="preferences")derivedPrefixes.map{it+"*"}.toTypedArray() else null
-            add(table);db.rawQuery("SELECT * FROM $table$filter ORDER BY rowid",args).use{c->while(c.moveToNext())add(row(c).toString())}
+        fun hashValue(value:String){val bytes=value.toByteArray(Charsets.UTF_8);hash.update((bytes.size.toString()+":").toByteArray());hash.update(bytes)}
+        for(table in listOf("friends")+(order-"companion_uses")){
+            val filter=if(role==null)"" else if(table=="friends")" WHERE id=?" else " WHERE "+ownerFilter(table)
+            hashValue(table);db.rawQuery("SELECT * FROM $table$filter ORDER BY rowid",role?.let{arrayOf(it)}).use{c->while(c.moveToNext())hashValue(row(c).toString())}
         }
-        db.rawQuery("SELECT friend_id,path,kind,mime,length(data) FROM role_assets ORDER BY friend_id,path",null).use{c->while(c.moveToNext()){
-            add(c.getString(0));add(c.getString(1));add(c.getString(2));add(c.getString(3));add(RoleAssets.stream(db,c.getString(0),c.getString(1),c.getInt(4),valid).use{BackupAssetIO.digest(it,valid)})
+        fun ownedIds(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(role.orEmpty())).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
+        val turns=if(role==null)emptySet()else ownedIds("chat_turns")
+        val batches=if(role==null)emptySet()else ownedIds("memory_batches")
+        fun hashPrefs(where:String,args:Array<String>?) {
+            db.rawQuery("SELECT key,CASE WHEN length(CAST(value AS BLOB))<262144 THEN value END FROM preferences WHERE $where ORDER BY key",args).use{c->
+                while(c.moveToNext()){val key=c.getString(0);hashValue(key);hashValue(if(c.isNull(1))requireNotNull(preferenceText(db,key))else c.getString(1))}
+            }
+        }
+        if(role==null)hashPrefs(derivedPrefixes.joinToString(" AND "){"key NOT GLOB ?"},derivedPrefixes.map{it+"*"}.toTypedArray())
+        else {
+            val keys=db.rawQuery("SELECT key FROM preferences ORDER BY key",null).use{c->buildList{while(c.moveToNext()){
+                val key=c.getString(0)
+                if(!derivedPrefixes.any(key::startsWith) && (roleKey(key,role,turns,batches)||transientTurnKey(key,turns)||
+                    key==ChatUnread.KEY_PREFIX+role||key==RelationFeeling.key(role)||key=="memory-batch-failure:$role"))add(key)
+            }}}
+            keys.chunked(400).forEach{part->hashPrefs("key IN ("+part.joinToString(","){"?"}+")",part.toTypedArray())}
+        }
+        val assets=if(role==null)"" else " WHERE friend_id=?"
+        db.rawQuery("SELECT friend_id,path,kind,mime,length(data) FROM role_assets$assets ORDER BY friend_id,path",role?.let{arrayOf(it)}).use{c->while(c.moveToNext()){
+            hashValue(c.getString(0));hashValue(c.getString(1));hashValue(c.getString(2));hashValue(c.getString(3));hashValue(RoleAssets.stream(db,c.getString(0),c.getString(1),c.getInt(4),valid).use{BackupAssetIO.digest(it,valid)})
         }}
-        add(vault.stamp());return hash.digest().joinToString(""){"%02x".format(it)}
+        if(role==null)hashValue(vault.stamp());return hash.digest().joinToString(""){"%02x".format(it)}
     }
     suspend fun preview(pack:BackupArchive.Package,mode:String,target:String?=null):Preview=withContext(Dispatchers.IO){val context=currentCoroutineContext();val valid={context.ensureActive()};read{db->
         require(mode in setOf("ADD","REPLACE"));require(mode!="REPLACE"||pack.all||target!=null){"请选择要覆盖的角色"}
         require(pack.legacy==null){"请通过旧格式兼容入口导入"}
-        val safe=pack.copy(root=pack.root.deepCopy());val relationReport=RelationshipBackup.sanitize(safe.root)
+        val safe=pack.copy(root=RelationshipBackup.previewRoot(pack.root));val relationReport=RelationshipBackup.sanitize(safe.root)
         LocalStep.PREVIEW_VALIDATE.observe { validate(db,safe.root,safe.files,valid) }
         if(mode=="REPLACE"&&target!=null)require(db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(target)).use{it.moveToFirst()})
         val impact=if(mode=="ADD")"新增 ${pack.roles.size()} 个独立角色及全部包内角色资料；保留当前角色、设置、模型服务和密钥，不启用包内凭据。"else if(pack.all)"替换软件全部角色、聊天、记忆、关系、资源、设置和模型配置。${if(pack.includesKeys&&BackupKeySeal.sealed(pack.root))"备份里的 API 密钥用备份密码加了密，覆盖时需要输入导出时设的密码。"else if(pack.includesKeys)"备份含可直接使用的 API 密钥，请勿分享。"else "备份没有密钥：仅按原服务身份和原端点匹配保留，不能匹配的原安全配置会另行保留，不自动选择。"}不会恢复在途任务或自动请求模型。"else "替换明确选中的角色全部资料和资源，其他角色及全局模型配置保留。"
-        val hashes=assetHashes(safe.files,valid);Preview(safe,mode,target,fingerprint(db,valid),contentDigest(safe,hashes),impact,relationReport,hashes)
+        val hashes=assetHashes(safe.files,valid);Preview(safe,mode,target,fingerprint(db,mode,pack.all,target,valid),contentDigest(safe,hashes),impact,relationReport,hashes)
     }}
     private fun assetHashes(files:Map<String,ByteArray>,valid:()->Unit)=files.keys.associateWith{BackupAssetIO.hash(files,it,valid)}
     private fun contentDigest(pack:BackupArchive.Package,hashes:Map<String,String>):String {
@@ -259,7 +286,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }
     private fun cv(row:JsonObject)=ContentValues().apply{row.entrySet().forEach{(k,v)->when{v.isJsonNull->putNull(k);v.asJsonPrimitive.isNumber->if(k in setOf("half_life_days","anchor_clarity"))put(k,v.asDouble)else put(k,RoleArchive.integer(v));else->put(k,v.asString)}}}
     suspend fun commit(plan:Preview,confirmed:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={},password:CharArray?=null):List<String> =withContext(Dispatchers.IO){
-        val pack=plan.pack.copy(root=plan.pack.root.deepCopy())
+        val pack=plan.pack
         val valid={check(lease.isActive()){ "导入已取消" };checkpoint()}
         // Only a full replace puts the package's keys to use, so only then is the backup password needed.
         val keysRoot=if(plan.mode=="REPLACE"&&pack.all&&BackupKeySeal.sealed(pack.root)) BackupKeySeal.open(pack.root,password) else pack.root
@@ -267,7 +294,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         require(plan.mode!="REPLACE"||confirmed){"覆盖需要明确确认"};if(plan.mode=="REPLACE"){if(pack.all)store.memorySummary.requireAllEditable()else store.memorySummary.requireEditable(requireNotNull(plan.target))};val db=store.writableDatabase;var staged:ModelVault.Prepared?=null
         db.beginTransaction();var committed=false
         try {
-            check(lease.isActive()){ "导入已取消" };LocalStep.RECHECK.observe { require(contentDigest(pack,assetHashes(pack.files,valid))==plan.contentDigest){"备份内容已变化，请重新预览"};require(fingerprint(db,valid)==plan.fingerprint){"资料或配置已变化，请重新预览"};validate(db,pack.root,pack.files,valid) }
+            check(lease.isActive()){ "导入已取消" };LocalStep.RECHECK.observe { require(contentDigest(pack,assetHashes(pack.files,valid))==plan.contentDigest){"备份内容已变化，请重新预览"};require(fingerprint(db,plan.mode,pack.all,plan.target,valid)==plan.fingerprint){"资料或配置已变化，请重新预览"};validate(db,pack.root,pack.files,valid) }
             val pages=db.rawQuery("PRAGMA page_count",null).use{it.moveToFirst();it.getLong(0)}
             val pageSize=db.rawQuery("PRAGMA page_size",null).use{it.moveToFirst();it.getLong(0)}
             val resources=BackupAssetIO.total(pack.files);val metadata=BackupJson.measure(pack.root).first
@@ -285,7 +312,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 // This database already has the current schema; an older backup without the marker must not reopen proactive recall later.
                 pref(db,MemoryForgetting.RECALL_DEFAULT_MIGRATED,"true")}
             checkpoint();LocalStep.COMMIT.observe { check(lease.commit{db.setTransactionSuccessful();true}){ "导入已取消" };db.endTransaction() };committed=true
-            if(replaced.isNotEmpty())replaced.forEach(BreezeVoiceAccount(store.applicationContext)::clearRole)
+            replaced.forEach{id->ChatReplyNotifications.cancelForRole(store.applicationContext,id);BreezeVoiceAccount(store.applicationContext).clearRole(id)}
             staged?.let{ LocalStep.FINISH_MODELS.observe { vault.finishRestore(it) } }
             imported
         }finally{
@@ -311,6 +338,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 clearRole(db,plan.friendId);checkpoint()
                 check(lease.commit{db.setTransactionSuccessful();true}){"删除已取消"}
             }finally{db.endTransaction()}
+            ChatReplyNotifications.cancelForRole(store.applicationContext,plan.friendId)
             BreezeVoiceAccount(store.applicationContext).clearRole(plan.friendId)
         }
     }
@@ -354,7 +382,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val map=BackupRemapper(oldId,id,strings,messages)
         db.insertOrThrow("friends",null,cv(map.json(role["character"]).asJsonObject.apply{addProperty("id",id)}))
         role["assets"].asJsonArray.forEach{v->checkpoint();val a=v.asJsonObject;val key=a["entry"].asString;BackupAssetIO.open(files,key).use{RoleAssets.restoreStream(db,id,a["path"].asString,a["kind"].asString,a["mime"].asString,it,BackupAssetIO.length(files,key),hashes.getValue(key),checkpoint)}}
-        for(table in order-"companion_uses"){for(value in (tables[table]?.asJsonArray?:JsonArray())){checkpoint();val row=map.json(value).asJsonObject
+        for(table in order-"companion_uses"){for(value in (tables[table]?.asJsonArray?:JsonArray())){checkpoint();val row=map.json(if(table=="memory_operations")portableOperation(value.asJsonObject)else value).asJsonObject
             if(table=="processing_policies"){val p=ProcessingPolicy.from(JSONObject(row["json"].asString));row.addProperty("json",p.json().toString())}
             db.insertOrThrow(table,null,cv(row))
         }}

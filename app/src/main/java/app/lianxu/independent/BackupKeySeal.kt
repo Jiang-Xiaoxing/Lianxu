@@ -42,10 +42,14 @@ internal object BackupKeySeal {
         return Base64.getDecoder().decode(v.asString)
     }
 
+    private fun copyModels(root:JsonObject)=root.shallowCopy().apply{
+        add("models",com.google.gson.JsonArray().also{array->root["models"].asJsonArray.forEach{array.add(it.asJsonObject.deepCopy())}})
+    }
+
     /** Moves every model's key out of the plain JSON into one sealed block. */
     fun seal(root:JsonObject,password:CharArray,iterations:Int=ITERATIONS,random:SecureRandom=SecureRandom()):JsonObject {
         require(password.size>=MIN_PASSWORD){"备份密码至少 $MIN_PASSWORD 位"}
-        val copy=root.deepCopy();val keys=JsonObject()
+        val copy=copyModels(root);val keys=JsonObject()
         copy["models"].asJsonArray.forEach{m->
             val model=m.asJsonObject
             val config=model["config"].asJsonObject
@@ -79,7 +83,7 @@ internal object BackupKeySeal {
             val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply{init(Cipher.DECRYPT_MODE,derive(supplied,salt,iterations),GCMParameterSpec(128,iv));updateAAD(aad(requireNotNull(version)))}
             val plain=try{cipher.doFinal(data)}catch(_:AEADBadTagException){throw WrongPassword()}
             val keys=try{com.google.gson.JsonParser.parseString(String(plain,Charsets.UTF_8)).asJsonObject}finally{plain.fill(0)}
-            val copy=root.deepCopy();copy.remove(FIELD)
+            val copy=copyModels(root);copy.remove(FIELD)
             val seen=mutableSetOf<String>()
             copy["models"].asJsonArray.forEach{m->
                 val model=m.asJsonObject

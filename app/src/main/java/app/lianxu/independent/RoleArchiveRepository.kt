@@ -11,7 +11,7 @@ import java.util.UUID
 
 /** Selected-role snapshots only. Preview is optimistic; commit rechecks inside one SQLite transaction. */
 internal class RoleArchiveRepository(private val store:Store) {
-    internal fun validateForBackup(db:SQLiteDatabase,p:RoleArchive.Package,imageRows:JsonArray=JsonArray())=validate(db,p,imageRows)
+    internal fun validateForBackup(db:SQLiteDatabase,p:RoleArchive.Package,imageRows:JsonArray=JsonArray())=validate(db,p,imageRows,completeBackup=true)
     data class Preview(val archive:RoleArchive.Package,val target:String?,val fingerprint:String?,val impact:String)
     private val order=RoleArchive.tables.keys.toList()
     private fun rows(db:SQLiteDatabase,table:String,id:String):JsonArray {
@@ -51,17 +51,17 @@ internal class RoleArchiveRepository(private val store:Store) {
     }
     suspend fun commit(preview:Preview,confirmOverwrite:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={}):String=atomic(mutation=true){db->
         check(lease.isActive()){"导入已取消"}
-        val archive=RoleArchive.validateRoot(preview.archive.root());require(archive.digest==preview.archive.digest)
+        val archive=RoleArchive.validateRoot(preview.archive.readOnlyRoot());require(archive.digest==preview.archive.digest)
         validate(db,archive)
         val target=preview.target
         if(target!=null){store.memorySummary.requireEditable(target);require(confirmOverwrite){"覆盖需要再次确认"};idle(db,target)
             require(BackupJson.measure(snapshot(db,target,true)).second==preview.fingerprint){"本地资料已变化，请重新预览"}
         }
-        val root=archive.root()
+        val root=archive.readOnlyRoot()
         val id=target?:UUID.randomUUID().toString()
         if(target!=null&&archive.scope=="records")clearRecords(db,id)
         // Old job snapshots must never commit into newly imported character settings.
-        if(target!=null){clearJobs(db,id);Store.replaceDraftGeneration(db,id)}
+        if(target!=null){if(archive.scope=="role")clearJobs(db,id,onlyPending=true);Store.replaceDraftGeneration(db,id)}
         val friend=root["character"].asJsonObject.deepCopy().apply{addProperty("id",id)}
         if(target==null)db.insertOrThrow("friends",null,values(friend)) else db.update("friends",values(friend),"id=?",arrayOf(id))
         checkpoint()
@@ -81,10 +81,14 @@ internal class RoleArchiveRepository(private val store:Store) {
         db.insertOrThrow("processing_policies",null,ContentValues().apply{put("friend_id",id);put("json",ProcessingPolicy().json().toString());put("version",1)})
         if(target==null&&archive.scope=="role")store.seedOpening(db,id,RolePromptStore.decode(prompts.toString()).opening)
         checkpoint();check(lease.commit{true}){"导入已取消"};id
-    }.also{preview.target?.let(BreezeVoiceAccount(store.applicationContext)::clearRole)}
-    private fun clearJobs(db:SQLiteDatabase,id:String){
-        listOf("memory_operations","memory_batch_reviews").forEach{db.delete(it,"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)",arrayOf(id))}
-        db.delete("memory_batches","friend_id=?",arrayOf(id))
+    }.also{preview.target?.let{id->
+        ChatReplyNotifications.cancelForRole(store.applicationContext,id)
+        if(preview.archive.scope=="records")BreezeVoiceAccount(store.applicationContext).clearRole(id)
+    }}
+    private fun clearJobs(db:SQLiteDatabase,id:String,onlyPending:Boolean=false){
+        val filter=if(onlyPending)"friend_id=? AND state NOT IN ('COMMITTED','COMPLETED')" else "friend_id=?"
+        listOf("memory_operations","memory_batch_reviews").forEach{db.delete(it,"batch_id IN (SELECT id FROM memory_batches WHERE $filter)",arrayOf(id))}
+        db.delete("memory_batches",filter,arrayOf(id))
     }
     private fun clearRecords(db:SQLiteDatabase,id:String){
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
@@ -140,8 +144,8 @@ internal class RoleArchiveRepository(private val store:Store) {
             db.insertOrThrow(table,null,values(row))
         }}
     }
-    private fun validate(db:SQLiteDatabase,p:RoleArchive.Package,imageRows:JsonArray=JsonArray()){
-        val root=p.root();RolePromptStore.decode(root["prompts"].toString())
+    private fun validate(db:SQLiteDatabase,p:RoleArchive.Package,imageRows:JsonArray=JsonArray(),completeBackup:Boolean=false){
+        val root=p.readOnlyRoot();RolePromptStore.decode(root["prompts"].toString())
         if(p.scope=="role")return
         val id=root["character"].asJsonObject["id"].asString;val data=root["records"].asJsonObject
         val records=order.associateWith{table->data[table].asJsonArray.map{it.asJsonObject}}
@@ -164,7 +168,7 @@ internal class RoleArchiveRepository(private val store:Store) {
             java.time.ZoneId.of(t["source_zone"].asString)
             require(t["attempt"].asLong in 1..100000 && (t["error_code"].isJsonNull || ChatFailure.entries.any{it.name==t["error_code"].asString})){"聊天状态无效"}
             require(t["state"].asString in setOf("COMPLETED","FAILED","CANCELLED","INTERRUPTED","SUPERSEDED")){"不导入进行中的聊天任务"}
-            require(t["config_id"].asString.isEmpty()&&t["owner_session"].asString.isEmpty()){"包内不能恢复模型配置或任务"}
+            require((completeBackup||t["config_id"].asString.isEmpty())&&t["owner_session"].asString.isEmpty()){"包内不能恢复模型配置或任务"}
             if(t["state"].asString=="COMPLETED"||!t["assistant_message_id"].isJsonNull){val a=t["assistant_message_id"].asLong;require(messages[a]?.get("mine")?.asLong==0L&&a>u&&assistants.add(a))}
             else require(t["assistant_message_id"].isJsonNull)
         }

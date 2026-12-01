@@ -60,19 +60,31 @@ class MemoryDeletionAndroidTest {
     repo.candidate(db,"r",result.id,result,"需确认","pending")
     db.execSQL("INSERT INTO candidate_injections VALUES(?,?,?)",arrayOf<Any>("pending",original.userMessageId,"r"))
    }
+   val legacy=RoleArchiveRepository(s)
+   val roleOnly=RoleArchive.validateRoot(legacy.export("r",false));val voice=BreezeVoiceAccount(context)
+   voice.enable("r",true)
+   try{legacy.commit(legacy.preview(roleOnly,"r"),true);assertTrue(voice.enabled("r"))}finally{voice.clearRole("r")}
+   val retained=ChatMemoryPills.read(s.readableDatabase,"r").single()
+   assertTrue((repo.memoryPillDetails("r",retained.batchId) as MemoryPillDetails.Available).items.isNotEmpty())
+   assertEquals(1L,android.database.DatabaseUtils.queryNumEntries(s.readableDatabase,"memory_batch_reviews"))
    repo.deleteMemory("r",result.id)
    repo.read{db->
     for(table in listOf("memory_current","memory_batch_reviews","memory_candidates","candidate_injections"))
      assertEquals(table,0L,android.database.DatabaseUtils.queryNumEntries(db,table))
    }
+   repo.tx{db->db.execSQL("UPDATE memory_operations SET json=? WHERE result_id LIKE 'deleted:%'",arrayOf("""{"op":"ADD","text":"已删的旧派生总结"}"""))}
    for(scope in listOf("r",null)){
     val export=source.export(scope)
+    val operation=export.root["roles"].asJsonArray.single().asJsonObject["tables"].asJsonObject["memory_operations"].asJsonArray.single().asJsonObject
+    assertTrue(operation["result_id"].asString.startsWith("deleted:"));assertEquals(setOf("op"),org.json.JSONObject(operation["json"].asString).keys().asSequence().toSet())
+    operation.addProperty("json","""{"op":"ADD","text":"模拟旧包里的派生总结"}""")
     val bytes=java.io.ByteArrayOutputStream().also{BackupArchive.write(export.root,export.files,it)}.toByteArray()
     Store(context,"delete-restore-${System.nanoTime()}.db").use { target ->
      val backup=BackupRepository(target,ModelVault(context,"delete-target-${System.nanoTime()}",target))
      val role=backup.commit(backup.preview(BackupArchive.read(bytes.inputStream()),"ADD")).single()
      val restored=ProcessingRepository(target)
      restored.read{db->db.rawQuery("SELECT 1 FROM memory_current WHERE friend_id=?",arrayOf(role)).use{assertFalse(it.moveToFirst())}}
+     assertEquals("""{"op":"ADD"}""",target.readableDatabase.rawQuery("SELECT json FROM memory_operations",null).use{it.moveToFirst();it.getString(0)})
      assertTrue(target.messages().any{it.friendId==role&&it.text=="聊天原话"})
      val pill=ChatMemoryPills.read(target.readableDatabase,role).single()
      assertTrue((restored.memoryPillDetails(role,pill.batchId) as MemoryPillDetails.Available).items.single().deleted)

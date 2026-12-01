@@ -25,6 +25,7 @@ internal object RoleArchive {
     data class Package(private val data: JsonObject, val digest: String, val name: String, val scope: String, val counts: Map<String, Int>) {
         override fun toString() = "RolePackage(redacted)"
         val raw get() = data.toString()
+        internal fun readOnlyRoot():JsonObject = data
         fun root(): JsonObject = data.deepCopy()
         val summary get() = if(scope=="role") "仅角色设定和表达提示；不含聊天和记忆记录" else
             "聊天 ${counts["messages"] ?: 0} 条 · 记忆 ${counts["memory_current"] ?: 0} 条 · 待确认 ${counts["memory_candidates"] ?: 0} 条"

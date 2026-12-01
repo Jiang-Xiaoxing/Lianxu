@@ -68,6 +68,14 @@ internal object ChatToolJournal {
     fun key(turn:String)=PREFIX+turn
     /** One turn never shows more pills than this; a backup carrying more is not one of ours. */
     private const val MAX_BACKUP_ROWS=200
+    private fun bounded(rows:List<ChatToolActivity>):List<ChatToolActivity>{
+        if(rows.size<=MAX_BACKUP_ROWS)return rows
+        val keep=rows.indices.sortedWith(compareByDescending<Int>{i->
+            val item=rows[i]
+            when{item.state=="running"||item.state=="staged"->2;item.kind==ChatToolActivity.WRITE->1;else->0}
+        }.thenByDescending{it}).take(MAX_BACKUP_ROWS).sorted()
+        return keep.map(rows::get)
+    }
     private val BACKUP_FIELDS=setOf("id","attempt","title","state","before","detail","kind","tool","reasoningAt","reasoningKnown","operation","memoryId","recallGroup","recallRefs")
     /** A finished turn only ever keeps settled receipts; running/staged are settled before export. */
     private val BACKUP_STATES=setOf("success","failed","unknown")
@@ -79,7 +87,7 @@ internal object ChatToolJournal {
      * running or staged is settled exactly as an interrupted turn would settle it; a link to a memory row
      * that is not in this export is dropped, leaving a pill that shows but cannot be opened.
      */
-    fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(rows(raw).map{row->
+    fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(bounded(rows(raw)).map{row->
         val settled=if(row.state=="running"||row.state=="staged")settleRows(listOf(row),row.attempt,committed=false,recordSaved=false,memorySaved=false).single() else row
         settled.copy(memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},recallRefs=settled.recallRefs?.map{ref->when{ref==null->null;ref.kind=="memory"->if(ref.id in memoryIds)ref else ref.copy(id=DELETED_MEMORY);else->ref.takeIf{it.id.toLongOrNull() in messageIds}}}?.takeIf{refs->refs.any{it!=null}})
     })
@@ -144,9 +152,7 @@ internal object ChatToolJournal {
         }
         return out.toString()
     }
-    fun read(db:SQLiteDatabase,turn:String):List<ChatToolActivity> = db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key(turn))).use{c->
-        if(!c.moveToFirst())emptyList() else rows(c.getString(0))
-    }
+    fun read(db:SQLiteDatabase,turn:String):List<ChatToolActivity> = preferenceText(db,key(turn))?.let(::rows).orEmpty()
     fun put(db:SQLiteDatabase,turn:String,item:ChatToolActivity){
         val rows=read(db,turn).toMutableList();val index=rows.indexOfFirst{it.id==item.id}
         if(index<0)rows+=item else rows[index]=item
@@ -184,7 +190,7 @@ internal object ChatToolJournal {
             else->item
         }
     }
-    private fun save(db:SQLiteDatabase,turn:String,rows:List<ChatToolActivity>){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key(turn));put("value",Gson().toJson(rows))},SQLiteDatabase.CONFLICT_REPLACE)}
+    private fun save(db:SQLiteDatabase,turn:String,rows:List<ChatToolActivity>){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key(turn));put("value",Gson().toJson(bounded(rows)))},SQLiteDatabase.CONFLICT_REPLACE)}
     /**
      * The reply transaction is the only place that knows which row each staged write produced. Store
      * that link on its receipt so the pill can later read the real row; a write that produced no row

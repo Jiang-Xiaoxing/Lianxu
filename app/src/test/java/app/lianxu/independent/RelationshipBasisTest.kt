@@ -72,7 +72,7 @@ class RelationshipBasisTest {
             val saved=JsonObject().apply{addProperty("source_id",4);addProperty("revision",1);addProperty("proposal",Gson().toJson(ExperienceProposal(relationInput=action)))}
             tables["companion_sources"].asJsonArray.add(saved)
             assertEquals(0,RelationshipBackup.sanitize(root).skipped)
-            val cleaned=Gson().fromJson(saved["proposal"].asString,ExperienceProposal::class.java).relationInput!!
+            val cleaned=Gson().fromJson(tables["companion_sources"].asJsonArray[0].asJsonObject["proposal"].asString,ExperienceProposal::class.java).relationInput!!
             assertNull(cleaned.repairs);assertNull(cleaned.repairBasis);assertFalse(cleaned.repairCompleted)
             assertEquals(action.c,cleaned.c);assertEquals(action.fulfills,cleaned.fulfills)
         }
