@@ -49,7 +49,7 @@ internal class DailyPlanner(private val core:CompanionRepository){
             val history=ProactiveMaterial.recent(core.contactHistory(role)).joinToString("\n"){ContactTime.clock(it.created,zone)+" "+(if(it.mine)"对方" else "你")+"："+it.text.take(400)}
             val queued=core.queued()
             val booked=repo.read{db->queued.filter{it.role==role && it.policyVersion==wake.version && (it.id.startsWith("daily:manual:") || !it.id.startsWith("daily:") && core.refCurrent(db,SourceRef(role,it.source,it.revision)) && CompanionRepository.aiAllowed(db,role,it.source))}.joinToString("\n"){ContactTime.clock(it.notBefore,zone)+" "+it.reason.take(160)}}
-            val memories=repo.read{db->repo.memories(db,role).filter{it.valid && it.life==MemoryLife.ACTIVE && it.evidence.all{e->repo.evidenceValid(db,e)&&CompanionRepository.aiAllowed(db,role,e.source.turnId)}}.takeLast(12).joinToString("\n"){it.text.take(240)}}
+            val memories=repo.read{db->repo.usableMemories(db,role).takeLast(12).joinToString("\n"){it.text.take(240)}}
             val facts=core.contactPace(role,at).facts(at,plan.maxPerDay)+"\n"+core.contactFacts(role,at)
             val time=ProactiveMaterial.currentTime(Instant.ofEpochMilli(at),zone)
             val hours=if(quiet.enabled)"%02d:%02d–%02d:%02d".format(quiet.start/60,quiet.start%60,quiet.end/60,quiet.end%60) else "关闭"

@@ -64,7 +64,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal suspend fun queuedContacts(role:String)=companion.queuedForRole(role)
     internal suspend fun contactPlanStatus(role:String)=companion.planStatus(role)
     internal suspend fun addManualContactTime(role:String,targetAt:Long){companion.addManualOpportunity(role,targetAt);settleCompanion()}
-    internal suspend fun cancelQueuedContact(role:String,id:String){companion.cancelOpportunity(role,id);settleCompanion()}
+    internal suspend fun cancelQueuedContact(role:String,id:String)=companion.cancelOpportunity(role,id).also{settleCompanion()}
     internal suspend fun replanDailyContacts(role:String):Int {
         val count=withContext(Dispatchers.IO) { CompanionRuntime.mutex(role).withLock { DailyPlanner(companion).run(role,modelAccess,diagnosticClient,forceNow=true) } }
         settleCompanion()

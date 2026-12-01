@@ -126,7 +126,7 @@ internal class BreezeVoiceAccount(context: Context) {
         return try { provider.synthesize(reply.text,reply.target.voice) }
         catch (e: BreezeBlueSpeechException) {
             val transient=e.code in 500..599 || e.reason in listOf(BreezeBlueSpeechException.Reason.NETWORK,BreezeBlueSpeechException.Reason.TIMEOUT)
-            if (e.code in listOf(401,403,404,429) || e.reason==BreezeBlueSpeechException.Reason.MISSING_CREDENTIAL || transient && !moreVoiceParts)
+            if (e.code in listOf(401,403,404) || e.reason==BreezeBlueSpeechException.Reason.MISSING_CREDENTIAL || transient && !moreVoiceParts)
                 synchronized(stateLock) {
                     if (current()==reply.target) {
                         if(e.code==404) prefs.edit().putString("blocked:${reply.target.account}:$role",reply.target.voice).apply()

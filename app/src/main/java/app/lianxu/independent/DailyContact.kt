@@ -87,6 +87,6 @@ internal object DailyAgenda {
             fun valid(t:Long)=t>at && t-at<=RelationshipProjector.DAY && !quiet.contains(t,zone)
             require(valid(time) && reason.length in 1..240 && reason.none{it.isISOControl()})
             DailyPoint((time+jitter()*60000L).takeIf(::valid)?:time,reason)
-        }.getOrNull() }.distinctBy{it.at/60000}.sortedBy{it.at}.take(maxPoints)
+        }.getOrNull() }.also{require(rows.size()==0||it.isNotEmpty()){"DAILY_POINTS_INVALID"}}.distinctBy{it.at/60000}.sortedBy{it.at}.take(maxPoints)
     }
 }

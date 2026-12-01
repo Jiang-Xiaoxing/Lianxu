@@ -31,7 +31,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         db.update("messages",ContentValues().apply{put("body",body)},"id=? AND friend_id=?",arrayOf(message.id.toString(),old.source.characterId))
         db.insertWithOnConflict("message_state",null,ContentValues().apply{put("message_id",message.id);put("revision",revision);put("deleted",if(impact.retract)1 else 0)},SQLiteDatabase.CONFLICT_REPLACE)
         db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(old.requestId))
-        CompanionRepository.bump(db,old.source.characterId)
+        CompanionRepository.bump(db,old.source.characterId,sourceOnly=true)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))
         impact.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}
         impact.memories.forEach{m->

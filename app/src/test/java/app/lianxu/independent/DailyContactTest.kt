@@ -29,6 +29,7 @@ class DailyContactTest {
         val points=DailyAgenda.parse(raw,at("09:00"),QuietHours(),zone){6}
         assertEquals(listOf(at("09:31"),at("22:59")),points.map{it.at})
         assertTrue(DailyAgenda.parse("""{"points":[]}""",at("09:00"),QuietHours(),zone).isEmpty())
+        assertThrows(IllegalArgumentException::class.java){DailyAgenda.parse("""{"points":[{},{"when":"昨天"}]}""",at("09:00"),QuietHours(),zone)}
         assertThrows(IllegalArgumentException::class.java){DailyAgenda.parse("{}",at("09:00"),QuietHours(),zone)}
     }
     @Test fun batteryGuideRecognizesBrandsFromEitherField(){
@@ -47,6 +48,7 @@ class DailyContactTest {
         val settings=DailyPlanSettings(false,375,5)
         assertEquals(settings,DailyPlanSettings.decode(settings.encode()))
         for(raw in listOf("1,5","2,480,0","0,1440,1","1,5,4","1,0,1,2"))assertThrows(IllegalArgumentException::class.java){DailyPlanSettings.decode(raw)}
+        assertEquals(at("06:15"),settings.nextPlanAt(at("06:14")+20_000,QuietHours(false),zone))
         assertEquals(at("06:15"),settings.nextPlanAt(at("05:00"),QuietHours(false),zone))
         assertEquals(at("08:00"),settings.nextPlanAt(at("05:00"),QuietHours(),zone))
         assertEquals(at("06:15")+86400000,settings.nextPlanAt(at("06:15"),QuietHours(false),zone))

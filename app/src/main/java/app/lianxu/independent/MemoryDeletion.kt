@@ -77,7 +77,7 @@ suspend fun ProcessingRepository.deleteMemory(friend:String,id:String)=tx{db->
     }
     if(cleared>0){
         // 当场撤回那几笔带来的感觉变化（只撤这几笔，不重算）。
-        CompanionRepository.bump(db,friend);CompanionRepository(store).relationship(db,friend)
+        CompanionRepository.bump(db,friend,sourceOnly=true);CompanionRepository(store).relationship(db,friend)
         Diagnostics.event("memory.delete.experience",mapOf("count" to cleared))
     }
 }

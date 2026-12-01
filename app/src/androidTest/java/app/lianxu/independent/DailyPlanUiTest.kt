@@ -97,6 +97,7 @@ class DailyPlanUiTest {
         val first=runBlocking{vm.queuedContacts(role)}.first()
         ui.onNodeWithTag("plan-delete-${first.id}").performClick()
         ui.waitUntil(5000){runBlocking{vm.queuedContacts(role)}.size==4}
+        assertFalse(runBlocking{vm.cancelQueuedContact(role,first.id)})
         ui.onNodeWithTag("plan-add-time").performClick();pick(13,30)
         ui.waitUntil(5000){ui.onAllNodesWithText("已添加 今天 13:30").fetchSemanticsNodes().isNotEmpty()}
         val manual=runBlocking{vm.queuedContacts(role)}

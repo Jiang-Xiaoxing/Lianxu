@@ -112,7 +112,7 @@ private fun displayTime(at:Long):String {
                 }
             }
             Box(Modifier.testTag(if(role==null)"daily-plan-time" else "role-daily-plan-time").clickable(!busy){pick(plan.minute){save(plan.copy(minute=it))}}){
-                PlanRow("每日规划时间",subtitle){Text(clockLabel(plan.minute)+" ›",color=GreenText)}
+                PlanRow(if(role==null)"每日规划时间" else "每日规划时间（全部角色共用）",subtitle){Text(clockLabel(plan.minute)+" ›",color=GreenText)}
             }
             HorizontalDivider(color=Line)
             if(role==null){
@@ -154,7 +154,7 @@ private fun displayTime(at:Long):String {
                             .background(Chrome,pill).border(.5.dp,Line,pill).padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){
                             Text(displayTime(item.notBefore),Modifier.weight(1f),maxLines=1,color=Ink,fontWeight=FontWeight.Bold,
                                 style=MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings="tnum"))
-                            IconButton({change{vm.cancelQueuedContact(role,item.id);""}},Modifier.width(36.dp).testTag("plan-delete-${item.id}"),enabled=!busy){Text("×",color=Muted)}
+                            IconButton({change{if(vm.cancelQueuedContact(role,item.id))"" else "已开始处理，无法取消"}},Modifier.width(36.dp).testTag("plan-delete-${item.id}"),enabled=!busy){Text("×",color=Muted)}
                         }
                     }
                 }
@@ -164,7 +164,7 @@ private fun displayTime(at:Long):String {
                         val default=local(AppServices.companionClock()).plusHours(1)
                         pick(default.hour*60+default.minute){minute->
                             val now=AppServices.companionClock()
-                            val target=DailyPlanSettings(minute=minute).nextPlanAt(now+60000,QuietHours(enabled=false),ZoneId.systemDefault())
+                            val target=DailyPlanSettings(minute=minute).nextPlanAt(now,QuietHours(enabled=false),ZoneId.systemDefault())
                             change{vm.addManualContactTime(role,target);"已添加 "+displayTime(target)}
                         }
                     },Modifier.weight(1f).height(46.dp).testTag("plan-add-time"),enabled=!busy,shape=pill){Text("+ 添加时间")}

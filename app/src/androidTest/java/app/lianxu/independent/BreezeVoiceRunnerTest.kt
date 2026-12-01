@@ -26,6 +26,7 @@ class BreezeVoiceRunnerTest {
         val old=AppServices.voiceConnections
         val account=BreezeVoiceAccount(app)
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
+        var limited=false
         var badSpeech=false
         var badCatalog=false
         var replies=0
@@ -39,7 +40,7 @@ class BreezeVoiceRunnerTest {
                     override fun getCipherSuite()="fixture"
                     override fun getLocalCertificates():Array<Certificate>?=null
                     override fun getServerCertificates():Array<Certificate> = emptyArray()
-                    override fun getResponseCode()=if((listing&&badCatalog) || (url.path.contains("text-to-speech") && badSpeech))503 else 200
+                    override fun getResponseCode()=if(limited&&!listing)429 else if((listing&&badCatalog) || (url.path.contains("text-to-speech") && badSpeech))503 else 200
                     override fun getContentType()=if(listing)"application/json" else "audio/mpeg"
                     override fun getOutputStream()=ByteArrayOutputStream()
                     override fun getInputStream():InputStream {
@@ -58,6 +59,12 @@ class BreezeVoiceRunnerTest {
             account.enable(name,true)
             assertEquals(VoiceReason.NO_VOICE,account.eligibility(name).reason)
             account.bind(name,list.last(),account.accountId());account.enable(name,true)
+            val target=requireNotNull(account.target(name))
+            limited=true
+            val limit=runCatching{account.synthesize(name,RequestedVoiceReply("限流测试",target))}.exceptionOrNull()
+            assertEquals(429,(limit as BreezeBlueSpeechException).code)
+            assertEquals(target,account.target(name))
+            limited=false
             badCatalog=true;assertTrue(runCatching{account.refresh()}.isFailure)
             assertEquals("v2",account.selected(name));assertEquals(VoiceReason.SERVICE_NOT_READY,account.eligibility(name).reason)
             badCatalog=false;account.refresh()

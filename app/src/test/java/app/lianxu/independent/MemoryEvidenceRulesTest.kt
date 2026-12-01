@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MemoryEvidenceRulesTest {
+    @org.junit.Test fun quotedDatesRespectAdjacentDigitsAndCanMatchLaterOccurrences(){
+        org.junit.Assert.assertFalse(containsDateExpression("11月2日做检查","1月2日"))
+        org.junit.Assert.assertFalse(containsDateExpression("1月20日","1月2"))
+        org.junit.Assert.assertTrue(containsDateExpression("11月2日改到1月2日","1月2日"))
+        org.junit.Assert.assertTrue(containsDateExpression("明天去做检查","明天"))
+    }
     private fun proof(turn:Long=1,side:String="user",quote:String="coffee",snapshot:String="coffee and tea")=MemoryEvidence(SourceRef("a",turn,1),side,quote,snapshot,100,"UTC")
     private fun fact(text:String="No coffee",e:List<MemoryEvidence> = listOf(proof()))=StoredMemory("one","a",MemoryCategory.PREFERENCE_BOUNDARY,text,evidence=e,about=MemoryAbout.USER)
     @Test fun retryDedupUsesSourceMessageVersionAndContentHash(){
