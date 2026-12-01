@@ -21,14 +21,20 @@ class MemoryVectorTest {
         var action:suspend(List<String>)->List<DoubleArray> = {rows->rows.map{doubleArrayOf(1.0,0.0)}}
         override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>{requests+=texts;return action(texts)}
     }
+    @Test fun backgroundBailianV4IndexesAllTwentyOneMemories()=runBlocking{
+        vault.save(config.copy(providerId="bailian-cn",baseUrl="https://dashscope.aliyuncs.com/compatible-mode/v1",modelId="text-embedding-v4"),"synthetic-only")
+        repeat(21){memory("garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake();MemoryVectorIndex(repo,ModelAccess(vault),fake).index("a")
+        assertEquals(listOf(10,10,1),fake.requests.map{it.size})
+    }
     @Test fun unconfiguredVectorPurposeNeverCallsBackend()=runBlocking{
         memory();val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
         index.index("a");assertTrue(index.scores("a","garden").isEmpty());assertTrue(fake.requests.isEmpty())
     }
     @Test fun backgroundDocumentsAreBoundedAndForegroundOnlyEmbedsOneQuery()=runBlocking{
         repeat(40){memory("garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
-        index.index("a");assertEquals(listOf(16,16),fake.requests.map{it.size});val scores=index.scores("a","query")
-        assertEquals(32,scores.size);assertEquals(listOf("query"),fake.requests.last());assertEquals(3,fake.requests.size)
+        index.index("a");assertEquals(listOf(32),fake.requests.map{it.size});val scores=index.scores("a","query")
+        assertEquals(32,scores.size);assertEquals(listOf("query"),fake.requests.last());assertEquals(2,fake.requests.size)
         index.index("a");assertEquals(8,fake.requests.last().size);assertEquals(40,index.scores("a","query").size)
     }
     @Test fun editedDeletedExpiredAndCrossRoleRecordsCannotUseStaleVectors()=runBlocking{

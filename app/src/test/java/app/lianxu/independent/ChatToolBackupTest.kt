@@ -19,7 +19,7 @@ class ChatToolBackupTest {
         val rows=JsonParser.parseString(out).asJsonArray.map{it.asJsonObject}
         assertEquals(listOf("success","success","unknown","failed"),rows.map{it["state"].asString})
         assertEquals("memory-a",rows[0]["memoryId"].asString)
-        assertFalse("指向导出里没有的记忆就不再能点开",rows[1].has("memoryId"))
+        assertEquals(ChatToolJournal.DELETED_MEMORY,rows[1]["memoryId"].asString)
         assertEquals("先写的一句",rows[0]["before"].asString);assertEquals(12,rows[0]["reasoningAt"].asInt);assertTrue(rows[0]["reasoningKnown"].asBoolean)
         ChatToolJournal.validateBackup(out,setOf("memory-a"))
     }

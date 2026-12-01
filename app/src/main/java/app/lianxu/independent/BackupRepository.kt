@@ -15,6 +15,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     data class RestoreResult(val roles:List<String>,val relationReport:RelationRestoreReport)
     suspend fun commitWithReport(plan:Preview,confirmed:Boolean=false)=RestoreResult(commit(plan,confirmed),plan.relationReport)
     data class RoleDeletion(val friendId:String,val name:String,val characterStamp:String)
+    private val deletedReceiptId=Regex("deleted:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
     private val base=RoleArchive.tables.keys.toList()
     private val extra=listOf("processing_policies","memory_batches","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","memory_recall_state","chat_memory_pills","chat_images","image_observations")
     private val companionTables=listOf("companion_state","companion_sources","companion_blocks","companion_uses","companion_opportunities","companion_receipts","companion_action_learning")
@@ -148,7 +149,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                         }}
                     }
                     if(table in setOf("memory_operations","memory_batch_reviews"))require(j["batch_id"].asString in batches){"批次引用不属于包内角色"}
-                    if(table=="memory_operations"&&!j["result_id"].isJsonNull)require(j["result_id"].asString in memoryIds+proposedIds){"操作结果引用不属于包内角色"}
+                    if(table=="memory_operations"&&!j["result_id"].isJsonNull)require(j["result_id"].asString in memoryIds+proposedIds||deletedReceiptId.matches(j["result_id"].asString)){"操作结果引用不属于包内角色"}
                     if(table=="memory_batch_reviews")require(j["memory_id"].asString in memoryIds){"记忆审阅引用不属于包内角色"}
                     if(table=="candidate_injections")require(j["candidate_id"].asString in candidateIds&&j["user_message_id"].asLong in messageIds){"候选引用不属于包内角色"}
                     if(table=="message_reasoning"){
@@ -323,6 +324,14 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val oldId=role["character"].asJsonObject["id"].asString;val tables=role["tables"].asJsonObject
         val strings=linkedMapOf<String,String>();listOf("memory_current","memory_candidates","chat_turns","memory_batches").forEach{table->tables[table].asJsonArray.forEach{strings.putIfAbsent(it.asJsonObject["id"].asString,UUID.randomUUID().toString())}}
         tables["memory_candidates"].asJsonArray.forEach{val proposed=JsonParser.parseString(it.asJsonObject["json"].asString).asJsonObject["proposed"].asJsonObject["id"].asString;strings.putIfAbsent(proposed,UUID.randomUUID().toString())}
+        tables["memory_operations"]?.asJsonArray?.forEach{row->
+            row.asJsonObject["result_id"]?.takeUnless{it.isJsonNull}?.asString?.takeIf(deletedReceiptId::matches)?.let{strings.putIfAbsent(it,"deleted:"+UUID.randomUUID())}
+        }
+        tables["memory_batches"].asJsonArray.forEach{row->
+            val work=JsonParser.parseString(row.asJsonObject["json"].asString).asJsonObject
+            for(field in listOf("existingVersions","associationVersions","resultVersions"))
+                work[field]?.asJsonObject?.keySet()?.forEach{strings.putIfAbsent(it,UUID.randomUUID().toString())}
+        }
         tables["memory_retired"].asJsonArray.forEach{strings.putIfAbsent(it.asJsonObject["batch_id"].asString,UUID.randomUUID().toString())}
         var next=db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence WHERE name='messages'",null).use{it.moveToFirst();it.getLong(0)}
         val messages=tables["messages"].asJsonArray.associate{it.asJsonObject["id"].asLong to ++next}

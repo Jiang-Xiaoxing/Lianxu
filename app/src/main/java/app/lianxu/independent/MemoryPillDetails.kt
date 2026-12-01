@@ -65,6 +65,7 @@ internal object MemoryPillDetailReader {
                 buildList{while(c.moveToNext())if(JSONObject(c.getString(1)).getString("op") in setOf("ADD","UPDATE"))add(c.getString(0))}
             }
             if(owners!=listOf(batch))unavailable()
+            if(write.id.startsWith("deleted:"))return@map BatchMemoryDetail(write.id,write.version,null,write.kind=="UPDATE"||write.version>1)
             val current=db.rawQuery("SELECT friend_id,version,json FROM memory_current WHERE id=?",arrayOf(write.id)).use{c->
                 if(!c.moveToFirst()||c.getString(0)!=friend||c.getInt(1)<write.version)unavailable()
                 JSONObject(c.getString(2)).also{j->if(j.getString("id")!=write.id||j.getString("character")!=friend||version(j)!=c.getInt(1))unavailable()}

@@ -40,7 +40,8 @@ internal object RecallContentSources {
     /** Null means currently deleted; historical body is not queried on that branch. */
     fun memory(db:SQLiteDatabase,role:String,id:String,revision:Int):StoredMemory? {
         val current=db.rawQuery("SELECT friend_id,version,json FROM memory_current WHERE id=?",arrayOf(id)).use{c->
-            check(c.moveToFirst()&&c.getString(0)==role&&c.getInt(1)>=revision)
+            if(!c.moveToFirst())return null
+            check(c.getString(0)==role&&c.getInt(1)>=revision)
             JSONObject(c.getString(2)).also{check(it.getString("id")==id&&it.getString("character")==role&&version(it)==c.getInt(1))}
         }
         if(deleted(current))return null

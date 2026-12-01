@@ -63,6 +63,7 @@ internal fun mergeRecordPills(activities:List<ChatToolActivity>):List<ChatToolAc
 }
 internal fun placedReceipts(activities:List<ChatToolActivity>,attempt:Int?)=activities.filter{it.reasoningKnown&&it.attempt==attempt}
 internal object ChatToolJournal {
+    const val DELETED_MEMORY=":deleted-memory:"
     const val PREFIX="chat_tool_display:"
     fun key(turn:String)=PREFIX+turn
     /** One turn never shows more pills than this; a backup carrying more is not one of ours. */
@@ -80,7 +81,7 @@ internal object ChatToolJournal {
      */
     fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(rows(raw).map{row->
         val settled=if(row.state=="running"||row.state=="staged")settleRows(listOf(row),row.attempt,committed=false,recordSaved=false,memorySaved=false).single() else row
-        settled.copy(memoryId=settled.memoryId?.takeIf{it in memoryIds},recallRefs=settled.recallRefs?.map{ref->ref?.takeIf{if(it.kind=="memory")it.id in memoryIds else it.id.toLongOrNull() in messageIds}}?.takeIf{refs->refs.any{it!=null}})
+        settled.copy(memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},recallRefs=settled.recallRefs?.map{ref->when{ref==null->null;ref.kind=="memory"->if(ref.id in memoryIds)ref else ref.copy(id=DELETED_MEMORY);else->ref.takeIf{it.id.toLongOrNull() in messageIds}}}?.takeIf{refs->refs.any{it!=null}})
     })
     /** Strict format check for a backup value: only the fields and states a receipt really has, within their limits. */
     fun validateBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()){
@@ -120,10 +121,10 @@ internal object ChatToolJournal {
                     listOf("kind","id","mode","digest").forEach{k->if(ref[k]?.isJsonPrimitive!=true||!ref[k].asJsonPrimitive.isString)fail()}
                     listOf("version","start","length").forEach{k->val v=ref[k]?:fail();if(!v.isJsonPrimitive||!v.asJsonPrimitive.isNumber||v.asDouble!=v.asInt.toDouble())fail()}
                     val value=runCatching{Gson().fromJson(ref,RecallContentRef::class.java)}.getOrNull()?:fail()
-                    if(!value.valid()||(value.kind=="memory"&&value.id !in memoryIds)||(value.kind=="message"&&value.id.toLongOrNull() !in messageIds))fail()
+                    if(!value.valid()||(value.kind=="memory"&&value.id !in memoryIds&&value.id!=DELETED_MEMORY)||(value.kind=="message"&&value.id.toLongOrNull() !in messageIds))fail()
                 }
             }
-            text("memoryId",200)?.let{if(it !in memoryIds)fail()}
+            text("memoryId",200)?.let{if(it !in memoryIds&&it!=DELETED_MEMORY)fail()}
         }
     }
     /** Restore: the memory rows got new ids, so each link follows its row; a link with no row is dropped. */
@@ -131,10 +132,10 @@ internal object ChatToolJournal {
         val rows=JsonParser.parseString(raw).asJsonArray
         val out=JsonArray()
         rows.forEach{e->val o=e.asJsonObject.deepCopy()
-            o.get("memoryId")?.takeUnless{it.isJsonNull}?.asString?.let{old->val next=memoryIds[old];if(next==null)o.remove("memoryId") else o.addProperty("memoryId",next)}
+            o.get("memoryId")?.takeUnless{it.isJsonNull}?.asString?.let{old->val next=if(old==DELETED_MEMORY)old else memoryIds[old];if(next==null)o.remove("memoryId") else o.addProperty("memoryId",next)}
             o.get("recallRefs")?.takeUnless{it.isJsonNull}?.asJsonArray?.let{refs->
                 refs.forEachIndexed{index,element->if(!element.isJsonNull){val ref=element.asJsonObject;val old=ref["id"].asString
-                    val next=if(ref["kind"].asString=="memory")memoryIds[old]else old.toLongOrNull()?.let{messageIds[it]?.toString()}
+                    val next=if(ref["kind"].asString=="memory"){if(old==DELETED_MEMORY)old else memoryIds[old]}else old.toLongOrNull()?.let{messageIds[it]?.toString()}
                     if(next==null)refs.set(index,com.google.gson.JsonNull.INSTANCE)else ref.addProperty("id",next)
                 }}
                 if(refs.none{!it.isJsonNull})o.remove("recallRefs")

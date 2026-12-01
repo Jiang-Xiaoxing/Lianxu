@@ -41,14 +41,33 @@ suspend fun ProcessingRepository.deleteMemory(friend:String,id:String)=tx{db->
     store.memorySummary.requireEditable(friend)
     val old=memory(db,friend,id)?:throw ProcessingRejected("SOURCE_CHANGED")
     rejectUnless(!old.userDeleted,"SOURCE_CHANGED")
-    saveMemory(db,deletionVersion(old))
+    db.delete("memory_current","friend_id=? AND id=?",arrayOf(friend,id))
+    val roleBatches="batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
+    db.delete("memory_batch_reviews","memory_id=? AND $roleBatches",arrayOf(id,friend))
+    // Keep distinct historical writes countable without a live memory reference.
+    val receipt="deleted:"+java.util.UUID.randomUUID()
+    fun detach(result:String){
+        db.execSQL("UPDATE memory_operations SET result_id=? WHERE result_id=? AND $roleBatches",arrayOf(receipt,result,friend))
+    }
+    detach(id)
     db.delete("memory_recall_state","friend_id=? AND memory_id=?",arrayOf(friend,id))
     val vectorKey="memory-vectors-v1:$friend"
-    val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(vectorKey)).use{if(it.moveToFirst())it.getString(0)else null}
+    val raw=db.rawQuery("SELECT length(value) FROM preferences WHERE key=?",arrayOf(vectorKey)).use{c->
+        if(!c.moveToFirst())null else buildString{
+            val size=c.getInt(0)
+            for(start in 1..size step 65536)db.rawQuery("SELECT substr(value,?,65536) FROM preferences WHERE key=?",arrayOf(start.toString(),vectorKey)).use{part->check(part.moveToFirst());append(part.getString(0))}
+        }
+    }
     if(raw!=null){val value=deletionVectors(raw,id);db.update("preferences",ContentValues().apply{put("value",value.toString())},"key=?",arrayOf(vectorKey))}
     val kept=deletionEdges(MemoryAssociations(this).raw(db,friend),id)
     db.update("preferences",ContentValues().apply{put("value",kept.toString())},"key=?",arrayOf(MemoryAssociations.key(friend)))
-    candidates(db,friend).filter{it.targetId==id||deletedText(it.proposed.text)==deletedText(old.text)}.forEach{invalidateCandidate(db,friend,it.id)}
+    val pending=candidates(db,friend).filter{it.targetId==id||it.proposed.id==id||deletedText(it.proposed.text)==deletedText(old.text)}
+    pending.forEach{candidate->
+        db.delete("candidate_injections","friend_id=? AND candidate_id=?",arrayOf(friend,candidate.id))
+        db.delete("memory_candidates","friend_id=? AND id=?",arrayOf(friend,candidate.id))
+        if(memory(db,friend,candidate.proposed.id)==null)detach(candidate.proposed.id)
+    }
+    db.execSQL("UPDATE memory_candidates SET target_id=NULL WHERE friend_id=? AND target_id=?",arrayOf(friend,id))
     var cleared=0
     old.evidence.map{it.source}.filter{it.characterId==friend}.distinct().forEach{ref->
         val args=arrayOf(friend,ref.turnId.toString(),ref.version.toString())
