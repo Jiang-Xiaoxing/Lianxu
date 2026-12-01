@@ -37,7 +37,15 @@ internal fun replayRoleHistory(role:String,rows:List<RoleReplayRow>,raw:List<Rol
     val bySource=rows.associateBy{it.source}
     val byReply=raw.associateBy{it.replyId}
     val accepted=linkedMapOf<SourceRef,RoleEntry>()
-    fun allowed(a:RoleActualAction)=bySource[a.source]?.proposal?.understanding==null || a.source in accepted
+    val learningOrigins=mutableMapOf<String,Long>()
+    fun allowed(a:RoleActualAction):Boolean {
+        if(bySource[a.source]?.proposal?.understanding!=null && a.source !in accepted)return false
+        // A saved proactive reply can explicitly cite learning established by another turn.
+        // Withdrawing that origin invalidates this influence even if the opportunity source survives.
+        return !a.situation.startsWith("proactive_") || a.usedLearningIds.all { id ->
+            learningOrigins[id]?.let{it<a.replyId}==true
+        }
+    }
     val learning=RoleLearningProjector.Accumulator(emptyMap()){id->byReply[id]?.takeIf(::allowed)}
     for(row in rows) {
         val flow=row.proposal.understanding?:continue
@@ -53,6 +61,7 @@ internal fun replayRoleHistory(role:String,rows:List<RoleReplayRow>,raw:List<Rol
             val entry=RoleEntry(row.source,flow,byReply[row.replyId],row.proposal.claimKind,row.at)
             accepted[row.source]=entry
             learning.append(entry)
+            flow.learning?.takeIf{it.phase=="propose"}?.let{learningOrigins.putIfAbsent(it.id,row.source.turnId)}
         }
     }
     return RoleReplay(accepted.values.toList(),raw.filter(::allowed))

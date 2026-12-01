@@ -35,6 +35,21 @@ class RoleUnderstandingTest {
         assertEquals(1,changed.actions.size)
     }
 
+    @Test fun onlyAProactiveActionThatUsedWithdrawnLearningLosesItsInfluence(){
+        val first=flow(1,RoleLearning("interest","interest","解题","想继续解题","propose",listOf(RoleEvidence(ref(1)))))
+        val later=flow(3)
+        val rows=listOf(first to 1L,later to 3L).map{(f,id)->
+            RoleReplayRow(ref(id),ExperienceProposal(understanding=f),true,id+1,"回复",null,null,"原话",id)
+        }
+        val ordinary=action(3,later)
+        val influenced=ordinary.copy(replyId=7,situation="proactive_interest_share",usedLearningIds=listOf("interest"),consideredLearningIds=listOf("interest"))
+        val independent=influenced.copy(replyId=8,usedLearningIds=emptyList())
+        val actions=listOf(action(1,first),ordinary,influenced,independent)
+        val known=rows.associate{it.source.turnId to it.source}
+        assertEquals(actions,replayRoleHistory("a",rows,actions,known).actions)
+        assertEquals(listOf(ordinary,independent),replayRoleHistory("a",rows.drop(1),actions.drop(1),known-1L).actions)
+    }
+
     @Test fun chatProjectionOmitsOldAppraisals(){
         val entry=RoleEntry(ref(1),flow(1),null)
         val text=RoleContext("a",ref(2),emptyMap(),listOf(entry),emptyList(),emptyList(),emptyList()).prompt()
