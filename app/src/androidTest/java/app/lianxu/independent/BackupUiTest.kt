@@ -206,6 +206,35 @@ class BackupUiTest {
         ui.onNodeWithTag("backup-detailed").performClick();ui.waitUntil(15000){vm.diagnosticDetailed}
         assertEquals("1",runBlocking{vm.processing.store.preference(EXPORT_DETAIL_PREF,"0")});vm.diagnosticPersist=null
     }
+    @Test fun replacingOrDeletingRoleReleasesOnlyItsDraftAndAttachment(){
+        show()
+        val role="seed-lin"
+        val other=ChatDraftState("保留的草稿")
+        vm.chatDrafts["other"]=other
+        val pack=runBlocking{vm.exportBackup(role,false).use{export->
+            val out=java.io.ByteArrayOutputStream()
+            BackupArchive.write(export.root,export.files,out)
+            BackupArchive.read(out.toByteArray().inputStream())
+        }}
+        pack.use{
+            for(replace in listOf(true,false)){
+                val file=File.createTempFile("draft",".mp4",instrument.targetContext.cacheDir)
+                file.writeBytes(byteArrayOf(1,2,3))
+                val draft=ChatDraftState("原草稿").apply{
+                    quote.value=ChatReplyQuote(1,true,"引用")
+                    image.value=PendingChatImage("video/mp4",file,1,1)
+                }
+                vm.chatDrafts[role]=draft;vm.imagePickerRole=role
+                runBlocking{
+                    if(replace)vm.importBackup(vm.backup.preview(pack,"REPLACE",role),true,ChatAttemptLease())
+                    else vm.deleteRole(vm.previewRoleDeletion(role),true)
+                }
+                assertFalse(file.exists());assertNull(vm.chatDrafts[role]);assertNull(vm.imagePickerRole)
+                assertNull(draft.quote.value);assertNull(draft.image.value);assertEquals("",draft.text.value)
+                assertSame(other,vm.chatDrafts["other"])
+            }
+        }
+    }
     @Test fun detailedExportConfirmationUsesDarkThemeAndKeepsBothActions() {
         val privacyColor = androidx.compose.ui.graphics.Color(0xFF3F2724).toArgb()
         var cancelled = false

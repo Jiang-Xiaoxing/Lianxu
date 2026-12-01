@@ -34,7 +34,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         return db.rawQuery("SELECT * FROM $table WHERE $predicate ORDER BY rowid",arrayOf(id)).use{c->JsonArray().apply{while(c.moveToNext())add(row(c))}}
     }
     private fun row(c:Cursor)=JsonObject().apply{c.columnNames.forEachIndexed{i,k->when(c.getType(i)){Cursor.FIELD_TYPE_NULL->add(k,JsonNull.INSTANCE);Cursor.FIELD_TYPE_INTEGER->addProperty(k,c.getLong(i));Cursor.FIELD_TYPE_STRING->addProperty(k,c.getString(i));Cursor.FIELD_TYPE_FLOAT->addProperty(k,c.getDouble(i));else->error("资料含不支持的列类型")}}}
-    private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,value FROM preferences WHERE ${derivedPrefixes.joinToString(" AND "){"key NOT GLOB ?"}} ORDER BY key",derivedPrefixes.map{it+"*"}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
+    private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,value FROM preferences WHERE ${excludedPrefs.joinToString(" AND "){"key NOT GLOB ?"}} ORDER BY key",excludedPrefs.map{it+"*"}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
     private fun roleKey(key:String,id:String,turns:Set<String>,batches:Set<String>):Boolean =
         key in setOf(RolePromptStore.key(id),RelationStorage.key(id),ReplyAccountingQueue.batchKey(id),"role-examples:$id",MemoryAssociations.key(id),LearningControls.key(id))||key.startsWith("memory-reference-v1:$id:")||turns.any{key=="memory-recall-usage:$it"||key==ChatToolJournal.key(it)||key==ChatReplyQuote.PREFIX+it||key==OrderedChatReply.PREFIX+it||key==ReplyAccountingQueue.key(it)||key==ReplyAccountingQueue.readsKey(it)}||batches.any{key=="memory-dropped:$it"}
     /**
@@ -43,7 +43,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      * recomputed, so they travel with their role; only receipts whose turn belongs to no role are skipped.
      */
     private val derivedPrefixes=listOf("relationship-cache:","memory-core-set:","memory-vectors-v1:")
-    private fun ignored(key:String)=key.startsWith(ChatUnread.KEY_PREFIX)||derivedPrefixes.any{key.startsWith(it)}||key.startsWith(ChatToolJournal.PREFIX)||key.startsWith(ChatReplyQuote.PREFIX)||key.startsWith(OrderedChatReply.PREFIX)||key.startsWith("memory-tools:")||key.startsWith(ChatLedger.ERROR_PREFIX)||key.startsWith(ContactFailures.ERROR_PREFIX)||key.startsWith(ModelStatusStore.PREFIX)||key.startsWith("memory-batch-failure:")||key.startsWith("model-vault-generation:")
+    private val excludedPrefs=derivedPrefixes+listOf(ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
+    private fun ignored(key:String)=listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
         val tables=JsonObject();order.forEach{table->tables.add(table,if(table=="companion_uses")JsonArray() else rows(db,table,id))}
@@ -226,7 +227,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun fingerprint(db:SQLiteDatabase,valid:()->Unit={}):String {
         val hash=java.security.MessageDigest.getInstance("SHA-256")
         fun add(value:String){val bytes=value.toByteArray(Charsets.UTF_8);hash.update((bytes.size.toString()+":").toByteArray());hash.update(bytes)}
-        for(table in listOf("friends")+order+listOf("preferences")){
+        for(table in listOf("friends")+(order-"companion_uses")+listOf("preferences")){
             val filter=if(table=="preferences")" WHERE "+derivedPrefixes.joinToString(" AND "){"key NOT GLOB ?"} else ""
             val args=if(table=="preferences")derivedPrefixes.map{it+"*"}.toTypedArray() else null
             add(table);db.rawQuery("SELECT * FROM $table$filter ORDER BY rowid",args).use{c->while(c.moveToNext())add(row(c).toString())}
@@ -348,7 +349,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val map=BackupRemapper(oldId,id,strings,messages)
         db.insertOrThrow("friends",null,cv(map.json(role["character"]).asJsonObject.apply{addProperty("id",id)}))
         role["assets"].asJsonArray.forEach{v->checkpoint();val a=v.asJsonObject;val key=a["entry"].asString;BackupAssetIO.open(files,key).use{RoleAssets.restoreStream(db,id,a["path"].asString,a["kind"].asString,a["mime"].asString,it,BackupAssetIO.length(files,key),hashes.getValue(key),checkpoint)}}
-        for(table in order){for(value in (tables[table]?.asJsonArray?:JsonArray())){checkpoint();val row=map.json(value).asJsonObject
+        for(table in order-"companion_uses"){for(value in (tables[table]?.asJsonArray?:JsonArray())){checkpoint();val row=map.json(value).asJsonObject
             if(table=="processing_policies"){val p=ProcessingPolicy.from(JSONObject(row["json"].asString));row.addProperty("json",p.json().toString())}
             db.insertOrThrow(table,null,cv(row))
         }}

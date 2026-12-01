@@ -19,10 +19,11 @@ import java.time.ZoneId
 
 @SdkSuppress(minSdkVersion=29)
 class DailyPlanUiTest {
+    @Volatile private var invalidPoints=false
     private val reason="专门用于验证内容不会提前显示"
     @get:Rule(order=0) val fixture=MockChatFixture({object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=
-            TextChatResult.Success("""{"points":[{"when":"3小时后","reason":"$reason"},{"when":"5小时后","reason":"$reason"}]}""")
+            TextChatResult.Success(if(invalidPoints)"""{"points":[{}]}""" else """{"points":[{"when":"3小时后","reason":"$reason"},{"when":"5小时后","reason":"$reason"}]}""")
     }})
     @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
     private lateinit var vm:AppState
@@ -80,6 +81,27 @@ class DailyPlanUiTest {
             waitTag("toolbox-banner-settings");ui.onNodeWithTag("toolbox-banner-settings").performScrollTo()
             shot("toolbox-contact-"+if(dark)"dark" else "light")
         }
+    }
+    @Test fun failedReplanPreservesScheduleAndClaimedTimeShowsCancellationFeedback(){
+        runBlocking{
+            vm.companion.setPolicy(role,true,"test")
+            vm.replanDailyContacts(role)
+        }
+        val old=runBlocking{vm.queuedContacts(role)}
+        assertTrue(old.isNotEmpty())
+        invalidPoints=true
+        assertTrue(runBlocking{runCatching{vm.replanDailyContacts(role)}.isFailure})
+        assertEquals(old,runBlocking{vm.queuedContacts(role)})
+        page("role-companion",false)
+        ui.onNodeWithText("每日规划时间（全部角色共用）").assertExists()
+        click("role-pending-plans");waitTag("pending-plans-grid")
+        val id=old.first().id
+        runBlocking{vm.processing.tx{db->db.execSQL("UPDATE companion_opportunities SET state='running' WHERE id=?",arrayOf(id))}}
+        ui.onNodeWithTag("plan-delete-$id").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithText("已开始处理，无法取消").fetchSemanticsNodes().isNotEmpty()}
+        AppServices.companionClock={now+20_000}
+        ui.onNodeWithTag("plan-add-time").performClick();pick(9,1)
+        ui.waitUntil(5000){runBlocking{vm.queuedContacts(role)}.any{it.notBefore==now+60_000}}
     }
     @Test fun orderedTimesManualAddDeleteAndReplan(){
         runBlocking{

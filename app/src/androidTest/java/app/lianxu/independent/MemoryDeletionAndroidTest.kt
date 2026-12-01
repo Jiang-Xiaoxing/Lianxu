@@ -41,7 +41,17 @@ class MemoryDeletionAndroidTest {
    retry(repo,"r",m.id)
    // Delete a committed batch result too. Its operation and pill survive both archive scopes.
    val result=repo.memories("r").single()
+   repo.tx{db->
+    val batch=ChatMemoryPills.read(db,"r").single().batchId
+    db.execSQL("INSERT INTO memory_batch_reviews VALUES(?,?,?,?,?,?)",arrayOf<Any>(batch,result.id,result.version,"fixture","accept",1))
+    repo.candidate(db,"r",result.id,result,"需确认","pending")
+    db.execSQL("INSERT INTO candidate_injections VALUES(?,?,?)",arrayOf<Any>("pending",original.userMessageId,"r"))
+   }
    repo.deleteMemory("r",result.id)
+   repo.read{db->
+    for(table in listOf("memory_current","memory_batch_reviews","memory_candidates","candidate_injections"))
+     assertEquals(table,0L,android.database.DatabaseUtils.queryNumEntries(db,table))
+   }
    for(scope in listOf("r",null)){
     val export=source.export(scope)
     val bytes=java.io.ByteArrayOutputStream().also{BackupArchive.write(export.root,export.files,it)}.toByteArray()

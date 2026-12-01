@@ -248,8 +248,9 @@ class CompanionPipelineAndroidTest {
         core.forget("a",a.userMessageId)
         val after=core.snapshot("a");assertFalse(after.prompt.contains("合成秘密甲"));assertTrue(after.prompt.contains("合成爱好乙"))
         assertFalse(core.current(before))
-        assertTrue(ProcessingRepository(store).sources("a").isEmpty()) // mixed old assistant context is conservatively excluded
-        assertTrue(ledger.completedMessages("a").isEmpty())
+        assertEquals(listOf(b.userMessageId),ProcessingRepository(store).sources("a").map{it.source.turnId})
+        val history=ledger.completedMessages("a")
+        assertTrue(history.any{it.id==b.userMessageId});assertFalse(history.any{it.id==a.userMessageId})
         assertTrue(store.messages().any{it.text=="合成秘密甲"})
         assertEquals(1,core.recall("a",listOf("爱好"),5).size)
         assertTrue(core.recall("a",listOf("秘密"),5).isEmpty())

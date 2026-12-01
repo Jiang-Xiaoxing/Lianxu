@@ -229,7 +229,7 @@ class CompleteBackupAndroidTest {
         f.store.setPreference(ChatUnread.KEY_PREFIX+"b","99")
         val oldB=f.store.friends().first{it.id=="b"};val p=pack(f.backup.export("a"));assertTrue(runCatching{f.backup.preview(p,"REPLACE")}.isFailure)
         val plan=f.backup.preview(p,"REPLACE","b");assertTrue(runCatching{f.backup.commit(plan)}.isFailure);assertEquals(oldB,f.store.friends().first{it.id=="b"})
-        f.backup.commit(plan,true);assertEquals("",f.store.preference(ChatUnread.KEY_PREFIX+"b",""));assertEquals("2",f.store.preference(ChatUnread.KEY_PREFIX+"a",""));assertEquals(2,f.repo.memories("b").size);assertEquals(2,f.repo.memories("a").size);assertEquals("synthetic-key-original",f.vault.secret("service"))
+        f.backup.commit(plan,true);assertEquals(f.store.messagesFor("b").maxOf{it.id}.toString(),f.store.preference(ChatUnread.KEY_PREFIX+"b",""));assertEquals("2",f.store.preference(ChatUnread.KEY_PREFIX+"a",""));assertEquals(2,f.repo.memories("b").size);assertEquals(2,f.repo.memories("a").size);assertEquals("synthetic-key-original",f.vault.secret("service"))
     }
     @Test fun resourcesLargerThanCursorWindowRoundTripWithoutBlobFailure()=runBlocking{
         val resource=ByteArray(3*1024*1024){((it*31+7)%251).toByte()}
