@@ -24,6 +24,22 @@ class SseStreamLimitAndroidTest {
     private fun finish()="data: "+JSONObject().put("choices",JSONArray().put(JSONObject().put("index",0)
         .put("delta",JSONObject()).put("finish_reason","stop"))).toString()+"\n\n"
 
+    @Test fun terminalFrameEndsAnOpenConnectionAndHiddenTextNeverReachesPreview():Unit=runBlocking {
+        val raw=frame("先<Th")+frame("InK>秘密\n\n")+frame("推理</t")+frame("hink>后")+finish()+done()
+        val bytes=raw.byteInputStream()
+        val transport=HttpsTextChatClient(HttpsConnectionFactory{url->object:ProviderMockConnection(url,"","text/event-stream"){
+            override fun getInputStream()=object:java.io.InputStream(){
+                override fun read()=error("expected a buffered read")
+                override fun read(b:ByteArray,off:Int,len:Int):Int{
+                    check(bytes.available()>0){"client waited for EOF after DONE"};return bytes.read(b,off,len)
+                }
+            }
+        }},3000)
+        val chunks=mutableListOf<String>()
+        val result=transport.streamEvents(config(),key,request()){if(it is TextStreamEvent.Content)chunks+=it.text}
+        assertEquals("先后",(result as TextChatResult.Success).text);assertEquals("先后",chunks.joinToString(""))
+        assertEquals(ChatFailure.TRUNCATED,(client(frame("半句")+done(),"text/event-stream").stream(config(),key,request()){} as TextChatResult.Failure).reason)
+    }
     @Test fun aLongButValidStreamOverTheOldTwoMegabyteCapStillSucceeds():Unit=runBlocking {
         val answer="记忆写入完成"
         val stream=StringBuilder();var bytes=0

@@ -110,6 +110,19 @@ class CompleteBackupAndroidTest {
         val messages=target.store.messagesFor(role);val watermark=target.store.preference(ChatUnread.KEY_PREFIX+role,"0").toLong()
         assertEquals(messages.maxOf{it.id},watermark);assertEquals(0,ChatUnread.count(ChatUnread.settled(messages,emptySet()),watermark))
     }
+    @Test fun originalQuoteStaysOnScreenWhileModelUsesEditedTextOrOmitsWithdrawal()=runBlocking{
+        val original=turn(body="原话：火车七点开").user
+        val ledger=ChatLedger(f.store);val quote=ChatReplyQuote(original.id,true,"火车七点开")
+        val reply=ledger.begin("a","提到旧行程","service",quote=quote)
+        assertEquals(quote,ledger.context(reply.id).quote);assertTrue(ledger.finish(reply.id,1,"行"))
+        val edits=SourceChanges(f.repo);edits.confirm(edits.preview("a",original.id,"user","火车九点开",false))
+        val next=ledger.begin("a","复核","service",quote=quote)
+        assertEquals("火车九点开",ledger.context(next.id).quote?.snippet)
+        assertEquals("火车九点开",ledger.context(next.id).recentQuotes[reply.userMessageId]?.snippet)
+        assertEquals(quote,ledger.all().single{it.id==reply.id}.replyQuote)
+        edits.confirm(edits.preview("a",original.id,"user","",true))
+        assertNull(ledger.context(next.id).quote);assertTrue(ledger.context(next.id).recentQuotes.isEmpty())
+    }
     @Test fun quoteSurvivesRoleImportAndRejectsMissingTarget()=runBlocking {
         val ledger=ChatLedger(f.store)
         val original=turn(body="需要引用的旧消息").user
