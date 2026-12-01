@@ -75,6 +75,27 @@ class CompleteBackupAndroidTest {
         val other=fixture();val role=roundTrip(other).single()
         assertEquals(200,ChatLedger(other.store).all().single{it.friendId==role}.toolActivities.size)
     }
+    @Test fun sourceChangeCancelsOnlyUnverifiedAutomaticPlans()=runBlocking{
+        val turn=f.repo.sources("a").first()
+        val unrelated=turn(body="另一条约定").source
+        suspend fun setup(prefix:String){f.repo.tx{db->
+            for(key in listOf("daily:$prefix","daily:failed:$prefix","daily:manual:$prefix",prefix)){
+                val cited=key==prefix
+                db.insertOrThrow("companion_opportunities",null,ContentValues().apply{
+                    put("id",key);put("role","a");if(cited)put("source_id",unrelated.turnId)
+                    put("revision",if(cited)unrelated.version else 0L);put("epoch",0);put("policy_version",1);put("not_before",10);put("expires_at",20);put("reason","测试");put("state",when(key){"daily:$prefix"->"running";"daily:failed:$prefix"->"failed";else->"queued"})
+                })
+            }
+        }}
+        for(prefix in listOf("forget","retract")){
+            setup(prefix)
+            if(prefix=="forget")CompanionRepository(f.store).forget("a",turn.source.turnId)
+            else {val changes=SourceChanges(f.repo);changes.confirm(changes.preview("a",unrelated.turnId,"user","修订约定",false))}
+            val states=f.repo.read{db->db.rawQuery("SELECT id,state FROM companion_opportunities WHERE role='a'",null).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}}
+            assertEquals("cancelled",states["daily:failed:$prefix"]);assertEquals("cancelled",states["daily:$prefix"]);assertEquals("queued",states["daily:manual:$prefix"])
+            assertEquals(if(prefix=="forget")"queued"else"cancelled",states[prefix])
+        }
+    }
     @Test fun restorePreservesRealReadTimesAndSetsOnlyLocalWatermark()=runBlocking{
         val source=turn(body="带已读事实的原话")
         val previous=f.repo.sources("a").first()

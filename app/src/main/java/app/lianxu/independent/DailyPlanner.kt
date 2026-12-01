@@ -62,8 +62,9 @@ internal class DailyPlanner(private val core:CompanionRepository){
             val points=StructuredModelCall(client).generate("daily_contact_plan",credential.config,credential.key,listOf(WireMessage("system",prompt),WireMessage("user",material)),active=::active){DailyAgenda.parse(it,at,quiet,zone,maxPoints)}
             return repo.tx{db->
                 if(!active() || core.inputPendingIn(db,role) || QuietHours.read(db)!=quiet || DailyPlanSettings.read(db)!=plan)return@tx unavailable()
-                if(forceNow)db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND state='queued' AND id LIKE 'daily:%' AND id NOT LIKE 'daily:manual:%'",arrayOf(role))
                 val future=points.filter{it.at>core.clock()}
+                if(forceNow && points.isNotEmpty() && future.isEmpty())error("新规划的时间已过，已保留原计划，请再试一次。")
+                if(forceNow)db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND state='queued' AND id LIKE 'daily:%' AND id NOT LIKE 'daily:manual:%'",arrayOf(role))
                 for(point in future){
                     db.execSQL("INSERT INTO companion_opportunities(id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?,?,NULL,0,?,?,?,?,?,'queued')",arrayOf<Any>("daily:"+UUID.randomUUID(),role,snapshot.epoch,wake.version,point.at,at+RelationshipProjector.DAY,point.reason))
                 }

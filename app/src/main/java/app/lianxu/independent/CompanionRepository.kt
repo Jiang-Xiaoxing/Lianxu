@@ -43,7 +43,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
             db.execSQL("UPDATE companion_opportunities SET state='queued',owner='',attempt=attempt+1 WHERE role=? AND state='running'",arrayOf<Any>(role))
             if(!keepAppointments){
                 // Automatic thoughts can depend on the changed material. Promises have their own original source and revision.
-                db.execSQL("""UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND state='queued' AND id NOT LIKE 'daily:manual:%' AND ((?=0 AND id LIKE 'daily:%') OR (source_id IS NOT NULL AND NOT EXISTS(
+                db.execSQL("""UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND id NOT LIKE 'daily:manual:%' AND ((state IN ('queued','failed') AND ?=0 AND id LIKE 'daily:%') OR (state='queued' AND source_id IS NOT NULL AND NOT EXISTS(
                     SELECT 1 FROM chat_turns t LEFT JOIN message_state m ON m.message_id=t.user_message_id LEFT JOIN companion_blocks b ON b.role=t.friend_id AND b.source_id=t.user_message_id
                     WHERE t.friend_id=companion_opportunities.role AND t.user_message_id=companion_opportunities.source_id AND t.source_revision=companion_opportunities.revision AND COALESCE(m.deleted,0)=0 AND b.source_id IS NULL)))""",arrayOf<Any>(role,if(sourceOnly)1 else 0))
             }
@@ -303,7 +303,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
             }
         }
         repo.candidates(db,role).filter{it.targetId in affected||it.proposed.evidence.any{e->(e.source.characterId==role&&e.source.turnId==id)||(e.image?.imageSource?.characterId==role&&e.image?.imageSource?.turnId==id)}}.forEach{repo.invalidateCandidate(db,role,it.id)}
-        bump(db,role,sourceOnly=true)
+        bump(db,role)
         relationship(db,role)
     }
     suspend fun forget(role:String,id:Long)=repo.tx{withdraw(it,role,id)}

@@ -141,7 +141,7 @@ internal object RoleUnderstandingContract {
         }
         fun evidence(j:JsonObject):List<RoleEvidence> =j.array("evidence").map{element->
             val e=element.asJsonObject;val id=e.number("source");val layer=e.text("layer")
-            val ref=context.knownSources[id]?:fail("UNKNOWN_SOURCE")
+            val ref=context.knownSources[id] ?: context.actions.find{layer=="action" && it.source.turnId==id && it.replyId==id}?.source ?: fail("UNKNOWN_SOURCE")
             if(learningOnly && (ref.characterId!=context.role || ref.turnId>context.current.turnId))fail("UNKNOWN_SOURCE")
             if(layer !in setOf("fact","interpretation","action"))fail("EVIDENCE_LAYER")
             if(id==context.current.turnId&&layer!="fact")fail("SELF_SUPPORT")
@@ -247,7 +247,7 @@ internal object RoleUnderstandingContract {
         if(required!=flow.dependencies.toSet())fail("DEPENDENCY_SET")
         for(e in required){
             if(e.source.characterId!=context.role)fail("CROSS_ROLE_EVIDENCE")
-            if(context.knownSources[e.source.turnId]!=e.source)fail("SOURCE_CHANGED")
+            if(context.knownSources[e.source.turnId]!=e.source && !(e.layer=="action" && e.messageId==e.source.turnId && context.actions.any{it.source==e.source && it.replyId==e.messageId}))fail("SOURCE_CHANGED")
             when(e.layer){
                 "fact"->Unit
                 "interpretation"->if(context.entries.none{it.source==e.source&&it.flow.revision==e.interpretationRevision})fail("INVALID_INTERPRETATION_DEPENDENCY")

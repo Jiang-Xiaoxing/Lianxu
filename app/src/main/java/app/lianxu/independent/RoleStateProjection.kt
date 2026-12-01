@@ -100,13 +100,15 @@ internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,curre
                 flow?.usedLearningIds.orEmpty(),flow?.consideredLearningIds.orEmpty(),flow?.goal?.origin?:"unknown",row.readAt,row.requestedAt)
         }
     }.toMutableList()
-    db.rawQuery("SELECT o.source_id,o.revision,m.id,m.body,r.read_at,r.requested_at,s.proposal,a.considered,a.used FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id AND o.role=r.role JOIN messages m ON m.id=r.message_id AND m.friend_id=r.role LEFT JOIN companion_sources s ON s.role=o.role AND s.source_id=o.source_id AND s.revision=o.revision LEFT JOIN companion_action_learning a ON a.message_id=r.message_id AND a.role=r.role WHERE r.role=?",arrayOf(role)).use{c->while(c.moveToNext()){
-        val ref=SourceRef(role,c.getLong(0),c.getLong(1));val id=c.getLong(2)
-        val kind=if(c.isNull(6))"legacy_contact"else runCatching{gson.fromJson(c.getString(6),ExperienceProposal::class.java).understanding?.future?.kind}.getOrNull()?:"legacy_contact"
+    db.rawQuery("SELECT o.source_id,o.revision,m.id,m.body,r.read_at,r.requested_at,s.proposal,a.considered,a.used,o.id,COALESCE(ms.revision,1) FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id AND o.role=r.role JOIN messages m ON m.id=r.message_id AND m.friend_id=r.role LEFT JOIN message_state ms ON ms.message_id=m.id LEFT JOIN companion_sources s ON s.role=o.role AND s.source_id=o.source_id AND s.revision=o.revision LEFT JOIN companion_action_learning a ON a.message_id=r.message_id AND a.role=r.role WHERE r.role=? AND COALESCE(ms.deleted,0)=0",arrayOf(role)).use{c->while(c.moveToNext()){
+        val id=c.getLong(2)
+        val daily=c.isNull(0) && c.getString(9).startsWith("daily:")
+        val ref=if(daily)SourceRef(role,id,c.getLong(10))else SourceRef(role,c.getLong(0),c.getLong(1))
+        val kind=if(daily)"daily" else if(c.isNull(6))"legacy_contact"else runCatching{gson.fromJson(c.getString(6),ExperienceProposal::class.java).understanding?.future?.kind}.getOrNull()?:"legacy_contact"
         val share=kind in setOf("interest_share","shared_continuation")
         val (considered,used)=ProactiveLearningUse.decode(if(c.isNull(7))null else c.getString(7),if(c.isNull(8))null else c.getString(8))
         val origin=when(kind){"interest_share"->"role_interest";"shared_continuation"->"shared_goal";"follow_up","actual_result"->"current_request";else->"unknown"}
-        if(revisions[ref.turnId]==ref&&id !in blocked)rawActions+=RoleActualAction(ref,if(share)"share"else"contact","proactive_$kind",id,c.getString(3),used,considered,origin,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getLong(5))
+        if((daily||revisions[ref.turnId]==ref)&&id !in blocked)rawActions+=RoleActualAction(ref,if(share)"share"else"contact","proactive_$kind",id,c.getString(3),used,considered,origin,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getLong(5))
     }}
     val replayKnown=if(current.turnId>(rows.lastOrNull()?.source?.turnId?:0))historyKnown else known
     val replay=cache?.resolve(role,rows,rawActions,replayKnown)?:replayRoleHistory(role,rows,rawActions,replayKnown)

@@ -20,10 +20,13 @@ import java.time.ZoneId
 @SdkSuppress(minSdkVersion=29)
 class DailyPlanUiTest {
     @Volatile private var invalidPoints=false
+    @Volatile private var expireDuringRequest=false
     private val reason="专门用于验证内容不会提前显示"
     @get:Rule(order=0) val fixture=MockChatFixture({object:TextChatClient{
-        override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=
-            TextChatResult.Success(if(invalidPoints)"""{"points":[{}]}""" else """{"points":[{"when":"3小时后","reason":"$reason"},{"when":"5小时后","reason":"$reason"}]}""")
+        override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+            if(expireDuringRequest)AppServices.companionClock={now+6*3600000}
+            return TextChatResult.Success(if(invalidPoints)"""{"points":[{}]}""" else """{"points":[{"when":"3小时后","reason":"$reason"},{"when":"5小时后","reason":"$reason"}] }""")
+        }
     }})
     @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
     private lateinit var vm:AppState
@@ -89,6 +92,9 @@ class DailyPlanUiTest {
         }
         val old=runBlocking{vm.queuedContacts(role)}
         assertTrue(old.isNotEmpty())
+        expireDuringRequest=true
+        val expired=runBlocking{runCatching{vm.replanDailyContacts(role)}.exceptionOrNull()};assertTrue(expired?.message.orEmpty().contains("已保留原计划"))
+        expireDuringRequest=false;AppServices.companionClock={now};assertEquals(old,runBlocking{vm.queuedContacts(role)})
         invalidPoints=true
         assertTrue(runBlocking{runCatching{vm.replanDailyContacts(role)}.isFailure})
         assertEquals(old,runBlocking{vm.queuedContacts(role)})
