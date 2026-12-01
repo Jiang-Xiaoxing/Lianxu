@@ -64,9 +64,10 @@ class BreezeVoiceRunnerTest {
             val limit=runCatching{account.synthesize(name,RequestedVoiceReply("限流测试",target))}.exceptionOrNull()
             assertEquals(429,(limit as BreezeBlueSpeechException).code)
             assertEquals(target,account.target(name))
+            assertTrue(runCatching{account.refresh()}.exceptionOrNull()?.message.orEmpty().contains("稍后再试"));assertEquals(target,account.target(name));assertEquals(list,account.voices())
             limited=false
             badCatalog=true;assertTrue(runCatching{account.refresh()}.isFailure)
-            assertEquals("v2",account.selected(name));assertEquals(VoiceReason.SERVICE_NOT_READY,account.eligibility(name).reason)
+            assertEquals("v2",account.selected(name));assertEquals(target,account.target(name))
             badCatalog=false;account.refresh()
             val repo=ProcessingRepository(store)
             store.add(listOf(Friend(name,"合成角色","本地样例")),false)
@@ -101,11 +102,12 @@ class BreezeVoiceRunnerTest {
                 assertTrue(voice.any { it.optString("status")=="NOT_CALLED" })
                 assertTrue(voice.any { it.optString("stage")=="CACHE" && it.optString("status")=="SUCCEEDED" })
             }
+            val beforeSpeechFailure=requireNotNull(account.target(name))
             badSpeech=true
             send("第三轮")
             withTimeout(6000){while(ChatVoiceDelivery.pending.value.isNotEmpty())delay(20)}
             assertEquals(listOf("晚安。","普通文字。","晚安。"),store.messagesFor(name).filterNot{it.mine}.map{it.text})
-            assertNull(account.target(name))
+            assertEquals(beforeSpeechFailure,account.target(name))
             account.refresh("fixture-account-two")
             assertNull(account.selected(name));assertNull(account.target(name))
         }finally{

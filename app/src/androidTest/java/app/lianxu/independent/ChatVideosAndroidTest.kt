@@ -33,6 +33,15 @@ class ChatVideosAndroidTest {
             override fun read(b:ByteArray,off:Int,len:Int):Int{if(len==0)return 0;if(remaining<=0)return -1;val n=minOf(len.toLong(),remaining).toInt();b.fill(0,off,off+n);remaining-=n;return n}}
         return SequenceInputStream(java.util.Collections.enumeration(listOf(raw.inputStream(),header.inputStream(),zeros)))
     }
+    @Test fun scrollingReusesDecodedVideoThumbnailBeforeOpeningTheOriginal():Unit=runBlocking{
+        video().use{p->
+            val (_,ref)=begin(p);val db=store.readableDatabase;var opens=0
+            fun load()=ChatVideos.cachedThumbnail(db.path,ref){opens++;ChatVideos.thumbnail(ChatImages.source(db,ref))}
+            val first=load();repeat(5){assertSame(first,load())};assertEquals(1,opens)
+            ChatVideos.clearThumbnails();assertNotSame(first,load());assertEquals(1,opens)
+            ImageDisk.clearReadCache();assertNotSame(first,load());assertEquals(2,opens)
+        }
+    }
     @Test fun decimal70MbBoundaryUnknownSizeAndImportFailureCleanUp(){
         for(size in listOf(69_999_999L,70_000_000L)){ChatVideos.prepare(padded(size),context.cacheDir).use{assertEquals(size,it.source.size);assertEquals("video/mp4",it.mime);assertEquals(160,it.width);assertEquals(90,it.height)}}
         val root=ImageDisk.root(context.cacheDir);val before=root.listFiles()!!.map{it.name}.toSet()
