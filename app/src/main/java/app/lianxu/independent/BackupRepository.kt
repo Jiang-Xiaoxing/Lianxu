@@ -33,7 +33,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         return db.rawQuery("SELECT * FROM $table WHERE $predicate ORDER BY rowid",arrayOf(id)).use{c->JsonArray().apply{while(c.moveToNext())add(row(c))}}
     }
     private fun row(c:Cursor)=JsonObject().apply{c.columnNames.forEachIndexed{i,k->when(c.getType(i)){Cursor.FIELD_TYPE_NULL->add(k,JsonNull.INSTANCE);Cursor.FIELD_TYPE_INTEGER->addProperty(k,c.getLong(i));Cursor.FIELD_TYPE_STRING->addProperty(k,c.getString(i));Cursor.FIELD_TYPE_FLOAT->addProperty(k,c.getDouble(i));else->error("资料含不支持的列类型")}}}
-    private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,value FROM preferences ORDER BY key",null).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
+    private fun prefs(db:SQLiteDatabase)=db.rawQuery("SELECT key,value FROM preferences WHERE ${derivedPrefixes.joinToString(" AND "){"key NOT GLOB ?"}} ORDER BY key",derivedPrefixes.map{it+"*"}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}
     private fun roleKey(key:String,id:String,turns:Set<String>,batches:Set<String>):Boolean =
         key in setOf(RolePromptStore.key(id),RelationStorage.key(id),ReplyAccountingQueue.batchKey(id),"role-examples:$id",MemoryAssociations.key(id),LearningControls.key(id))||key.startsWith("memory-reference-v1:$id:")||turns.any{key=="memory-recall-usage:$it"||key==ChatToolJournal.key(it)||key==ChatReplyQuote.PREFIX+it||key==OrderedChatReply.PREFIX+it||key==ReplyAccountingQueue.key(it)||key==ReplyAccountingQueue.readsKey(it)}||batches.any{key=="memory-dropped:$it"}
     /**
@@ -41,11 +41,11 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      * are recomputed from the restored data. Per-turn tool receipts (the pills shown on old rounds) cannot be
      * recomputed, so they travel with their role; only receipts whose turn belongs to no role are skipped.
      */
-    private val derivedPrefixes=listOf("relationship-cache:","memory-core-set:")
-    private fun ignored(key:String)=key.startsWith(ChatUnread.KEY_PREFIX)||derivedPrefixes.any{key.startsWith(it)}||key.startsWith(ChatToolJournal.PREFIX)||key.startsWith(ChatReplyQuote.PREFIX)||key.startsWith(OrderedChatReply.PREFIX)||key.startsWith("memory-tools:")||key.startsWith(ChatLedger.ERROR_PREFIX)||key.startsWith(ContactFailures.ERROR_PREFIX)||key.startsWith(ModelStatusStore.PREFIX)||key.startsWith("memory-batch-failure:")||key.startsWith("memory-vectors-v1:")||key.startsWith("model-vault-generation:")
+    private val derivedPrefixes=listOf("relationship-cache:","memory-core-set:","memory-vectors-v1:")
+    private fun ignored(key:String)=key.startsWith(ChatUnread.KEY_PREFIX)||derivedPrefixes.any{key.startsWith(it)}||key.startsWith(ChatToolJournal.PREFIX)||key.startsWith(ChatReplyQuote.PREFIX)||key.startsWith(OrderedChatReply.PREFIX)||key.startsWith("memory-tools:")||key.startsWith(ChatLedger.ERROR_PREFIX)||key.startsWith(ContactFailures.ERROR_PREFIX)||key.startsWith(ModelStatusStore.PREFIX)||key.startsWith("memory-batch-failure:")||key.startsWith("model-vault-generation:")
     private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
-        val tables=JsonObject();order.forEach{table->tables.add(table,rows(db,table,id))}
+        val tables=JsonObject();order.forEach{table->tables.add(table,if(table=="companion_uses")JsonArray() else rows(db,table,id))}
         // A pill whose anchor message is not in this export could never be placed after restore.
         run{
             val messageIds=tables["messages"].asJsonArray.map{it.asJsonObject["id"].asLong}.toSet()
@@ -304,7 +304,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
-        prefs(db).keys.filter{key->roleKey(key,id,turnIds,batches)||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key=="memory-batch-failure:$id"||key=="memory-core-set:$id"||turnIds.any{key.startsWith("memory-tools:$it:")||key==ChatLedger.errorKey(it)||key==ChatLedger.errorMetaKey(it)||key=="chat_tool_display:$it"}}.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key=="memory-batch-failure:$id"||key=="memory-core-set:$id"||turnIds.any{key.startsWith("memory-tools:$it:")||key==ChatLedger.errorKey(it)||key==ChatLedger.errorMetaKey(it)||key=="chat_tool_display:$it"}}.forEach{db.delete("preferences","key=?",arrayOf(it))}
         companionTables.reversed().forEach{db.delete(it,"role=?",arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             val predicate=when(table){

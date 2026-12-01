@@ -71,7 +71,7 @@ internal object ChatToolJournal {
     /** A finished turn only ever keeps settled receipts; running/staged are settled before export. */
     private val BACKUP_STATES=setOf("success","failed","unknown")
     private val TOOL_NAME=Regex("[A-Za-z0-9_.\\-]{1,100}")
-    private fun rows(raw:String):List<ChatToolActivity> =
+    internal fun rows(raw:String):List<ChatToolActivity> =
         runCatching{Gson().fromJson<List<ChatToolActivity>>(raw,object:TypeToken<List<ChatToolActivity>>(){}.type).orEmpty()}.getOrDefault(emptyList())
     /**
      * The copy that goes into a backup. The backup does not resume in-flight turns, so a receipt still

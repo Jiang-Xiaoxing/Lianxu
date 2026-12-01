@@ -488,17 +488,20 @@ class CompanionPipelineAndroidTest {
     // 后台跑一次会顺手排上关系主动联系（relationship: 开头），这里只看事件自己那一条。
     private fun worker(id:String)=TestListenableWorkerBuilder<CompanionWorker>(context).setInputData(Data.Builder().putString("opportunity",id).build()).build()
     private fun opportunityState(id:String)=store.readableDatabase.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getString(0)}
-    @Test fun laterWorkerExcludesForgottenDialogueAndItsDerivedRepliesWithoutDeletingRawChat():Unit=runBlocking{
+    @Test fun laterWorkerKeepsIndependentTurnsAfterForget():Unit=runBlocking{
         val allowed=event("仍可使用的合成话题哨兵").let{initial->ledger.all().single{it.id==initial.id}}
         val forgotten=event("已经忘记的合成秘密哨兵",reply="忘记前对秘密的合成回复哨兵").let{initial->ledger.all().single{it.id==initial.id}}
-        val derivative=event("仍可独立使用的合成后续事实",reply="衍生回复重述：已经忘记的合成秘密哨兵").let{initial->ledger.all().single{it.id==initial.id}}
+        val derivative=event("仍可独立使用的合成后续事实",reply="下次可以接着聊这个话题").let{initial->ledger.all().single{it.id==initial.id}}
         for(turn in listOf(allowed,forgotten,derivative))assertNotNull("检查实际持久化后的助手消息",turn.assistantMessageId)
         event("另一个角色的合成私话哨兵",role="b")
+        assertEquals(0,android.database.DatabaseUtils.queryNumEntries(store.readableDatabase,"companion_uses").toInt())
+        store.writableDatabase.execSQL("INSERT INTO companion_uses VALUES(?,?,?,?)",arrayOf<Any>("a",derivative.userMessageId,forgotten.userMessageId,1))
         core.forget("a",forgotten.userMessageId)
         assertTrue("独立的用户事实仍有效",core.snapshot("a","仍可独立使用的合成后续事实").prompt.contains("仍可独立使用的合成后续事实"))
         val history=core.contactHistory("a")
         assertTrue(history.any{it.id==allowed.userMessageId})
-        assertFalse(history.any{it.id in setOf(forgotten.userMessageId,forgotten.assistantMessageId,derivative.userMessageId,derivative.assistantMessageId)})
+        assertFalse(history.any{it.id in setOf(forgotten.userMessageId,forgotten.assistantMessageId)})
+        assertTrue(history.any{it.id==derivative.assistantMessageId})
         workerScenario{o,_->
             var calls=0
             AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{

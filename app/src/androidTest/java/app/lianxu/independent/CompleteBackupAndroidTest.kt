@@ -435,8 +435,14 @@ class CompleteBackupAndroidTest {
         assertEquals(3,ChatToolJournal.read(third.store.readableDatabase,ChatLedger(third.store).all().single{it.friendId==added}.id).size)
         // 关系缓存、核心挑选这些能重算的仍不进备份。
         f.store.setPreference("relationship-cache:a","head");f.store.setPreference("memory-core-set:a","[]")
+        f.store.setPreference("memory-vectors-v1:a","x".repeat(3*1024*1024))
         val keys=f.backup.export(null,false).root["roles"].asJsonArray.flatMap{it.asJsonObject["preferences"].asJsonObject.keySet()}
         assertTrue(ChatToolJournal.key(turn.id) in keys);assertTrue(keys.none{it.startsWith("relationship-cache:")||it.startsWith("memory-core-set:")})
+    }
+    @Test fun unknownPreferenceStillBlocksExportWithOversizedCache()=runBlocking{
+        f.store.setPreference("relationship-cache:a","x".repeat(3*1024*1024))
+        f.store.setPreference("unclassified-setting","value")
+        assertTrue(runCatching{f.backup.export()}.exceptionOrNull()?.message.orEmpty().contains("尚未分类"))
     }
     @Test fun aTamperedToolPillIsRejectedBeforeRestoreWrites()=runBlocking{
         val turn=ChatLedger(f.store).all().first{it.friendId=="a"};pills(turn.id)
