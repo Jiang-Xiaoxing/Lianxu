@@ -26,6 +26,7 @@ class ChatReplyStreamingUiTest {
     private val streamingJob=CompletableDeferred<kotlinx.coroutines.Job>()
     private val calls=AtomicInteger()
     private var emitReasoning=true
+    private var braceReply=false
     private var failReply=false
     private var toolMode=false
     private var toolReasoning=false
@@ -39,6 +40,15 @@ class ChatReplyStreamingUiTest {
             syntheticCompanionStage(request)?.let{return it}
             streamingJob.complete(requireNotNull(kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]))
             val call=calls.incrementAndGet()
+            if(braceReply){
+                onEvent(TextStreamEvent.Content("{"))
+                onEvent(TextStreamEvent.Content(" "))
+                allowBody.await()
+                onEvent(TextStreamEvent.Content("抱抱}\n\n"))
+                finish.await()
+                onEvent(TextStreamEvent.Content("[表情:S3]"))
+                return TextChatResult.Success("{ 抱抱}\n\n[表情:S3]")
+            }
             if(toolMode){
                 if(call==1){
                     if(toolReasoning)onEvent(TextStreamEvent.Reasoning("先去翻翻旧记录。"))
@@ -102,6 +112,22 @@ class ChatReplyStreamingUiTest {
         ui.onAllNodesWithTag("replying-label",useUnmergedTree=true).assertCountEquals(1)
     }
 
+    @Test fun literalLeadingBraceAndStickerMarkerMatchTheVisiblePreviewAndStoredText() {
+        braceReply=true
+        start()
+        val turn=vm.turns.single { it.friendId=="seed-lin" }
+        assertTrue(vm.chatPreview?.text.isNullOrEmpty())
+        allowBody.complete(Unit)
+        ui.waitUntil(10000){ vm.chatPreview?.visible==1 }
+        ui.onNodeWithTag("reply-draft-${turn.id}-${turn.attempt}").assertTextEquals("{ 抱抱}")
+        finish.complete(Unit)
+        ui.waitUntil(15000){ vm.turns.single { it.id==turn.id }.state==TurnState.COMPLETED }
+        val saved=kotlinx.coroutines.runBlocking { vm.processing.store.messages() }.single { it.text=="{ 抱抱}\n\n[表情:S3]" }
+        assertNull(saved.sticker)
+        ui.onNodeWithTag("bubble-${saved.id}-1",true).performScrollTo().assertIsDisplayed().performTouchInput { longClick() }
+        ui.onNodeWithTag("chat-menu-quote").performClick()
+        ui.onNodeWithText("回复 林间：[表情:S3]").assertIsDisplayed()
+    }
     @Test fun listTypingStaysInPlaceAndCompletesAfterReentry() {
         start()
         // Infinite animations started under autoAdvance are cancelled by Compose's test policy.
