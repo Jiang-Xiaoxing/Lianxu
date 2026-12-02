@@ -9,6 +9,11 @@ import org.junit.Test
 class ContactTimeTest {
     private val now=Instant.parse("2026-11-13T10:00:00Z").toEpochMilli()
     private val zone=ZoneId.of("Asia/Shanghai")
+    @Test fun guideCoversTheSupportedFormsAndKeepsLegacyEpochs() {
+        for (form in listOf("现在","N秒后","N分钟后","N小时后","N天后","N周后","今天","明天","后天","yyyy-MM-dd HH:mm"))
+            assertTrue(form,ContactTime.GUIDE.contains(form))
+        assertEquals(now,ContactTime.field(JsonParser.parseString("""{"at":$now}""").asJsonObject,"when","at",now,zone))
+    }
     @Test fun relativeDurationsHaveNoFifteenMinuteOrExpiryLimit(){
         mapOf("现在" to 0L,"1秒后" to 1000L,"半小时后" to 1800000L,"三天后" to 259200000L,"两周后" to 1209600000L,"二十一分钟后" to 1260000L).forEach{(text,delay)->assertEquals(text,now+delay,ContactTime.parse(text,now,zone))}
     }
