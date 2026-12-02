@@ -20,14 +20,14 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
-        76L->listOf(
-            "每日主动规划可调时间和次数，待发计划用双列时间抽屉增删、重排",
-            "完整备份流式读写，文字、行数和单附件取消固定上限",
-            "横幅指引统一在工具包的应用通知，可按机型核对并发测试横幅",
-            "新消息横幅带头像和正文，聊天列表和底栏显示未读数字",
-            "发送按钮轻按回弹，新消息气泡向右弹入",
-            "当场记忆按原话时间记录，长按自己的消息可重发",
-            "模型配置可复制一份，长按角色文字可朗读"
+        77L->listOf(
+            "长聊按需读取，记忆向量按条存、分批建索引",
+            "删除记忆会清掉派生总结，聊天原话保留",
+            "备份密钥核对服务商和地址，恢复保留历史已读时间",
+            "覆盖角色清理旧草稿和语音绑定，导入可核对跳过的关联",
+            "流式回复及时收尾，编辑原话会更新引用",
+            "视频缩略图单独缓存，语音临时断网可恢复",
+            "启动时隔离损坏的模型配置，读取失败可重试"
         )
         66L->listOf(
             "重做聊天长按暖纸胶囊菜单，支持复制、保存相册与引用回复。",
@@ -62,7 +62,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
-        76L->note.changes
+        77L->note.changes
         66L->listOf(
             "重做聊天长按暖纸细胶囊菜单，支持按气泡复制、语音转文字、保存相册与引用回复。思考随回复完成而收起，展开长文时边缘渐隐，工具节点执行中轻轻呼吸，结束后用柔绿或柔赭红提示结果。",
             "主动联系升级为每日轻规划，新增夜间免打扰、后台运行引导与柔和页面过渡。",

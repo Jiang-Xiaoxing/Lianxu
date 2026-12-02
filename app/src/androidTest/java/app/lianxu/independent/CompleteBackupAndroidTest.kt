@@ -314,10 +314,17 @@ class CompleteBackupAndroidTest {
         assertEquals("",prompts("合成乙").thinkingPrompt)
     }
     @Test fun roleReplaceOnlyTouchesExplicitTarget()=runBlocking{
+        f.repo.tx { db ->
+            for (role in listOf("a","b")) MemoryVectorStore.put(db,role,"memory","model","fingerprint",doubleArrayOf(1.0))
+        }
         f.store.setPreference(ChatUnread.KEY_PREFIX+"b","99")
         val oldB=f.store.friends().first{it.id=="b"};val p=pack(f.backup.export("a"));assertTrue(runCatching{f.backup.preview(p,"REPLACE")}.isFailure)
         val plan=f.backup.preview(p,"REPLACE","b");assertTrue(runCatching{f.backup.commit(plan)}.isFailure);assertEquals(oldB,f.store.friends().first{it.id=="b"})
         f.backup.commit(plan,true);assertEquals(f.store.messagesFor("b").maxOf{it.id}.toString(),f.store.preference(ChatUnread.KEY_PREFIX+"b",""));assertEquals("2",f.store.preference(ChatUnread.KEY_PREFIX+"a",""));assertEquals(2,f.repo.memories("b").size);assertEquals(2,f.repo.memories("a").size);assertEquals("synthetic-key-original",f.vault.secret("service"))
+        f.repo.read { db ->
+            assertTrue(MemoryVectorStore.fingerprints(db,"b","model").isEmpty())
+            assertEquals(mapOf("memory" to "fingerprint"),MemoryVectorStore.fingerprints(db,"a","model"))
+        }
     }
     @Test fun resourcesLargerThanCursorWindowRoundTripWithoutBlobFailure()=runBlocking{
         val resource=ByteArray(3*1024*1024){((it*31+7)%251).toByte()}
@@ -327,7 +334,11 @@ class CompleteBackupAndroidTest {
         assertEquals(RoleArchive.hash(resource),RoleArchive.hash(RoleAssets(other.repo).list(id).single{it.path.endsWith("large.bin")}.bytes))
     }
     @Test fun allWithKeysRestoresSettingsCredentialsAndResourcesWithoutCalls()=runBlocking{
-        val other=fixture();roundTrip(other,true,true)
+        val other=fixture()
+        other.store.add(listOf(Friend("old","旧角色","旧设定")),false)
+        other.repo.tx { db -> MemoryVectorStore.put(db,"old","memory","model","fingerprint",doubleArrayOf(1.0)) }
+        roundTrip(other,true,true)
+        assertTrue(other.repo.read { db -> db.rawQuery("SELECT 1 FROM memory_vectors",null).use { !it.moveToFirst() } })
         assertEquals("synthetic-key-original",other.vault.secret("service"));assertEquals("service",other.vault.purposeId(ModelPurpose.CHAT));assertEquals("合成用户",other.store.preference("nickname",""))
         assertEquals(f.store.friends().size,other.store.friends().size);assertEquals(2,other.repo.read{db->db.rawQuery("SELECT count(*) FROM role_assets",null).use{it.moveToFirst();it.getInt(0)}})
         assertTrue(other.repo.read{db->db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('relationship_state','relationship_history','relationship_jobs')",null).use{!it.moveToFirst()}})
