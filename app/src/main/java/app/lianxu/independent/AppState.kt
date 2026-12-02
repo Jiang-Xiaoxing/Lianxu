@@ -433,9 +433,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val f=Friend(UUID.randomUUID().toString(),name.trim(),bio.trim(),prompt.trim())
         save { store.add(listOf(f),demoGreeting=false); reload(); open("chat",f.id) }
     }
-    internal fun sendSticker(input:String,sticker:StickerSnapshot,quote:ChatReplyQuote?,saved:()->Unit):Boolean {
+    internal fun sendSticker(sticker:StickerSnapshot):Boolean {
         if(saving||friends.none{it.id==activeId}||summaryGuard(activeId,false).sendBlocked)return false
-        return runner.sendSticker(activeId,input,sticker,quote,saved)
+        return runner.sendSticker(activeId,sticker)
     }
     internal fun retryStickerLabel(turn:ChatTurn){
         val role=activeId

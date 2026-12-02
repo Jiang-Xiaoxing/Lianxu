@@ -100,6 +100,7 @@ class StickerWallUiTest {
         assertTrue(Stickers.add(store,StickerFixtures.gif.inputStream()))
         val entry=Stickers.list(store.readableDatabase).single()
         assertTrue(Stickers.update(store.writableDatabase,entry,"移动圆点"))
+        kotlinx.coroutines.runBlocking { store.setPreference("reply-delay-seconds","0") }
         rejectImages=true
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("message-input").performTextReplacement("保留这句附文")
@@ -111,7 +112,8 @@ class StickerWallUiTest {
         ui.onNodeWithTag("message-input").assertTextContains("保留这句附文")
         ui.onNodeWithText("改用标签发送").performClick()
         ui.waitUntil(30000){vm.turns.any{it.id==failed.id && it.state==TurnState.COMPLETED}}
-        ui.onNodeWithTag("message-input").assertTextContains("",substring=false)
+        ui.onNodeWithTag("message-input").assertTextContains("保留这句附文")
+        assertEquals("",kotlinx.coroutines.runBlocking { store.message(failed.userMessageId) }?.text)
         val snapshot=Stickers.snapshot(store.readableDatabase,failed.userMessageId)
         assertEquals("移动圆点",snapshot?.label);assertTrue(snapshot?.textOnly==true)
     }
@@ -124,6 +126,7 @@ class StickerWallUiTest {
         assertTrue(Stickers.add(store,StickerFixtures.gif.inputStream()))
         val entry=Stickers.list(store.readableDatabase).single()
         assertTrue(Stickers.update(store.writableDatabase,entry,"移动圆点"))
+        kotlinx.coroutines.runBlocking { store.setPreference("reply-delay-seconds","0") }
         rejectImages=true
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("chat-stickers").performClick()

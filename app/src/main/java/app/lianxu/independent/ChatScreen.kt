@@ -167,8 +167,6 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var tray by rememberSaveable(friend.id){mutableStateOf(false)}
     var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
     var editSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
-    var stickerDraft by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
-    var stickerVersion by rememberSaveable(friend.id){mutableLongStateOf(-1L)}
     var selectedImage by draftState.image
     var importingImage by draftState.importing
     var imageError by remember(friend.id){mutableStateOf("")}
@@ -456,12 +454,6 @@ private suspend fun LazyListState.showEndOf(index:Int){
         editSticker?.let{StickerEditor(vm.processing.store,it,true,{editSticker=null},{blankSticker=null})}
         blankSticker?.let{entry->Row(verticalAlignment=Alignment.CenterVertically){Text("这张未补标签，纯文字模式下看不到画面",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodySmall,color=Muted);TextButton({editSticker=entry}){Text("补标签")}}}
         val lastStickerTurn=vm.turns.lastOrNull{it.friendId==friend.id}
-        LaunchedEffect(lastStickerTurn?.state,lastStickerTurn?.id){
-            if(lastStickerTurn?.state==TurnState.COMPLETED && stickerDraft!=null){
-                if(draftVersion==stickerVersion && draft==stickerDraft){draft="";draftState.quote.value=null}
-                stickerDraft=null
-            }
-        }
         if(lastStickerTurn?.state==TurnState.FAILED && messages.lastOrNull{it.id==lastStickerTurn.userMessageId}?.sticker?.let{it.label.isNotBlank()&&!it.textOnly}==true){
             TextButton({vm.retryStickerLabel(lastStickerTurn)}){Text("改用标签发送")}
         }
@@ -517,11 +509,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
         }}
         if(tray)StickerPanel(vm,friend.id){entry->
-            if(selectedImage!=null)imageError="请先移除已选图片，或先发送图片"
-            if(!importingImage && selectedImage==null && !guard.sendBlocked && vm.chatInputAvailable){
-                val value=draft;val version=draftVersion
-                if(vm.sendSticker(value,StickerSnapshot(entry.hash,entry.label,entry.origin),draftState.quote.value){}){
-                    stickerDraft=value;stickerVersion=version;tray=false
+            if(!guard.sendBlocked && vm.chatInputAvailable){
+                if(vm.sendSticker(StickerSnapshot(entry.hash,entry.label,entry.origin))){
+                    tray=false
                     blankSticker=null
                     if(entry.label.isBlank())imageScope.launch {
                         val labelsOnly=withContext(Dispatchers.IO){ChatImages.enabled(vm.processing.store.readableDatabase)} || vm.modelAccess.credential(ModelPurpose.CHAT)?.config?.stickerTextOnly==true

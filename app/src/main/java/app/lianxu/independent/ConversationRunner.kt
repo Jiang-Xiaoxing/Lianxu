@@ -25,10 +25,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val id=vault.purposeId(ModelPurpose.CHAT)
         vault.list().find{it.id==id}?.let{config->val key=vault.secret(id);if(key.isBlank())null else Auth(config,key,AppMutationGate.epoch())}
     }}
-    fun sendSticker(friendId:String,input:String,sticker:StickerSnapshot,quote:ChatReplyQuote?,onPersisted:()->Unit):Boolean {
-        if(input.length>2000)return false
+    fun sendSticker(friendId:String,sticker:StickerSnapshot):Boolean {
         stop(friendId,"new_message")
-        launch(friendId,input,null,onPersisted,quote=quote,sticker=sticker)
+        launch(friendId,"",null,{},sticker=sticker)
         return true
     }
     fun send(friendId:String,input:String,onPersisted:()->Unit):Boolean=sendImage(friendId,input,null,onPersisted=onPersisted)
