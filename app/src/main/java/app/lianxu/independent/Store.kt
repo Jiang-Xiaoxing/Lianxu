@@ -118,17 +118,17 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         val reasoning=if(includeReasoning)"COALESCE(r.display_reasoning,'')" else "''"
         val sql="""SELECT m.id,m.friend_id,CASE WHEN COALESCE(s.deleted,0)=1 THEN '【已撤回】' ELSE m.body END,
             m.mine,m.created,$reasoning,r.message_id,
-            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind,st.hash,st.label,st.origin,st.text_only
+            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind,st.hash,st.label,st.origin,st.text_only,st.position
             FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
             LEFT JOIN message_reasoning r ON r.message_id=m.id AND m.mine=0 AND COALESCE(s.deleted,0)=0
             LEFT JOIN chat_images i ON i.message_id=m.id AND COALESCE(s.deleted,0)=0
-            LEFT JOIN message_stickers st ON st.message_id=m.id AND st.position=0 AND COALESCE(s.deleted,0)=0 $extra"""
+            LEFT JOIN message_stickers st ON st.message_id=m.id AND COALESCE(s.deleted,0)=0 $extra"""
         return readableDatabase.rawQuery(sql,args).use { c -> buildList {
             while(c.moveToNext()){
                 val id=c.getLong(0);val role=c.getString(1)
                 val image=if(c.isNull(7))null else ChatImageRef(role,id,c.getString(7),c.getString(8),c.getString(9),
                     c.getInt(10),c.getInt(11),c.getLong(12),c.getString(13))
-                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6),if(c.isNull(14))null else StickerSnapshot(c.getString(14),c.getString(15),c.getString(16),c.getInt(17)!=0)))
+                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6),if(c.isNull(14))null else StickerSnapshot(c.getString(14),c.getString(15),c.getString(16),c.getInt(17)!=0),c.getInt(18)))
             }
         } }
     }

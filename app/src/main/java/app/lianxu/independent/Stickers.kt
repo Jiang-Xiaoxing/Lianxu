@@ -14,6 +14,7 @@ data class StickerSnapshot(val hash:String,val label:String,val origin:String,va
     val context get()=if(label.isEmpty()) "用户发了一张未标注表情包，画面内容未知" else "用户发了一张表情包，发送时标签：$label"
 }
 internal object Stickers {
+    const val PIN_PREFIX="pending-sticker:"
     private val digestPattern=Regex("[a-f0-9]{64}")
     fun create(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS sticker_assets(hash TEXT PRIMARY KEY NOT NULL,mime TEXT NOT NULL,bytes INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,frames INTEGER NOT NULL)")
@@ -92,7 +93,10 @@ internal object Stickers {
     fun collect(store:Store) {
         val db=store.writableDatabase
         transaction(db){
-            db.execSQL("DELETE FROM sticker_assets WHERE NOT EXISTS(SELECT 1 FROM sticker_library WHERE hash=sticker_assets.hash) AND NOT EXISTS(SELECT 1 FROM message_stickers WHERE hash=sticker_assets.hash)")
+            // A terminal call can overlap a library removal before its receipt reaches disk.
+            db.execSQL("""DELETE FROM preferences WHERE key GLOB '$PIN_PREFIX*' AND NOT EXISTS
+                (SELECT 1 FROM chat_turns t WHERE t.state='PENDING' AND key='$PIN_PREFIX'||t.id||':'||t.attempt)""")
+            db.execSQL("DELETE FROM sticker_assets WHERE NOT EXISTS(SELECT 1 FROM sticker_library WHERE hash=sticker_assets.hash) AND NOT EXISTS(SELECT 1 FROM message_stickers WHERE hash=sticker_assets.hash) AND NOT EXISTS(SELECT 1 FROM preferences WHERE key GLOB '$PIN_PREFIX*' AND value=sticker_assets.hash) AND NOT EXISTS(SELECT 1 FROM received_chat_replies WHERE instr(payload,sticker_assets.hash)>0)")
             val live=db.rawQuery("SELECT hash FROM sticker_assets",null).use { c->buildSet{while(c.moveToNext())add(c.getString(0))} }
             directory(store).listFiles()?.filter{digestPattern.matches(it.name)&&it.name !in live}?.forEach{it.delete()}
         }
@@ -101,7 +105,26 @@ internal object Stickers {
         require(db.rawQuery("SELECT 1 FROM sticker_library WHERE hash=?",arrayOf(item.hash)).use{it.moveToFirst()}){"表情已从收藏移出"}
         db.execSQL("INSERT INTO message_stickers VALUES(?,0,?,1,?,?,?,?)",arrayOf<Any>(message,role,item.hash,item.label,item.origin,if(item.textOnly)1 else 0))
     }
-    fun snapshot(db:SQLiteDatabase,id:Long):StickerSnapshot? = db.rawQuery("SELECT hash,label,origin,text_only FROM message_stickers WHERE message_id=? AND position=0",arrayOf(id.toString())).use { c ->
+    fun resolve(store:Store,turn:ChatTurn,entry:StickerEntry):StickerSnapshot? {
+        val original=file(store,entry.hash)
+        if(!original.isFile || runCatching { ImageSource(original).hash() }.getOrNull()!=entry.hash) return null
+        val db=store.writableDatabase
+        return transaction(db) {
+            val item=db.rawQuery("""SELECT l.label,l.origin FROM sticker_library l,chat_turns t
+                WHERE l.id=? AND l.hash=? AND l.version=? AND t.id=? AND t.friend_id=? AND t.attempt=? AND t.state='PENDING'""",
+                arrayOf(entry.id,entry.hash,entry.version.toString(),turn.id,turn.friendId,turn.attempt.toString())).use { c ->
+                if(c.moveToFirst() && c.getString(0).isNotBlank()) StickerSnapshot(entry.hash,c.getString(0).trim(),c.getString(1)) else null
+            }
+            if(item!=null) db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(pinKey(turn),entry.hash))
+            item
+        }
+    }
+    fun pinKey(turn:ChatTurn)="$PIN_PREFIX${turn.id}:${turn.attempt}"
+    fun attachAssistant(db:SQLiteDatabase,role:String,message:Long,position:Int,item:StickerSnapshot) {
+        require(item.label.isNotBlank() && position>=0)
+        db.execSQL("INSERT INTO message_stickers VALUES(?,?,?,0,?,?,?,0)",arrayOf<Any>(message,position,role,item.hash,item.label,item.origin))
+    }
+    fun snapshot(db:SQLiteDatabase,id:Long):StickerSnapshot? = db.rawQuery("SELECT hash,label,origin,text_only FROM message_stickers WHERE message_id=?",arrayOf(id.toString())).use { c ->
         if(c.moveToFirst())StickerSnapshot(c.getString(0),c.getString(1),c.getString(2),c.getInt(3)!=0) else null
     }
     fun info(db:SQLiteDatabase,hash:String)=db.rawQuery("SELECT mime,width,height,frames FROM sticker_assets WHERE hash=?",arrayOf(hash)).use{c->check(c.moveToFirst());StickerInfo(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(3))}

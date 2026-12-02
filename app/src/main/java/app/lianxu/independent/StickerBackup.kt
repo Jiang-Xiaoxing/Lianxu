@@ -42,12 +42,23 @@ internal object StickerBackup {
             val r=role.asJsonObject;val tables=r["tables"].asJsonObject
             val rows=tables["message_stickers"]?.asJsonArray?:continue
             val messages=tables["messages"].asJsonArray.associate{it.asJsonObject.let{m->m["id"].asLong to m["mine"].asInt}}
-            val seen=hashSetOf<Pair<Long,Int>>()
+            val seen=hashSetOf<Long>()
+            val assistantTurns=tables["chat_turns"].asJsonArray.map { it.asJsonObject }
+                .filter { !it["assistant_message_id"].isJsonNull }.associate { it["assistant_message_id"].asLong to it["id"].asString }
+            val bodies=tables["messages"].asJsonArray.associate { it.asJsonObject.let { m -> m["id"].asLong to m["body"].asString } }
             for(value in rows){
                 val v=value.asJsonObject
                 require(v.keySet()==setOf("message_id","position","friend_id","mine","hash","label","origin","text_only"))
                 val message=v["message_id"].asLong;val position=v["position"].asInt
-                require(position==0 && seen.add(message to position) && messages[message]==v["mine"].asInt && v["mine"].asInt==1)
+                val mine=v["mine"].asInt
+                require(seen.add(message) && messages[message]==mine && mine in 0..1)
+                if(mine==1) require(position==0) else {
+                    val turn=assistantTurns.getValue(message)
+                    val layout=r["preferences"].asJsonObject[OrderedChatReply.PREFIX+turn]?.asString
+                    val parts=OrderedChatReply.decode(bodies.getValue(message),layout)
+                    require(position in 0..32000 && v["label"].asString.isNotBlank())
+                    if(parts!=null) require(parts.getOrNull(position)?.sticker==true)
+                }
                 require(v["friend_id"].asString==r["character"].asJsonObject["id"].asString && v["text_only"].asInt in 0..1)
                 label(v);required+=v["hash"].asString
             }

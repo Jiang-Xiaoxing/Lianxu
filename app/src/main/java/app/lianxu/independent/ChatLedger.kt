@@ -100,6 +100,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             db.insertOrThrow("received_chat_replies",null,ContentValues().apply{
                 put("turn_id",t.id);put("attempt",t.attempt);put("payload",payload);put("companion_epoch",reply.companion.epoch)
             })
+            if(reply.sticker!=null) db.delete("preferences","key=?",arrayOf(Stickers.pinKey(t)))
             true
         }}
     }
@@ -180,17 +181,19 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     suspend fun finish(id:String,attempt:Int,text:String,lease:ChatAttemptLease?=null,expectedStamp:String?=null,configUnchanged:()->Boolean={true}):Boolean=
         finishWithMemory(id,attempt,text,lease,expectedStamp,{},configUnchanged)
     internal suspend fun finishWithMemory(id:String,attempt:Int,text:String,lease:ChatAttemptLease?=null,expectedStamp:String?=null,onCompleted:(SQLiteDatabase)->Unit,configUnchanged:()->Boolean={true}):Boolean=
-        finishWithMemory(id,attempt,text,lease,expectedStamp,onCompleted,"",configUnchanged)
+        finishWithMemory(id,attempt,text,lease,expectedStamp,onCompleted,"",configUnchanged=configUnchanged)
     /** Kept separate from the old overload so existing positional/trailing callbacks remain valid. */
-    internal suspend fun finishWithMemory(id:String,attempt:Int,text:String,lease:ChatAttemptLease?=null,expectedStamp:String?=null,onCompleted:(SQLiteDatabase)->Unit,displayReasoning:String,configUnchanged:()->Boolean={true}):Boolean=withContext(Dispatchers.IO){
+    internal suspend fun finishWithMemory(id:String,attempt:Int,text:String,lease:ChatAttemptLease?=null,expectedStamp:String?=null,onCompleted:(SQLiteDatabase)->Unit,displayReasoning:String,sticker:StickerSnapshot?=null,layout:String?=null,configUnchanged:()->Boolean={true}):Boolean=withContext(Dispatchers.IO){
         val write={atomic{db->
         val current=turn(db,id)?:return@atomic false
         if(current.state!=TurnState.PENDING||current.attempt!=attempt)return@atomic false
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
         if(expectedStamp!=null&&snapshot(db,id).stamp!=expectedStamp)return@atomic false
         if(!configUnchanged())return@atomic false
-        require(text.isNotBlank());require(displayReasoning.length<=256*1024)
-        val message=requireNotNull(saveSpoken(db,current,text))
+        val position=sticker?.let { requireNotNull(OrderedChatReply.decode(text,layout)).indexOfFirst { part -> part.sticker }.also { require(it>=0) } }
+        require(text.isNotBlank() || position!=null);require(displayReasoning.length<=256*1024)
+        val message=requireNotNull(saveSpoken(db,current,text,allowEmpty=position!=null))
+        if(sticker!=null) Stickers.attachAssistant(db,current.friendId,message,requireNotNull(position),sticker)
         if(displayReasoning.isNotEmpty())db.insertOrThrow("message_reasoning",null,ContentValues().apply{put("message_id",message);put("display_reasoning",displayReasoning)})
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.COMPLETED.name);put("assistant_message_id",message);putNull("error_code")},"id=?",arrayOf(id))
         deleteError(db,id);onCompleted(db);true
@@ -221,7 +224,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         }}
         AppMutationGate.read{if(lease==null)write()else lease.guard(write)}
     }
-    private fun saveSpoken(db:SQLiteDatabase,t:ChatTurn,text:String):Long? {
+    private fun saveSpoken(db:SQLiteDatabase,t:ChatTurn,text:String,allowEmpty:Boolean=false):Long? {
         val id=t.assistantMessageId
         if(id!=null){
             val old=db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(id.toString())).use{check(it.moveToFirst());it.getString(0)}
@@ -229,7 +232,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             if(merged!=old)db.update("messages",ContentValues().apply{put("body",merged)},"id=?",arrayOf(id.toString()))
             return id
         }
-        if(text.isBlank())return null
+        if(text.isBlank() && !allowEmpty)return null
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",t.friendId);put("body",text);put("mine",0);put("created",System.currentTimeMillis())})
         db.update("chat_turns",ContentValues().apply{put("assistant_message_id",message)},"id=?",arrayOf(t.id))
         return message
@@ -301,7 +304,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     }
     suspend fun context(id:String):Context=withContext(Dispatchers.IO){atomic{snapshot(it,id)}}
     private fun completed(db:SQLiteDatabase,friendId:String):List<Message> {
-        val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,st.hash,st.label,st.origin,st.text_only FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id LEFT JOIN message_stickers st ON st.message_id=m.id AND st.position=0 WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=if(c.isNull(6))null else StickerSnapshot(c.getString(6),c.getString(7),c.getString(8),c.getInt(9)!=0)))}}
+        val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,st.hash,st.label,st.origin,st.text_only FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id LEFT JOIN message_stickers st ON st.message_id=m.id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=if(c.isNull(6))null else StickerSnapshot(c.getString(6),c.getString(7),c.getString(8),c.getInt(9)!=0)))}}
         val proactive=db.rawQuery(RECENT_PROACTIVE,arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
             val allowed=if(c.isNull(5)) c.getString(7).startsWith("daily:") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))

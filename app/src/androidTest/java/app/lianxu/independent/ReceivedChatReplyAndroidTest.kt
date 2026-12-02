@@ -35,6 +35,45 @@ class ReceivedChatReplyAndroidTest {
         assertFalse(old.run { ChatLedger(store,"old").interrupt(a.id,1,"二") })
         assertTrue(fresh.interrupt(a.id,1,"一"));assertEquals("一",fresh.spoken(a.id));assertEquals(0,count())
     }
+    @Test fun stickerReceiptSurvivesLibraryRemovalAndColdClaimButStopCannotPublishItsTail():Unit=runBlocking {
+        val bytes=StickerFixtures.gif
+        Stickers.add(store,bytes.inputStream())
+        val e=Stickers.list(store.readableDatabase).single()
+        Stickers.update(store.writableDatabase,e,"挥手")
+        val art=StickerSnapshot(e.hash,"挥手","manual")
+        val ledger=ChatLedger(store,"old")
+        val layout=OrderedChatReply.encode(listOf(ReplyPart("已显示",false),ReplyPart("",false,true),ReplyPart("再见",false)))
+        for(role in listOf("a","b")) {
+            val turn=ledger.begin(role,"发个表情包","cfg")
+            val received=receipt(ledger,turn).copy(bubbles=listOf("已显示","再见"),replyLayout=layout,sticker=art)
+            assertTrue(ledger.recordSpoken(turn.id,1,"已显示",AppMutationGate.epoch()))
+            assertTrue(ledger.saveReceived(turn,received,ChatAttemptLease()){true})
+        }
+        Stickers.remove(store,setOf(e.id))
+        assertTrue(Stickers.file(store,e.hash).exists())
+        store.close();store=Store(context,name)
+        val fresh=ChatLedger(store,"fresh")
+        assertEquals(0,fresh.recoverInterrupted())
+        val claims=fresh.claimReceived()
+        assertEquals(2,claims.size);assertTrue(fresh.claimReceived().isEmpty())
+        for((turn,result) in claims) {
+            if(turn.friendId=="a"){
+                assertTrue(fresh.interrupt(turn.id,1,fresh.spoken(turn.id)))
+                assertNull(store.messagesFor("a").last().sticker)
+                assertEquals("已显示",store.messagesFor("a").last().text)
+            }else{
+                val body=result.bubbles.joinToString("\n\n")
+                suspend fun publish()=fresh.finishWithMemory(turn.id,1,body,onCompleted={db->OrderedChatReply.save(db,turn.id,result.replyLayout)},
+                    displayReasoning="",sticker=result.sticker,layout=result.replyLayout)
+                assertTrue(publish());assertFalse(publish())
+                assertEquals(art,store.messagesFor("b").last().sticker)
+                assertEquals(body,store.messagesFor("b").last().text)
+            }
+        }
+        assertEquals(0,count())
+        Stickers.directory(store).deleteRecursively()
+    }
+
     @Test fun migrationPreservesPendingTurnAndSourceChangeInvalidatesReceipt()=runBlocking{
         val original=ChatLedger(store).begin("a","升级前","cfg")
         val db=store.writableDatabase
