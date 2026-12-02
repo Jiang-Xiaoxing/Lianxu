@@ -69,7 +69,7 @@ internal object StickerBackup {
         for((hash,entry) in assets.entrySet()){
             valid();val name=entry.asString;require(used.add(name) && files.containsKey(name))
             require(BackupAssetIO.length(files,name) in 1..StickerMedia.MAX_BYTES)
-            BackupAssetIO.open(files,name).use{input->Stickers.stage(store,input){_,actual,_->require(actual==hash){"表情原件校验失败"}}}
+            BackupAssetIO.open(files,name).use{input->Stickers.stage(store,input,valid){_,actual,_->require(actual==hash){"表情原件校验失败"}}}
         }
     }
     private fun label(v:JsonObject){
@@ -80,7 +80,7 @@ internal object StickerBackup {
         if(replaceAll)db.delete("sticker_library",null,null)
         val block=root["stickers"]?.asJsonObject?:return
         for((hash,entry) in block["assets"].asJsonObject.entrySet()){
-            valid();BackupAssetIO.open(files,entry.asString).use{input->Stickers.stage(store,input){tmp,actual,info->
+            valid();BackupAssetIO.open(files,entry.asString).use{input->Stickers.stage(store,input,valid){tmp,actual,info->
                 require(actual==hash);Stickers.publish(store,db,tmp,hash,info)
             }}
         }

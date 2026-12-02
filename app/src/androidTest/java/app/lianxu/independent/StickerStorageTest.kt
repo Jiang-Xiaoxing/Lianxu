@@ -8,6 +8,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StickerStorageTest {
+    @Test fun gifCompositesPartialFramesAndRestoresTransparentArea(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val data=android.util.Base64.decode("R0lGODlhEAAQAIEAAAAAAP8AAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFDAAAACwAAAAAEAAQAAAIJwABCBxIsKDBgwgTKkwYoGGAhQAcPlwoEWJFig4hatzIsaPHjyADAgAh+QQNEAAAACwAAAQACQAFAIEAAAAA/wAAAAAAAAAIFgABCBQYoGCAgQQNIgRg8CDChgsbBgQAIfkECAoAAAAsCwAEAAQABQCBAAAAAAD/AAAAAAAACAkAAwgcSLBgwYAAOw==",0)
+        val file=java.io.File.createTempFile("animated-",".gif",ctx.cacheDir)
+        val sheet=java.io.File.createTempFile("samples-",".png",ctx.cacheDir)
+        try{
+            file.writeBytes(data)
+            val info=StickerMedia.inspect(file);assertEquals(3,info.frames)
+            assertEquals("image/png",StickerMedia.wire(file,info,sheet,"取样").mime)
+            val b=android.graphics.BitmapFactory.decodeFile(sheet.path)
+            try {
+                assertEquals(48,b.width)
+                for(offset in listOf(0,16,32))assertEquals(android.graphics.Color.RED,b.getPixel(offset+1,5))
+                assertEquals(android.graphics.Color.GREEN,b.getPixel(16+6,5))
+                assertEquals(0,b.getPixel(32+6,5))
+                assertEquals(android.graphics.Color.BLUE,b.getPixel(32+12,5))
+            }finally{b.recycle()}
+            file.writeBytes(data.copyOf(15));assertTrue(runCatching{StickerMedia.inspect(file)}.isFailure)
+        }finally{file.delete();sheet.delete()}
+    }
     @Test fun upgradeDedupOrderingAndHistoryLifetime() {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val name="sticker-"+UUID.randomUUID()+".db"

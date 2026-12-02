@@ -30,14 +30,14 @@ internal object Stickers {
         db.beginTransaction()
         try { val value=block();db.setTransactionSuccessful();return value }finally{db.endTransaction()}
     }
-    fun stage(store:Store,input:InputStream,consume:(File,String,StickerInfo)->Unit) {
+    fun stage(store:Store,input:InputStream,valid:()->Unit={},consume:(File,String,StickerInfo)->Unit) {
         val dir=directory(store);check(dir.isDirectory || dir.mkdirs())
         val tmp=File.createTempFile("sticker-import-",".tmp",store.applicationContext.cacheDir)
         try {
             val digest=MessageDigest.getInstance("SHA-256")
             FileOutputStream(tmp).use { out ->
                 val buffer=ByteArray(65536);var total=0L
-                while(true){val n=input.read(buffer);if(n<0)break;total+=n
+                while(true){valid();val n=input.read(buffer);if(n<0)break;total+=n
                     require(total<=StickerMedia.MAX_BYTES){"表情文件超过 20 MB"}
                     out.write(buffer,0,n);digest.update(buffer,0,n)
                 }
@@ -50,8 +50,8 @@ internal object Stickers {
     fun publish(store:Store,db:SQLiteDatabase,tmp:File,hash:String,info:StickerInfo) {
         check(db.inTransaction())
         val target=file(store,hash);val size=tmp.length()
-        if(!target.isFile) {
-            Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        if(!target.isFile || target.length()!=size || ImageSource(target).hash()!=hash) {
+            Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             val dir=android.system.Os.open(target.parent,android.system.OsConstants.O_RDONLY,0)
             try { android.system.Os.fsync(dir) }finally { android.system.Os.close(dir) }
         }
