@@ -1,0 +1,41 @@
+package app.lianxu.independent
+
+import android.graphics.Bitmap
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+
+class StickerStorageTest {
+    @Test fun upgradeDedupOrderingAndHistoryLifetime() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="sticker-"+UUID.randomUUID()+".db"
+        val store=Store(ctx,name)
+        try {
+            val db=store.writableDatabase
+            listOf("message_stickers","sticker_library","sticker_assets").forEach{db.execSQL("DROP TABLE $it")}
+            db.version=23;store.close()
+            val upgraded=store.writableDatabase
+            assertEquals(24,upgraded.version)
+            fun picture(color:Int):ByteArray {
+                val b=Bitmap.createBitmap(12,10,Bitmap.Config.ARGB_8888);b.eraseColor(color)
+                return ByteArrayOutputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it);b.recycle();it.toByteArray()}
+            }
+            val first=picture(-65536);assertTrue(Stickers.add(store,first.inputStream()))
+            assertFalse(Stickers.add(store,first.inputStream()))
+            assertTrue(Stickers.add(store,picture(-16711936).inputStream()))
+            val item=Stickers.list(upgraded).last()
+            Stickers.move(upgraded,setOf(item.id));assertEquals(item.id,Stickers.list(upgraded).first().id)
+            assertTrue(Stickers.update(upgraded,item,"捂脸"));assertFalse(Stickers.update(upgraded,item,"覆盖",true))
+            upgraded.execSQL("INSERT INTO friends(id,name,bio,prompt,tone) VALUES('role','角色','','',0)")
+            upgraded.execSQL("INSERT INTO messages(friend_id,body,mine,created) VALUES('role','',1,1)")
+            val id=upgraded.rawQuery("SELECT last_insert_rowid()",null).use{it.moveToFirst();it.getLong(0)}
+            val snap=StickerSnapshot(item.hash,"捂脸","manual");Stickers.attach(upgraded,"role",id,snap)
+            Stickers.remove(store,setOf(item.id))
+            assertEquals(snap,Stickers.snapshot(upgraded,id));assertTrue(Stickers.file(store,item.hash).exists())
+            upgraded.delete("messages","id=?",arrayOf(id.toString()));Stickers.collect(store)
+            assertFalse(Stickers.file(store,item.hash).exists())
+        }finally{Stickers.directory(store).deleteRecursively();store.close();ctx.deleteDatabase(name)}
+    }
+}

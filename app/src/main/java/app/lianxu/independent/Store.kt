@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 23) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 24) {
     companion object {
         internal const val DRAFT_GENERATION = "chat-draft-generation:"
         internal fun replaceDraftGeneration(db:SQLiteDatabase,role:String){
@@ -58,6 +58,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         MemoryForgetting.migrate(db,AppServices.companionClock())
         ChatImages.create(db)
         ReceivedChatReply.create(db)
+        Stickers.create(db)
         MemoryVectorStore.create(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { if(oldVersion<2)ChatLedger.createSchema(db);if(oldVersion<5)ProcessingSchema.create(db);if(oldVersion<7)CompanionRepository.create(db);if(oldVersion in 7 until 8)CompanionRepository.create(db);if(oldVersion<9)RetiredRelationshipMigration.remove(db);if(oldVersion<10)createReasoningSchema(db);if(oldVersion<11){
@@ -86,6 +87,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             db.execSQL("DROP TABLE IF EXISTS memory_history")
             db.execSQL("DROP TABLE IF EXISTS message_history")
         }
+        if(oldVersion<24) Stickers.create(db)
         if(oldVersion<23){
             MemoryVectorStore.create(db)
             db.execSQL("DELETE FROM preferences WHERE key GLOB 'memory-vectors-v1:*'")
@@ -116,16 +118,17 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         val reasoning=if(includeReasoning)"COALESCE(r.display_reasoning,'')" else "''"
         val sql="""SELECT m.id,m.friend_id,CASE WHEN COALESCE(s.deleted,0)=1 THEN '【已撤回】' ELSE m.body END,
             m.mine,m.created,$reasoning,r.message_id,
-            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind
+            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind,st.hash,st.label,st.origin,st.text_only
             FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
             LEFT JOIN message_reasoning r ON r.message_id=m.id AND m.mine=0 AND COALESCE(s.deleted,0)=0
-            LEFT JOIN chat_images i ON i.message_id=m.id AND COALESCE(s.deleted,0)=0 $extra"""
+            LEFT JOIN chat_images i ON i.message_id=m.id AND COALESCE(s.deleted,0)=0
+            LEFT JOIN message_stickers st ON st.message_id=m.id AND st.position=0 AND COALESCE(s.deleted,0)=0 $extra"""
         return readableDatabase.rawQuery(sql,args).use { c -> buildList {
             while(c.moveToNext()){
                 val id=c.getLong(0);val role=c.getString(1)
                 val image=if(c.isNull(7))null else ChatImageRef(role,id,c.getString(7),c.getString(8),c.getString(9),
                     c.getInt(10),c.getInt(11),c.getLong(12),c.getString(13))
-                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6)))
+                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6),if(c.isNull(14))null else StickerSnapshot(c.getString(14),c.getString(15),c.getString(16),c.getInt(17)!=0)))
             }
         } }
     }
