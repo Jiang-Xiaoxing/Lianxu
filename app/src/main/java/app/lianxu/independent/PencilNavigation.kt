@@ -35,6 +35,7 @@ private val badgeArt=mapOf(
     "embedding" to BadgeArt(Color(0xFFE2EAF0),Color(0xFF4B6B88),"M12 3.1a2.4 2.4 0 1 0 .01 0Z M6 15.1a2.4 2.4 0 1 0 .01 0Z M18 15.1a2.4 2.4 0 1 0 .01 0Z","M10.5 7.5 6.8 15.5M13.5 7.5l3.7 8M8.5 17.5h7"),
     "model" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M11 3 Q12 9 18 12 Q12 14 10 21 Q9 15 3 12 Q9 10 11 3Z","M18 3v5 M15.5 5.5h5"),
     "purposes" to BadgeArt(Color(0xFFEFE6F2),Color(0xFF7C588C),"M8 5a3 3 0 1 0 .1 0Z M16 13a3 3 0 1 0 .1 0Z","M3 8h2 M11 8h10 M3 16h10 M19 16h2"),
+    "delay" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M12 3a9 9 0 1 0 .01 0Z","M12 6v6l4 2"),
     "memory" to BadgeArt(Color(0xFFF4E5DC),Color(0xFFB4634A),"M6 4 Q6 3 8 3 H16 Q18 3 18 5 V21 L12 17 L6 21Z","M12 6l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"),
     "tools" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 4h6v6H4Q3 10 3 9V5Q3 4 4 4Z M15 4h4q1 0 1 1v4q0 1-1 1h-4q-1 0-1-1V5q0-1 1-1Z M4 14h5q1 0 1 1v4q0 1-1 1H4q-1 0-1-1v-4q0-1 1-1Z M17 14a3.2 3.2 0 1 0 .1 0Z",""),
     "archive" to BadgeArt(Color(0xFFE2EAF0),Color(0xFF4B6B88),"M3 5Q3 4 5 4H19Q21 4 21 6V9H3Z M5 9H19V18Q19 20 17 20H7Q5 20 5 18Z","M10 12v2h4v-2"),
