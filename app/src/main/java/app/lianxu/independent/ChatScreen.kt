@@ -357,6 +357,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     val voiceId=voiceTurn?.let{ChatVoiceDelivery.key(friend.id,it.id,it.attempt,message.text)}
                                     val voiceFile=remember(voiceId,voiceRevision,context,voiceFileFor){voiceId?.let{voiceFileFor(context,it)}?.takeIf{it.isFile}}
                                     val ordered=remember(voiceTurn?.replyLayout,message){ if(voiceTurn!=null) OrderedChatReply.forMessage(message,voiceTurn.replyLayout) else null }
+                                    val userSticker=message.mine && message.sticker!=null
                                     val replyQuote=if(message.mine) byUser[message.id]?.replyQuote else null
                                     val reveal=remember(message.id) { BringIntoViewRequester() }
                                     LaunchedEffect(quoteHighlight) { if(message.id==quoteHighlight) reveal.bringIntoView() }
@@ -379,7 +380,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                             .then(if (replyQuote == null) Modifier else Modifier.clip(shape).background(ChatUserBubble)
                                                 .background(colors.primary.copy(alpha = if (message.id == quoteHighlight) .22f else if (message.id in highlightIds) highlightAlpha else 0f))
                                                 .padding(horizontal = 12.dp, vertical = 10.dp)),
-                                        verticalArrangement = Arrangement.spacedBy(if (replyQuote != null) 6.dp else 5.dp)
+                                        horizontalAlignment = if(userSticker) Alignment.End else Alignment.Start,
+                                        verticalArrangement = Arrangement.spacedBy(if(userSticker) 12.dp else if (replyQuote != null) 6.dp else 5.dp)
                                     ) {
                                         if(voiceTurn!=null && ChatVoiceDiagnostics.known(voiceTurn))
                                             ObserveVoiceRow(voiceTurn,VoiceStatus.TEXT_RENDERED,null){vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !bounds.isEmpty && bounds.overlaps(viewport)}
@@ -400,7 +402,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 }
                                             }
                                         }
-                                        message.sticker?.let{st->StickerArt(vm.processing.store,st.hash,st.summary,Modifier.size(116.dp).bubbleActions(st.summary,"sticker").testTag("sticker-message-"+message.id),360)}
+                                        message.sticker?.let{st->StickerArt(vm.processing.store,st.hash,st.summary,Modifier.size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(st.summary,"sticker").testTag("sticker-message-"+message.id),360)}
                                         message.image?.let{ref->MessagePicture(vm,ref){data->openMedia(data,ref.mime)}}
                                         val segments=if(message.text.isBlank())emptyList()else ChatBubbleSegments.forMessage(message.text,message.mine)
                                         segments.forEachIndexed{index,segment->

@@ -47,6 +47,51 @@ class StickerWallUiTest {
         assertEquals(entry.hash,Stickers.snapshot(store.readableDatabase,turn.userMessageId)?.hash)
     }
 
+    @Test fun outgoingStickersAlignWithAvatarAndClipBothMediaTypes(){
+        lateinit var vm:AppState
+        ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
+        ui.waitUntil(20000){vm.ready}
+        val store=vm.processing.store
+        val role="seed-lin"
+        val caption="看这张表情，你觉得我想说些什么？"
+        val ledger=ChatLedger(store)
+        fun seed(bytes:ByteArray,body:String):Long=kotlinx.coroutines.runBlocking {
+            check(Stickers.add(store,bytes.inputStream()))
+            val entry=Stickers.list(store.readableDatabase).first()
+            val turn=ledger.begin(role,body,"fixture",sticker=StickerSnapshot(entry.hash,entry.label,entry.origin))
+            check(ledger.finish(turn.id,turn.attempt,"收到啦。"))
+            turn.userMessageId
+        }
+        val photo=seed(StickerFixtures.png("🐧","抱抱",0xffece4f0.toInt()),caption)
+        val gif=seed(StickerFixtures.gif,"")
+        kotlinx.coroutines.runBlocking{vm.refreshChat()}
+        ui.runOnIdle{vm.open("chat",role)}
+        val history=ui.onNodeWithTag("chat-history")
+        val dp=ui.activity.resources.displayMetrics.density
+        for(id in listOf(photo,gif)){
+            val tag="sticker-message-$id"
+            history.performScrollToNode(hasTestTag(tag))
+            val art=ui.onNodeWithTag(tag,true).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            val avatar=ui.onNodeWithTag("self-avatar-$id",true).fetchSemanticsNode().boundsInWindow
+            assertEquals(8f,(avatar.left-art.right)/dp,1f)
+            assertEquals(avatar.top,art.top,1f)
+            if(id==photo){
+                val words=ui.onNodeWithTag("bubble-$id-0",true).fetchSemanticsNode().boundsInWindow
+                assertEquals(art.right,words.right,1f)
+                assertEquals(12f,(words.top-art.bottom)/dp,1f)
+            }
+            val screen=inst.uiAutomation.takeScreenshot()
+            try{
+                val x=art.left.toInt()
+                val y=art.top.toInt()
+                val background=screen.getPixel(x-2,y+2)
+                assertEquals(background,screen.getPixel(x+1,y+1))
+                assertNotEquals(background,screen.getPixel(x+(12*dp).toInt(),y+2))
+            }finally{screen.recycle()}
+        }
+        history.performScrollToNode(hasTestTag("sticker-message-$photo"));shot("user-alignment")
+    }
+
     @Test fun imageLimitKeepsCaptionAndLabelRetryUsesSameUserMessage(){
         lateinit var vm:AppState
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
