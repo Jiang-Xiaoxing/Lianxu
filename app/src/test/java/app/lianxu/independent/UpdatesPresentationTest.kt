@@ -6,7 +6,7 @@ import org.junit.Test
 class UpdatesPresentationTest {
     @Test fun build79ShowsNewStickerNoticeAndRetainsBuild78History(){
         val note = requireNotNull(LocalReleaseNotes.forVersion(79))
-        assertEquals(note, LocalReleaseNotes.forRelease("1.0.8"))
+        assertEquals(LocalReleaseNotes.forVersion(80), LocalReleaseNotes.forRelease("1.0.8"))
         assertEquals(note, LocalReleaseNotes.pending(79, LocalUpdateReceipt(78)))
         assertEquals(78L, UpdatesPresentation.history(InstalledBuild("app.lianxu.independent", "1.0.8", 79), note).first().code)
         assertTrue(UpdatesPresentation.noticeSummary(note).all { it.length <= 32 })

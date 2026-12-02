@@ -7,6 +7,12 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(80,"1.0.8","恋叙 1.0.8（80）",listOf(
+            "表情可以单独发送，正在写的文字、引用和待发照片会留在输入区。",
+            "在设置里可调整回复延迟，默认等 2 秒。打开表情面板或草稿有字时会暂停，离开聊天会开始回复。",
+            "连续发送表情和文字时，支持原生看图的角色能一起看见这批表情。角色也能连续几轮用表情回复。",
+            "引用表情时会标明发送者和表情标签。"
+        ),listOf("回复延迟适用于所有角色，支持 0 到 30 秒。")),
         LocalReleaseNote(79,"1.0.8","恋叙 1.0.8（79）",listOf(
             "通用表情库支持静图与 GIF。你和角色都能在聊天里发表情，动图可在气泡内播放。自己的表情和配文靠右对齐。",
             "点「一键补全」可让支持看图的模型给缺标签的表情写说明。也可以自己填写说明，选「只用标签」与文字模型聊天。",
