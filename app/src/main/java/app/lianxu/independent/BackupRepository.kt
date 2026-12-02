@@ -195,18 +195,17 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         for(image in images){
             val fields=setOf("friend_id","message_id","path","mime","hash","width","height","revision")
             require(image.keySet()==fields||image.keySet()==fields+"storage_kind")
-            val storage=image["storage_kind"]?.asString?:"legacy-normalized"
-            require(storage in setOf("original","legacy-normalized","chunked-original"))
+            val storage=ChatImageStorage.checked(image["storage_kind"]?.asString?:ChatImageStorage.LEGACY)
             require(image["friend_id"].asString==friend&&messages[image["message_id"].asLong]?.get("mine")?.asInt==1)
             val asset=assets[image["path"].asString]?:error("图片缺少对应资源")
             val entry=asset["entry"].asString;require(entry in files){"图片文件不在备份中"}
             val video=VideoPolicy.isVideo(image["mime"].asString)
             require(asset["kind"].asString=="attachment"&&(video||image["mime"].asString in ImagePolicy.mimes))
-            require(!video||storage=="chunked-original")
+            require(!video||storage==ChatImageStorage.CHUNKED)
             require(image["hash"].asString.matches(Regex("[a-f0-9]{64}"))&&image["revision"].asLong>0)
             valid();val temporary=if(files is ZipBackupAssets)files.temporary()else java.io.File.createTempFile("backup-image-",".image",ImageDisk.root())
             try{
-                val source=if(storage=="chunked-original"){
+                val source=if(storage==ChatImageStorage.CHUNKED){
                     require(asset["mime"].asString==OriginalChunks.MIME)
                     val bytes=BackupAssetIO.open(files,entry).use{BackupArchive.bounded(it,1024*1024)}
                     val manifest=OriginalChunks.parse(bytes,image["path"].asString);require(manifest.hash==image["hash"].asString)
@@ -226,7 +225,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 }else{
                     val info=ChatImages.inspect(source);require(info.width==image["width"].asInt&&info.height==image["height"].asInt&&info.mime==image["mime"].asString){"图片尺寸与记录不一致"}
                     ImagePixels.preview(source,512).recycle()
-                    if(storage=="legacy-normalized"){require(source.size<=512*1024);val bytes=source.bytes();require(info.mime=="image/jpeg"&&info.width<=1600&&info.height<=1600&&UserAvatarData.withoutMetadata(bytes).contentEquals(bytes)){"旧版图片副本记录无效"}}
+                    if(storage==ChatImageStorage.LEGACY){require(source.size<=512*1024);val bytes=source.bytes();require(info.mime=="image/jpeg"&&info.width<=1600&&info.height<=1600&&UserAvatarData.withoutMetadata(bytes).contentEquals(bytes)){"旧版图片副本记录无效"}}
                 }
             }finally{temporary?.delete()}
 
