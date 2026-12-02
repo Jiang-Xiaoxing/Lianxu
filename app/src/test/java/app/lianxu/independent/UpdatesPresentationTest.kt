@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun build79ShowsNewStickerNoticeAndRetainsBuild78History(){
+        val note = requireNotNull(LocalReleaseNotes.forVersion(79))
+        assertEquals(note, LocalReleaseNotes.forRelease("1.0.8"))
+        assertEquals(note, LocalReleaseNotes.pending(79, LocalUpdateReceipt(78)))
+        assertEquals(78L, UpdatesPresentation.history(InstalledBuild("app.lianxu.independent", "1.0.8", 79), note).first().code)
+        assertTrue(UpdatesPresentation.noticeSummary(note).all { it.length <= 32 })
+        for (word in listOf("GIF", "一键补全", "两轮", "轻抽屉", "大括号", "1 至 100", "恢复"))
+            assertTrue(word, UpdatesPresentation.summary(note).any { word in it })
+    }
+
     @Test fun release108HasShortHighlightsAndPreservesPreviousEntry(){
         val note=requireNotNull(LocalReleaseNotes.forVersion(78L))
         assertEquals("1.0.8",note.version)

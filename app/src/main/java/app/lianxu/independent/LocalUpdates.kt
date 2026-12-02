@@ -7,6 +7,17 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(79,"1.0.8","恋叙 1.0.8（79）",listOf(
+            "通用表情库支持静图与 GIF。你和角色都能在聊天里发表情，动图可在气泡内播放。自己的表情和配文靠右对齐。",
+            "点「一键补全」可让支持看图的模型给缺标签的表情写说明。也可以自己填写说明，选「只用标签」与文字模型聊天。",
+            "角色可以在回复里选表情，也可以只发一张。主动发过后会歇两轮，你明确索要表情时仍可发送。",
+            "在记忆时间线打开「总结记忆与维护」，就能在底部轻抽屉查看总结进度、检查失败原因并重试，关闭后回到刚才的位置。",
+            "聊天正文里的大括号会按原样显示。编辑相关记忆条数和回顾间隔时可填 1 至 100，已有设置仍可读取。",
+            "总结进行中换页面也会保护正在处理的记忆。全量恢复后会刷新数据，表情改用标签重试时也会刷新聊天记录。"
+        ),listOf(
+            "内部版本号为 79，沿用正式版签名。已有正式版请先备份，保留原应用直接覆盖安装，不要卸载。",
+            "一键补全和直传图片取决于模型的视觉能力，角色选表情需要聊天模型支持工具调用。"
+        )),
         LocalReleaseNote(78,"1.0.8","恋叙 1.0.8",listOf(
             "万轮长聊里发一条消息，只需整理还在近期上下文里的原话，再按记录核对引用是否有效。省去了反复读取整段聊天、拼接全文计算指纹的开销，发送时等待更短，占用的内存也更少。",
             "「记忆规则」分成「聊天与总结」「回想与回顾」两张暖纸卡。比例条和一句话说明会随设置变化，点预设就能切换节奏。点开任一项可手输正整数，也可用加减键每次调整 1，保存后立即生效。",
@@ -325,7 +336,7 @@ internal object LocalReleaseNotes {
             "导入明确选择新增或覆盖；本机滚动诊断可导出简版或详细版，不自动上传。"
         ),listOf("包含 API 密钥的备份没有密码保护，别人取得文件也能使用并消耗额度，请勿分享。"))
     )
-    fun forRelease(version: String) = entries.singleOrNull { it.version == version }
+    fun forRelease(version: String) = entries.firstOrNull { it.version == version }
     fun forVersion(code:Long)=entries.singleOrNull{it.code==code}
     fun history(installedCode:Long)=entries.filter{it.code<=installedCode}
     fun pending(installedCode:Long,receipt:LocalUpdateReceipt)=forVersion(installedCode)?.takeIf{installedCode>receipt.lastAcknowledged}
