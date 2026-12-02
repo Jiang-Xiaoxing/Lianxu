@@ -4,9 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun build81ShowsInnerWorldChangesAndKeepsThePreviousVersion() {
+        val build = InstalledBuild("app.lianxu.independent", "1.0.8", 81)
+        val note = requireNotNull(UpdatesPresentation.current(build))
+        assertEquals(note, LocalReleaseNotes.forRelease("1.0.8"))
+        assertEquals(note.changes, UpdatesPresentation.noticeSummary(note))
+        assertTrue(note.changes.any { "内心与记忆" in it })
+        assertEquals(80L, UpdatesPresentation.history(build, note).first().code)
+    }
+
     @Test fun build79ShowsNewStickerNoticeAndRetainsBuild78History(){
         val note = requireNotNull(LocalReleaseNotes.forVersion(79))
-        assertEquals(LocalReleaseNotes.forVersion(80), LocalReleaseNotes.forRelease("1.0.8"))
         assertEquals(note, LocalReleaseNotes.pending(79, LocalUpdateReceipt(78)))
         assertEquals(78L, UpdatesPresentation.history(InstalledBuild("app.lianxu.independent", "1.0.8", 79), note).first().code)
         assertTrue(UpdatesPresentation.noticeSummary(note).all { it.length <= 32 })

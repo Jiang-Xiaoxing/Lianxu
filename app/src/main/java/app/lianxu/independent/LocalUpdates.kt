@@ -7,6 +7,10 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(81,"1.0.8","恋叙 1.0.8（81）",listOf(
+            "角色资料里的「内心与记忆」会先打开心情，可以左右滑动查看学习和记忆。",
+            "切栏时顶栏和标签固定在原处，回看已加载的列表会保留原来的位置。"
+        ),emptyList()),
         LocalReleaseNote(80,"1.0.8","恋叙 1.0.8（80）",listOf(
             "表情可以单独发送，正在写的文字、引用和待发照片会留在输入区。",
             "在设置里可调整回复延迟，默认等 2 秒。打开表情面板或草稿有字时会暂停，离开聊天会开始回复。",
