@@ -47,6 +47,41 @@ class MemorySummaryGuardAndroidTest {
         }finally{store.memorySummary.finish(t)}
         repo.setLock("a",m.id,false)
     }
+    @Test fun replacementHostSeesSummaryAndRejectsEditingAndOverwrite():Unit=runBlocking {
+        val backup=BackupRepository(store,vault)
+        val exported=backup.export("a")
+        val pack=BackupArchive.read(java.io.ByteArrayOutputStream().also{BackupArchive.write(exported.root,exported.files,it)}.toByteArray().inputStream())
+        val plan=backup.preview(pack,"REPLACE","a")
+        val entered=CompletableDeferred<Unit>()
+        val release=CompletableDeferred<Unit>()
+        val oldHost=engine(object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                entered.complete(Unit)
+                release.await()
+                return receipt(request)
+            }
+        })
+        val summary=scope.async{oldHost.ensureRoom("a",forceOne=true)}
+        try {
+            withTimeout(5000){entered.await()}
+            Store(context,"$name.db").use { newStore ->
+                val newRepo=ProcessingRepository(newStore)
+                blocked{newRepo.manualSave("a",null,"blocked",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)}
+                blocked{BackupRepository(newStore,vault).commit(plan,true)}
+                assertTrue("a" in newStore.memorySummary.roles.value)
+                Store(context,"$name-independent.db").use { it.memorySummary.requireEditable("a") }
+                release.complete(Unit)
+                assertTrue(summary.await().success)
+                newRepo.manualSave("a",null,"allowed",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+            }
+        } finally {
+            release.complete(Unit)
+            summary.cancelAndJoin()
+            exported.close()
+            pack.close()
+            context.deleteDatabase("$name-independent.db")
+        }
+    }
     @Test fun successfulSummaryCanWriteWhileManualWritesAreBlockedAndReleasesAfterwards()=runBlocking {
         val c=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
             blocked{repo.manualSave("a",null,"manual",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)}

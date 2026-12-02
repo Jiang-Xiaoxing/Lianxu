@@ -22,7 +22,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
     }
     init {ImageDisk.cacheDirectory=context.applicationContext.cacheDir}
     internal val applicationContext=context.applicationContext
-    internal val memorySummary=MemorySummaryGuard()
+    internal val memorySummary=MemorySummaryGuard.forDatabase(context.getDatabasePath(name).canonicalPath)
     /**
      * A page reload or a test's poll can open the database while the running turn holds a write
      * transaction; Android has no busy timeout here, so wait briefly instead of throwing at the user.
