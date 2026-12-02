@@ -12,7 +12,8 @@ class ProcessingRepository(val store:Store) {
     suspend fun memoryRules()=read{memoryRules(it)}
     suspend fun saveMemoryRules(value:MemoryRules){saveMemorySetting { value }}
     private fun saveRules(db:SQLiteDatabase,value:MemoryRules):LocalResult {
-        require(value.valid());val old=memoryRules(db)
+        val old=memoryRules(db)
+        require(value.valid() && value.editedCountsValid(old.first))
         return if(old.first!=value||old.second==0)LocalResult.insert(db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",MemoryRules.KEY);put("value",value.json().put("version",old.second+1).toString())},SQLiteDatabase.CONFLICT_REPLACE)) else LocalResult.COMPLETED
     }
     /** Separate settings pages update only the fields they own, in the same transaction. */

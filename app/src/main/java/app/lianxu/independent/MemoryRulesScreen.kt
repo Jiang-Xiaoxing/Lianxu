@@ -180,10 +180,15 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
 @Composable private fun CountEditor(field:CountField,r:MemoryRules,busy:Boolean,failure:String,save:(MemoryRules)->Unit){
     var raw by rememberSaveable(field){mutableStateOf(field.value(r).toString())}
     val n=raw.toIntOrNull()
-    val limit=if(field==CountField.Summary)r.recentRounds else Int.MAX_VALUE
+    val limit=when(field){
+        CountField.Summary -> r.recentRounds
+        CountField.Related, CountField.Review -> MemoryRules.EDITABLE_COUNT.last
+        CountField.Recent -> Int.MAX_VALUE
+    }
     val error=when{
         n==null || n<=0 || raw.any{it !in '0'..'9'}->"请输入可保存的正整数"
-        n>limit->"不能超过近期保留的 ${r.recentRounds} 轮"
+        n>limit && field!=CountField.Summary && n!=field.value(r)->"请输入 1 到 $limit 之间的正整数"
+        field==CountField.Summary && n>limit->"不能超过近期保留的 ${r.recentRounds} 轮"
         else->""
     }
     val c=MaterialTheme.colorScheme
