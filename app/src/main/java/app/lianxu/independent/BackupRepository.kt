@@ -105,6 +105,10 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val represented=roles.flatMap{it.asJsonObject["preferences"].asJsonObject.keySet()}.toSet()
             prefs(db).forEach{(k,v)->when{ k in globalKeys->settings.addProperty(k,v);k in represented||ignored(k)->Unit;else->error("存在尚未分类的持久设置，已停止以避免生成不完整备份") }}
         }
+        settings[ToolboxPreferences.ORDER_KEY]?.let { stored ->
+            val order=ToolboxPreferences.order(stored.asString)
+            if(order.last()=="stickers")settings.addProperty(ToolboxPreferences.ORDER_KEY,ToolboxPreferences.encodeOrder(order.dropLast(1)))
+        }
         val models=JsonArray();val selections=JsonObject();if(id==null){val saved=vault.backup(includeKeys);saved.first.forEach{models.add(modelJson(it,includeKeys))};saved.second.forEach{(p,v)->selections.addProperty(p.key,v)}}
         val root=JsonObject().apply{addProperty("scope",if(id==null)"all" else "role");add("roles",roles);add("preferences",settings);add("models",models);add("selections",selections);addProperty("includesKeys",includeKeys)}
         StickerBackup.export(store,db,root,sources)
@@ -280,7 +284,15 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         LocalStep.PREVIEW_VALIDATE.observe { validate(db,safe.root,safe.files,valid) }
         if(mode=="REPLACE"&&target!=null)require(db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(target)).use{it.moveToFirst()})
         val impact=if(mode=="ADD")"新增 ${pack.roles.size()} 个独立角色及全部包内角色资料；保留当前角色、设置、模型服务和密钥，不启用包内凭据。"else if(pack.all)"替换软件全部角色、聊天、记忆、关系、资源、设置和模型配置。${if(pack.includesKeys&&BackupKeySeal.sealed(pack.root))"备份里的 API 密钥用备份密码加了密，覆盖时需要输入导出时设的密码。"else if(pack.includesKeys)"备份含可直接使用的 API 密钥，请勿分享。"else "备份没有密钥：仅按原服务身份和原端点匹配保留，不能匹配的原安全配置会另行保留，不自动选择。"}不会恢复在途任务或自动请求模型。"else "替换明确选中的角色全部资料和资源，其他角色及全局模型配置保留。"
-        val hashes=assetHashes(safe.files,valid);Preview(safe,mode,target,fingerprint(db,mode,pack.all,target,valid),contentDigest(safe,hashes),impact,relationReport,hashes)
+        val wallSize=safe.root["stickers"]?.asJsonObject?.get("library")?.asJsonArray?.size()?:0
+        val wallImpact=when {
+            !pack.all && safe.root.has("stickers")->" 历史表情随聊天恢复。"
+            pack.all && mode=="REPLACE" && wallSize>0->" 收藏表情将替换为包内的 $wallSize 张。"
+            pack.all && mode=="REPLACE" && db.rawQuery("SELECT 1 FROM sticker_library LIMIT 1",null).use{it.moveToFirst()}->" 此包没有收藏表情，覆盖将清空当前表情库。"
+            mode=="ADD" && wallSize>0->" 将合并包内的 $wallSize 张收藏表情，已有同图保留当前标签。"
+            else->""
+        }
+        val hashes=assetHashes(safe.files,valid);Preview(safe,mode,target,fingerprint(db,mode,pack.all,target,valid),contentDigest(safe,hashes),impact+wallImpact,relationReport,hashes)
     }}
     private fun assetHashes(files:Map<String,ByteArray>,valid:()->Unit)=files.keys.associateWith{BackupAssetIO.hash(files,it,valid)}
     private fun contentDigest(pack:BackupArchive.Package,hashes:Map<String,String>):String {
