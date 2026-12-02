@@ -32,7 +32,7 @@ internal object Stickers {
     }
     fun stage(store:Store,input:InputStream,consume:(File,String,StickerInfo)->Unit) {
         val dir=directory(store);check(dir.isDirectory || dir.mkdirs())
-        val tmp=File.createTempFile("incoming-",".tmp",dir)
+        val tmp=File.createTempFile("sticker-import-",".tmp",store.applicationContext.cacheDir)
         try {
             val digest=MessageDigest.getInstance("SHA-256")
             FileOutputStream(tmp).use { out ->
