@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import java.io.FileOutputStream
@@ -124,8 +125,13 @@ internal object Stickers {
         require(item.label.isNotBlank() && position>=0)
         db.execSQL("INSERT INTO message_stickers VALUES(?,?,?,0,?,?,?,0)",arrayOf<Any>(message,position,role,item.hash,item.label,item.origin))
     }
-    fun snapshot(db:SQLiteDatabase,id:Long):StickerSnapshot? = db.rawQuery("SELECT hash,label,origin,text_only FROM message_stickers WHERE message_id=?",arrayOf(id.toString())).use { c ->
-        if(c.moveToFirst())StickerSnapshot(c.getString(0),c.getString(1),c.getString(2),c.getInt(3)!=0) else null
+    fun snapshotColumns(alias:String) = "$alias.hash,$alias.label,$alias.origin,$alias.text_only"
+    fun readSnapshot(cursor:Cursor,start:Int):StickerSnapshot? =
+        if(cursor.isNull(start)) null else StickerSnapshot(
+            cursor.getString(start),cursor.getString(start+1),cursor.getString(start+2),cursor.getInt(start+3)!=0
+        )
+    fun snapshot(db:SQLiteDatabase,id:Long):StickerSnapshot? = db.rawQuery("SELECT ${snapshotColumns("st")} FROM message_stickers st WHERE message_id=?",arrayOf(id.toString())).use { c ->
+        if(c.moveToFirst())readSnapshot(c,0) else null
     }
     fun info(db:SQLiteDatabase,hash:String)=db.rawQuery("SELECT mime,width,height,frames FROM sticker_assets WHERE hash=?",arrayOf(hash)).use{c->check(c.moveToFirst());StickerInfo(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(3))}
 }
