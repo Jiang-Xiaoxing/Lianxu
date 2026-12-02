@@ -48,7 +48,7 @@ class ProcessingUiTest {
         ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢安静的花园"));ui.onNodeWithText("喜欢安静的花园").assertExists();ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick();ui.onNodeWithTag("memory-retry").performScrollTo().performTouchInput{doubleClick(delayMillis=40)}
         ui.waitUntil(10000){runBlocking{vm().processing.candidates(id).size==1}};assertEquals(1,memoryCalls.get())
         ui.onNodeWithTag("memory-task-status").performScrollTo();shot("03-memory-status-real-app")
-        ui.onNodeWithTag("back").performClick();ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-candidates").performClick();ui.onNodeWithText("采用并人工确认").performScrollTo();shot("03b-memory-conflict-real-app")
+        ui.dismissMemoryMaintenance();ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-candidates").performClick();ui.onNodeWithText("采用并人工确认").performScrollTo();shot("03b-memory-conflict-real-app")
         ui.onNodeWithText("保留原内容").performClick();ui.waitUntil(10000){runBlocking{vm().processing.candidates(id).isEmpty()}}
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("processing-relationship").assertDoesNotExist()

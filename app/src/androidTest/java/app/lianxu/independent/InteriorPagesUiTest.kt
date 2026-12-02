@@ -142,7 +142,7 @@ class InteriorPagesUiTest {
         ui.onNodeWithText("我写的").performClick();shot("21-memory-mine")
         ui.onNodeWithText("她记下的").performClick()
         ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick();shot("22-memory-maintenance")
-        ui.onNodeWithTag("back").performClick()
+        ui.dismissMemoryMaintenance()
         open("settings-memory");shot("26-memory-rules")
         open("role-archive");shot("27-backup-diagnostics")
         ui.runOnIdle{vm.home();vm.tab=2};ui.onNodeWithTag("settings-home").assertIsDisplayed();ui.onNodeWithTag("settings-display").assertDoesNotExist();shot("28-settings-directory")
