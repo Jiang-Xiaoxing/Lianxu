@@ -54,7 +54,7 @@ class MemoryV2UiTest {
             vm.refreshProcessing()
         }
         ui.runOnIdle{vm.open("detail",role)}
-        ui.onNodeWithTag("role-processing-open").performScrollTo().performClick()
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-link-film-rain").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-link-film-rain").performClick()
         ui.onNodeWithText("那天一直下雨").assertIsDisplayed()
@@ -90,7 +90,7 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-rules-page").assertExists()
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("memory-timeline").assertExists();ui.onNodeWithTag("back").performClick()
-        ui.onNodeWithTag("role-processing-open").assertExists()
+        ui.onNodeWithTag("role-inner-world-open").assertExists()
     }
     @Test fun originalContentBrowserNewEditorIndependentFiltersAndLegacyDetails(){
         ui.waitUntil(15000){app().ready};val v=app();val repo=v.processing;var preferenceId="";var legacyId=""

@@ -311,11 +311,7 @@ class MainActivity:ComponentActivity(){
                 DirectoryDivider()
                 DirectoryRow("chat","聊天设置","允许发语音与绑定音色","role-voice-open"){vm.open("role-voice",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("memory","记忆","记住的内容与原话来源","role-processing-open"){vm.open("processing-role",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("list","学习","看法、兴趣与相处习惯","role-learning-open"){vm.open("role-learning",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("heart","心情","她现在的心情、信任和放在心上的事","role-relationship-open"){vm.open("role-relationship",friend.id)}
+                DirectoryRow("heart","内心与记忆","心情、学习与记住的事","role-inner-world-open"){vm.open("role-relationship",friend.id)}
             }
             PrimaryAction("发消息",modifier=Modifier.fillMaxWidth()){vm.open("chat",friend.id)}
         }

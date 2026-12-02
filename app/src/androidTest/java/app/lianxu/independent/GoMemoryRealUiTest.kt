@@ -428,7 +428,7 @@ class GoMemoryRealUiTest {
                 ui.waitForIdle();shot("ui-contact-final-chat")
             }else{
             ui.mainClock.autoAdvance=true
-            ui.onNodeWithTag("chat-role-detail").performClick();ui.onNodeWithTag("role-processing-open").performScrollTo().performClick()
+            ui.onNodeWithTag("chat-role-detail").performClick();ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
             ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
             val before=snapshot();check(before.getJSONArray("batches").length()==0){"Unexpected earlier summary; cannot attribute this UI click"}
             if(mutationMode){

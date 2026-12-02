@@ -42,7 +42,7 @@ class ProcessingUiTest {
         ui.onNodeWithTag("create-friend").performScrollTo().performClick();ui.waitUntil(10000){vm().page=="chat"};val id=vm().activeId
         ui.onNodeWithTag("message-input").performTextInput("我喜欢安静的花园，也喜欢散步。");ui.onNodeWithTag("send-message").performClick();ui.waitUntil(10000){vm().turns.any{it.friendId==id&&it.state==TurnState.COMPLETED}}
         shot("05-real-chat-mock-only")
-        ui.onNodeWithTag("chat-role-detail").performClick();ui.onNodeWithTag("role-processing-open").performScrollTo().performClick()
+        ui.onNodeWithTag("chat-role-detail").performClick();ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
         ui.onNodeWithText("我写的").performClick();ui.onNodeWithTag("memory-add").performClick();ui.onNodeWithTag("memory-text").performTextInput("喜欢安静的花园");hideIme();ui.onNodeWithTag("memory-core").performClick();ui.onNodeWithTag("memory-save").performClick()
         ui.waitUntil(10000){runBlocking{vm().processing.memories(id).size==1}};ui.activityRule.scenario.recreate()
         ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢安静的花园"));ui.onNodeWithText("喜欢安静的花园").assertExists();ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick();ui.onNodeWithTag("memory-retry").performScrollTo().performTouchInput{doubleClick(delayMillis=40)}
