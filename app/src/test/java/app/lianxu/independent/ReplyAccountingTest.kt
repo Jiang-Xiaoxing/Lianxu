@@ -18,7 +18,7 @@ class ReplyAccountingTest {
     }
     private fun emptyBatch(rows:List<ReplyAccountingQueue.Item>)="""{"records":[${rows.joinToString{ """{"source":${it.source.turnId},"record":null}""" }}]}"""
     @Test fun defaultIsFiveAndExistingSettingsUpgradeWithoutChangingSummary(){
-        val original=MemoryRules().json().also{it.remove("reviewRounds")}
+        val original=MemoryRules(summaryRounds=20).json().also{it.remove("reviewRounds")}
         val value=MemoryRules.from(original)
         assertEquals(5,value.reviewRounds);assertEquals(20,value.summaryRounds)
         assertEquals(2,MemoryRules.from(value.copy(reviewRounds=2).json()).reviewRounds)

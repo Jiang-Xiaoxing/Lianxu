@@ -6,6 +6,6 @@ import org.junit.Assert.*
 class MemoryRulesRestartSeedTest{
     @Test fun persistGlobalDefaultsForExternalProcessRestart()=runBlocking{
         val s=Store(InstrumentationRegistry.getInstrumentation().targetContext,"lianxu.db");val r=ProcessingRepository(s)
-        r.saveMemoryRules(MemoryRules());assertEquals(MemoryRules(40,20,15),r.memoryRules().first);assertTrue(r.memoryRules().second>0);s.close()
+        r.saveMemoryRules(MemoryRules());assertEquals(MemoryRules(40,30,15),r.memoryRules().first);assertTrue(r.memoryRules().second>0);s.close()
     }
 }

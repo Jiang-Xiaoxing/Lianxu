@@ -12,7 +12,7 @@ class MemoryCompatibilityAndroidTest {
         assertEquals(1450,policy.coreGoal)
         assertTrue(policy.valid());assertEquals(before,json.toString())
         val saved=policy.json();for(key in listOf("recent","batch","recall","relationshipEnabled","relationshipAutomatic","relationshipInterval","historyChoice"))assertFalse(saved.has(key))
-        assertEquals(1450,saved.getInt("core"));assertEquals(MemoryRules(40,20,15),MemoryRules())
+        assertEquals(1450,saved.getInt("core"));assertEquals(MemoryRules(40,30,15),MemoryRules())
     }
     @Test fun ignoredNoOpBudgetsDoNotAffectLiveValidationButActiveFieldsStillDo(){
         val policy=ProcessingPolicy.from(JSONObject("""{"recent":-1,"batch":"unused","recall":999999999,"core":1000,"relationshipInterval":5}"""))

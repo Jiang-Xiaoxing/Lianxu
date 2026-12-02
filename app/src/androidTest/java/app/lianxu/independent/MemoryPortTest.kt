@@ -201,13 +201,13 @@ class MemoryPortTest {
         repeat(41){completed("下周三去花园散步 $it")};val first=repo.sources("a").first();var calls=0
         val e=MemoryEngine(scope,repo,ModelAccess(vault),client{r->
             calls++;val d=JSONObject(r.messages.last().content)
-            assertEquals(20,d.getJSONArray("target_dialogue").length());assertEquals(40,d.getJSONArray("target_sources").length())
+            assertEquals(30,d.getJSONArray("target_dialogue").length());assertEquals(60,d.getJSONArray("target_sources").length())
             assertTrue(d.getJSONArray("auxiliary_dialogue").length() in 1..6)
             val existing=d.getJSONArray("existing_memories");assertTrue((0 until existing.length()).any{existing.getJSONObject(it).getString("id")==old.id&&existing.getJSONObject(it).getString("ref").startsWith("M")})
             assertTrue(r.messages.first().content.contains("第一人称"))
             receipt(d,JSONArray().put(summaryOp().put("model_date","1900-01-01")))
         },{})
-        assertTrue(e.ensureRoom("a").success);assertEquals(1,calls);assertEquals(21,repo.recentSources("a").size)
+        assertTrue(e.ensureRoom("a").success);assertEquals(1,calls);assertEquals(11,repo.recentSources("a").size)
         val m=repo.memories("a").first{!it.manual};assertEquals(MemoryDates.resolve("下周三",first.user.created,first.zone),m.eventDate)
         assertEquals(first.user.text,m.evidence.single().snapshot);assertEquals(first.source,m.evidence.single().source)
     }

@@ -37,6 +37,6 @@ class TokenEstimateTest {
         assertTrue(ready.request.messages.any{it.content.contains("记忆15")})
         val blocked=CompanionPrompt.build(friend,RolePrompts(),history,"当前消息",refs,capacity=4096,outputLimit=2048) as PromptBuild.Blocked
         assertEquals(ChatFailure.CONTEXT_CAPACITY,blocked.reason);assertEquals(80,history.size);assertEquals(15,refs.size)
-        assertEquals(MemoryRules(40,20,15),MemoryRules())
+        assertEquals(MemoryRules(40,30,15),MemoryRules())
     }
 }

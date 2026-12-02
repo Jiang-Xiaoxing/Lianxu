@@ -6,7 +6,7 @@
 <rect x="30" y="112" width="320" height="190" rx="15" fill="#ffffff" stroke="#d8d4c9"/>
 <text x="48" y="152" font-size="23" font-weight="700">4 · 整理较早对话</text>
 <text x="48" y="202" font-size="19">手动总结，或超过40完整轮</text>
-<text x="48" y="245" font-size="16" fill="#626b70">默认每批最早20轮；原聊天保留</text>
+<text x="48" y="245" font-size="16" fill="#626b70">默认每批最早30轮；原聊天保留</text>
 <path d="M356 205h18m-7-7 7 7-7 7" fill="none" stroke="#9a7849" stroke-width="3"/>
 <rect x="380" y="112" width="320" height="190" rx="15" fill="#ffffff" stroke="#d8d4c9"/>
 <text x="398" y="152" font-size="23" font-weight="700">5 · 提取并校验</text>
