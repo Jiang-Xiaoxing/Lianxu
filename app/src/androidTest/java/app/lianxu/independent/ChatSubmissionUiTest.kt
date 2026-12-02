@@ -24,7 +24,9 @@ class ChatSubmissionUiTest {
     private fun open():AppState {
         lateinit var vm:AppState
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
-        ui.waitUntil(15000){vm.ready};ui.runOnIdle{vm.open("chat","seed-lin")}
+        ui.waitUntil(15000){vm.ready}
+        runBlocking { vm.processing.store.setPreference(ReplyDelay.KEY,"0") }
+        ui.runOnIdle{vm.open("chat","seed-lin")}
         return vm
     }
     private fun messages()=runBlocking {
