@@ -93,6 +93,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     var prefilledKey by remember {mutableStateOf("")}
     var budgets by remember {mutableStateOf(ModelBudgetDraft())}
     var thinkingMode by remember {mutableStateOf(ThinkingMode.DEFAULT)}
+    var stickerTextOnly by remember { mutableStateOf(false) }
     var streamReplies by remember { mutableStateOf(true) }
     var thinkingMenu by remember {mutableStateOf(false)}
     var thinkingCustom by remember {mutableStateOf("")}
@@ -107,7 +108,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     val activity=LocalActivity.current ?: return
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun draft():ModelConfig{
-        val config=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies)
+        val config=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly)
         // 界面只显示当前服务与模型允许的档位；保存值跟界面一致，不把旧档位带过去。
         return config.copy(thinkingMode=ThinkingFields.effectiveMode(config).key)
     }
@@ -125,9 +126,9 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
             if(directReturn)onBack() else screen="overview"
         } else onBack()
     }
-    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
+    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;stickerTextOnly=false;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
     fun sharedWithOtherPurposes(id:String)=saveForPurpose==ModelPurpose.CHAT&&state.purposes.any{(purpose,value)->purpose!=ModelPurpose.CHAT&&value==id}
-    fun edit(config:ModelConfig,embedding:Boolean){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.effectiveMode(config);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
+    fun edit(config:ModelConfig,embedding:Boolean){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;stickerTextOnly=config.stickerTextOnly;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.effectiveMode(config);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
         keyDraft.invalidate()
         val ticket=keyDraft.ticket()
         editorScope.launch {
@@ -304,6 +305,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                 ProviderRequestMetadata.compatibilityNotice(draft())?.let{Notice(it,true)}
                 if (!embeddingEditor) {
                     Column {
+                        FilterChip(selected=stickerTextOnly,onClick={stickerTextOnly=!stickerTextOnly;changed()},label={Text("纯文字模型 · 表情只传标签")})
                         SectionLabel("回复方式")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = streamReplies, onClick = { if(!streamReplies){streamReplies = true;changed()} }, label = { Text("流式") },

@@ -44,7 +44,7 @@ class ToolboxNativeAndroidTest {
     private fun await(condition:()->Boolean){val end=SystemClock.uptimeMillis()+10000;while(!condition()){check(SystemClock.uptimeMillis()<end){"native toolbox condition timeout"};Thread.sleep(30)}}
     private fun awaitOrder(expected:List<String>)=await{runCatching{expected==expected.sortedBy{card(it).top}}.getOrDefault(false)}
     private fun card(id:String):Rect {
-        val title=mapOf("image" to "图片理解","video" to "视频理解","memory" to "记忆工具","contact" to "主动联系").getValue(id)
+        val title=mapOf("image" to "图片理解","video" to "视频理解","memory" to "记忆工具","contact" to "主动联系","stickers" to "表情包").getValue(id)
         fun find(node:android.view.accessibility.AccessibilityNodeInfo):android.view.accessibility.AccessibilityNodeInfo? {
             if(node.text?.toString()?.contains(title)==true)return node
             for(i in 0 until node.childCount)node.getChild(i)?.let{find(it)?.let{return it}}
@@ -82,7 +82,7 @@ class ToolboxNativeAndroidTest {
         }.apply{start()}
         try{
             Thread.sleep(200);drag()
-            val expected=listOf("video","memory","image","contact")
+            val expected=listOf("video","memory","image","contact","stickers")
             await{runBlocking{ToolboxPreferences.loadOrder(vm.processing.store)==expected}}
             awaitOrder(expected);shot("04-settled")
             assertEquals("toolbox",vm.page)
@@ -116,7 +116,7 @@ class ToolboxNativeAndroidTest {
         touch(MotionEvent.ACTION_DOWN,x,start,down);Thread.sleep(650)
         for(step in 1..25){touch(MotionEvent.ACTION_MOVE,x,start+(end-start)*step/25f,down);Thread.sleep(30)}
         Thread.sleep(900);shot("09-compact-edge-held");touch(MotionEvent.ACTION_UP,x,end,down)
-        await{runBlocking{ToolboxPreferences.loadOrder(vm.processing.store)==listOf("video","memory","contact","image")}}
+        await{runBlocking{ToolboxPreferences.loadOrder(vm.processing.store)==listOf("video","memory","contact","stickers","image")}}
         assertEquals("toolbox",vm.page);Thread.sleep(350);shot("10-compact-edge-settled")
     }
     @Test fun splitSettingsMergeAndFullBackupRestoresOrderModeAndPausedPermissions()=runBlocking{
@@ -126,7 +126,7 @@ class ToolboxNativeAndroidTest {
         val expected=old.copy(recentRounds=58,summaryRounds=18,relatedCount=23,reviewRounds=9,proactiveRecall=false,immediateWrite=true)
         assertEquals(expected,repo.memoryRules().first)
         repo.saveMemoryTools(true,false);assertEquals(expected.copy(proactiveRecall=true,immediateWrite=false),repo.memoryRules().first)
-        val order=listOf("contact","memory","video","image")
+        val order=listOf("contact","memory","video","image","stickers")
         val linName=repo.store.friends().first{it.id=="seed-lin"}.name
         val anName=repo.store.friends().first{it.id=="seed-an"}.name
         ToolboxPreferences.saveOrder(repo.store,order);repo.store.setPreference(ToolboxPreferences.VIDEO_KEY,"FRAMES")

@@ -2,6 +2,7 @@ package app.lianxu.independent
 
 import android.content.Context
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -163,6 +164,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var persistedVersion by draftState.persistedVersion
     var submittedAt by draftState.submittedAt
     var lastSeen by rememberSaveable(friend.id){mutableStateOf<Long?>(null)}
+    var tray by rememberSaveable(friend.id){mutableStateOf(false)}
+    var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
+    var editSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
+    var stickerDraft by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
+    var stickerVersion by rememberSaveable(friend.id){mutableLongStateOf(-1L)}
     var selectedImage by draftState.image
     var importingImage by draftState.importing
     var imageError by remember(friend.id){mutableStateOf("")}
@@ -368,7 +374,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                         Modifier.widthIn(max = width).then(quoteFocus)
                                             .onGloballyPositioned { bounds = Rect(it.localToWindow(Offset.Zero), it.size.toSize()) }
                                             .testTag("message-${message.id}")
-                                            .semantics(mergeDescendants = true) { text = androidx.compose.ui.text.AnnotatedString(message.text) }
+                                            .semantics(mergeDescendants = true) { text = androidx.compose.ui.text.AnnotatedString(message.searchText) }
                                             .then(if (replyQuote == null) Modifier else Modifier.clip(shape).background(ChatUserBubble)
                                                 .background(colors.primary.copy(alpha = if (message.id == quoteHighlight) .22f else if (message.id in highlightIds) highlightAlpha else 0f))
                                                 .padding(horizontal = 12.dp, vertical = 10.dp)),
@@ -393,6 +399,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 }
                                             }
                                         }
+                                        message.sticker?.let{st->StickerArt(vm.processing.store,st.hash,st.summary,Modifier.size(116.dp).bubbleActions(st.summary,"sticker").testTag("sticker-message-"+message.id),360)}
                                         message.image?.let{ref->MessagePicture(vm,ref){data->openMedia(data,ref.mime)}}
                                         val segments=if(message.text.isBlank())emptyList()else ChatBubbleSegments.forMessage(message.text,message.mine)
                                         segments.forEachIndexed{index,segment->
@@ -443,6 +450,18 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 draftState.quote.value=null; draftVersion++
             } }
         }
+        editSticker?.let{StickerEditor(vm.processing.store,it,true,{editSticker=null},{blankSticker=null})}
+        blankSticker?.let{entry->Row(verticalAlignment=Alignment.CenterVertically){Text("这张未补标签，纯文字模式下看不到画面",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodySmall,color=Muted);TextButton({editSticker=entry}){Text("补标签")}}}
+        val lastStickerTurn=vm.turns.lastOrNull{it.friendId==friend.id}
+        LaunchedEffect(lastStickerTurn?.state,lastStickerTurn?.id){
+            if(lastStickerTurn?.state==TurnState.COMPLETED && stickerDraft!=null){
+                if(draftVersion==stickerVersion && draft==stickerDraft){draft="";draftState.quote.value=null}
+                stickerDraft=null
+            }
+        }
+        if(lastStickerTurn?.state==TurnState.FAILED && messages.lastOrNull{it.id==lastStickerTurn.userMessageId}?.sticker?.let{it.label.isNotBlank()&&!it.textOnly}==true){
+            TextButton({vm.retryStickerLabel(lastStickerTurn)}){Text("改用标签发送")}
+        }
         selectedImage?.let{image->PendingPicture(image,focused,{inputFocus.requestFocus()},{openMedia(image.source,image.mime)},{selectedImage?.close();selectedImage=null;draftVersion++})}
         if(importingImage)Text("正在读取图片或视频…",Modifier.padding(horizontal=56.dp),style=MaterialTheme.typography.bodySmall,color=Muted)
         if(imageError.isNotBlank())Text(imageError,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
@@ -451,10 +470,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
             HorizontalDivider(color=ChatInputBorder,thickness=.5.dp)
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 IconButton(onClick={vm.imagePickerRole=friend.id;picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!importingImage,modifier=Modifier.size(UiSpace.action).testTag("chat-attach").semantics{contentDescription="选择图片或视频"}){ControlIcon("plus")}
+                IconButton({tray=!tray;if(tray){focusManager.clearFocus();keyboardController?.hide()}},modifier=Modifier.size(UiSpace.action).testTag("chat-stickers").semantics{contentDescription="表情包"}){StickerFace(if(tray)GreenText else Muted)}
                 val shape=RoundedCornerShape(28.dp)
                 val interaction=remember{MutableInteractionSource()}
                 val fieldColors=TextFieldDefaults.colors(focusedContainerColor=Paper,unfocusedContainerColor=Paper,disabledContainerColor=Paper,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,cursorColor=ChatSendButton)
-                BasicTextField(draft,{draft=it.take(2000);draftVersion++},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
+                BasicTextField(draft,{draft=it.take(2000);draftVersion++},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus;if(it.hasFocus)tray=false}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
                     textStyle=MaterialTheme.typography.bodyLarge.copy(color=colors.onSurface),maxLines=4,interactionSource=interaction,cursorBrush=SolidColor(ChatSendButton),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={send()}),decorationBox={inner->
                         TextFieldDefaults.DecorationBox(draft,inner,true,false,VisualTransformation.None,interaction,
@@ -493,6 +513,20 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 }
             }
         }}
+        if(tray)StickerPanel(vm,friend.id){entry->
+            if(selectedImage!=null)imageError="请先移除已选图片，或先发送图片"
+            if(!importingImage && selectedImage==null && !guard.sendBlocked && vm.chatInputAvailable){
+                val value=draft;val version=draftVersion
+                if(vm.sendSticker(value,StickerSnapshot(entry.hash,entry.label,entry.origin),draftState.quote.value){}){
+                    stickerDraft=value;stickerVersion=version;tray=false
+                    blankSticker=null
+                    if(entry.label.isBlank())imageScope.launch {
+                        val labelsOnly=withContext(Dispatchers.IO){ChatImages.enabled(vm.processing.store.readableDatabase)} || vm.modelAccess.credential(ModelPurpose.CHAT)?.config?.stickerTextOnly==true
+                        if(labelsOnly)blankSticker=entry
+                    }
+                }
+            }
+        }
     }
     }
     val canResend=menu?.let{item->

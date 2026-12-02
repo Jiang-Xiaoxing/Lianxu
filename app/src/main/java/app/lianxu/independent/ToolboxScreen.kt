@@ -4,6 +4,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -38,6 +41,7 @@ import kotlinx.coroutines.launch
 
 private data class ToolboxCard(val title:String,val subtitle:String,val icon:String)
 private val toolboxCards=mapOf(
+    "stickers" to ToolboxCard("表情包","管理添加的表情","chat"),
     "image" to ToolboxCard("图片理解","设置图片的理解方式","landscape"),
     "video" to ToolboxCard("视频理解","设置视频的理解方式","camera"),
     "memory" to ToolboxCard("记忆工具","管理回想与记录能力","brain"),
@@ -119,17 +123,19 @@ private val toolboxCards=mapOf(
             items(order,key={it}){id->
                 val card=toolboxCards.getValue(id);val lifted=id==dragged||id==settling
                 val elevation by animateDpAsState(if(lifted)7.dp else 1.dp,label="toolbox-lift")
-                Surface(onClick={if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-$id")},enabled=ready&&!busy,
-                    modifier=Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
+                val shape=RoundedCornerShape(UiSpace.radius)
+                Box(Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
                         translationY=when(id){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?.offset?:dragTop.toInt());settling->settle.value;else->0f}
-                    }.testTag("tool-card-$id").semantics{
+                    }.shadow(elevation,shape).clip(shape).background(Paper)
+                    .clickable(enabled=ready&&!busy,role=Role.Button){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-$id")}
+                    .testTag("tool-card-$id").semantics{
                         stateDescription="第 ${order.indexOf(id)+1} 项，可长按拖动排序"
                         customActions=if(ready&&!busy&&dragged==null&&settling==null)buildList{
                             val index=order.indexOf(id)
                             if(index>0)add(CustomAccessibilityAction("向上移动"){move(id,index-1);save();true})
                             if(index<order.lastIndex)add(CustomAccessibilityAction("向下移动"){move(id,index+1);save();true})
                         }else emptyList()
-                    },shape=RoundedCornerShape(UiSpace.radius),color=Paper,shadowElevation=elevation){
+                    }){
                     Row(Modifier.heightIn(min=84.dp).padding(horizontal=18.dp,vertical=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                         Surface(color=MaterialTheme.colorScheme.surfaceContainerHigh,shape=RoundedCornerShape(13.dp)){Box(Modifier.size(40.dp),contentAlignment=Alignment.Center){ControlIcon(card.icon,GreenText,23.dp)}}
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){Text(card.title,style=MaterialTheme.typography.titleSmall,color=Ink);Text(card.subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)}
