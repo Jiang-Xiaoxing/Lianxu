@@ -24,7 +24,10 @@ class StickerCandidatesTest {
         assertEquals("e2",choose("发个表情包",listOf("h1"))!!.entries.getValue("S1").id)
         assertNull(choose("别发表情包",emptyList()))
         assertFalse(StickerCandidates.requested("她发了一个表情包，我觉得好笑"))
-        assertTrue(StickerCandidates.requested("再发个表情包吧"))
+        for(request in listOf("再发个表情包吧","发个表情","给我发表情","用表情回我","发张开心的动图")) {
+            assertNotNull(request,choose(request,listOf("h1")))
+        }
+        assertNull(choose("别发张动图",listOf("h1")))
         assertNull(choose("散步",emptyList()))
     }
 }
