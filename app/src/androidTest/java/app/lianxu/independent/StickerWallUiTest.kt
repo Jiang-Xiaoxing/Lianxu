@@ -108,10 +108,15 @@ class StickerWallUiTest {
                 val b=inst.uiAutomation.takeScreenshot()
                 try{
                     var hash=1
+                    var dots=0
                     val pad=10
-                    for(y in rect.top.toInt()+pad until rect.bottom.toInt()-pad step 4)
-                        for(x in rect.left.toInt()+pad until rect.right.toInt()-pad step 4)hash=31*hash+b.getPixel(x,y)
-                    samples+=hash
+                    for(y in rect.top.toInt()+pad until rect.bottom.toInt()-pad step 4){
+                        for(x in rect.left.toInt()+pad until rect.right.toInt()-pad step 4){
+                            // Track the GIF's moving brown dot. Ignore placeholders and changes outside the artwork.
+                            if((b.getPixel(x,y) and 0x00ffffff)==0x544432){hash=31*hash+x+193*y;dots++}
+                        }
+                    }
+                    if(dots>2)samples+=hash
                 }finally{b.recycle()}
                 if(samples.size>=2)return
                 Thread.sleep(81)
