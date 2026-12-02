@@ -152,8 +152,9 @@ class CloseoutAcceptanceUiTest {
         // does not mean that the preview coroutine has returned.
         ui.waitUntil(30_000) { ui.onAllNodesWithText("确认影响范围").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("确认影响范围").assertIsDisplayed()
-        ui.onNodeWithText("普通来源记忆").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("受保护来源记忆").performScrollTo().assertIsDisplayed()
+        val affectedMemory = hasAnySibling(hasText("受影响的记忆", substring = true))
+        ui.onNode(hasText("普通来源记忆") and affectedMemory).performScrollTo().assertIsDisplayed()
+        ui.onNode(hasText("受保护来源记忆") and affectedMemory).performScrollTo().assertIsDisplayed()
         if (choice == SourceMemoryChoice.INVALIDATE) ui.onNodeWithText("连同相关自动记忆一起作废").performScrollTo().performClick()
         screenshot("03-source-${choice.name.lowercase()}-confirmation")
         ui.onNodeWithText("确认修改").performClick()

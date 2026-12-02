@@ -30,6 +30,8 @@ class MemoryBatchFailureUiTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-failure-banner").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-failure-banner").assertTextContains("有一段聊天没总结成功",substring=true).performClick()
         ui.onNodeWithTag("memory-retry").assertTextEquals("重新总结")
+        ui.onNodeWithTag("memory-task-status").assertTextEquals("待重试")
+        ui.onNodeWithTag("memory-task-detail").assertTextEquals(processingMessage("UNKNOWN_TARGET"))
         val node=ui.onNodeWithTag("memory-batch-failure")
         listOf("第 1—2 轮","总结失败","模型引用了不存在的记忆编号","已尝试 3 次","本批没有保存","原话仍留在最近窗口","手动重试","M9").forEach{node.assertTextContains(it,substring=true)}
         Assert.assertEquals(2,runBlocking{repo.recentSources(id).size});Assert.assertTrue(runBlocking{repo.memories(id).isEmpty()})
