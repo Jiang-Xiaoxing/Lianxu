@@ -309,7 +309,7 @@ class ChatReplyStreamingUiTest {
         finish.complete(Unit)
         ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.COMPLETED}
         val saved=vm.messages.single{it.friendId=="seed-lin"&&!it.mine&&it.text==reply}
-        assertEquals(reply,saved.text);assertEquals(reasoning,saved.displayReasoning)
+        assertEquals(reply,saved.text);assertEquals(reasoning,kotlinx.coroutines.runBlocking { vm.processing.store.reasoning(saved.friendId,saved.id) })
         ui.onNodeWithTag("reply-preview-$owner").assertDoesNotExist()
         ui.onNodeWithTag("thinking-text-message-${saved.id}").assertDoesNotExist()
         ui.onNodeWithTag("thinking-toggle-message-${saved.id}").performScrollTo().performClick()
@@ -429,6 +429,6 @@ class ChatReplyStreamingUiTest {
         finish.complete(Unit)
         ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.COMPLETED}
         val saved=vm.messages.single{it.friendId=="seed-lin"&&!it.mine&&it.text=="刚才没删掉，还没有找到那条消息。"}
-        assertEquals("先去翻翻旧记录。翻完了，没找到。",saved.displayReasoning)
+        assertEquals("先去翻翻旧记录。翻完了，没找到。",kotlinx.coroutines.runBlocking { vm.processing.store.reasoning(saved.friendId,saved.id) })
     }
 }
