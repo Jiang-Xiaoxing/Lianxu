@@ -71,11 +71,10 @@ internal object StickerMedia {
     /** Native GIF compositing resolves local rectangles, transparency and disposal before sampling. */
     fun wire(file:File,info:StickerInfo,cache:File,description:String):WireImage {
         if(info.mime!="image/gif")return WireImage.file(info.mime,file,description)
-        val (_,times)=gif(file)
         val movie=requireNotNull(Movie.decodeFile(file.path))
         val end=(movie.duration()-1).coerceAtLeast(0)
-        val middle=times.lastOrNull { it<=end/2 }?:0
-        val targets=listOf(0,middle,times.last()).distinct()
+        // Skia may keep the preceding frame at an exact transition. Sample inside each interval.
+        val targets=listOf(0,end/2,end).distinct()
         val scale=minOf(1f,480f/maxOf(info.width,info.height))
         val w=(info.width*scale).toInt().coerceAtLeast(1);val h=(info.height*scale).toInt().coerceAtLeast(1)
         val frames=mutableListOf<Bitmap>()

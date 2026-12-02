@@ -6,6 +6,7 @@ data class ChatReplyQuote(val messageId: Long, val mine: Boolean, val snippet: S
     fun encode() = JSONObject().put("messageId",messageId).put("mine",mine)
         .put("snippet",shorten(snippet)).put("mediaKind",mediaKind).toString()
     fun label() = listOfNotNull(when(mediaKind) {
+        "sticker" -> if(snippet.isBlank()) "[表情]" else null
         "image" -> "[图片]"
         "video" -> "[视频]"
         "voice" -> "[语音]"
@@ -22,7 +23,7 @@ data class ChatReplyQuote(val messageId: Long, val mine: Boolean, val snippet: S
             val j=JSONObject(it)
             val kind=j.getString("mediaKind")
             val id=j.getLong("messageId")
-            require(id>0 && kind in setOf("text","image","video","voice"))
+            require(id>0 && kind in setOf("text","image","video","voice","sticker"))
             ChatReplyQuote(id,j.getBoolean("mine"),shorten(j.getString("snippet")),kind)
         }.getOrNull() }
     }

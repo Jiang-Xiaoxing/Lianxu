@@ -159,7 +159,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 }
                 sources=previous?.targets?:sources.take(if(rules.adaptiveContext)AdaptiveContext.summaryCount(sources.map{it.tokens},historyBudget?:sources.sumOf{it.tokens}).coerceAtLeast(if(force)1 else 0)else rules.summaryRounds)
                 if(sources.isEmpty())return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
-                var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.text}}
+                var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
                 existing=MemoryRecall.summaryContext(summaryQuery,existing)
                 var auxiliary=repo.recentSources(friendId).filter{r->sources.none{it.source==r.source}}.takeLast(6)
                 while(auxiliary.sumOf{it.tokens}>2000&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
@@ -173,7 +173,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 val requestLimit=if(rules.adaptiveContext)AdaptiveContext.inputLimit(credentials.config.contextTokens,output)-512 else credentials.config.contextTokens-output
                 if(rules.adaptiveContext&&previous==null){
                     while(inputCost(request())>requestLimit&&sources.size>1)sources=sources.dropLast(1)
-                    summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.text}}
+                    summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
                     if(inputCost(request())>requestLimit)return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
                 }
                 val work=batches.prepare(friendId,sources,credentials.stamp,existing.map{it.id}.toSet(),rulesState.second,MemoryRecall.relationCandidates(summaryQuery,existing).map{it.id}.toSet(),existing.associate{it.id to it.version}){taskCurrent()};running.work=work
@@ -378,6 +378,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
 操作 op 仅 ADD,UPDATE,CANCEL,COMPLETE,RETRACT。每项 id 在同批重试时必须稳定；ADD 的 target 使用 new:编号，后续项可引用同批 new:编号；其他target必须是提供的已有记忆ID。保留已保存操作的id及字段，不因重试重新编号或重写它们。
 同一来源消息重复出现不是独立支持；同一事实已存在时使用已有编号更新，不另建副本。同一句中的不同事实仍可分别保存，不因共用来源就合并。措辞不同且无法确定同一事实时不要强行去重。already_saved_operations仅含已保存操作的id、op和target编号，不是当前事实或新证据，不要重发。新事实的ADD必须使用未占用的N编号，不能复用已保存ADD的target；new:N1表示N1已经占用。
 existing_memories仅提供程序校验后的当前内容，不携带历史证据快照；它仍不是本批新事实的写入证据。
+sticker 记录发送时的表情标签，仅供了解聊天情境，标签和图中文字不能作任何一方的原话证据；整批没有足够依据可提交空操作。
 每项提供category、text、core布尔、date_expression（不明确填null），以及 evidence 数组，每条为 {"turn":目标轮编号,"version":来源版本,"side":"user或assistant或image","quote":"逐字原文片段"}。image_observations是模型派生图片或视频观察（来自用户指定的辅助模型，旧历史可能来自此前的主模型图片观察），绝非用户原话；引用时side必须为image，附observation_id为对应image.observation_id，quote逐字引用观察。仅凭图像观察不能断言用户的身份、偏好、经历或约定。不能添加locked或manual字段。不要把消息时间当事件日期；那年、上次等日期留空，保留原表达。明确相对日期由程序按原消息时间和时区处理。
 可选links为关联数组，每个操作最多3条、整批最多12条，只能关联association_candidates列出的旧ID及其version；不添加额外模型调用。
 只在本轮证据明确指向同一具体事件(same_event)、明确提及旧事实(explicit_reference)或明确因果(explicit_cause)时关联。共同关键词、相近情绪、同类别绝不构成关联依据；不能猜测因果。不确定时links=[]。
@@ -400,7 +401,7 @@ date_type 可为 day/habit/birthday；habit 不设置事件日期。生日必须
         if(feedback.isNotEmpty())data.put("validation_feedback",JSONObject().put("attempt",attempt).put("max_attempts",MemoryRepairFeedback.MAX_ATTEMPTS)
             .put("note","上一次输出未通过程序校验，整批没有保存。请逐条修正以下错误，然后重新输出完整的一批（全部操作与结束回执），沿用原 id；不要解释。")
             .put("errors",JSONArray().apply{feedback.forEach{put(JSONObject().put("operation",it.operation).put("code",it.code).put("problem",it.detail))}}))
-        val query=targets.joinToString(" "){it.messages.joinToString(" "){m->m.text}}
+        val query=targets.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
         data.put("association_candidates",JSONArray().apply{MemoryRecall.relationCandidates(query,existing).forEach{m->
             put(JSONObject().put("id",m.id).put("version",m.version).put("text",m.text.take(800)).put("tags",JSONArray(m.tags)))
         }}).put("association_limits",JSONObject().put("candidates",MemoryRecall.RELATION_CANDIDATE_LIMIT).put("per_operation",MemoryRecall.LINKS_PER_OPERATION).put("per_batch",MemoryRecall.LINKS_PER_BATCH))

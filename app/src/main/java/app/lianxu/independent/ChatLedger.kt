@@ -118,15 +118,16 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         for((t,_) in results)db.update("chat_turns",ContentValues().apply{put("owner_session",session)},"id=? AND attempt=?",arrayOf(t.id,t.attempt.toString()))
         results
     }}
-    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null):ChatTurn = withContext(Dispatchers.IO){atomic{db->
+    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null):ChatTurn = withContext(Dispatchers.IO){atomic{db->
         check(expectedEpoch==null||expectedEpoch==AppMutationGate.epoch())
-        begin(db,friendId,input,configId,id,image,quote)
+        begin(db,friendId,input,configId,id,image,quote,sticker)
     }}
-    private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?):ChatTurn {
-        require((input.isNotBlank()||image!=null)&&input.length<=2000)
+    private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?,sticker:StickerSnapshot?=null):ChatTurn {
+        require((input.isNotBlank()||image!=null||sticker!=null)&&input.length<=2000)
         turn(db,id)?.let { old ->
             val stored = readQuote(db,id)
             require(old.friendId==friendId && stored==ChatReplyQuote.decode(quote?.encode()))
+            require(Stickers.snapshot(db,old.userMessageId)==sticker)
             require(ChatImages.ref(db,old.userMessageId)?.hash==image?.hash)
             require(db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(old.userMessageId.toString())).use { it.moveToFirst() && it.getString(0)==input })
             return old.copy(replyQuote=stored)
@@ -136,6 +137,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         // Its real user text and optional spoken prefix must then be eligible for memory compaction.
         db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE friend_id=? AND user_message_id=(SELECT MAX(user_message_id) FROM chat_turns WHERE friend_id=?) AND state IN ('FAILED','CANCELLED','INTERRUPTED')",arrayOf(friendId,friendId))
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",input);put("mine",1);put("created",System.currentTimeMillis())})
+        sticker?.let{Stickers.attach(db,friendId,message,it)}
         image?.let{ChatImages.put(db,friendId,message,it)}
         db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",java.time.ZoneId.systemDefault().id)})
         quote?.let {
@@ -261,7 +263,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(changed)Diagnostics.event("chat.transition",mapOf("turn" to id,"attempt" to attempt,"state" to state.name,"reason" to error?.name))
         changed
     }
-    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap())
+    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null)
     private fun readQuote(db:SQLiteDatabase,id:String)=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(ChatReplyQuote.PREFIX+id)).use {
         if(it.moveToFirst()) ChatReplyQuote.decode(it.getString(0)) else null
     }
@@ -274,6 +276,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val persona=store.persona(db)
         val openingEligible=!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state IN ('COMPLETED','SUPERSEDED') LIMIT 1",arrayOf(t.friendId)).use{it.moveToFirst()}
         val image=ChatImages.ref(db,t.userMessageId)
+        val sticker=Stickers.snapshot(db,t.userMessageId)
         val visible = recent.mapTo(hashSetOf()) { it.id }
         // A user can explicitly reply to a message that has already been summarized out of recent history.
         val blocked=db.rawQuery("SELECT source_id FROM companion_blocks WHERE role=?",arrayOf(t.friendId)).use{c->buildSet{while(c.moveToNext())add(c.getLong(0))}}
@@ -291,13 +294,14 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
                 while(c.moveToNext()) if(c.getLong(0) in visible) ChatReplyQuote.decode(c.getString(1))?.let(::forModel)?.let { put(c.getLong(0),it) }
             } }
         val raw=listOf(friend.toString(),recent.joinToString("\u0000"),t.userMessageId.toString(),input,prompts,persona.encode(),openingEligible.toString(),image.toString(),if(image!=null||recent.any{it.image!=null})ChatImages.routeStamp(db)else "").joinToString("\u0001")
-        val withQuotes=if(quote==null && recentQuotes.isEmpty()) raw else raw+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
+        val signed=raw+(sticker?.let{it.toString()+ChatImages.routeStamp(db)}?:"")
+        val withQuotes=if(quote==null && recentQuotes.isEmpty()) signed else signed+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
         val stamp=MessageDigest.getInstance("SHA-256").digest(withQuotes.toByteArray()).joinToString(""){"%02x".format(it)}
-        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes)
+        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker)
     }
     suspend fun context(id:String):Context=withContext(Dispatchers.IO){atomic{snapshot(it,id)}}
     private fun completed(db:SQLiteDatabase,friendId:String):List<Message> {
-        val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0))))}}
+        val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,st.hash,st.label,st.origin,st.text_only FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id LEFT JOIN message_stickers st ON st.message_id=m.id AND st.position=0 WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=if(c.isNull(6))null else StickerSnapshot(c.getString(6),c.getString(7),c.getString(8),c.getInt(9)!=0)))}}
         val proactive=db.rawQuery(RECENT_PROACTIVE,arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
             val allowed=if(c.isNull(5)) c.getString(7).startsWith("daily:") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
