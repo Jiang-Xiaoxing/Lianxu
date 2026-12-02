@@ -19,6 +19,12 @@ internal class RoleReplay(val entries:List<RoleEntry>,val actions:List<RoleActua
 
 /** Scoped to a single send. Check the actual projection inputs, including edits and read receipts. */
 internal class RoleReplayCache {
+    private val proposals=mutableMapOf<SourceRef,Pair<String,ExperienceProposal>>()
+    fun proposal(gson:Gson,ref:SourceRef,raw:String):ExperienceProposal {
+        val prior=proposals[ref]
+        if(prior!=null && prior.first==raw)return prior.second
+        return gson.fromJson(raw,ExperienceProposal::class.java).also{proposals[ref]=raw to it}
+    }
     private var savedRole:String?=null
     private var savedRows:List<RoleReplayRow>?=null
     private var savedActions:List<RoleActualAction>?=null
@@ -68,8 +74,7 @@ internal fun replayRoleHistory(role:String,rows:List<RoleReplayRow>,raw:List<Rol
 }
 
 internal suspend fun CompanionRepository.roleContext(role:String,current:SourceRef,cache:RoleReplayCache?=null):RoleContext=ProcessingRepository(store).read{db->roleContext(db,role,current,cache)}
-internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,current:SourceRef=SourceRef(role,0,0),cache:RoleReplayCache?=null):RoleContext {
-    val gson=Gson()
+internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,current:SourceRef=SourceRef(role,0,0),cache:RoleReplayCache?=null,relationView:RelationshipView?=null):RoleContext {
     val revisions=mutableMapOf<Long,SourceRef>()
     val completed=mutableMapOf<Long,SourceRef>()
     db.rawQuery("""SELECT t.user_message_id,t.source_revision,t.state FROM chat_turns t
@@ -86,7 +91,8 @@ internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,curre
     val rows=db.rawQuery("SELECT s.source_id,s.revision,s.proposal,s.committed,t.assistant_message_id,m.body,r.read_at,r.requested_at,u.body,u.created FROM companion_sources s JOIN chat_turns t ON t.friend_id=s.role AND t.user_message_id=s.source_id AND t.source_revision=s.revision JOIN messages u ON u.id=t.user_message_id AND u.friend_id=s.role LEFT JOIN messages m ON m.id=t.assistant_message_id LEFT JOIN companion_receipts r ON r.message_id=t.assistant_message_id WHERE s.role=? ORDER BY s.source_id",arrayOf(role)).use{c->buildList{
         while(c.moveToNext()){
             val ref=SourceRef(role,c.getLong(0),c.getLong(1));if(revisions[ref.turnId]!=ref)continue
-            val p=runCatching{gson.fromJson(c.getString(2),ExperienceProposal::class.java)}.getOrNull()?:continue
+            val raw=c.getString(2)
+            val p=runCatching{cache?.proposal(gson,ref,raw)?:gson.fromJson(raw,ExperienceProposal::class.java)}.getOrNull()?:continue
             add(RoleReplayRow(ref,p,c.getInt(3)==1,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getString(5),if(c.isNull(6))null else c.getLong(6),if(c.isNull(7))null else c.getLong(7),c.getString(8),c.getLong(9)))
         }
     }}
@@ -115,8 +121,9 @@ internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,curre
     val entries=replay.entries
     val facts=rows.filter{it.proposal.memory.isNotBlank()}.map{CompanionExperience(it.source,it.proposal.memory,it.proposal.quote)}
     val actions=if(current.turnId==0L)replay.actions else replay.actions.filter{it.replyId<current.turnId}
-    val relation=relationship(db,role).state
-    val relationRows=relationshipInputs(db,role).filter{(current.turnId==0L||it.source.turnId<current.turnId)&&CompanionRepository.aiAllowed(db,role,it.source.turnId)}
+    val view=relationView?:relationship(db,role)
+    val relation=view.state
+    val relationRows=view.inputs.filter{current.turnId==0L||it.source.turnId<current.turnId}
     val controls=LearningControls.read(db,role);val at=clock()
     return RoleContext(role,current,known,entries,actions,LearningControls.apply(replay.learningFor(actions,controls),controls,at),facts,relationRows,relation.promises,RelationshipRecall.recent(relationRows,relation,clock(),RelationshipRecall.resolver(ProcessingRepository(store),db,role,clock())),relation,controls,at)
 }

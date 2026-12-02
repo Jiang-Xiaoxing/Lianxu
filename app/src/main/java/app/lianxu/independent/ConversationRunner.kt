@@ -253,13 +253,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val context=ledger.context(turn.id)
         val config=withContext(Dispatchers.IO){vault.list().find{it.id==turn.configId}}?:throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         val route=ChatImageRoute(store,vault,client,turn,config,st.epoch){lease.isActive()}
+        val referencesStamp=if(reply.referencesStamp.startsWith("v2:"))reply.referencesStamp else
+            processing.tx{db->ReferenceStamp.restore(processing,db,turn.friendId,reply.referencesStamp)}?:throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         fun current()=lease.isActive()&&AppMutationGate.epoch()==st.epoch&&vault.purposeId(ModelPurpose.CHAT)==turn.configId&&
             config.matchesReceivedStamp(reply.configStamp)&&vault.matchesCached(config)&&ledger.hasReceived(turn.id,turn.attempt)&&route.validReceived(store.readableDatabase,reply.images)&&
-            companion.current(store.readableDatabase,reply.companion)&&processing.referenceCurrent(turn.friendId,reply.referencesStamp)
+            companion.current(store.readableDatabase,reply.companion)&&processing.referenceCurrent(turn.friendId,referencesStamp)
         if(context.stamp!=reply.contextStamp||!current())throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.current=::current
         st.settled[1]=reply.recordAccepted
-        val tools=MemoryTools(processing,turn,context.input,ProcessingRepository.References(emptyList(),emptyList(),reply.referencesStamp,reply.memory.at),active=::current)
+        val tools=MemoryTools(processing,turn,context.input,ProcessingRepository.References(emptyList(),emptyList(),referencesStamp,reply.memory.at),active=::current)
         val activities=ledger.activities(turn.id)
         st.delivery.restoreFinal(reply.bubbles)
         if (config.streamReplies && reply.replyLayout==null) previews=previews+(turn.friendId to ChatReplyPreview(turn.id,turn.attempt,text=reply.bubbles.joinToString("\n\n"),reasoning=reply.reasoning,

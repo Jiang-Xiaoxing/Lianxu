@@ -336,8 +336,13 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
     private fun failureKey(friendId:String)="memory-batch-failure:$friendId"
     /** Visible record of the batch that failed after all attempts; its rounds stay in the recent window. */
     suspend fun recordFailure(work:MemoryWork,code:String,detail:String,attempts:Int)=repo.tx{db->
-        val all=repo.sources(db,work.friendId).map{it.source.turnId}
-        val first=all.indexOf(work.targets.first().source.turnId)+1;val last=all.indexOf(work.targets.last().source.turnId)+1
+        val firstId=work.targets.first().source.turnId;val lastId=work.targets.last().source.turnId
+        var first=0;var last=0
+        db.rawQuery("""SELECT t.user_message_id FROM chat_turns t JOIN messages u ON u.id=t.user_message_id
+            ${ProcessingRepository.SOURCE_JOINS} WHERE ${ProcessingRepository.VALID_SOURCE} AND t.user_message_id>0
+            AND t.user_message_id<=? ORDER BY t.user_message_id""",arrayOf(work.friendId,maxOf(firstId,lastId).toString())).use{c->
+            while(c.moveToNext()){val id=c.getLong(0);if(id==firstId)first=c.position+1;if(id==lastId)last=c.position+1}
+        }
         db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",failureKey(work.friendId));put("value",JSONObject().put("batch",work.id).put("code",code).put("detail",detail.take(2000)).put("attempts",attempts).put("first",first).put("last",last).put("at",System.currentTimeMillis()).toString())},SQLiteDatabase.CONFLICT_REPLACE)
     }
     suspend fun clearFailure(friendId:String)=repo.tx{db->db.delete("preferences","key=?",arrayOf(failureKey(friendId)))}
