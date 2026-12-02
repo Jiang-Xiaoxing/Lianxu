@@ -39,6 +39,7 @@ class StickerWallUiTest {
         val entry=Stickers.list(store.readableDatabase).first()
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("chat-stickers").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("sticker-"+entry.id).performClick()
         ui.waitUntil(30000){vm.turns.any{it.friendId=="seed-lin" && it.state in setOf(TurnState.COMPLETED,TurnState.FAILED)}}
         val turn=vm.turns.last{it.friendId=="seed-lin"}
@@ -105,6 +106,7 @@ class StickerWallUiTest {
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("message-input").performTextReplacement("保留这句附文")
         ui.onNodeWithTag("chat-stickers").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("sticker-"+entry.id).performClick()
         ui.waitUntil(30000){vm.turns.any{it.state==TurnState.FAILED}}
         val failed=vm.turns.last{it.friendId=="seed-lin"}
@@ -130,6 +132,7 @@ class StickerWallUiTest {
         rejectImages=true
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("chat-stickers").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("sticker-"+entry.id).performClick()
         ui.waitUntil(30000){vm.turns.any{it.friendId=="seed-lin" && it.state==TurnState.FAILED}}
         val failed=vm.turns.last{it.friendId=="seed-lin"}
@@ -156,6 +159,7 @@ class StickerWallUiTest {
         val entry=Stickers.list(store.readableDatabase).single()
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("chat-stickers").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("sticker-"+entry.id).performClick()
         ui.onNodeWithText("补标签").assertIsDisplayed().performClick()
         ui.onNodeWithTag("sticker-label").assertIsDisplayed()
@@ -203,6 +207,7 @@ class StickerWallUiTest {
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("chat-stickers").performClick()
         changes("sticker-"+entry.id)
+        ui.waitUntil(5000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("sticker-"+entry.id).performClick()
         ui.waitUntil(30000){vm.turns.any{it.state==TurnState.COMPLETED}}
         val turn=vm.turns.last{it.friendId=="seed-lin"}

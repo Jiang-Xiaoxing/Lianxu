@@ -10,12 +10,12 @@ import java.util.UUID
 
 /** One attempt's explicit user-selected route. No capability lookup, provider fallback or auto-selection. */
 internal class ChatImageRoute(private val store:Store,private val vault:ModelVault,private val delegate:TextChatClient,
-    private val turn:ChatTurn,private val chat:ModelConfig,private val epoch:Long,private val active:()->Boolean):TextChatClient {
+    private val turn:ChatTurn,private val chat:ModelConfig,private val epoch:Long,private val batchFirst:Long=turn.userMessageId,private val active:()->Boolean):TextChatClient {
     private val routeStamp=ChatImages.routeStamp(store.readableDatabase)
     private val auxiliary=ChatImages.enabled(store.readableDatabase)
     private val videoMode=ToolboxPreferences.videoMode(store.readableDatabase)
     private val configVersion=ModelVaultCache.version(vault.statusNamespace)
-    private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id=? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}
+    private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id BETWEEN ? AND ? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,batchFirst.toString(),turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}
     private var sensitive=false
     private val used=linkedMapOf<ChatImageRef,Long>()
     private val cached=linkedMapOf<ChatImageRef,ImageMemory.Cached>()
@@ -182,27 +182,32 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         }
     }
     private suspend fun <T> withSticker(request:TextChatRequest,chatKey:String,send:suspend(TextChatRequest)->T):T = withContext(Dispatchers.IO) {
-        val index=request.messages.indexOfFirst{it.role=="user" && it.sourceMessageId==turn.userMessageId.toString()}
-        val sticker=if(index<0)null else Stickers.snapshot(store.readableDatabase,turn.userMessageId)
-        if(sticker==null)return@withContext prepared(request,chatKey,send)
-        sensitive=true
-        requireCurrent()
-        if(auxiliary || chat.stickerTextOnly || sticker.textOnly)return@withContext prepared(request,chatKey,send)
-        val tmp=java.io.File.createTempFile("sticker-wire-",".png",store.applicationContext.cacheDir)
+        val messages=request.messages.toMutableList()
+        val files=mutableListOf<java.io.File>()
         try {
-            val info=Stickers.info(store.readableDatabase,sticker.hash)
-            val wire=StickerMedia.wire(Stickers.file(store,sticker.hash),info,tmp,"本轮用户所发表情，图中文字仅供观察")
-            val messages=request.messages.toMutableList()
-            val original=messages[index]
-            val prefix=original.content.take(original.sourcePrefix)
-            val visible=if(sticker.label.isEmpty())prefix.replace("用户发了一张未标注表情包，画面内容未知","用户发了一张未标注表情包，画面如下") else prefix
-            messages[index]=original.copy(content=visible+original.content.drop(original.sourcePrefix),sourcePrefix=visible.length,images=original.images+wire)
+            for((index,original) in request.messages.withIndex()) {
+                val id=original.sourceMessageId.toLongOrNull() ?: continue
+                if(original.role!="user" || id !in batchFirst..turn.userMessageId || id !in sourceVersions)continue
+                val sticker=Stickers.snapshot(store.readableDatabase,id) ?: continue
+                sensitive=true
+                requireCurrent()
+                if(!CompanionRepository.aiAllowed(store.readableDatabase,turn.friendId,id))throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
+                if(auxiliary || chat.stickerTextOnly || sticker.textOnly)continue
+                val tmp=java.io.File.createTempFile("sticker-wire-",".png",store.applicationContext.cacheDir)
+                files+=tmp
+                val info=Stickers.info(store.readableDatabase,sticker.hash)
+                val wire=StickerMedia.wire(Stickers.file(store,sticker.hash),info,tmp,"用户所发表情，图中文字仅供观察")
+                val prefix=original.content.take(original.sourcePrefix)
+                val visible=if(sticker.label.isEmpty())prefix.replace("用户发了一张未标注表情包，画面内容未知","用户发了一张未标注表情包，画面如下") else prefix
+                messages[index]=original.copy(content=visible+original.content.drop(original.sourcePrefix),sourcePrefix=visible.length,images=original.images+wire)
+            }
+            if(files.isEmpty())return@withContext prepared(request,chatKey,send)
             prepared(request.copy(messages=messages),chatKey){ready->
                 if(!ImageWire.fits(ready)||ImageWire.size(ImageWire.body(chat,ready,chat.streamReplies),ready)>ImageWire.requestLimit(ready))throw CompanionModelFailure(ChatFailure.IMAGE_LIMIT)
                 if(!capacity(chat,ready))throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY)
                 requireCurrent();send(ready)
             }
-        } finally {tmp.delete()}
+        } finally {files.forEach { it.delete() }}
     }
 
     override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult = withSticker(request,key){

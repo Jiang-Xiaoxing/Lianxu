@@ -165,6 +165,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var submittedAt by draftState.submittedAt
     var lastSeen by rememberSaveable(friend.id){mutableStateOf<Long?>(null)}
     var tray by rememberSaveable(friend.id){mutableStateOf(false)}
+    val composerPaused=tray || draft.isNotBlank()
+    SideEffect { vm.composerChanged(friend.id,composerPaused) }
     var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
     var editSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
     var selectedImage by draftState.image
@@ -266,7 +268,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val catchUps by vm.memory.catchUpRoles.collectAsState()
     val catchingUp = catchUps[friend.id] == true
     val guard = vm.summaryGuard(friend.id, friend.id in summaryRoles || catchingUp, catchingUp)
-    val typing=vm.chatSending
+    val typing=vm.chatReplyStarted
     fun send(sent:String=draft,version:Long=draftVersion){if(!guard.sendBlocked&&(sent.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable&&
         (version>submittedVersion||version==submittedVersion&&!vm.chatSending&&version>persistedVersion)){
         val previous=submittedVersion
@@ -428,7 +430,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
-                                if(turn.state==TurnState.PENDING)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
+                                if(turn.state==TurnState.PENDING && vm.chatReplyStarted)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
                                 else Column(Modifier.width(width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null)ChatToolActivities(turn.toolActivities,loadRecall=recallReader);ChatTurnControls(vm,turn)}
                                 }
                             }
@@ -465,17 +467,17 @@ private suspend fun LazyListState.showEndOf(index:Int){
             HorizontalDivider(color=ChatInputBorder,thickness=.5.dp)
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 IconButton(onClick={vm.imagePickerRole=friend.id;picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!importingImage,modifier=Modifier.size(UiSpace.action).testTag("chat-attach").semantics{contentDescription="选择图片或视频"}){ControlIcon("plus")}
-                IconButton({tray=!tray;if(tray){focusManager.clearFocus();keyboardController?.hide()}},modifier=Modifier.size(UiSpace.action).testTag("chat-stickers").semantics{contentDescription="表情包"}){StickerFace(if(tray)GreenText else Muted)}
+                IconButton({tray=!tray;vm.composerChanged(friend.id,tray || draft.isNotBlank());if(tray){focusManager.clearFocus();keyboardController?.hide()}},modifier=Modifier.size(UiSpace.action).testTag("chat-stickers").semantics{contentDescription="表情包"}){StickerFace(if(tray)GreenText else Muted)}
                 val shape=RoundedCornerShape(28.dp)
                 val interaction=remember{MutableInteractionSource()}
                 val fieldColors=TextFieldDefaults.colors(focusedContainerColor=Paper,unfocusedContainerColor=Paper,disabledContainerColor=Paper,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,cursorColor=ChatSendButton)
-                BasicTextField(draft,{draft=it.take(2000);draftVersion++},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus;if(it.hasFocus)tray=false}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
+                BasicTextField(draft,{draft=it.take(2000);draftVersion++;vm.composerChanged(friend.id,tray || draft.isNotBlank())},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus;if(it.hasFocus && tray){tray=false;vm.composerChanged(friend.id,draft.isNotBlank())}}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
                     textStyle=MaterialTheme.typography.bodyLarge.copy(color=colors.onSurface),maxLines=4,interactionSource=interaction,cursorBrush=SolidColor(ChatSendButton),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={send()}),decorationBox={inner->
                         TextFieldDefaults.DecorationBox(draft,inner,true,false,VisualTransformation.None,interaction,
                             placeholder={Text("说点什么…",style=MaterialTheme.typography.bodyLarge)},shape=shape,colors=fieldColors,contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp))
                     })
-                val stopping=vm.chatSending&&draft.isBlank()&&selectedImage==null
+                val stopping=vm.chatReplyStarted&&draft.isBlank()&&selectedImage==null
                 val enabled=stopping||!guard.sendBlocked&&(draft.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable
                 val dark=Paper.luminance()<.5f
                 val actionColor=when{
@@ -512,6 +514,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             if(!guard.sendBlocked && vm.chatInputAvailable){
                 if(vm.sendSticker(StickerSnapshot(entry.hash,entry.label,entry.origin))){
                     tray=false
+                    vm.composerChanged(friend.id,draft.isNotBlank())
                     blankSticker=null
                     if(entry.label.isBlank())imageScope.launch {
                         val labelsOnly=withContext(Dispatchers.IO){ChatImages.enabled(vm.processing.store.readableDatabase)} || vm.modelAccess.credential(ModelPurpose.CHAT)?.config?.stickerTextOnly==true

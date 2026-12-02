@@ -176,6 +176,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     var processingRevision by mutableIntStateOf(0);private set
     var turns by mutableStateOf(emptyList<ChatTurn>());private set
     internal fun isReplying(role: String) = role in runner.sending
+    internal val chatReplyStarted get()=activeId in runner.replying
+    internal fun composerChanged(role:String, paused:Boolean)=runner.composerChanged(role,paused)
+    internal fun leaveChat(role:String)=runner.leaveChat(role)
     val chatSending get()=isReplying(activeId)
     internal val foregroundChatRequest get() = runner.foregroundRequests[activeId]
     private var notificationHintShown = false
@@ -377,6 +380,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     // A chat attempt belongs to its role, not to the currently visible page.
     fun open(page: String, id: String = "") {
+        if(this.page=="chat" && (page!="chat" || activeId!=id))leaveChat(activeId)
         goingBack=false
         ProcessDiagnostics.action(if(page=="models") ProcessAction.OPEN_MODELS else ProcessAction.OPEN)
         if (page == "detail") detailReturn = this.page
@@ -393,6 +397,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         error = ""
     }
     fun back() {
+        if(page=="chat")leaveChat(activeId)
         goingBack=true
         if(page=="role-voice" && voiceGuideNotice!=null){open("chat",activeId);goingBack=true;return}
         if(page=="models" && !modelsReturnChatId.isNullOrBlank()){
@@ -404,7 +409,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(page=="chat" && memoryChatReturn){memoryChatReturn=false;memoryChatRequest.consume();page="processing-role";return}
         if(page=="search-detail")page="search" else if(page=="settings-memory")page=memorySettingsReturn else if(page=="role-companion")page="toolbox-contact" else if(page.startsWith("toolbox-"))page="toolbox" else if(page=="role-voice"||page=="role-prompts"||page=="role-learning"||page=="role-relationship")page="detail" else if(page=="processing-role")page=processingReturn else if(page=="detail") page=detailReturn else { cancelSearch(); page="home" }; error=""
     }
-    fun home() {cancelSearch(); page="home"; error="" }
+    fun home() {if(page=="chat")leaveChat(activeId);cancelSearch(); page="home"; error="" }
     fun startSearch(){cancelSearch();page="search";error=""}
     fun updateSearchRequirements(value:String){searchRequirements=value.take(2000)}
     fun findAgain(){
