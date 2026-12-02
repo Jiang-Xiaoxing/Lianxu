@@ -1,8 +1,6 @@
 package app.lianxu.independent
 
-import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
-import com.google.gson.Strictness
 import org.json.JSONObject
 
 internal object SendSticker {
@@ -19,13 +17,12 @@ internal object SendSticker {
                 "properties" to mapOf("segments" to mapOf("type" to "array","minItems" to 1,"maxItems" to 128,"items" to segment)))))
     }
     data class Selection(val parts:List<ReplyPart>,val snapshot:StickerSnapshot)
-    private val strictJson = GsonBuilder().setStrictness(Strictness.STRICT).create()
     private fun JsonObject.stringField(name: String): String =
         get(name).asJsonPrimitive.let { require(it.isString); it.asString }
 
     fun parse(raw:String,offer:StickerCandidates,resolve:(StickerEntry)->StickerSnapshot?):Selection? = runCatching {
-        require(raw.length<=32000)
-        val obj=strictJson.fromJson(raw, JsonObject::class.java)
+        require(raw.length<=32000 && Charsets.UTF_8.newEncoder().canEncode(raw))
+        val obj=RoleArchive.parse(raw.toByteArray(Charsets.UTF_8))
         require(obj.keySet()==setOf("segments"))
         val arr=obj.getAsJsonArray("segments")
         require(arr.size() in 1..128)

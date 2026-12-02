@@ -31,6 +31,7 @@ class SendStickerTest {
             """{"type":"voice","text":"abc"}""","""{"type":"sticker","id":"S1","extra":true}""")) {
             assertNull(parse(bad))
         }
+        assertNull(parse("""{"type":"sticker","id":"S9","id":"S1"}"""))
         assertNull(parse(art,art));assertNull(parse(text));assertNull(parse())
         assertNull(SendSticker.parse("""{"segments":[$art]}""",offer){null})
         for (raw in listOf("""{"segments":[$art]} trailing""", """{segments:[$art]}""", """{"segments":[$art,]}""")) {
