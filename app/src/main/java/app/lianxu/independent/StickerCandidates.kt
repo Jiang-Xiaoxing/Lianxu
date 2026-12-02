@@ -6,9 +6,12 @@ import java.util.Locale
 internal class StickerCandidates private constructor(val entries: Map<String, StickerEntry>) {
     companion object {
         private val terms = Regex("[\\p{L}\\p{N}]+")
-        private val request = Regex("(?:发|来|给|要|想看|求|回|丢|传).{0,10}(?:表情包|表情图|张表情|个表情)|(?:表情包|表情图).{0,6}(?:发我|给我|来一张)")
+        private val request = Regex("(?:给我|给咱|给人家|请|能不能|能否|可以|想看|我想要|我想收|求|再来|来|发我|发来|发个|发张|发一|发点|发表情|用.{0,6}表情.{0,2}回我).{0,14}(?:表情包|表情图|张表情|个表情|动图)|(?:表情包|表情图).{0,4}(?:发我|给我|来一张)|^(?:发|传)(?:表情包|表情图)[吧嘛呀！!？?。]*$")
         private val negative = Regex("(?:别|不要|不用|不想|禁止|不许).{0,8}(?:表情包|表情图|表情)")
-        fun requested(text: String) = request.containsMatchIn(text) && !negative.containsMatchIn(text)
+        fun requested(text: String):Boolean {
+            val input=text.trim()
+            return request.containsMatchIn(input) && !negative.containsMatchIn(input)
+        }
         private fun words(value:String) = terms.findAll(value.lowercase(Locale.ROOT)).map { it.value }.toList()
         private fun pairs(value:String) = value.windowed(2).filter { pair -> pair.all { it in '\u3400'..'\u9fff' } }
         fun select(library:List<StickerEntry>, input:String, snapshot:String, recent:List<String>,

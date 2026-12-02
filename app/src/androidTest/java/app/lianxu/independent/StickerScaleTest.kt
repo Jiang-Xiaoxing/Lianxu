@@ -14,6 +14,36 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Paired workloads, same history and same emulator. No external model calls. */
 class StickerScaleTest {
+    @Test fun realSqliteLibraryFindsTheLabelAmongFiveHundredOriginals():Unit=runBlocking {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        val store=Store(app,"offer-scale-"+System.nanoTime())
+        try {
+            store.add(listOf(Friend("scale","合成角色","样例")),false)
+            val db=store.writableDatabase
+            repeat(512) { index ->
+                val bitmap=android.graphics.Bitmap.createBitmap(2,2,android.graphics.Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(0xff000000.toInt()+index)
+                val bytes=java.io.ByteArrayOutputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it);it.toByteArray() }
+                bitmap.recycle()
+                val hash=ImageSource(bytes).hash()
+                Stickers.add(store,bytes.inputStream())
+                db.execSQL("UPDATE sticker_library SET label=?,origin='manual' WHERE hash=?",arrayOf(if(index==511)"企鹅抱抱" else "编号$index",hash))
+            }
+            val ledger=ChatLedger(store)
+            val turn=ledger.begin("scale","给我一个企鹅抱抱","mock")
+            val context=ledger.context(turn.id)
+            val times=List(7) {
+                val start=SystemClock.elapsedRealtimeNanos()
+                val offer=requireNotNull(StickerCandidates.load(store,turn,context))
+                val elapsed=SystemClock.elapsedRealtimeNanos()-start
+                assertEquals("企鹅抱抱",offer.entries.getValue("S1").label)
+                assertTrue(offer.entries.size<=8)
+                elapsed/1_000_000.0
+            }.sorted()
+            Log.i("StickerScale","offer_library=512 samples=7 median_ms="+times[3]+" max_ms="+times.last())
+        }finally{Stickers.directory(store).deleteRecursively();store.close();app.deleteDatabase(store.databaseName)}
+    }
+
     @Test fun tenThousandRoundsWithAndWithoutStickerSnapshots():Unit=runBlocking{
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val name="scale-stickers-"+System.nanoTime()+".db"
