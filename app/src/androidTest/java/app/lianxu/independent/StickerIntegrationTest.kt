@@ -34,6 +34,108 @@ class StickerIntegrationTest {
     private fun client(answer:(TextChatRequest)->String)=object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success(answer(request))
     }
+    @Test fun roleOfferAndFinalToolPublishOrderedHistoryAndPortableBackups():Unit=runBlocking {
+        val e=item("拥抱",true)
+        val repo=ProcessingRepository(store)
+        val ledger=ChatLedger(store)
+        val art="""{"type":"sticker","id":"S1"}"""
+        val word="""{"type":"text","text":"我在。"}"""
+        var segments=art
+        var offered=false
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                offered=request.tools.any { toolNameOf(it)==SendSticker.NAME }
+                return if(offered) TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[$segments]}""")))
+                else TextChatResult.Success("普通回复")
+            }
+        }
+        val runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        suspend fun send(input:String):Message {
+            withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+            withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+            val t=ledger.all().last()
+            assertEquals(t.failure.toString()+t.failureDetail,TurnState.COMPLETED,t.state)
+            return requireNotNull(store.message(requireNotNull(t.assistantMessageId)))
+        }
+        val pure=send("想要拥抱")
+        assertTrue(offered);assertEquals("",pure.text);assertEquals(snap(e),pure.sticker)
+        assertEquals("[表情：拥抱]",pure.searchText)
+        repeat(2){assertNull(send("还是想要拥抱").sticker);assertFalse(offered)}
+        segments="$word,$art"
+        assertEquals("我在。",send("拥抱").text);assertTrue(offered)
+        segments="$art,$word"
+        assertEquals(snap(e),send("再发个表情包").sticker);assertTrue(offered)
+        Stickers.remove(store,setOf(e.id))
+        val sources=repo.recentSources(role.id)
+        assertEquals(snap(e),SourceDialogue.from(sources.first().json()).assistant?.sticker)
+        val positions=listOf(0,1,0)
+        suspend fun checkRole(id:String) {
+            val messages=store.messagesFor(id).filter { !it.mine && it.sticker!=null }
+            assertEquals(3,messages.size)
+            for((i,m) in messages.withIndex()) {
+                val turn=ledger.all().single { it.assistantMessageId==m.id }
+                assertEquals(snap(e),m.sticker)
+                assertEquals(positions[i],requireNotNull(OrderedChatReply.decode(m.text,turn.replyLayout)).indexOfFirst { it.sticker })
+                val position=store.readableDatabase.rawQuery("SELECT position FROM message_stickers WHERE message_id=? AND mine=0",arrayOf(m.id.toString())).use{assertTrue(it.moveToFirst());it.getInt(0)}
+                assertEquals(positions[i],position)
+            }
+            assertTrue(Stickers.file(store,e.hash).isFile)
+        }
+        checkRole(role.id)
+        val backup=BackupRepository(store,vault)
+        for(scopeId in listOf(role.id,null)) backup.export(scopeId).use{ export ->
+            val zip=ByteArrayOutputStream().also { BackupArchive.write(export.root,export.files,it) }
+            BackupArchive.read(zip.toByteArray().inputStream(),app.cacheDir).use { pack ->
+                val ids=backup.commit(backup.preview(pack,"ADD"))
+                for(id in ids) checkRole(id)
+                assertTrue(Stickers.list(store.readableDatabase).isEmpty())
+            }
+        }
+    }
+    @Test fun invalidatedAndUnknownOffersAndUnsupportedToolsReturnRealPlainReplies():Unit=runBlocking {
+        val entry=item("拥抱")
+        val ledger=ChatLedger(store);val repo=ProcessingRepository(store)
+        for(mode in listOf("unknown","unsupported","removed")){
+            val turn=ledger.begin(role.id,"发个表情包",config.id)
+            val context=ledger.context(turn.id)
+            val offer=requireNotNull(StickerCandidates.load(store,turn,context))
+            val tools=MemoryTools(repo,turn,context.input,repo.references(role.id,context.input,turn.userMessageId),stickerOffer=offer){true}
+            var calls=0
+            val transport=object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                    calls++
+                    if(request.tools.isEmpty())return TextChatResult.Success("文字回退")
+                    assertTrue(request.tools.any { toolNameOf(it)==SendSticker.NAME })
+                    if(mode=="unsupported")return TextChatResult.Failure(ChatFailure.UNSUPPORTED_TOOLS)
+                    if(mode=="removed")Stickers.remove(store,setOf(entry.id))
+                    val id=if(mode=="unknown") "S9" else "S1"
+                    return TextChatResult.Success("",listOf(ChatToolCall("st",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"$id"}]}""")))
+                }
+            }
+            val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("user",context.input)),outputLimit=128),transport)
+            assertEquals("文字回退",(result as TextChatResult.Success).text)
+            assertEquals(2,calls);assertNull(tools.selectedSticker);assertNull(tools.orderedParts)
+            assertTrue(ledger.finish(turn.id,turn.attempt,result.text))
+        }
+        assertTrue(store.messages().all{it.sticker==null})
+    }
+
+    @Test fun selectedOriginalIsPinnedFromToolAcceptanceUntilItsReceiptAndCancellationReleasesIt():Unit=runBlocking {
+        val e=item("挥手")
+        val ledger=ChatLedger(store)
+        val turn=ledger.begin(role.id,"发个表情包",config.id)
+        assertNull(Stickers.resolve(store,turn.copy(attempt=turn.attempt+1),e))
+        assertNull(Stickers.resolve(store,turn.copy(friendId="其他角色"),e))
+        assertEquals(snap(e),Stickers.resolve(store,turn,e))
+        Stickers.remove(store,setOf(e.id))
+        assertTrue(Stickers.file(store,e.hash).isFile)
+        assertNull(Stickers.resolve(store,turn,e))
+        ledger.cancel(turn.id,turn.attempt)
+        Stickers.collect(store)
+        assertFalse(Stickers.file(store,e.hash).exists())
+        assertTrue(store.messagesFor(role.id).none { !it.mine })
+    }
+
     @Test fun actualWireOnlySeesCurrentStickerAndTextRoutesNeverCallVision():Unit=runBlocking{
         val gif=item("移动圆点",true);val static=item("捂脸")
         val ledger=ChatLedger(store);val db=store.writableDatabase
@@ -133,6 +235,61 @@ class StickerIntegrationTest {
         }
         val run=MemoryTools(repo,current,input,refs){true}.run(config,"mock",req,transport)
         assertTrue(run is TextChatResult.Success);assertTrue(found)
+    }
+
+    @Test fun roleOnlyMediaCanBeFoundAndCountedWithoutBecomingSpokenEvidence():Unit=runBlocking {
+        val e=item("挥手企鹅")
+        val ledger=ChatLedger(store);val repo=ProcessingRepository(store)
+        val layout=OrderedChatReply.encode(listOf(ReplyPart("",false,true)))
+        repeat(41){
+            val t=ledger.begin(role.id,"晚上好",config.id)
+            assertTrue(ledger.finishWithMemory(t.id,t.attempt,"",onCompleted={db->OrderedChatReply.save(db,t.id,layout)},
+                displayReasoning="",sticker=snap(e),layout=layout))
+        }
+        Stickers.remove(store,setOf(e.id))
+        val current=ledger.begin(role.id,"找一下挥手企鹅",config.id)
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                val result=request.messages.lastOrNull{it.role=="tool"}
+                if(result==null)return TextChatResult.Success("",listOf(ChatToolCall("find","agent_history_search","""{"query":"挥手企鹅","limit":2}""")))
+                assertTrue(result.content.contains("挥手企鹅"))
+                assertTrue(result.content.contains("assistant"))
+                return TextChatResult.Success("找到了")
+            }
+        }
+        val request=(CompanionPrompt.build(role,RolePrompts(),emptyList(),"找一下",currentMessageId=current.userMessageId) as PromptBuild.Ready).request
+        val tools=MemoryTools(repo,current,"找一下挥手企鹅",repo.references(role.id,"找一下",current.userMessageId)){true}
+        assertEquals("找到了",(tools.run(config,"mock",request,transport) as TextChatResult.Success).text)
+        ledger.cancel(current.id,current.attempt)
+        vault.setPurpose(ModelPurpose.MEMORY,config.id)
+        var count=0
+        val mock=client{req->
+            val d=JSONObject(req.messages.last().content);val targets=d.getJSONArray("target_dialogue")
+            count=targets.length()
+            for(i in 0 until count){val row=targets.getJSONObject(i)
+                assertEquals("",row.getString("assistant"));assertEquals("挥手企鹅",row.getJSONObject("assistant_sticker").getString("label"))
+                assertFalse(row.has("sticker"))
+            }
+            JSONObject().put("batch_id",d.getString("batch_id")).put("character_id",role.id).put("operations",org.json.JSONArray())
+                .put("operation_count",0).put("complete",true).put("end_marker",d.getString("batch_id")).toString()
+        }
+        assertTrue(MemoryEngine(scope,repo,ModelAccess(vault),mock,{}).ensureRoom(role.id).success)
+        assertEquals(30,count)
+    }
+    @Test fun oldOversizeMemoryCountsSurviveV2BackupRestore():Unit=runBlocking {
+        val rules=MemoryRules(relatedCount=150,reviewRounds=160)
+        store.writableDatabase.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(MemoryRules.KEY,rules.json().put("version",7).toString()))
+        val backup=BackupRepository(store,vault)
+        backup.export().use{ export ->
+            val zip=ByteArrayOutputStream().also { BackupArchive.write(export.root,export.files,it) }
+            BackupArchive.read(zip.toByteArray().inputStream(),app.cacheDir).use { archive ->
+                backup.commit(backup.preview(archive,"REPLACE"),true)
+            }
+        }
+        val repo=ProcessingRepository(store)
+        assertEquals(rules,repo.memoryRules().first)
+        repo.saveMemoryTools(false,true)
+        assertEquals(rules.copy(proactiveRecall=false,immediateWrite=true),repo.memoryRules().first)
     }
 
     @Test fun stickerOnlyBatchRetiresThirtySources():Unit=runBlocking {

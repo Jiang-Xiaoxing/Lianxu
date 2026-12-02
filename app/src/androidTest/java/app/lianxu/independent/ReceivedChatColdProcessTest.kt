@@ -10,6 +10,7 @@ class ReceivedChatColdProcessTest {
     private val app get()=InstrumentationRegistry.getInstrumentation().targetContext
     private val name get()="receipt-cold-"+InstrumentationRegistry.getArguments().getString("receiptRun")
     @org.junit.Before fun pairedRun(){org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().containsKey("receiptRun"))}
+    private val withSticker get()=InstrumentationRegistry.getArguments().getString("receiptSticker")=="yes"
     private val config=ModelConfig("local-proof","本地验证","custom","https://example.invalid/v1","local-only")
     @Test fun prepare()=runBlocking {
         Store(app,name+".db").use{store->
@@ -24,7 +25,16 @@ class ReceivedChatColdProcessTest {
             val r=ReceivedChatReply(listOf("第一段","第二段"),"",l.context(t.id).stamp,repo.referenceStamp(store.readableDatabase,"a"),
                 stableDigest(config.toString()),companion.snapshot("a"),ReceivedImageEffects(false,"",emptyMap(),emptyList(),emptyList(),null),
                 ReceivedMemoryEffects(emptyMap(),0,stableDigest(com.google.gson.Gson().toJson(repo.memoryRules(store.readableDatabase)))),false)
-            assertTrue(l.saveReceived(t,r,ChatAttemptLease()){true})
+            val receipt=if(withSticker) {
+                Stickers.add(store,StickerFixtures.gif.inputStream())
+                val entry=Stickers.list(store.readableDatabase).single()
+                Stickers.update(store.writableDatabase,entry,"挥手")
+                val parts=listOf(ReplyPart("第一段",false),ReplyPart("",false,true),ReplyPart("第二段",false))
+                assertTrue(l.recordSpoken(t.id,t.attempt,"第一段",AppMutationGate.epoch()))
+                r.copy(replyLayout=OrderedChatReply.encode(parts),sticker=StickerSnapshot(entry.hash,"挥手","manual"))
+            }else r
+            assertTrue(l.saveReceived(t,receipt,ChatAttemptLease()){true})
+            if(withSticker) Stickers.remove(store,Stickers.list(store.readableDatabase).map { it.id }.toSet())
             store.savePreference("proof-pid",android.os.Process.myPid().toString())
             Unit
         }
@@ -44,15 +54,25 @@ class ReceivedChatColdProcessTest {
                 CompanionRepository(store).checkContinuity(CompanionRuntime.owner)
                 withContext(Dispatchers.Main.immediate){
                     runner.restoreReceived()
-                    withTimeout(12000){while(runner.previews["a"]?.bubbles?.size!=2){
-                        val turn=ledger.all().single();assertEquals("local recovery: "+turn.failure,TurnState.PENDING,turn.state);delay(20)
-                    }}
-                    val view=requireNotNull(runner.previews["a"])
-                    assertEquals(0,view.visible);runner.acknowledge("a",view.turnId,view.attempt,2)
+                    if(!withSticker) {
+                        withTimeout(12000){while(runner.previews["a"]?.bubbles?.size!=2){
+                            val turn=ledger.all().single();assertEquals("local recovery: "+turn.failure,TurnState.PENDING,turn.state);delay(20)
+                        }}
+                        val view=requireNotNull(runner.previews["a"])
+                        assertEquals(0,view.visible);runner.acknowledge("a",view.turnId,view.attempt,2)
+                    }
                     withTimeout(12000){while("a" in runner.sending)delay(20)}
                 }
                 assertEquals(TurnState.COMPLETED,ledger.all().single().state)
                 assertEquals(listOf("第一段\n\n第二段"),store.messages().filter{!it.mine}.map{it.text})
+                if(withSticker) {
+                    val message=store.messages().single{!it.mine}
+                    assertEquals("挥手",message.sticker?.label)
+                    assertTrue(Stickers.file(store,requireNotNull(message.sticker).hash).isFile)
+                    val layout=ledger.all().single().replyLayout
+                    assertEquals(1,OrderedChatReply.decode(message.text,layout)?.indexOfFirst { it.sticker })
+                    assertTrue(ledger.claimReceived().isEmpty())
+                }
                 assertEquals(0,attempts)
             }finally{scope.cancel()}
         }
