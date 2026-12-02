@@ -54,15 +54,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     var notificationTarget by mutableStateOf<Long?>(null);private set
     internal suspend fun dailyPlanSettings()=processing.read{DailyPlanSettings.read(it)}
     internal suspend fun saveDailyPlanSettings(value:DailyPlanSettings){
-        processing.tx{db->
-            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(DailyPlanSettings.KEY,value.encode()))
-            refreshPlanDue(db,value,QuietHours.read(db))
-        }
+        processing.saveDailyPlanSettings(value)
         settleCompanion()
-    }
-    private fun refreshPlanDue(db:android.database.sqlite.SQLiteDatabase,plan:DailyPlanSettings,quiet:QuietHours){
-        val due=plan.nextPlanAt(AppServices.companionClock(),quiet,java.time.ZoneId.systemDefault())
-        db.execSQL("UPDATE companion_state SET plan_due=? WHERE policy='enabled' AND plan_retry=0 AND plan_due>0",arrayOf<Any>(due))
     }
     internal suspend fun queuedContacts(role:String)=companion.queuedForRole(role)
     internal suspend fun contactPlanStatus(role:String)=companion.planStatus(role)
@@ -75,10 +68,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     internal suspend fun quietHours()=QuietHours.decode(store.preference(QuietHours.KEY,QuietHours().encode()))
     internal suspend fun saveQuietHours(value:QuietHours){
-        processing.tx{db->
-            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(QuietHours.KEY,value.encode()))
-            refreshPlanDue(db,DailyPlanSettings.read(db),value)
-        }
+        processing.saveQuietHours(value)
         settleCompanion()
     }
     internal suspend fun settleCompanion(){MessageNotifications.ensureChannel(getApplication<Application>().getSystemService(android.app.NotificationManager::class.java));companionNotifications.reconcile();CompanionScheduler.enqueue(getApplication(),companion)}
