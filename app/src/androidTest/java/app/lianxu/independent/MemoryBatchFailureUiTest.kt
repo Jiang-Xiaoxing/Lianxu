@@ -1,10 +1,10 @@
 package app.lianxu.independent
 
 import android.graphics.Bitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import java.io.File
@@ -15,7 +15,7 @@ class MemoryBatchFailureUiTest {
     @get:Rule(order=1)val ui=createAndroidComposeRule<MainActivity>()
     private fun app():AppState{lateinit var v:AppState;ui.activityRule.scenario.onActivity{v=ViewModelProvider(it)[AppState::class.java]};return v}
     private fun shot(name:String){ui.waitForIdle();val dir=File(ui.activity.getExternalFilesDir(null),"xinghe-ui").apply{mkdirs()}
-        File(dir,"$name.png").outputStream().use{ui.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it)}}
+        File(dir,"$name.png").outputStream().use{InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG,100,it)}}
     @Test fun failedBatchIsVisibleWithRoundsReasonAndManualRetryThenClears(){
         ui.waitUntil(15000){app().ready};val v=app();val repo=v.processing;val id="failure-ui"
         runBlocking{
@@ -27,9 +27,9 @@ class MemoryBatchFailureUiTest {
             v.refreshProcessing()
         }
         ui.runOnIdle{v.open("processing-role",id)}
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-batch-failure").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("memory-batch-failure").assertTextContains("有一段聊天没总结成功",substring=true)
-        ui.onNodeWithText("更多",substring=true).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick){it()};ui.onNodeWithTag("memory-maintenance").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick){it()}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-failure-banner").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-failure-banner").assertTextContains("有一段聊天没总结成功",substring=true).performClick()
+        ui.onNodeWithTag("memory-retry").assertTextEquals("重新总结")
         val node=ui.onNodeWithTag("memory-batch-failure")
         listOf("第 1—2 轮","总结失败","模型引用了不存在的记忆编号","已尝试 3 次","本批没有保存","原话仍留在最近窗口","手动重试","M9").forEach{node.assertTextContains(it,substring=true)}
         Assert.assertEquals(2,runBlocking{repo.recentSources(id).size});Assert.assertTrue(runBlocking{repo.memories(id).isEmpty()})

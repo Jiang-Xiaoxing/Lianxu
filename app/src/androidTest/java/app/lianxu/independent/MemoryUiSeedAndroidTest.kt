@@ -49,7 +49,7 @@ class MemoryUiSeedAndroidTest {
   ui.waitUntil(15000){ui.onAllNodesWithTag("memory-$detailId").fetchSemanticsNodes().isNotEmpty()}
   fun shot(name:String){ui.waitForIdle();Thread.sleep(500);val context=InstrumentationRegistry.getInstrumentation().targetContext;val dir=File(context.getExternalFilesDir(null),"memory-task-a").apply{mkdirs()};InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().let{b->File(dir,"$name.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}}
   shot("after_list")
-  ui.onNodeWithText("更多").performClick();shot("after_list_menu");ui.onNodeWithText("总结记忆与维护").performClick();ui.onNodeWithTag("back").performClick()
+  ui.onNodeWithText("更多").performClick();shot("after_list_menu");ui.onNodeWithText("总结记忆与维护").performClick();ui.dismissMemoryMaintenance()
   ui.onNodeWithText("我写的").performClick();shot("after_mine")
   ui.onNodeWithText("她记下的").performClick();ui.onNodeWithTag("memory-$detailId").performClick();shot("after_detail")
   ui.onNodeWithTag("memory-detail-menu").performClick();shot("after_more")

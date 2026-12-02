@@ -66,7 +66,26 @@ class MemoryV2UiTest {
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="rain"}.locked}}
         ui.onNodeWithTag("back").performClick();ui.onNodeWithTag("memory-timeline").assertExists()
         ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
-        ui.onNodeWithTag("memory-task-status").assertExists();ui.onNodeWithTag("back").performClick()
+        ui.onNodeWithTag("memory-task-status").assertExists()
+        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
+        ui.onNodeWithTag("core-budget-warning").assertDoesNotExist()
+        val rules=runBlocking{repo.memoryRules().first}
+        ui.onNodeWithTag("memory-rules-open").assertTextContains("${rules.recentRounds} / ${rules.summaryRounds} ›")
+        ui.onNodeWithTag("core-budget-status").performClick()
+        val field=ui.onNodeWithTag("memory-core-goal")
+        field.performTextReplacement("99")
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        field.performTextReplacement("1500")
+        ui.onNodeWithText("保存").performClick()
+        ui.waitUntil(10_000){runBlocking{repo.policy(role).first.coreGoal==1500}}
+        ui.onNodeWithTag("processing-sources").assertExists()
+        ui.dismissMemoryMaintenance()
+        ui.onNodeWithTag("memory-timeline").assertExists()
+        ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
+        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
+        ui.onNodeWithTag("memory-rules-open").performClick()
+        ui.onNodeWithTag("memory-rules-page").assertExists()
+        ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("memory-timeline").assertExists();ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("role-processing-open").assertExists()
     }
