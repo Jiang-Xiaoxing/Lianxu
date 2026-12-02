@@ -104,9 +104,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     internal val hasActiveAttempts get()=attempts.isNotEmpty()
     fun cancelAll(){leases.keys.toList().forEach{cancel(it)}}
     /** A failure while settling must never strand the per-role lock, or the role stops answering. */
-    private suspend fun releaseRole(friendId:String,turn:ChatTurn?,settled:BooleanArray,lease:ChatAttemptLease,locked:Boolean,lock:kotlinx.coroutines.sync.Mutex){
+    private suspend fun releaseRole(friendId:String,turn:ChatTurn?,settled:Settlement,lease:ChatAttemptLease,locked:Boolean,lock:kotlinx.coroutines.sync.Mutex){
         try{
-            withContext(NonCancellable){turn?.let{ledger.settleActivities(it.id,it.attempt,settled[0]||lease.wasCommitted(),settled[1],settled[2])}}
+            withContext(NonCancellable){turn?.let{ledger.settleActivities(it.id,it.attempt,settled.committed||lease.wasCommitted(),settled.recordAccepted,settled.memoryCommitted)}}
         }catch(e:Exception){
             Diagnostics.failure("chat.settle.failed",e,mapOf("character" to friendId,"turn" to turn?.id))
         }finally{
@@ -266,7 +266,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             companion.current(store.readableDatabase,reply.companion)&&processing.referenceCurrent(turn.friendId,referencesStamp)
         if(context.stamp!=reply.contextStamp||!current())throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.current=::current
-        st.settled[1]=reply.recordAccepted
+        st.settled.recordAccepted=reply.recordAccepted
         val tools=MemoryTools(processing,turn,context.input,ProcessingRepository.References(emptyList(),emptyList(),referencesStamp,reply.memory.at),active=::current)
         val activities=ledger.activities(turn.id)
         st.delivery.restoreFinal(reply.bubbles)
@@ -278,10 +278,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             route.commit(db,reply.images);tools.commit(db,reply.memory);companion.finishReply(db,turn,reply.companion);OrderedChatReply.save(db,turn.id,reply.replyLayout)
         },reply.reasoning,reply.sticker,reply.replyLayout,::current)
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
-        st.settled[0]=true;st.settled[2]=true
+        st.settled.committed=true;st.settled.memoryCommitted=true
         notifySavedReply(turn)
         submitVoiceParts(turn,reply,transcript)
         changed()
+    }
+    private class Settlement {
+        var committed=false
+        var recordAccepted=false
+        var memoryCommitted=false
     }
     /** What one attempt shares with its cleanup; allocated up front so the cancellation path allocates nothing new. */
     private class AttemptState {
@@ -297,7 +302,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         var locked=false
         // A staged write is only a success once this turn really commits it; the record also
         // needs its own acceptance to survive the post-control re-validation.
-        val settled=BooleanArray(3) // 0 committed, 1 record accepted, 2 memory committed
+        val settled=Settlement()
         var shownEmitted=false
         // A summary saved mid-reply would void this reply's snapshot; while this flag is set the summary's save waits.
         var gated=false
@@ -522,7 +527,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
                 val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.stamp,refs.stamp,
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
-                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled[1],parts?.let(OrderedChatReply::encode),tools.spokenReply?.target,tools.selectedSticker)
+                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,parts?.let(OrderedChatReply::encode),tools.spokenReply?.target,tools.selectedSticker)
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 ChatRequestOwner.release(st.owner)
@@ -542,7 +547,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
                 if(!saved)ledger.fail(current.id,current.attempt,ChatFailure.SOURCE_CHANGED)
                 else {
-                    st.settled[0]=true;st.settled[2]=true
+                    st.settled.committed=true;st.settled.memoryCommitted=true
                     notifySavedReply(current)
                     submitVoiceParts(current,receipt,transcript)
                     memory.afterChat(friendId)
