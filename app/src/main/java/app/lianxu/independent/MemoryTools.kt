@@ -190,7 +190,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             withContext(Diagnostics.linkedContext(mapOf("turn" to turn.id, "attempt" to turn.attempt, "request_role" to "ordinary_chat", "request_number" to ++requestNumber))) {
             val target = eligibility.target
             val voice = trace(target)
-            val provided = value.tools.any { toolNameOf(it) == "send_short_voice" }
+            val provided = value.tools.any { toolNameOf(it) == OrderedChatReply.TOOL_NAME }
             onResponseStart?.invoke()
             voice.offer(provided, eligibility.reason, fallback)
             val result=if(onEvent==null)client.complete(config,key,value)else client.streamEvents(config,key,value,onEvent)
@@ -258,10 +258,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 return result.copy(text=OrderedChatReply.body(selection.parts),toolCalls=emptyList(),displayReasoning=displayReasoning)
             }
             if(result.toolCalls.size>8||result.toolCalls.any{c->c.name !in offered.map(::toolNameOf)}) {
-                if(result.toolCalls.any{it.name=="send_short_voice"} && offered.any{toolNameOf(it)=="send_short_voice"}) trace(offeredVoice).rejected(offeredVoice,VoiceReason.INVALID_CALL)
+                if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME} && offered.any{toolNameOf(it)==OrderedChatReply.TOOL_NAME}) trace(offeredVoice).rejected(offeredVoice,VoiceReason.INVALID_CALL)
                 return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
             }
-            if(result.toolCalls.any{it.name=="send_short_voice"})
+            if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME})
                 return finishVoiceTool(result,displayReasoning,offeredVoice,{voiceEligibility().target},trace(offeredVoice), onParts={ orderedParts=it }){spokenReply=it}
             // Display metadata only: even two responses at the same thinking offset stay separate.
             val recallDisplayGroup=java.util.UUID.randomUUID().toString()
@@ -456,10 +456,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
 internal fun voiceRejection(result: TextChatResult, request: TextChatRequest): VoiceReason? {
     val sawVoice = when (result) {
         is TextChatResult.Failure -> result.rejectedVoiceCall
-        is TextChatResult.Success -> result.toolCalls.any { it.name == "send_short_voice" }
+        is TextChatResult.Success -> result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME }
     }
     if (!sawVoice) return null
-    if (request.tools.none { toolNameOf(it) == "send_short_voice" }) return VoiceReason.NOT_OFFERED
+    if (request.tools.none { toolNameOf(it) == OrderedChatReply.TOOL_NAME }) return VoiceReason.NOT_OFFERED
     if (result !is TextChatResult.Failure) return null
     return when (result.reason) {
         ChatFailure.TOOLS_UNAVAILABLE, ChatFailure.FORMAT, ChatFailure.REPLY_TEXT_INVALID -> VoiceReason.INVALID_CALL
@@ -469,7 +469,7 @@ internal fun voiceRejection(result: TextChatResult, request: TextChatRequest): V
 
 internal fun finishVoiceTool(result:TextChatResult.Success,displayReasoning:String,offeredVoice:VoiceTarget?,
     voiceTarget:(()->VoiceTarget?)?,trace:VoiceTrace,onParts:(List<ReplyPart>)->Unit={},accept:(RequestedVoiceReply)->Unit):TextChatResult {
-    val speech=result.toolCalls.singleOrNull()?.takeIf{it.name=="send_short_voice"}
+    val speech=result.toolCalls.singleOrNull()?.takeIf{it.name==OrderedChatReply.TOOL_NAME}
     val parts=speech?.let { OrderedChatReply.parse(it.arguments) }
     if(parts==null) {
         trace.rejected(offeredVoice,VoiceReason.INVALID_CALL)
