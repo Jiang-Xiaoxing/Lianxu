@@ -244,14 +244,15 @@ import kotlinx.coroutines.launch
     fun tone(light: Long, night: Long) = Color(if (dark) night else light)
     val paper = tone(0xFFFBF8F2, 0xFF231F1B)
     val ink = tone(0xFF2D261F, 0xFFEFE7DC)
-    val muted = tone(0xFF7C7062, 0xFFA19586)
+    val muted = tone(0xFF6E6355, 0xFFA19586)
     val line = tone(0xFFE4DACB, 0xFF342E28)
-    val green = tone(0xFF3F6B4E, 0xFF72A482)
+    val handle = tone(0xFF8D8071, 0xFF827668)
+    val green = tone(0xFF3F6B4E, 0xFF7DAC8B)
     val greenSoft = tone(0xFFE5F0E7, 0xFF283A2E)
-    val red = tone(0xFFB8493E, 0xFFE2867B)
+    val red = tone(0xFFB04439, 0xFFE2867B)
     val redSoft = tone(0xFFF7E4E1, 0xFF3D2825)
     val (badgeInk, badgePaper) = when {
-        running -> tone(0xFF99622B, 0xFFE2B17A) to tone(0xFFF5EADA, 0xFF3B2E21)
+        running -> tone(0xFF8E5B28, 0xFFE2B17A) to tone(0xFFF5EADA, 0xFF3B2E21)
         needsReview || retry -> red to redSoft
         else -> green to greenSoft
     }
@@ -260,7 +261,7 @@ import kotlinx.coroutines.launch
         containerColor = paper, contentColor = ink, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         scrimColor = tone(0x611C1611, 0x8F060504),
         dragHandle = { Spacer(Modifier.padding(top = 10.dp, bottom = 14.dp).size(36.dp, 4.dp)
-            .background(line, RoundedCornerShape(2.dp))) }
+            .background(handle, RoundedCornerShape(2.dp))) }
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

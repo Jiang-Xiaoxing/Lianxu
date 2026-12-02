@@ -71,8 +71,11 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("core-budget-warning").assertDoesNotExist()
         val rules=runBlocking{repo.memoryRules().first}
         ui.onNodeWithTag("memory-rules-open").assertTextContains("${rules.recentRounds} / ${rules.summaryRounds} ›")
+        shot("maintenance-collapsed")
         ui.onNodeWithTag("core-budget-status").performClick()
-        val field=ui.onNodeWithTag("memory-core-goal")
+        val field=ui.onNodeWithTag("memory-core-goal").assertIsDisplayed()
+        ui.onNodeWithTag("processing-sources").assertIsDisplayed()
+        shot("maintenance-expanded")
         field.performTextReplacement("99")
         ui.onNodeWithText("保存").assertIsNotEnabled()
         field.performTextReplacement("1500")
