@@ -41,7 +41,6 @@ internal object Stickers {
                     require(total<=StickerMedia.MAX_BYTES){"表情文件超过 20 MB"}
                     out.write(buffer,0,n);digest.update(buffer,0,n)
                 }
-                out.fd.sync()
             }
             consume(tmp,digest.digest().joinToString(""){"%02x".format(it)},StickerMedia.inspect(tmp))
         }finally{tmp.delete()}
@@ -51,6 +50,8 @@ internal object Stickers {
         check(db.inTransaction())
         val target=file(store,hash);val size=tmp.length()
         if(!target.isFile || target.length()!=size || ImageSource(target).hash()!=hash) {
+            // Hash checking and backup preview only read the staged file. A newly published original must be durable before its database reference commits.
+            java.io.RandomAccessFile(tmp,"rw").use { it.fd.sync() }
             Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             val dir=android.system.Os.open(target.parent,android.system.OsConstants.O_RDONLY,0)
             try { android.system.Os.fsync(dir) }finally { android.system.Os.close(dir) }
