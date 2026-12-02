@@ -6,22 +6,10 @@ import java.util.Locale
 internal class StickerCandidates private constructor(val entries: Map<String, StickerEntry>) {
     companion object {
         private val terms = Regex("[\\p{L}\\p{N}]+")
-        private const val MEDIA = "(?:表情(?:包|图)?|动图)"
-        private val request = Regex(
-            "(?:给我|给咱|给人家|请|能不能|能否|可以|想看|我想要|我想收|求|再来|来|发我|发来|发个|发张|发一|发点).{0,14}$MEDIA" +
-                "|$MEDIA.{0,4}(?:发我|给我|来一张)|用.{0,6}$MEDIA.{0,2}(?:回我|回复我)|^(?:发|传)$MEDIA[吧嘛呀！!？?。]*$"
-        )
-        private val negative = Regex("(?:别|不要|不用|不想|禁止|不许).{0,8}$MEDIA")
-        fun requested(text: String):Boolean {
-            val input=text.trim()
-            return request.containsMatchIn(input) && !negative.containsMatchIn(input)
-        }
         private fun words(value:String) = terms.findAll(value.lowercase(Locale.ROOT)).map { it.value }.toList()
         private fun pairs(value:String) = value.windowed(2).filter { pair -> pair.all { it in '\u3400'..'\u9fff' } }
         fun select(library:List<StickerEntry>, input:String, snapshot:String, recent:List<String>,
                    sent:List<String?>, valid:(StickerEntry)->Boolean = { true }): StickerCandidates? {
-            val explicit=requested(input)
-            if (!explicit && (negative.containsMatchIn(input) || sent.take(2).any { it!=null })) return null
             val contexts=listOf(input to 5,snapshot to 4,recent.takeLast(2).joinToString(" ") to 1).map { (s,w) ->
                 Triple(s.lowercase(Locale.ROOT), words(s).flatMap(::pairs).toSet(), w)
             }
@@ -36,7 +24,7 @@ internal class StickerCandidates private constructor(val entries: Map<String, St
                 val used=sent.indexOf(item.hash)
                 val repeatPenalty=if(used in 0..5) 6-used else 0
                 Triple(item,score,score-repeatPenalty)
-            }.filter { (item,score,_) -> score>0 || explicit || item.hash in frequency }
+            }
                 .sortedWith(compareByDescending<Triple<StickerEntry,Int,Int>> { it.second>0 }.thenByDescending { it.third }
                     .thenByDescending { frequency[it.first.hash]?:0 })
             val chosen=mutableListOf<StickerEntry>()

@@ -60,7 +60,7 @@ class StickerIntegrationTest {
         val pure=send("想要拥抱")
         assertTrue(offered);assertEquals("",pure.text);assertEquals(snap(e),pure.sticker)
         assertEquals("[表情：拥抱]",pure.searchText)
-        repeat(2){assertNull(send("还是想要拥抱").sticker);assertFalse(offered)}
+        assertEquals(snap(e),send("还是想要拥抱").sticker);assertTrue(offered)
         segments="$word,$art"
         assertEquals("我在。",send("拥抱").text);assertTrue(offered)
         segments="$art,$word"
@@ -68,10 +68,10 @@ class StickerIntegrationTest {
         Stickers.remove(store,setOf(e.id))
         val sources=repo.recentSources(role.id)
         assertEquals(snap(e),SourceDialogue.from(sources.first().json()).assistant?.sticker)
-        val positions=listOf(0,1,0)
+        val positions=listOf(0,0,1,0)
         suspend fun checkRole(id:String) {
             val messages=store.messagesFor(id).filter { !it.mine && it.sticker!=null }
-            assertEquals(3,messages.size)
+            assertEquals(positions.size,messages.size)
             for((i,m) in messages.withIndex()) {
                 val turn=ledger.all().single { it.assistantMessageId==m.id }
                 assertEquals(snap(e),m.sticker)
