@@ -25,6 +25,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private val legacy=RoleArchiveRepository(store)
     private val repo=ProcessingRepository(store)
     private fun ownerFilter(table:String)=when(table){
+            "friends"->"id=?"
             in companionTables->"role=?"
             "message_state","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)"
             "memory_operations","memory_batch_reviews"->"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
@@ -249,7 +250,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val hash=java.security.MessageDigest.getInstance("SHA-256")
         fun hashValue(value:String){val bytes=value.toByteArray(Charsets.UTF_8);hash.update((bytes.size.toString()+":").toByteArray());hash.update(bytes)}
         for(table in listOf("friends")+(order-"companion_uses")){
-            val filter=if(role==null)"" else if(table=="friends")" WHERE id=?" else " WHERE "+ownerFilter(table)
+            val filter=if(role==null)"" else " WHERE "+ownerFilter(table)
             hashValue(table);db.rawQuery("SELECT * FROM $table$filter ORDER BY rowid",role?.let{arrayOf(it)}).use{c->while(c.moveToNext())hashValue(row(c).toString())}
         }
         if(all)db.rawQuery("SELECT * FROM sticker_library ORDER BY id",null).use{c->while(c.moveToNext())hashValue(row(c).toString())}
@@ -367,11 +368,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
         db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key=="memory-batch-failure:$id"||key=="memory-core-set:$id"||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
-        companionTables.reversed().forEach{db.delete(it,"role=?",arrayOf(id))}
+        companionTables.reversed().forEach{db.delete(it,ownerFilter(it),arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
-            val predicate=when(table){
-            "message_state","message_reasoning"->"message_id IN (SELECT id FROM messages WHERE friend_id=?)";"memory_operations","memory_batch_reviews"->"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)";else->"friend_id=?"}
-            db.delete(table,predicate,arrayOf(id))
+            db.delete(table,ownerFilter(table),arrayOf(id))
         }
         db.delete("role_assets","friend_id=?",arrayOf(id))
         db.delete("friends","id=?",arrayOf(id))
