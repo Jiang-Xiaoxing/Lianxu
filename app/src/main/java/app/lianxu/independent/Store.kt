@@ -145,7 +145,19 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
     }
     suspend fun messagesFor(friendId:String,includeReasoning:Boolean=true):List<Message> = withContext(Dispatchers.IO) { readMessages("WHERE m.friend_id=? ORDER BY m.id",arrayOf(friendId),includeReasoning) }
     suspend fun messageFingerprints():Map<String,MessageFingerprint> = withContext(Dispatchers.IO) {
-        readableDatabase.rawQuery("SELECT m.friend_id,count(*),max(m.id),sum(COALESCE(s.deleted,0)),sum(COALESCE(s.revision,0)),count(r.message_id),sum(length(m.body)) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id LEFT JOIN message_reasoning r ON r.message_id=m.id GROUP BY m.friend_id",null).use{c->buildMap{while(c.moveToNext())put(c.getString(0),MessageFingerprint(c.getString(0),c.getInt(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6)))}}
+        val sql="""SELECT m.friend_id,count(*),max(m.id),sum(COALESCE(s.deleted,0)),sum(COALESCE(s.revision,0)),
+            count(r.message_id),sum(length(m.body)),COALESCE(max(st.label_only_count),0)
+            FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
+            LEFT JOIN message_reasoning r ON r.message_id=m.id
+            LEFT JOIN (SELECT friend_id,count(*) AS label_only_count FROM message_stickers
+                WHERE text_only<>0 GROUP BY friend_id) st ON st.friend_id=m.friend_id
+            GROUP BY m.friend_id"""
+        readableDatabase.rawQuery(sql,null).use{c->buildMap{
+            while(c.moveToNext()){
+                val role=c.getString(0)
+                put(role,MessageFingerprint(role,c.getInt(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),c.getLong(7)))
+            }
+        }}
     }
     suspend fun add(friends: List<Friend>, demoGreeting:Boolean=true) = withContext(Dispatchers.IO) {
         require(friends.all { it.id.isNotBlank() && it.name.isNotBlank() && it.bio.isNotBlank() })
@@ -230,4 +242,4 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
 
 internal fun characterSummary(definition:String)=definition.trim().take(500).dropLastWhile{it.isHighSurrogate()}
 
-data class MessageFingerprint(val friendId:String,val count:Int,val maxId:Long,val deletedSum:Long,val revisionSum:Long,val reasoningChars:Long,val bodyChars:Long)
+data class MessageFingerprint(val friendId:String,val count:Int,val maxId:Long,val deletedSum:Long,val revisionSum:Long,val reasoningChars:Long,val bodyChars:Long,val labelOnlyStickers:Long=0)

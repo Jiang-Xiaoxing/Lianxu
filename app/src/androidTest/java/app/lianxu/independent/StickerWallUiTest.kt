@@ -13,9 +13,11 @@ import java.io.File
 
 class StickerWallUiTest {
     @Volatile private var rejectImages=false
+    @Volatile private var rejectRetry=false
     @get:Rule(order=0) val fixture=MockChatFixture({object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
             if(rejectImages && request.messages.any{it.images.isNotEmpty()})return TextChatResult.Failure(ChatFailure.IMAGE_LIMIT)
+            if(rejectRetry)return TextChatResult.Failure(ChatFailure.TIMEOUT)
             return syntheticCompanionStage(request)?:TextChatResult.Success("【Mock API 测试】"+request.latestUserText())
         }
     }})
@@ -67,6 +69,33 @@ class StickerWallUiTest {
         ui.onNodeWithTag("message-input").assertTextContains("",substring=false)
         val snapshot=Stickers.snapshot(store.readableDatabase,failed.userMessageId)
         assertEquals("移动圆点",snapshot?.label);assertTrue(snapshot?.textOnly==true)
+    }
+
+    @Test fun failedLabelRetryUpdatesTheOpenPageWithoutAddingAMessage(){
+        lateinit var vm:AppState
+        ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
+        ui.waitUntil(20000){vm.ready}
+        val store=vm.processing.store
+        assertTrue(Stickers.add(store,StickerFixtures.gif.inputStream()))
+        val entry=Stickers.list(store.readableDatabase).single()
+        assertTrue(Stickers.update(store.writableDatabase,entry,"移动圆点"))
+        rejectImages=true
+        ui.runOnIdle{vm.open("chat","seed-lin")}
+        ui.onNodeWithTag("chat-stickers").performClick()
+        ui.onNodeWithTag("sticker-"+entry.id).performClick()
+        ui.waitUntil(30000){vm.turns.any{it.friendId=="seed-lin" && it.state==TurnState.FAILED}}
+        val failed=vm.turns.last{it.friendId=="seed-lin"}
+        val ids=vm.messages.map{it.id}
+        val before=kotlinx.coroutines.runBlocking{store.messageFingerprints().getValue("seed-lin")}
+        rejectRetry=true
+        ui.onNodeWithText("改用标签发送").performClick()
+        ui.waitUntil(30000){vm.turns.any{it.id==failed.id && it.attempt>failed.attempt && it.state==TurnState.FAILED}}
+        val fresh=kotlinx.coroutines.runBlocking{store.message(failed.userMessageId)}
+        assertEquals(true,fresh?.sticker?.textOnly)
+        assertNotEquals(before,kotlinx.coroutines.runBlocking{store.messageFingerprints().getValue("seed-lin")})
+        assertEquals(ids,vm.messages.map{it.id})
+        assertEquals(fresh?.sticker,vm.messages.single{it.id==failed.userMessageId}.sticker)
+        ui.onNodeWithText("改用标签发送").assertDoesNotExist()
     }
 
     @Test fun blankStickerInTextModeOffersManualLabelAndNoModelDisablesFill(){
