@@ -306,7 +306,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val valid={check(lease.isActive()){ "导入已取消" };checkpoint()}
         // Only a full replace puts the package's keys to use, so only then is the backup password needed.
         val keysRoot=if(plan.mode=="REPLACE"&&pack.all&&BackupKeySeal.sealed(pack.root)) BackupKeySeal.open(pack.root,password) else pack.root
-        val action={
+        AppMutationGate.read {
         require(plan.mode!="REPLACE"||confirmed){"覆盖需要明确确认"};if(plan.mode=="REPLACE"){if(pack.all)store.memorySummary.requireAllEditable()else store.memorySummary.requireEditable(requireNotNull(plan.target))};val db=store.writableDatabase;var staged:ModelVault.Prepared?=null
         db.beginTransaction();var committed=false
         try {
@@ -328,18 +328,31 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             if(plan.mode=="REPLACE"&&pack.all){pack.root["preferences"].asJsonObject.entrySet().forEach{(k,v)->if(k==UserAvatarData.KEY){restoredAvatar?.let{pref(db,k,it)}}else pref(db,k,v.asString)};pref(db,vault.generationKey,staged!!.generation)
                 // This database already has the current schema; an older backup without the marker must not reopen proactive recall later.
                 pref(db,MemoryForgetting.RECALL_DEFAULT_MIGRATED,"true")}
-            checkpoint();LocalStep.COMMIT.observe { check(lease.commit{db.setTransactionSuccessful();true}){ "导入已取消" };db.endTransaction() };committed=true
-            Stickers.collect(store)
-            replaced.forEach{id->ChatReplyNotifications.cancelForRole(store.applicationContext,id);BreezeVoiceAccount(store.applicationContext).clearRole(id)}
-            staged?.let{ LocalStep.FINISH_MODELS.observe { vault.finishRestore(it) } }
+            checkpoint()
+            LocalStep.COMMIT.observe {
+                check(lease.commit{db.setTransactionSuccessful();true}){ "导入已取消" }
+                if(plan.mode=="REPLACE" && pack.all) AppMutationGate.write { db.endTransaction() }
+                else db.endTransaction()
+                committed=true
+            }
+            finishRestoreStep { Stickers.collect(store) }
+            replaced.forEach{id->
+                finishRestoreStep { ChatReplyNotifications.cancelForRole(store.applicationContext,id) }
+                finishRestoreStep { BreezeVoiceAccount(store.applicationContext).clearRole(id) }
+            }
+            staged?.let{ finishRestoreStep { LocalStep.FINISH_MODELS.observe { vault.finishRestore(it) } } }
             imported
         }finally{
-            try{if(db.inTransaction())db.endTransaction()}finally{
+            try{if(!committed && db.inTransaction())db.endTransaction()}finally{
                 // A failed/uncertain SQLite commit must never delete the generation it may have published.
                 if(!committed)staged?.let{if(vault.isActive(it)==false)vault.abort(it)}
             }
         }
-    };if(plan.mode=="REPLACE"&&pack.all)AppMutationGate.write(action)else AppMutationGate.read(action)}
+    }}
+    // Each cleanup runs independently after publication so its failure cannot hide a committed restore.
+    private inline fun finishRestoreStep(action:()->Unit) {
+        try { action() } catch(e:Exception) { runCatching { Diagnostics.failure("backup.cleanup.failed",e) } }
+    }
     suspend fun previewRoleDeletion(id:String):RoleDeletion=read{db->
         val name=db.rawQuery("SELECT name FROM friends WHERE id=?",arrayOf(id)).use{require(it.moveToFirst()){"角色已不存在，请返回列表。"};it.getString(0)}
         RoleDeletion(id,name,repo.characterStamp(db,id))

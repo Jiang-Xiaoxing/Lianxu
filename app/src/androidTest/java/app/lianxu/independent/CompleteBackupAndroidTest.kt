@@ -400,6 +400,34 @@ class CompleteBackupAndroidTest {
         assertTrue(runCatching{f.backup.commit(plan,true,checkpoint={error("synthetic transaction interruption")},password=pw())}.isFailure)
         assertEquals(friends,f.store.friends());assertEquals(before,f.vault.stamp());assertEquals("synthetic-key-original",f.vault.secret("service"))
     }
+    @Test fun fullReplaceKeepsEpochWhenSqliteRejectsPublication()=runBlocking {
+        val plan=f.backup.preview(pack(f.backup.export(null,false)),"REPLACE")
+        val friends=f.store.friends()
+        val generation=f.store.preference(f.vault.generationKey,"")
+        val epoch=AppMutationGate.epoch()
+        f.store.writableDatabase.execSQL("""CREATE TRIGGER reject_generation BEFORE INSERT ON preferences
+            WHEN NEW.key='${f.vault.generationKey}' BEGIN SELECT RAISE(ABORT,'reject publication'); END""")
+        val failure=runCatching{f.backup.commit(plan,true)}.exceptionOrNull()
+        assertTrue(failure.toString(),failure is android.database.sqlite.SQLiteConstraintException)
+        assertEquals(epoch,AppMutationGate.epoch())
+        assertEquals(friends,f.store.friends())
+        assertEquals(generation,f.store.preference(f.vault.generationKey,""))
+    }
+    @Test fun fullReplacePublishesEpochAndFinishesVaultAfterStickerCleanupFails()=runBlocking {
+        val plan=f.backup.preview(pack(f.backup.export(null,false)),"REPLACE")
+        val db=f.store.writableDatabase
+        db.execSQL("INSERT INTO sticker_assets VALUES(?,?,?,?,?,?)",arrayOf<Any>("0".repeat(64),"image/png",1,1,1,1))
+        db.execSQL("""CREATE TRIGGER reject_collection BEFORE DELETE ON sticker_assets
+            BEGIN SELECT RAISE(ABORT,'reject collection'); END""")
+        val epoch=AppMutationGate.epoch()
+        val version=ModelVaultCache.version(f.name)
+        val roles=f.backup.commit(plan,true)
+        assertEquals(epoch+1,AppMutationGate.epoch())
+        assertEquals(roles.toSet(),f.store.friends().map{it.id}.toSet())
+        assertTrue(roles.none{it=="a" || it=="b"})
+        assertTrue(ModelVaultCache.version(f.name)>version)
+        assertEquals(1,db.rawQuery("SELECT count(*) FROM sticker_assets",null).use{it.moveToFirst();it.getInt(0)})
+    }
     @Test fun unrelatedChangesLeaveSingleRolePreviewsValidAndContentChangesAreRejected()=runBlocking{
         val p=pack(f.backup.export("a"));val plan=f.backup.preview(p,"ADD");f.store.setPreference("nickname","新昵称");turn("b","预览期间收到的其他角色原话");assertEquals(1,f.backup.commit(plan).size)
         val replace=f.backup.preview(p,"REPLACE","a");turn("b","其他角色的新消息");assertEquals(listOf("a"),f.backup.commit(replace,true))
