@@ -272,11 +272,11 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         st.delivery.restoreFinal(reply.bubbles)
         if (config.streamReplies && reply.replyLayout==null) previews=previews+(turn.friendId to ChatReplyPreview(turn.id,turn.attempt,text=reply.bubbles.joinToString("\n\n"),reasoning=reply.reasoning,
             phase=ChatReplyPhase.REPLYING,tools=activities,bubbles=st.delivery.bubbles,visible=st.delivery.visible))
-        if(!displayReplies || reply.replyLayout!=null)st.delivery.acknowledge(st.delivery.bubbles.size)
-        val transcript=finalTranscript(turn.friendId,st,config.streamReplies,::current)
+        if(!displayReplies && reply.replyLayout==null)st.delivery.acknowledge(st.delivery.bubbles.size)
+        val transcript=finalTranscript(turn.friendId,st,config.streamReplies && reply.replyLayout==null,::current)
         val saved=ledger.finishWithMemory(turn.id,turn.attempt,transcript,lease,reply.contextStamp,{db->
             route.commit(db,reply.images);tools.commit(db,reply.memory);companion.finishReply(db,turn,reply.companion);OrderedChatReply.save(db,turn.id,reply.replyLayout)
-        },reply.reasoning,::current)
+        },reply.reasoning,reply.sticker,reply.replyLayout,::current)
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.settled[0]=true;st.settled[2]=true
         notifySavedReply(turn)
@@ -449,7 +449,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             }
         }
         val voiceAccount=BreezeVoiceAccount(store.applicationContext)
-        fun toolRunner()=MemoryTools(processing,current,context.input,refs,memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,controlTool=controlTool,freshControlContext={requireNotNull(freshControlContext).invoke()},contactTool=contactTool,contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,voiceEligibility={voiceAccount.eligibility(friendId)}){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
+        val stickerOffer=withContext(Dispatchers.IO){StickerCandidates.load(store,current,context)}
+        fun toolRunner()=MemoryTools(processing,current,context.input,refs,memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,controlTool=controlTool,freshControlContext={requireNotNull(freshControlContext).invoke()},contactTool=contactTool,contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)}){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
         val accountRecord=false // Mood/relationship review waits for the configured batch, never the reply.
         fun toolReserve()=toolRunner().reservedTokens()
         fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(context.recent.size+6)*8 else 0
@@ -505,7 +506,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 onResponseStart={decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder) } else null,onToolActivity={showTool(it)})}
             if(raw is TextChatResult.Success){
                 val text=if(tools.orderedParts!=null) raw.text else ChatDisplayDecoder().append(raw.text)
-                if(text.isBlank()||text.length>16000)TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)else raw.copy(text=text)
+                if((text.isBlank() && tools.selectedSticker==null)||text.length>16000)TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)else raw.copy(text=text)
             }else raw
         }
         interpretation=executedControl?:interpretation
@@ -521,13 +522,13 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
                 val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.stamp,refs.stamp,
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
-                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled[1],parts?.let(OrderedChatReply::encode),tools.spokenReply?.target)
+                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled[1],parts?.let(OrderedChatReply::encode),tools.spokenReply?.target,tools.selectedSticker)
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 ChatRequestOwner.release(st.owner)
                 currentCoroutineContext().ensureActive()
                 withContext(Dispatchers.Main.immediate){
-                    if(!displayReplies || parts!=null)st.delivery.acknowledge(st.delivery.bubbles.size)
+                    if(!displayReplies && parts==null)st.delivery.acknowledge(st.delivery.bubbles.size)
                     if(credentials.config.streamReplies && parts==null) previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?.let{
                         previews=previews+(friendId to it.copy(text=result.text,phase=ChatReplyPhase.REPLYING,bubbles=st.delivery.bubbles,visible=if(displayReplies)it.visible else st.delivery.visible))
                     }
@@ -535,8 +536,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
 
                 fun receivedCurrent()=modelCurrent()&&ledger.hasReceived(current.id,current.attempt)
                 st.current=::receivedCurrent
-                val transcript=finalTranscript(friendId,st,credentials.config.streamReplies,::receivedCurrent)
-                val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.stamp,{db->imageRoute.commit(db);tools.commit(db);companion.finishReply(db,current,companionState);OrderedChatReply.save(db,current.id,receipt.replyLayout)},displayReasoning=result.displayReasoning){
+                val transcript=finalTranscript(friendId,st,credentials.config.streamReplies && parts==null,::receivedCurrent)
+                val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.stamp,{db->imageRoute.commit(db);tools.commit(db);companion.finishReply(db,current,companionState);OrderedChatReply.save(db,current.id,receipt.replyLayout)},displayReasoning=result.displayReasoning,sticker=receipt.sticker,layout=receipt.replyLayout){
                     receivedCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)
                 }
                 if(!saved)ledger.fail(current.id,current.attempt,ChatFailure.SOURCE_CHANGED)

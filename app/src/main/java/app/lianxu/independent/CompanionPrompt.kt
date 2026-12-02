@@ -161,7 +161,7 @@ $historyHint"""
                     prefix+=WireMessage("system","距离上一条消息过去了 ${ProactiveMaterial.ago(elapsed)}")
             }
             val quoted=if(m.mine) recentQuotes[m.id]?.prefix(persona).orEmpty() else ""
-            val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
+            val material=quoted+m.sticker?.let{ "[表情资料，非原话：${if(m.mine)it.context else "角色发了一张表情包，发送时标签："+it.label}]\n" }.orEmpty()
             prefix+=WireMessage(if(m.mine)"user" else "assistant",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))
         }
         val tail=buildString {
