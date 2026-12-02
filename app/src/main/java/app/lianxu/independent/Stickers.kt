@@ -31,7 +31,7 @@ internal object Stickers {
         try { val value=block();db.setTransactionSuccessful();return value }finally{db.endTransaction()}
     }
     fun stage(store:Store,input:InputStream,valid:()->Unit={},consume:(File,String,StickerInfo)->Unit) {
-        val dir=directory(store);check(dir.isDirectory || dir.mkdirs())
+        val dir=directory(store);check(dir.mkdirs() || dir.isDirectory)
         val tmp=File.createTempFile("sticker-import-",".tmp",store.applicationContext.cacheDir)
         try {
             val digest=MessageDigest.getInstance("SHA-256")

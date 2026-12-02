@@ -28,6 +28,29 @@ class StickerStorageTest {
             file.writeBytes(data.copyOf(15));assertTrue(runCatching{StickerMedia.inspect(file)}.isFailure)
         }finally{file.delete();sheet.delete()}
     }
+    @Test fun singleFrameGifSendsOnePngAndConcurrentImportsPublishOnce() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val store=Store(ctx,"single-"+UUID.randomUUID()+".db")
+        val file=java.io.File.createTempFile("single-",".gif",ctx.cacheDir)
+        val sheet=java.io.File.createTempFile("sheet-",".png",ctx.cacheDir)
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val bytes=android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",0)
+            file.writeBytes(bytes)
+            val info=StickerMedia.inspect(file)
+            assertEquals(1,info.frames)
+            assertEquals("image/png",StickerMedia.wire(file,info,sheet,"静态").mime)
+            val b=android.graphics.BitmapFactory.decodeFile(sheet.path)
+            assertEquals(1,b.width);assertEquals(1,b.height);b.recycle()
+            val ready=java.util.concurrent.CountDownLatch(1)
+            val results=List(4){pool.submit<Boolean>{ready.await();Stickers.add(store,bytes.inputStream())}}
+            ready.countDown()
+            assertEquals(1,results.count{it.get(10,java.util.concurrent.TimeUnit.SECONDS)})
+            assertEquals(1,Stickers.list(store.readableDatabase).size)
+            assertEquals(1,Stickers.directory(store).listFiles()?.size)
+        } finally {pool.shutdownNow();sheet.delete();file.delete();Stickers.directory(store).deleteRecursively();store.close();ctx.deleteDatabase(store.databaseName)}
+    }
+
     @Test fun upgradeDedupOrderingAndHistoryLifetime() {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val name="sticker-"+UUID.randomUUID()+".db"
