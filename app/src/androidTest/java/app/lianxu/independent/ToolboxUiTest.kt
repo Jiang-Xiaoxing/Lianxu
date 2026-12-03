@@ -96,7 +96,7 @@ class ToolboxUiTest {
         ui.onNodeWithTag("rules-recall-info").performClick();ui.onNodeWithText("聊天时，她可以主动查找相关记忆和过往聊天。").assertIsDisplayed();ui.onNodeWithTag("rules-help-close").performClick()
         ui.onNodeWithTag("rules-recall-enabled").performClick();ui.onNodeWithTag("rules-write-enabled").performClick()
         assertEquals(old,runBlocking{vm.processing.memoryRules().first})
-        ui.onNodeWithTag("memory-tools-save").performClick();ui.waitUntil(10000){runBlocking{vm.processing.memoryRules().first==old.copy(proactiveRecall=true,immediateWrite=false)}};shot("03-memory-tools");back()
+        ui.onNodeWithTag("memory-tools-save").performClick();ui.waitUntil(10000){runBlocking{vm.processing.memoryRules().first==old.copy(proactiveRecall=true,immediateWrite=false)}};ui.waitUntil(10000){ui.onAllNodesWithTag("memory-tools-status").fetchSemanticsNodes().isNotEmpty()};shot("03-memory-tools");back()
         ui.onNodeWithTag("tool-card-video").performClick()
         ui.waitUntil(10000){runCatching{ui.onNodeWithTag("video-mode-frames").assertIsSelected();true}.getOrDefault(false)}
         ui.onNodeWithText("智能均匀抽帧（推荐）").assertIsDisplayed()

@@ -326,7 +326,7 @@ class MainActivity:ComponentActivity(){
     Column(Modifier.fillMaxSize().background(Chrome)){
         AppTopBar("创建角色",{leave()},enabled=!vm.busy&&!saved)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(UiSpace.group)){
-            Row(Modifier.fillMaxWidth().background(Paper,backupPanel).padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+            Row(Modifier.fillMaxWidth().testTag("creation-preview").background(Paper,backupPanel).padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                 val title=name.trim()
                 Box(Modifier.size(54.dp).background(SelectedBackground,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center){
                     Text(if(title.isEmpty())"她" else String(Character.toChars(title.codePointBefore(title.length))),style=MaterialTheme.typography.headlineSmall,color=GreenText)
