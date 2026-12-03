@@ -105,6 +105,7 @@ class MemoryV2UiTest {
         ui.runOnIdle{v.open("processing-role","modern-ui")};ui.onNodeWithTag("memory-list").assertExists();shot("01-memory-browser-real-app")
         ui.onNodeWithText("我写的").performClick();ui.onNodeWithTag("memory-add").performClick();ui.onNodeWithTag("memory-text").performTextInput("喜欢夜晚散步。")
         ui.onNodeWithTag("memory-category-picker").performScrollTo().performClick();ui.onNodeWithTag("category-option-PREFERENCE_BOUNDARY").performClick();ui.onNodeWithTag("about-BOTH").performScrollTo().performClick();ui.onNodeWithTag("memory-tags").performScrollTo().performTextInput("习惯，散步")
+        hideIme();ui.onNodeWithTag("memory-tags").performScrollTo();captureUpgradeScreen("memory-tags")
         ui.onNodeWithTag("memory-save").assertIsDisplayed();shot("02-memory-editor-real-app");ui.onNodeWithTag("memory-save").performClick();ui.waitUntil(10000){runBlocking{repo.memories("modern-ui").size==6}}
         ui.onNodeWithText("她记下的").performClick();ui.onNodeWithText("还没有记下什么，多聊聊吧").assertExists();ui.onNodeWithText("我写的").performClick()
         ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢夜晚散步。"));ui.onNodeWithText("喜欢夜晚散步。").assertExists()

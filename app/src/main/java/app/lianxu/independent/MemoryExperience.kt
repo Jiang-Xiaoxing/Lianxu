@@ -3,6 +3,12 @@ package app.lianxu.independent
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -16,6 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
@@ -133,14 +141,59 @@ import kotlinx.coroutines.launch
                 }
             }
         }else if(shownMode=="candidates"){
+            // Keep a removed row in composition just long enough to draw its exit.
+            val leaving=remember(friend.id){mutableStateListOf<ProcessingRepository.Candidate>()}
+            var previous by remember(friend.id){mutableStateOf(candidates)}
+            SideEffect{
+                previous.filter { old -> candidates.none { it.id==old.id } && leaving.none { it.id==old.id } }.forEach(leaving::add)
+                previous=candidates
+            }
+            val shown=(previous+candidates+leaving).distinctBy{it.id}
             LazyColumn(Modifier.fillMaxSize().padding(horizontal=UiSpace.page),verticalArrangement=Arrangement.spacedBy(20.dp)){
                 item{Text("先核对，再成为记忆",style=MaterialTheme.typography.titleLarge)}
-                items(candidates,key={it.id}){c->Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    Text(c.proposed.text,style=MaterialTheme.typography.bodyLarge);Text(c.reason,Modifier.testTag("candidate-state-${c.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
-                    val target=memories.firstOrNull{it.id==c.targetId};target?.let{Text("当前内容：${it.text}",style=MaterialTheme.typography.bodyMedium)}
-                    Row{TextButton({action{repo.resolveCandidate(friend.id,c.id,false)}},enabled=!summarizing&&!busy){Text("保留原内容")};TextButton({action{repo.resolveCandidate(friend.id,c.id,true,target?.version)}},enabled=c.valid&&!busy&&!summarizing,modifier=Modifier.testTag("candidate-accept-${c.id}")){Text("采用并人工确认")}}
-                    TextButton({evidence=c.proposed}){Text("查看候选来源快照")};HorizontalDivider(color=Line)
-                }}
+                items(shown,key={it.id}){c->
+                    val visibility=remember(c.id){MutableTransitionState(true)}
+                    val present=candidates.any{it.id==c.id}
+                    visibility.targetState=present
+                    LaunchedEffect(present){
+                        if(!present){snapshotFlow { visibility.isIdle && !visibility.currentState }.first { it };leaving.removeAll{it.id==c.id}}
+                    }
+                    val target=memories.firstOrNull{it.id==c.targetId}
+                    var source by rememberSaveable(c.id){mutableStateOf(false)}
+                    fun resolve(accept:Boolean){
+                        action {
+                            repo.resolveCandidate(friend.id,c.id,accept,if(accept) target?.version else null)
+                        }
+                    }
+                    AnimatedVisibility(visibility){
+                        Column(Modifier.fillMaxWidth().background(Paper,backupPanel).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            target?.let {
+                                Text("目前记着",color=Muted,style=MaterialTheme.typography.labelMedium)
+                                Text(it.text,color=Muted,textDecoration=TextDecoration.LineThrough)
+                                Text("↓",color=Muted)
+                            }
+                            val accent=MaterialTheme.colorScheme.primary
+                            Box(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel)){
+                                Spacer(Modifier.matchParentSize().drawBehind { drawRect(accent,size=androidx.compose.ui.geometry.Size(2.5.dp.toPx(),size.height)) })
+                                Column(Modifier.padding(12.dp)){
+                                    Text("建议改成",style=MaterialTheme.typography.labelMedium,color=accent)
+                                    Text(c.proposed.text,style=MaterialTheme.typography.bodyLarge)
+                                }
+                            }
+                            Text(c.reason,Modifier.testTag("candidate-state-${c.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
+                            TextButton({source=!source}){Text(if(source)"收起原话来源" else "查看原话来源")}
+                            AnimatedVisibility(source){Column {
+                                HorizontalDivider(color=Line)
+                                c.proposed.evidence.forEach{Text(it.quote,Modifier.padding(vertical=5.dp),color=Muted)}
+                                TextButton({evidence=c.proposed}){Text("查看候选来源快照")}
+                            }}
+                            Row {
+                                TextButton({resolve(false)},enabled=!summarizing&&!busy){Text("保留原内容")}
+                                TextButton({resolve(true)},enabled=c.valid&&!busy&&!summarizing,modifier=Modifier.testTag("candidate-accept-${c.id}")){Text("采用并人工确认")}
+                            }
+                        }
+                    }
+                }
             }
         }else{
             Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
@@ -365,20 +418,31 @@ import kotlinx.coroutines.launch
 internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中";MemoryLife.COMPLETED->"已完成";MemoryLife.CANCELLED->"已取消";MemoryLife.RETRACTED->"已撤回"}
 @Composable private fun MemoryV2Editor(old:StoredMemory?,dismiss:()->Unit,editable:Boolean,save:(String,MemoryCategory,MemoryAbout,List<String>,String,MemoryLife,Boolean,Boolean,String?)->Unit){
     var text by rememberSaveable{mutableStateOf(old?.text.orEmpty())};var category by rememberSaveable{mutableStateOf(old?.category?:MemoryCategory.STATE_FACT)};var about by rememberSaveable{mutableStateOf(old?.about?:MemoryAbout.USER)}
-    var tags by rememberSaveable{mutableStateOf(old?.tags?.joinToString("，").orEmpty())};var due by rememberSaveable{mutableStateOf(old?.dueDate.orEmpty())};var life by rememberSaveable{mutableStateOf(old?.life?:MemoryLife.ACTIVE)}
+    var tags by rememberSaveable{mutableStateOf(ArrayList(old?.tags.orEmpty()))}
+    var draft by rememberSaveable(stateSaver=TextFieldValue.Saver){mutableStateOf(TextFieldValue())}
+    fun consume(next:TextFieldValue, finish:Boolean=false) {
+        draft=next
+        if(next.composition!=null)return
+        val split=if(finish)next.text.length else next.text.indexOfLast { it in ",，;；\n" }
+        if(split<0)return
+        try {
+            tags=ArrayList(MemoryFacets.parseTags((tags+next.text.substring(0,split)).joinToString("，")))
+            draft=TextFieldValue(if(finish)"" else next.text.substring(split+1),selection=androidx.compose.ui.text.TextRange(if(finish)0 else (next.selection.end-split-1).coerceIn(0,next.text.length-split-1)))
+        } catch(_:IllegalArgumentException){ /* Keep invalid text editable; Save reports the rule. */ }
+    };var due by rememberSaveable{mutableStateOf(old?.dueDate.orEmpty())};var life by rememberSaveable{mutableStateOf(old?.life?:MemoryLife.ACTIVE)}
     var birthday by rememberSaveable{mutableStateOf(old?.annualMonthDay.orEmpty())}
     var core by rememberSaveable{mutableStateOf(old?.core?:false)};var lock by rememberSaveable{mutableStateOf(old?.locked?:true)};var menu by remember{mutableStateOf(false)};var lifeMenu by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
     BackupSheet(if(old==null)"记下一件小事" else "编辑记忆","",dismiss,footer={
         BackupActions(dismiss,"保存","memory-save",enabled=editable&&text.isNotBlank()){
             try {
-                val parsed=MemoryFacets.parseTags(tags)
+                val parsed=MemoryFacets.parseTags((tags+draft.text).joinToString("，"))
                 MemoryFacets.dueDate(due)
                 if(birthday.isNotBlank())MemoryDates.monthDay(birthday)
                 save(text,category,about,parsed,due,life,core,lock,birthday.takeUnless{it==old?.annualMonthDay.orEmpty()})
             } catch(_:Exception){error="请检查标签数量、长度和日期格式。"}
         }
     }) {
-        AppField(text,{text=it.take(8000)},"记忆内容","memory-text",minLines=3)
+        SheetPanel { AppField(text,{text=it.take(8000)},"记忆内容","memory-text",minLines=4) }
         Column(Modifier.fillMaxWidth().background(Chrome,backupPanel)) {
             Box {
                 SheetSettingRow("分类："+category.label,Modifier.testTag("memory-category-picker")){menu=true}
@@ -395,7 +459,14 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
             }
         }
         Text("关于谁",style=MaterialTheme.typography.labelLarge);Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){MemoryAbout.entries.forEach{a->MemoryChoice(about==a,{about=a},{Text(a.label)},modifier=Modifier.testTag("about-${a.name}").heightIn(min=48.dp))}}
-        AppField(tags,{tags=it.take(400)},"主题标签（逗号分隔）","memory-tags",true)
+        SheetPanel {
+            Text("主题标签",style=MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                tags.forEach{tag->InputChip(selected=true,onClick={tags=ArrayList(tags-tag)},label={Text(tag)},trailingIcon={Text("×")})}
+            }
+            OutlinedTextField(draft,{consume(it)},Modifier.fillMaxWidth().testTag("memory-tags"),placeholder={Text("输入标签，回车添加")},
+                singleLine=true,keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),keyboardActions=KeyboardActions(onDone={consume(draft.copy(composition=null),true)}))
+        }
         AppField(birthday,{birthday=it.take(5)},"年度生日 MM-DD（可空，不猜年份）","memory-birthday",true)
         AppField(due,{due=it.take(10)},"到期提醒 YYYY-MM-DD（可空）","memory-due",true)
         Text("到期只提醒，不会自动完成。双方也只属于当前AI。",style=MaterialTheme.typography.bodySmall,color=Muted)
