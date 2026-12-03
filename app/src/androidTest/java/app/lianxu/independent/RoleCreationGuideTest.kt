@@ -203,6 +203,9 @@ class RoleCreationGuideTest {
         }}
         val text="长内容与表情😀。".repeat(700)
         ui.onNodeWithTag("friend-bio").performTextInput(text)
+        ui.runOnIdle{ui.activity.window.insetsController?.hide(android.view.WindowInsets.Type.ime())}
+        ui.waitUntil(5000){ui.activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())!=true}
+        editable()
         ui.onNodeWithTag("create-next").performScrollTo().assertIsDisplayed().performClick()
         ui.onNodeWithTag("friend-relationship").assertExists();assertEquals(text,local.definition);shot("small-long-content")
     }
@@ -219,8 +222,11 @@ class RoleCreationGuideTest {
         ui.onNodeWithTag("role-creation-guide").assertDoesNotExist()
         ui.onNodeWithTag("friend-name").performTextInput("已有用户新角色")
         ui.onNodeWithTag("friend-bio").performScrollTo().performTextInput("原表单仍可用")
+        ui.onNodeWithText("说话方式").performScrollTo().performClick()
         ui.onNodeWithTag("friend-expression").performScrollTo().performTextInput("简洁")
+        ui.onNodeWithText("初见开场白").performScrollTo().performClick()
         ui.onNodeWithTag("friend-opening").performScrollTo().performTextInput("你好")
+        ui.onNodeWithText("自定义提示词").performScrollTo().performClick()
         ui.onNodeWithTag("friend-prompt").performScrollTo().performTextInput("保留自定义")
         ui.onNodeWithTag("create-friend").performScrollTo().performClick();ui.waitUntil(15000){app.friends.size==2&&!app.busy}
         assertTrue(app.friends.any{it.id=="keep-existing"&&it.bio=="不修改"})
