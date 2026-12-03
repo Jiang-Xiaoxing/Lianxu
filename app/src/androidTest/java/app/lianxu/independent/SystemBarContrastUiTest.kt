@@ -33,7 +33,9 @@ class SystemBarContrastUiTest {
             vm.refreshProcessing()
         }
         ui.runOnIdle{vm.open("processing-role","seed-lin")}
+        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("更多").performClick()
+        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-candidates").fetchSemanticsNodes().size==1}
         ui.onNodeWithTag("memory-candidates").performClick()
         ui.onNodeWithText("先核对，再成为记忆").assertIsDisplayed()
         verifyBars("candidate")

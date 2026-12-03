@@ -84,7 +84,9 @@ class MemoryEditorSessionUiTest {
         assertEquals(listOf("甲标签","甲新增"),first.getValue(a.id).tags)
         assertEquals(a.version+1,first.getValue(a.id).version)
         assertEquals(b,first[b.id])
+        ui.waitUntil(15000){ui.onAllNodes(hasTestTag("memory-edit") and isEnabled()).fetchSemanticsNodes().size==1}
         tag("memory-edit").performClick()
+        waitTag("memory-text")
         field("memory-text","甲放弃")
         field("memory-tags","废草稿")
         dismiss()
