@@ -71,7 +71,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
-        83L,82L,81L,80L,79L,78L->note.changes
+        84L,83L,82L,81L,80L,79L,78L->note.changes
         66L->listOf(
             "重做聊天长按暖纸细胶囊菜单，支持按气泡复制、语音转文字、保存相册与引用回复。思考随回复完成而收起，展开长文时边缘渐隐，工具节点执行中轻轻呼吸，结束后用柔绿或柔赭红提示结果。",
             "主动联系升级为每日轻规划，新增夜间免打扰、后台运行引导与柔和页面过渡。",

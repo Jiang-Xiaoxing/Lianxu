@@ -7,6 +7,11 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(84,"1.0.8","恋叙 1.0.8（84）",listOf(
+            "旋转屏幕后可继续编辑同一条记忆，重新新建会打开空白草稿。",
+            "读屏可辨认核心与锁定开关，标签和日期填错时会提示具体项目。",
+            "批量移出表情时会锁定所选范围，避免重复提交。"
+        ),emptyList()),
         LocalReleaseNote(83,"1.0.8","恋叙 1.0.8（83）",listOf(
             "工具包显示当前配置，记忆、视频和看图设置换上暖纸卡。移出多张表情前可以再次确认。",
             "待确认记忆可对照原文与建议，编辑时可以逐个增删主题标签。",
