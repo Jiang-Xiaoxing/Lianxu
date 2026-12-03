@@ -129,7 +129,8 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
         fun taskCurrent()=job.isActive&&guard.current(running.ticket)
         val watchdog=scope.launch{delay(summaryTimeoutMillis);guard.timeout(running.ticket)}
         var didChange=false
-        return try{
+        // Keep the batch loop's coroutine state separate from cancellation and resource cleanup.
+        suspend fun processBatches():ProcessingRun {
             previous?.let{old->attempts.void(old.attempt);old.work?.let{batches.fail(it,if(old.ticket.timedOut)"SUMMARY_TIMEOUT" else "CANCELLED")}}
             repo.maintainCore(friendId)
             if(batches.reviews(friendId).any{!it.acknowledged})return ProcessingRun(false,"BATCH_REVIEW_REQUIRED")
@@ -238,8 +239,8 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 force=false
                 if(forceOne||singleBatch)return ProcessingRun(true,changed=true)
             }
-            @Suppress("UNREACHABLE_CODE") ProcessingRun(false,"CAPACITY",didChange)
-        }catch(e:CancellationException){cancelledSummary(friendId,running,e,didChange)}
+        }
+        return try{processBatches()}catch(e:CancellationException){cancelledSummary(friendId,running,e,didChange)}
         catch(e:Exception){Diagnostics.failure("memory.batch.failed",e,mapOf("character" to friendId,"batch" to running.work?.id));val code=if(e is ProcessingRejected)e.code else "FORMAT";withContext(NonCancellable){running.work?.let{batches.fail(it,code)};changed()};ProcessingRun(false,code,didChange)}
         finally{watchdog.cancel();guard.finish(running.ticket);active.remove(friendId,running)}
     }
@@ -401,7 +402,11 @@ date_type 可为 day/habit/birthday；habit 不设置事件日期。生日必须
         // History stays in the database; old snapshots are not a second copy of current fact context.
         val fillAt=AppServices.companionClock()
         val gistMissing=existing.filter{(it.gist.isNullOrBlank()||it.trace.isNullOrBlank())}.sortedByDescending{MemoryForgetting.state(repo.store.readableDatabase,it,fillAt).clarity(fillAt)}.take(MemoryForgetting.GIST_BATCH).map{it.id}.toSet()
-        val data=JSONObject().put("memory_schema",2).put("batch_id",id).put("character_id",friendId).put("target_dialogue",JSONArray().apply{targets.forEach{put(it.json())}}).put("auxiliary_dialogue",JSONArray().apply{auxiliary.forEachIndexed{i,s->put(s.json().put("ref","R${i+1}").put("evidence_allowed",false))}}).put("existing_memories",JSONArray().apply{existing.sortedBy{it.id}.forEach{put(it.copy(evidence=emptyList()).json().put("ref",numbered.memoryRef(it.id)).put("gist_missing",(it.gist.isNullOrBlank()||it.trace.isNullOrBlank())&&it.id in gistMissing))}}).put("already_saved_operations",JSONArray().apply{applied.forEach{put(JSONObject().put("id",it.getString("id")).put("op",it.getString("op")).put("target",it.getString("target")))}})
+        val targetSources=targets.mapTo(mutableSetOf()) { it.source }
+        val ordered=existing.sortedWith(compareByDescending<StoredMemory> { row ->
+            row.evidence.any { it.source in targetSources }
+        }.thenBy { it.id })
+        val data=JSONObject().put("memory_schema",2).put("batch_id",id).put("character_id",friendId).put("target_dialogue",JSONArray().apply{targets.forEach{put(it.json())}}).put("auxiliary_dialogue",JSONArray().apply{auxiliary.forEachIndexed{i,s->put(s.json().put("ref","R${i+1}").put("evidence_allowed",false))}}).put("existing_memories",JSONArray().apply{ordered.forEach{put(it.copy(evidence=emptyList()).json().put("ref",numbered.memoryRef(it.id)).put("gist_missing",(it.gist.isNullOrBlank()||it.trace.isNullOrBlank())&&it.id in gistMissing))}}).put("already_saved_operations",JSONArray().apply{applied.forEach{put(JSONObject().put("id",it.getString("id")).put("op",it.getString("op")).put("target",it.getString("target")))}})
             .put("core_maintenance",JSONObject().put("goal_tokens",core.goal).put("current_tokens",core.used).put("protected_tokens",core.protected).put("protected_ids",JSONArray(core.protectedIds.toList())).put("strategy","核心记忆由程序按回想和重要程度选择，你不用维护容量，也不要为了容量降级任何记忆"))
         data.put("target_sources",numbered.sourceRows())
         if(feedback.isNotEmpty())data.put("validation_feedback",JSONObject().put("attempt",attempt).put("max_attempts",MemoryRepairFeedback.MAX_ATTEMPTS)

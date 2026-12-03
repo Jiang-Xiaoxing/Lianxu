@@ -104,7 +104,8 @@ class MemoryIntegrityTest {
                     val data=JSONObject(request.messages.last().content)
                     val selected=data.getJSONArray("existing_memories")
                     assertEquals(32,selected.length())
-                    val row=(0 until selected.length()).map { selected.getJSONObject(it) }.single { it.getString("id")==old.id }
+                    val row=selected.getJSONObject(0)
+                    assertEquals(old.id,row.getString("id"))
                     val update=op(s,alias=row.getString("ref"),text="Avoids coffee").put("op","UPDATE")
                     val add=op(s,"two","N1","Likes tea")
                     val batch=data.getString("batch_id")
