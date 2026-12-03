@@ -4,41 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
-    @Test fun build81ShowsInnerWorldChangesAndKeepsThePreviousVersion() {
-        val build = InstalledBuild("app.lianxu.independent", "1.0.8", 81)
-        val note = requireNotNull(UpdatesPresentation.current(build))
-        val latest=InstalledBuild("app.lianxu.independent","1.0.8",84)
-        val current=requireNotNull(UpdatesPresentation.current(latest))
-        assertEquals(current,LocalReleaseNotes.forRelease("1.0.8"))
-        assertEquals(83L,UpdatesPresentation.history(latest,current).first().code)
-        assertEquals(current.changes,UpdatesPresentation.noticeSummary(current))
-        assertEquals(note.changes, UpdatesPresentation.noticeSummary(note))
-        assertTrue(note.changes.any { "内心与记忆" in it })
-        assertEquals(80L, UpdatesPresentation.history(build, note).first().code)
-    }
-
-    @Test fun build79ShowsNewStickerNoticeAndRetainsBuild78History(){
-        val note = requireNotNull(LocalReleaseNotes.forVersion(79))
-        assertEquals(note, LocalReleaseNotes.pending(79, LocalUpdateReceipt(78)))
-        assertEquals(78L, UpdatesPresentation.history(InstalledBuild("app.lianxu.independent", "1.0.8", 79), note).first().code)
-        assertTrue(UpdatesPresentation.noticeSummary(note).all { it.length <= 32 })
-        for (word in listOf("GIF", "一键补全", "两轮", "轻抽屉", "大括号", "1 至 100", "恢复"))
-            assertTrue(word, UpdatesPresentation.summary(note).any { word in it })
-    }
-
-    @Test fun release108HasShortHighlightsAndPreservesPreviousEntry(){
-        val note=requireNotNull(LocalReleaseNotes.forVersion(78L))
+    @Test fun release108IsConsolidatedWithCleanHighlightsAndDirectlyFollows107(){
+        val latest=InstalledBuild("app.lianxu.independent","1.0.8",85)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("1.0.8"))
+        assertEquals(85L,note.code)
         assertEquals("1.0.8",note.version)
+        assertEquals("恋叙 1.0.8",note.title)
         val highlights=UpdatesPresentation.noticeSummary(note)
-        assertTrue(highlights.size in 6..7)
+        assertEquals(5,highlights.size)
         assertTrue(highlights.all{it.length<=32})
-        for(word in listOf("万轮长聊发送","暖纸记忆规则","40 / 30","分批建索引","派生总结","服务商和地址","旧草稿","流式回复","缩略图","重试"))
+        for(word in listOf("表情包","回复延迟","朗读","内心与记忆","暖纸","长聊"))
             assertTrue(word,highlights.any{word in it})
-        val details=UpdatesPresentation.summary(note)
-        for(word in listOf("近期保留 40 轮","每批总结 30 轮","自定义轮数","手输正整数","后台运行提示","顶部横幅与锁屏显示","步骤卡","来源快照","版本 22","版本 23","v2","v1","已读时间","仅角色设定","思考标签","角色包","每批总结轮数","逐批补跑","主动消息","引用","时间参考","工具说明","最末尾","纯文字","辅助看图","逐字引用","对应消息","就地重试","原样再发","输入框草稿")) assertTrue(word,details.any{word in it})
-        assertTrue(note.limits.any{"不要卸载" in it && "67 至 77" in it})
-        assertEquals(1, LocalReleaseNotes.history(78L).count { it.version == "1.0.8" })
-        assertTrue(note.limits.any { "67 至 76 未逐包实测" in it })
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(5,summary.size)
+        assertTrue(summary.any{"设置 → 回复延迟" in it})
+        assertTrue(summary.any{"设置 → 记忆规则" in it})
+        assertTrue(note.changes.size>summary.size)
+        assertTrue(note.limits.any{"不要卸载" in it})
+        assertTrue(note.limits.any{"重新开启" in it})
+        assertEquals(1,LocalReleaseNotes.history(85L).count{it.version=="1.0.8"})
+        assertEquals(66L,UpdatesPresentation.history(latest,note).first().code)
         assertEquals("1.0.7",LocalReleaseNotes.forVersion(66)?.version)
     }
 
