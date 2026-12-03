@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
                 Text(impact.orEmpty(),Modifier.testTag("archive-impact"),style=MaterialTheme.typography.bodyMedium,color=Ink)
             }
             val replace=mode=="REPLACE"
-            SheetPrimary(if(replace)"继续确认覆盖" else "确认新增角色",apply,Modifier.testTag("archive-import"),enabled,
+            SheetPrimary(if(replace)"继续确认覆盖" else "确认新增角色",apply,Modifier.testTag("archive-import"),enabled&&impact!=null,
                 if(replace)BackupConfirmTone.OVERWRITE else BackupConfirmTone.NORMAL)
         }}
     }
