@@ -49,7 +49,13 @@ class MoonLayoutUiTest {
         ui.runOnIdle{vm.open("create")}
         ui.onNodeWithTag("friend-name").performTextReplacement("合成同伴")
         ui.onNodeWithTag("friend-bio").performScrollTo().performTextReplacement("这是合成角色设定")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitForIdle()
+        ui.onNodeWithTag("creation-preview").performScrollTo().assertIsDisplayed()
+        captureUpgradeScreen("create")
+        ui.onNodeWithText("说话方式").performScrollTo().performClick()
         ui.onNodeWithTag("friend-expression").performScrollTo().performTextReplacement("简短自然")
+        ui.onNodeWithText("初见开场白").performScrollTo().performClick()
         ui.onNodeWithTag("friend-opening").performScrollTo().performTextReplacement("你好，今天怎么样？")
         ui.onNodeWithTag("create-friend").performScrollTo().performClick()
         ui.waitUntil(10000){!vm.busy&&vm.friends.size==1}

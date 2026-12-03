@@ -170,15 +170,15 @@ class ControlledGoTimeReferenceTest {
                 val sentHistory=request.messages.filter{it.sourceMessageId.isNotEmpty()}
                 check(sentHistory.map{it.content}==history.map{it.text}&&sentHistory.all{it.sourcePrefix==0})
                 check(request.messages.last().turnContext&&request.messages.last().role=="system")
-                check(request.messages.first().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
-                check(request.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
-                check(request.messages.sumOf{Regex.fromLiteral(CompanionPrompt.THINKING_REMINDER).findAll(it.content).count()}==1)
+                check(request.messages.last().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
+                check(!request.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
+                check(request.messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()}==1)
                 val estimate=request.messages.sumOf{ConservativeTokens.tokens(it.content)};check(estimate<=12000&&request.tools.isEmpty())
                 // Check the unchanged post-tool forSend contract locally; this never sends an extra request.
                 val afterTool=CompanionPrompt.forSend(built.request.copy(messages=built.request.messages+listOf(WireMessage("assistant","",listOf(ChatToolCall("fictional-recall","agent_recall_search","{}"))),WireMessage("tool","没有合成记忆",toolCallId="fictional-recall",name="agent_recall_search"))),emptyList())
-                check(afterTool.messages.first().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
-                check(afterTool.messages.sumOf{Regex.fromLiteral(CompanionPrompt.THINKING_REMINDER).findAll(it.content).count()}==1)
-                check(afterTool.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
+                check(afterTool.messages.last().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
+                check(afterTool.messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()}==1)
+                check(!afterTool.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
                 check(afterTool.messages.first()==request.messages.first()&&afterTool.messages.last()==request.messages.last())
                 val userIndex=afterTool.messages.indexOfLast{it.role=="user"}
                 val callIndex=afterTool.messages.indexOfFirst{it.toolCalls.any{call->call.id=="fictional-recall"}}

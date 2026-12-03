@@ -1,6 +1,8 @@
 package app.lianxu.independent
 
 import android.os.SystemClock
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -26,7 +28,16 @@ class ChatFailureGuidanceUiTest {
         }
     }
     @get:Rule(order=0) val fixture=MockChatFixture({client})
-    @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
+    @get:Rule(order=1) val auxiliaryFixture=object:org.junit.rules.TestWatcher(){
+        override fun starting(description:org.junit.runner.Description){
+            if(description.methodName!="truncatedFailureAutoShowsGuidanceAndReturnsToChatFromModelConfig")return
+            ModelVault(instrumentation.targetContext,fixture.namespace).apply{
+                save(ModelConfig("vision-aux","合成辅助看图","custom","https://example.invalid/v1","vision-model",128000,3072),"synthetic-key-only")
+                setPurpose(ModelPurpose.AUX_VISION,"vision-aux")
+            }
+        }
+    }
+    @get:Rule(order=2) val ui=createAndroidComposeRule<MainActivity>()
     private val instrumentation get()=InstrumentationRegistry.getInstrumentation()
     private val automation get()=instrumentation.uiAutomation
     private fun vm():AppState {
@@ -37,15 +48,23 @@ class ChatFailureGuidanceUiTest {
 
     @Test fun connectionInterruptedAutoShowsGuidanceAndOpensAppSettings() {
         ui.waitUntil(15000){vm().ready}
-        ui.runOnIdle{vm().open("chat","seed-lin")}
+        val dark=mutableStateOf(false)
+        val app=vm()
+        ui.activityRule.scenario.onActivity { activity -> activity.setContent { LianxuTheme(dark.value) { Lianxu(app) } } }
+        ui.runOnIdle{app.open("chat","seed-lin")}
         ui.onNodeWithTag("message-input").performTextInput("测试后台断连引导")
         ui.onNodeWithTag("send-message").performClick()
 
         ui.waitUntil(15000){ui.onAllNodesWithTag("turn-failure-action").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("等待回复时连接中断").assertIsDisplayed()
         ui.onNodeWithTag("turn-failure-guidance-steps").assertIsDisplayed()
+        ui.onNodeWithTag("turn-failure-detail-toggle").performClick()
         ui.onNodeWithTag("turn-failure-detail").assertIsDisplayed()
         ui.onNodeWithTag("turn-failure-copy").assertIsDisplayed()
+        ui.captureSheet("02-chat-failure-light")
+        ui.runOnIdle { dark.value=true }
+        ui.captureSheet("02-chat-failure-dark")
+        ui.onNodeWithTag("turn-failure-copy").performClick().assertTextContains("✓ 已复制")
 
         ui.onNodeWithTag("turn-failure-action").performClick()
         val deadline=SystemClock.elapsedRealtime()+10000
@@ -66,10 +85,6 @@ class ChatFailureGuidanceUiTest {
     }
 
     @Test fun truncatedFailureAutoShowsGuidanceAndReturnsToChatFromModelConfig() {
-        ModelVault(instrumentation.targetContext,fixture.namespace).apply{
-            save(ModelConfig("vision-aux","合成辅助看图","custom","https://example.invalid/v1","vision-model",128000,3072),"synthetic-key-only")
-            setPurpose(ModelPurpose.AUX_VISION,"vision-aux")
-        }
         nextFailure.set(
             TextChatResult.Failure(
                 ChatFailure.TRUNCATED,

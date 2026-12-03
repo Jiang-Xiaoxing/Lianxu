@@ -11,6 +11,19 @@ class RoleArchiveTest {
     private fun root()=JsonParser.parseString("""{"scope":"role","character":{"id":"synthetic","name":"林澈","bio":"25岁虚构成年人","prompt":"不编造共同经历","tone":0},"prompts":{},"records":{}}""").asJsonObject
     private fun archive(root:JsonObject)=ByteArrayOutputStream().also{RoleArchive.write(root,it)}.toByteArray()
     private fun fails(block:()->Unit){assertTrue(runCatching(block).isFailure)}
+    @Test fun oldHistoryRowsAreIgnoredWhileUnknownRecordTablesStillFail() {
+        val role=root()
+        role.addProperty("scope","records")
+        val records=role["records"].asJsonObject
+        RoleArchive.tables.keys.forEach { records.add(it,JsonArray()) }
+        val expected=records.deepCopy()
+        listOf("memory_history","message_history").forEach {
+            records.add(it,JsonArray().apply { add(JsonObject().apply { addProperty("body","旧内容") }) })
+        }
+        assertEquals(expected,RoleArchive.read(archive(role).inputStream()).root()["records"])
+        records.add("unexpected_table",JsonArray())
+        fails { archive(role) }
+    }
     @Test fun thinkingPromptIsOptionalAndRoundTripsWithChatAgreements() {
         for(value in listOf("", "保留这条自定义")) {
             val role = RolePrompts(extra="旧补充提示",thinkingPrompt=value)

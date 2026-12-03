@@ -3,7 +3,6 @@ package app.lianxu.independent
 import android.content.ContentValues
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.view.MotionEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -78,11 +77,9 @@ class MemoryBatchSheetUiTest {
     @Test fun tappingTheDimmedAreaDismissesTheSheet(){
         render(MemoryPillDetails.Available(listOf(BatchMemoryDetail("m",1,"合成记忆",false))))
         val i=InstrumentationRegistry.getInstrumentation()
-        val time=android.os.SystemClock.uptimeMillis()
-        listOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP).forEach{action->
-            val event=MotionEvent.obtain(time,time+if(action==MotionEvent.ACTION_UP)80 else 0,action,20f,120f,0)
-            try{i.sendPointerSync(event)}finally{event.recycle()}
-        }
+        val screen=i.targetContext.resources.displayMetrics
+        val tap=i.uiAutomation.executeShellCommand("input tap ${screen.widthPixels/2} ${screen.heightPixels/4}")
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(tap).use { it.readBytes() }
         ui.waitUntil(5000){!shown}
         ui.onNodeWithTag("memory-batch-sheet").assertDoesNotExist()
     }
@@ -130,8 +127,8 @@ class MemoryBatchChatUiTest {
         batchSheetShot("chat-open-history.png")
         val app=ViewModelProvider(ui.activity)[AppState::class.java]
         runBlocking{app.processing.manualSave("seed-lin","sheet-memory","后来人工修改的内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER);app.refreshProcessing()}
-        ui.waitUntil(10000){ui.onAllNodesWithText("批次当时保存的原文").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithText("后来人工修改的内容").assertDoesNotExist()
+        ui.waitUntil(10000){ui.onAllNodesWithText("后来人工修改的内容").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("批次当时保存的原文").assertDoesNotExist()
         runBlocking{app.processing.deleteMemory("seed-lin","sheet-memory");app.refreshProcessing()}
         ui.waitUntil(10000){ui.onAllNodesWithText("已删除").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("批次当时保存的原文").assertDoesNotExist()

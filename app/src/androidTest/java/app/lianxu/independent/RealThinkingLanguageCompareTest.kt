@@ -87,8 +87,13 @@ class RealThinkingLanguageCompareTest {
                                 .replace("输出面向${addressee}的正文","输出面向用户的正文")
                                 .replace("只输出给${addressee}看的正文","只输出给用户看的正文")
                                 .replace("用「我」，想到对方时就用平时的称呼，不叫「用户」。",""))})
-                        } else if(variant=="after")r else r.copy(messages=r.messages.map{m->m.copy(content=when(m.role){"system"->m.content.replace(CompanionPrompt.thinkingLanguage("林间",addressee)+"\n","");"user"->m.content.removeSuffix("\n\n"+CompanionPrompt.THINKING_REMINDER);else->m.content})})
-                        if(fake && !naming && r.messages.any{it.content.contains("[思考语言]")}){ check(outgoing.messages.last{it.role=="user"}.content.endsWith(CompanionPrompt.THINKING_REMINDER)==(variant=="after"));check(outgoing.messages.any{it.content.contains(CompanionPrompt.thinkingLanguage("林间",addressee))}==(variant=="after")) }
+                        } else if(variant=="after")r else r.copy(messages=r.messages.map{m->m.copy(content=when(m.role){"system"->m.content.replace("\n\n"+CompanionPrompt.thinkingLanguage("林间",addressee),"");"user"->m.content.removeSuffix("\n\n"+CompanionPrompt.THINKING_REMINDER);else->m.content})})
+                        if(fake && !naming && r.messages.last().content.contains("[思考语言]")){
+                            check(outgoing.messages.filter{it.role=="user"}==r.messages.filter{it.role=="user"})
+                            check(!outgoing.messages.last{it.role=="user"}.content.endsWith(CompanionPrompt.THINKING_REMINDER))
+                            check(outgoing.messages.last().content.contains(CompanionPrompt.thinkingLanguage("林间",addressee))==(variant=="after"))
+                            check(outgoing.messages.dropLast(1).none{"[思考语言]" in it.content})
+                        }
                         if(fake && naming && variant=="before") {
                             val system=outgoing.messages.filter{it.role=="system"}.joinToString("\n"){it.content}
                             if(r.messages.any{it.content.contains("[思考语言]")}) {

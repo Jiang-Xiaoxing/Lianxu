@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import java.security.MessageDigest
+import java.util.UUID
 
 enum class ProbePhase { UNTESTED, TESTING, REACHABLE, FAILED }
 data class ProbeDisplay(val phase:ProbePhase=ProbePhase.UNTESTED,val text:String="未测试")
@@ -98,6 +99,45 @@ class ModelConfigState @JvmOverloads constructor(
     fun save(config:ModelConfig,key:String,purpose:ModelPurpose?=null,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
         saveConfig(config,key,purpose,false,original,originalRevision,onSaved)
     }
+    fun duplicate(source: ModelConfig, onDuplicated: (ModelConfig) -> Unit) {
+        if (busy) return
+        saving = true
+        clearResult()
+        viewModelScope.launch {
+            var persisted = false
+            try {
+                val copy = withContext(Dispatchers.IO) {
+                    AppMutationGate.write {
+                        val rows = vault.list()
+                        val saved = rows.firstOrNull { it.id == source.id }
+                            ?: throw DuplicateInput("原配置已删除，请返回列表。")
+                        val secret = vault.secret(saved.id)
+                        if (secret.isBlank()) throw DuplicateInput("请先为原配置保存密钥。")
+                        val duplicate = saved.copy(
+                            id = UUID.randomUUID().toString(),
+                            name = duplicateModelName(saved.name, rows.map { it.name })
+                        )
+                        ConfigRules.validate(duplicate, secret)?.let { throw DuplicateInput(it) }
+                        vault.save(duplicate, secret)
+                        duplicate
+                    }
+                }
+                persisted = true
+                reload()
+                onDuplicated(copy)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DuplicateInput) {
+                message(e.reason, true)
+            } catch (_: Exception) {
+                message(if (persisted) "副本已保存，请返回列表重新打开。" else "复制失败，请返回列表核对原配置后重试。", true)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    private class DuplicateInput(val reason: String) : Exception()
     internal fun saveChatFromCreation(config:ModelConfig,key:String,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
         saveConfig(config,key,ModelPurpose.CHAT,true,original,originalRevision,onSaved)
     }
@@ -107,21 +147,21 @@ class ModelConfigState @JvmOverloads constructor(
         var attempted=false;var configurationConfirmed=false;var selectionConfirmed=false
         try {
             var old:ModelConfig?=null;var oldKey="";var resolved="";var keep=false;var committedRevision=""
-            val invalid=LocalStep.MODEL_CONFIG.observe(result = { result: String? -> if (result == null) LocalResult.COMPLETED else LocalResult.INVALID_INPUT }) { withContext(Dispatchers.IO){AppMutationGate.write<String?>{
+            val invalid=LocalStep.MODEL_CONFIG.observe(result = { result: String? -> if (result == null) LocalResult.COMPLETED else LocalResult.INVALID_INPUT }) { withContext(Dispatchers.IO){AppMutationGate.read<String?>{
                 if(protectOthers&&ModelPurpose.entries.any{it!=ModelPurpose.CHAT&&vault.purposeId(it)==config.id})throw SharedCreationModel()
                 old=vault.list().find{it.id==config.id}
                 if(old!=original)throw StaleModelEditor()
                 if(old!=null&&key.isNotEmpty()&&(originalRevision==null||vault.recordStamp(config.id)!=originalRevision))throw StaleModelEditor()
                 oldKey=if(old!=null)vault.secret(config.id)else""
                 resolved=ModelKeyDraft.resolve(old,config,key){oldKey}
-                ConfigRules.validate(config,resolved)?.let{return@write it}
+                ConfigRules.validate(config,resolved)?.let{return@read it}
                 val changedTarget=old?.probeTarget()!=config.probeTarget() || oldKey!=resolved
                 // A failed status invalidation must leave the old key in force, never attach its test to a new key.
                 if(changedTarget){statusStore.clearTestNow(config.id);tests=tests-config.id;connections=connections-config.id}
                 attempted=true
                 if(ModelKeyDraft.needsWrite(old,config,oldKey,resolved))vault.save(config,resolved)
                 configurationConfirmed=true
-                if(purpose!=null){vault.setPurpose(purpose,config.id);selectionConfirmed=true}
+                if(purpose!=null && vault.purposeId(purpose)!=config.id){vault.setPurpose(purpose,config.id);selectionConfirmed=true}
                 keep=probeStamp==stamp(config,resolved)&&probe.phase in setOf(ProbePhase.REACHABLE,ProbePhase.FAILED)
                 val pending=pendingTest
                 // Configuration and its status commit together: neither an old save nor an old clear can run after a newer key.

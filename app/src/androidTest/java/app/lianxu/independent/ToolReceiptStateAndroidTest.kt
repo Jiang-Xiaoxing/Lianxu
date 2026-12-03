@@ -45,7 +45,7 @@ class ToolReceiptStateAndroidTest {
         val r=runner{request->
             count++
             assertTrue(request.messages.last{it.role=="user"}.content==input)
-            assertTrue(request.messages.last().thinkingContext)
+            assertTrue(request.messages.last().turnContext)
             assertEquals(1,request.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
             if(!toolRoundSeen(request))TextChatResult.Success("",listOf(writeCall("cn")),displayReasoning="先记下来。") else TextChatResult.Success("记好了。",displayReasoning="再回应。")
         }

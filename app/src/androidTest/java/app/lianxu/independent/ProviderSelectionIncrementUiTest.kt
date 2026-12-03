@@ -25,7 +25,7 @@ class ProviderSelectionIncrementUiTest {
  }
  @After fun cleanup(){ui.runOnIdle{models.clear()};ModelVault(context,namespace).list().forEach{ModelVault(context,namespace).delete(it.id)}}
  @Test fun commonThenAllAndAliasSearchOpensGoWithoutNetwork(){
-  ui.onNodeWithTag("config-add").performScrollTo().performClick()
+  ui.onNodeWithTag("config-add-chat").performScrollTo().performClick()
   ui.onNodeWithTag("provider-opencode-go").assertDoesNotExist()
   ui.onNodeWithTag("providers-all").performScrollTo().performClick()
   ui.onNodeWithTag("provider-search").performTextInput("opencodego")
@@ -33,18 +33,19 @@ class ProviderSelectionIncrementUiTest {
   ui.onNodeWithTag("config-editor").assertExists();ui.onNodeWithText(ProviderPresets.get("opencode-go").hint).assertExists();assertEquals(0,calls)
  }
  @Test fun tencentRegionIsChosenWithinOneProviderGroup(){
-  ui.onNodeWithTag("config-add").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("腾讯")
+  ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("腾讯")
   ui.onNodeWithTag("provider-tokenhub-cn").performClick();ui.onNodeWithTag("provider-region-tokenhub-intl").performClick()
   ui.onNodeWithTag("config-advanced").performScrollTo().performClick();ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://tokenhub-intl.tencentmaas.com/v1");assertEquals(0,calls)
  }
  @Test fun embeddingDefaultHidesUnknownProvidersAndKeepsManualCustomRoute(){
+  ui.onNodeWithTag("config-tab-embedding").performClick()
   ui.onNodeWithTag("config-add-embedding").performScrollTo().performClick();ui.onNodeWithTag("providers-all").performScrollTo().performClick()
   ui.onNodeWithTag("provider-opencode-go").assertDoesNotExist();ui.onNodeWithTag("provider-ark-cn").assertDoesNotExist()
   ui.onNodeWithTag("provider-search").performTextInput("未知服务")
   ui.onNodeWithText("手动填写").performClick();ui.onNodeWithTag("config-url").performScrollTo().assertExists();ui.onNodeWithTag("config-model").performScrollTo().assertExists();assertEquals(0,calls)
  }
  @Test fun editedGoAddressShowsCompatibilityWarningWithoutSending(){
-  ui.onNodeWithTag("config-add").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("opencodego");ui.onNodeWithTag("provider-opencode-go").performClick()
+  ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("opencodego");ui.onNodeWithTag("provider-opencode-go").performClick()
   ui.onNodeWithTag("config-advanced").performScrollTo().performClick();ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://example.invalid/v1")
   ui.onNodeWithText(ProviderRequestMetadata.GO_UNVERIFIED_NOTICE).performScrollTo().assertIsDisplayed();ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://example.invalid/v1");assertEquals(0,calls)
  }

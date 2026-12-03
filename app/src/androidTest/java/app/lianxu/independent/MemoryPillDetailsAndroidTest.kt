@@ -9,7 +9,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.Assert.*
 
-/** Synthetic databases only; verifies the same operation/history tables used by real commits. */
+/** Synthetic databases only; verifies the same batch operations and current memories used by real commits. */
 class MemoryPillDetailsAndroidTest {
     private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var name:String
@@ -38,16 +38,16 @@ class MemoryPillDetailsAndroidTest {
     private fun pill(id:String="batch",count:Int=ChatMemoryPills.savedCount(db,id),friend:String="a")=ChatMemoryPills.record(db,friend,id,count)
     private fun read(friend:String="a",id:String="batch")=MemoryPillDetailReader.read(db,friend,id)
     private fun items()=(read() as MemoryPillDetails.Available).items
-    @Test fun readsOnlyActualAddsAndUpdatesAtTheirHistoricalVersion(){
+    @Test fun readsOnlyActualAddsAndUpdatesUsingTheirRecordedWriteVersions(){
         batch();memory("new","新增时的内容");memory("old","修改前");memory("old","本批更新",2)
         op("add","new",1);op("update","old",2,"UPDATE");op("skip","unused",0,saved=false);op("life","old",2,"CANCEL")
         pill()
         assertEquals(listOf("新增时的内容","本批更新"),items().map{it.text})
         assertEquals(listOf(false,true),items().map{it.updated});assertEquals(2,ChatMemoryPills.savedCount(db,"batch"))
     }
-    @Test fun laterEditsNeverReplaceTheBatchSnapshot()=runBlocking {
+    @Test fun laterEditsShowCurrentTextWithBatchWriteVersion()=runBlocking {
         batch();memory("m","批次原文");op("add","m",1);pill();repo.manualSave("a","m","后来的内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER)
-        assertEquals("批次原文",items().single().text);assertEquals(1,items().single().version)
+        assertEquals("后来的内容",items().single().text);assertEquals(1,items().single().version)
     }
     @Test fun oneMemoryWithSeveralWritesUsesItsFinalRelevantVersionOnce(){
         batch();memory("m","第一版");op("1","m",1)
@@ -69,14 +69,13 @@ class MemoryPillDetailsAndroidTest {
         batch();memory("m","不能冒充本批");pill(count=1)
         assertEquals(MemoryPillDetails.Unavailable,read())
     }
-    @Test fun missingHistoryCannotFallBackToTheCurrentVersion(){
+    @Test fun missingCurrentRowIsUnavailable(){
         batch();memory("m","当时内容");op("add","m",1);pill();memory("m","最新内容",2)
-        db.delete("memory_history","memory_id=? AND version=1",arrayOf("m"))
+        db.delete("memory_current","id=?",arrayOf("m"))
         assertEquals(MemoryPillDetails.Unavailable,read())
     }
     @Test fun aDeletedMemoryNeverReadsOrDisplaysItsOldHistory()=runBlocking {
         batch();memory("m","应隐藏的内容");op("add","m",1);pill();repo.deleteMemory("a","m")
-        db.update("memory_history",ContentValues().apply{put("json","not valid JSON")},"memory_id=? AND version=1",arrayOf("m"))
         val item=items().single();assertTrue(item.deleted);assertNull(item.text)
     }
     @Test fun aForeignRoleCannotReadTheBatch(){
@@ -106,12 +105,12 @@ class MemoryPillDetailsAndroidTest {
         batch();pill(count=0)
         assertEquals(MemoryPillDetails.Unavailable,read())
     }
-    @Test fun mismatchedHistoryIdentityAndMismatchedPillCountsAreUnavailable(){
+    @Test fun mismatchedCurrentIdentityAndMismatchedPillCountsAreUnavailable(){
         batch();memory("m","内容");op("add","m",1);pill()
-        val history=JSONObject(db.rawQuery("SELECT json FROM memory_history WHERE memory_id='m'",null).use{it.moveToFirst();it.getString(0)}).put("character","b")
-        db.update("memory_history",ContentValues().apply{put("json",history.toString())},"memory_id=?",arrayOf("m"))
+        val current=JSONObject(db.rawQuery("SELECT json FROM memory_current WHERE id='m'",null).use{it.moveToFirst();it.getString(0)}).put("character","b")
+        db.update("memory_current",ContentValues().apply{put("json",current.toString())},"id=?",arrayOf("m"))
         assertEquals(MemoryPillDetails.Unavailable,read())
-        history.put("character","a");db.update("memory_history",ContentValues().apply{put("json",history.toString())},"memory_id=?",arrayOf("m"))
+        current.put("character","a");db.update("memory_current",ContentValues().apply{put("json",current.toString())},"id=?",arrayOf("m"))
         db.update("chat_memory_pills",ContentValues().apply{put("saved_count",2)},"batch_id=?",arrayOf("batch"))
         assertEquals(MemoryPillDetails.Unavailable,read())
     }
@@ -124,21 +123,18 @@ class MemoryPillDetailsAndroidTest {
     @Test fun losingTheFinalOperationForTheSameIdCannotShowAnEarlierVersion(){
         batch();memory("m","第一版");op("1","m",1);memory("m","本批最终版",2);op("2","m",2,"UPDATE");pill()
         db.delete("memory_operations","batch_id=? AND op_key=?",arrayOf("batch","2"))
-        assertEquals(MemoryPillDetails.Unavailable,read())
+        assertEquals("本批最终版",items().single().text)
     }
-    @Test fun aLaterCommittedBatchDoesNotReplaceThisBatchesHistory(){
+    @Test fun bothBatchesReflectTheLatestCommittedText(){
         batch();memory("m","第一批原文");op("1","m",1);pill()
         batch("later");memory("m","后续批次原文",2);op("2","m",2,"UPDATE",batch="later");pill("later")
-        assertEquals("第一批原文",items().single().text)
+        assertEquals("后续批次原文",items().single().text)
         assertEquals("后续批次原文",(read(id="later") as MemoryPillDetails.Available).items.single().text)
     }
     @Test fun malformedDeletionMarkersCannotExposeHistoricalText(){
         batch();memory("m","不能误露的正文");op("1","m",1);pill()
         val raw=db.rawQuery("SELECT json FROM memory_current WHERE id='m'",null).use{it.moveToFirst();JSONObject(it.getString(0))}
         db.update("memory_current",ContentValues().apply{put("json",raw.put("userDeleted",1).toString())},"id=?",arrayOf("m"))
-        assertEquals(MemoryPillDetails.Unavailable,read())
-        raw.put("userDeleted",false);db.update("memory_current",ContentValues().apply{put("json",raw.toString())},"id=?",arrayOf("m"))
-        db.update("memory_history",ContentValues().apply{put("json",raw.put("userDeleted",1).toString())},"memory_id=?",arrayOf("m"))
         assertEquals(MemoryPillDetails.Unavailable,read())
     }
     @Test fun twoCommittedBatchesCannotClaimTheSameSnapshot(){
@@ -147,11 +143,11 @@ class MemoryPillDetailsAndroidTest {
         assertEquals(MemoryPillDetails.Unavailable,read())
         assertEquals(MemoryPillDetails.Unavailable,read(id="other"))
     }
-    @Test fun missingOrNonStringHistoryTextIsUnavailable(){
+    @Test fun missingOrNonStringCurrentTextIsUnavailable(){
         batch();memory("m","原文");op("1","m",1);pill()
-        val raw=db.rawQuery("SELECT json FROM memory_history WHERE memory_id='m'",null).use{it.moveToFirst();JSONObject(it.getString(0))}
+        val raw=db.rawQuery("SELECT json FROM memory_current WHERE id='m'",null).use{it.moveToFirst();JSONObject(it.getString(0))}
         listOf(JSONObject.NULL,42,"").forEach{invalid->
-            db.update("memory_history",ContentValues().apply{put("json",raw.put("text",invalid).toString())},"memory_id=?",arrayOf("m"))
+            db.update("memory_current",ContentValues().apply{put("json",raw.put("text",invalid).toString())},"id=?",arrayOf("m"))
             assertEquals(MemoryPillDetails.Unavailable,read())
         }
     }

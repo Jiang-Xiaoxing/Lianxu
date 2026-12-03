@@ -19,7 +19,7 @@ class ChatToolBackupTest {
         val rows=JsonParser.parseString(out).asJsonArray.map{it.asJsonObject}
         assertEquals(listOf("success","success","unknown","failed"),rows.map{it["state"].asString})
         assertEquals("memory-a",rows[0]["memoryId"].asString)
-        assertFalse("指向导出里没有的记忆就不再能点开",rows[1].has("memoryId"))
+        assertEquals(ChatToolJournal.DELETED_MEMORY,rows[1]["memoryId"].asString)
         assertEquals("先写的一句",rows[0]["before"].asString);assertEquals(12,rows[0]["reasoningAt"].asInt);assertTrue(rows[0]["reasoningKnown"].asBoolean)
         ChatToolJournal.validateBackup(out,setOf("memory-a"))
     }
@@ -27,6 +27,12 @@ class ChatToolBackupTest {
         ChatToolJournal.validateBackup("[]",emptySet())
         ChatToolJournal.validateBackup(json(row("a","failed"),row("b","unknown",tool=RelationshipRecall.NAME)),emptySet())
         ChatToolJournal.validateBackup("""[{"id":"x","attempt":2,"title":"让我想一想","state":"success"}]""",emptySet())
+    }
+    @Test fun legacyOversizedJournalKeepsRecentWritesAndFitsTheArchive(){
+        val items=(1..211).map{row("r$it","success")}
+        val saved=ChatToolJournal.forBackup(Gson().toJson(items),emptySet())
+        ChatToolJournal.validateBackup(saved,emptySet())
+        assertEquals((12..211).map{"r$it"},ChatToolJournal.rows(saved).map{it.id})
     }
     @Test fun malformedReceiptsAreRejected(){
         rejected("{}");rejected("not json");rejected("[1]")

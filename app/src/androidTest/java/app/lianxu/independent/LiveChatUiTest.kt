@@ -66,8 +66,9 @@ class LiveChatUiTest {
         val latestUser=(0 until messages.length()).map{messages.getJSONObject(it)}.last{it.getString("role")=="user"}
         assertEquals("你好，这是本机合成测试。",latestUser.getString("content"))
         assertEquals(1,Regex.fromLiteral("[思考语言]").findAll(server.body).count())
-        val latestSystem=(0 until messages.length()).map{messages.getJSONObject(it)}.last{it.getString("role")=="system"}
-        assertTrue(latestSystem.getString("content").contains("[思考语言]"))
+        assertEquals("system",messages.getJSONObject(0).getString("role"))
+        assertTrue(messages.getJSONObject(messages.length()-1).getString("content").contains("[思考语言]"))
+        assertTrue(messages.getJSONObject(messages.length()-1).getString("content").contains("[当前时间]"))
         assertFalse(server.body.contains(CompanionRecord.NAME))
         assertFalse(server.body.contains("【演示开场】"));assertFalse(server.body.contains("synthetic-key-only"))
         shot("02-new-role-real-http-mock-reply")

@@ -33,6 +33,15 @@ class ChatVideosAndroidTest {
             override fun read(b:ByteArray,off:Int,len:Int):Int{if(len==0)return 0;if(remaining<=0)return -1;val n=minOf(len.toLong(),remaining).toInt();b.fill(0,off,off+n);remaining-=n;return n}}
         return SequenceInputStream(java.util.Collections.enumeration(listOf(raw.inputStream(),header.inputStream(),zeros)))
     }
+    @Test fun scrollingReusesDecodedVideoThumbnailBeforeOpeningTheOriginal():Unit=runBlocking{
+        video().use{p->
+            val (_,ref)=begin(p);val db=store.readableDatabase;var opens=0
+            fun load()=ChatVideos.cachedThumbnail(db.path,ref){opens++;ChatVideos.thumbnail(ChatImages.source(db,ref))}
+            val first=load();repeat(5){assertSame(first,load())};assertEquals(1,opens)
+            ChatVideos.clearThumbnails();assertNotSame(first,load());assertEquals(1,opens)
+            ImageDisk.clearReadCache();assertNotSame(first,load());assertEquals(2,opens)
+        }
+    }
     @Test fun decimal70MbBoundaryUnknownSizeAndImportFailureCleanUp(){
         for(size in listOf(69_999_999L,70_000_000L)){ChatVideos.prepare(padded(size),context.cacheDir).use{assertEquals(size,it.source.size);assertEquals("video/mp4",it.mime);assertEquals(160,it.width);assertEquals(90,it.height)}}
         val root=ImageDisk.root(context.cacheDir);val before=root.listFiles()!!.map{it.name}.toSet()
@@ -181,7 +190,7 @@ class ChatVideosAndroidTest {
             val restoredRef=store.messages().single{it.friendId==restored&&it.mine}.image!!;assertEquals(ref.hash,restoredRef.hash);assertEquals(ref.hash,ChatImages.source(store.readableDatabase,restoredRef).hash());ChatVideos.thumbnail(ChatImages.source(store.readableDatabase,restoredRef)).recycle()
         }
     }
-    @Test fun realPromptFollowupResendsFullVideoOrReobservesWithSelectedReceiver():Unit=runBlocking{
+    @Test fun realPromptFollowupSendsDirectVideoOrReusesStoredObservation():Unit=runBlocking{
         for(aux in listOf(false,true))for(mode in ToolboxPreferences.VideoMode.entries){
             val role="follow-$aux-$mode";store.add(listOf(Friend(role,"合成追问角色","合成资料")),false);models("https://example.invalid/v1",aux);ToolboxPreferences.saveVideoMode(store,mode)
             var count=0;val receivers=mutableListOf<String>();var mediaCalls=0
@@ -200,7 +209,7 @@ class ChatVideosAndroidTest {
                 val route=ChatImageRoute(store,vault,mock,t,config(),AppMutationGate.epoch()){true};assertTrue(route.complete(config(),"synthetic-key-only",built.request) is TextChatResult.Success)
                 assertTrue(ledger.finishWithMemory(t.id,1,"合成回答",onCompleted={route.commit(it)}))
             }
-            assertEquals(2,mediaCalls);assertEquals(if(aux)4 else 2,count);assertEquals(if(aux)listOf("vision","chat","vision","chat")else listOf("chat","chat"),receivers)
+            assertEquals(if(aux)1 else 2,mediaCalls);assertEquals(if(aux)3 else 2,count);assertEquals(if(aux)listOf("vision","chat","chat")else listOf("chat","chat"),receivers)
             CompanionRepository(store).forget(role,firstRef!!.messageId)
             val next=ledger.begin(role,"忘记来源后","chat");val c=ledger.context(next.id);assertTrue(c.recent.none{it.image==firstRef})
             val route=ChatImageRoute(store,vault,mock,next,config(),AppMutationGate.epoch()){true};val error=runCatching{route.complete(config(),"synthetic-key-only",TextChatRequest(listOf(WireMessage("user","不许恢复来源",imageRefs=listOf(firstRef!!)))))}.exceptionOrNull()

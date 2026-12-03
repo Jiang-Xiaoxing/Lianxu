@@ -152,6 +152,7 @@ class ModelConfigUiTest {
         edit()
         ui.waitUntil(10000){ui.onNodeWithTag("config-key").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.InputText].text=="synthetic-key-only"}
         ui.onNodeWithTag("config-key").assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password))
+        captureUpgradeScreen("model-editor")
         ui.onNodeWithTag("config-key-reveal").assertContentDescriptionEquals("显示密钥").performClick()
         ui.onNodeWithTag("config-key").assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.EditableText,androidx.compose.ui.text.AnnotatedString("synthetic-key-only")))
         ui.onNodeWithTag("config-key-reveal").assertContentDescriptionEquals("隐藏密钥").performClick()
@@ -202,8 +203,10 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("provider-deepseek").assertDoesNotExist()
         ui.onNodeWithTag("provider-search").performTextReplacement("DeepSeek")
         ui.onNodeWithTag("provider-deepseek").performClick()
+        val originalEpoch=AppMutationGate.epoch()
         ui.onNodeWithTag("config-save").performClick()
         ui.onNodeWithTag("config-status").assertTextContains("API Key",substring=true)
+        assertEquals(originalEpoch,AppMutationGate.epoch())
         ui.onNodeWithTag("config-name").performTextReplacement("旅行随记")
         ui.onNodeWithTag("config-key").performTextReplacement("synthetic-key-only")
         ui.onNodeWithTag("config-model").performScrollTo().performTextInput("synthetic-new-model")

@@ -23,11 +23,11 @@ class RelationshipRemovalUiTest {
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
         ui.waitUntil(15000){vm.ready}
         ui.runOnIdle{vm.open("detail","seed-lin")}
-        ui.onNodeWithTag("role-processing-open").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().assertIsDisplayed()
         // The later current-feeling page is intentional. Only the retired six-dimensional model
         // and its separate model purpose must stay absent.
-        ui.onNodeWithTag("role-relationship-open").assertExists();ui.onNodeWithText("六维",substring=true).assertDoesNotExist();shot("profile")
-        ui.onNodeWithTag("role-processing-open").performClick()
+        ui.onNodeWithText("六维",substring=true).assertDoesNotExist();shot("profile")
+        ui.onNodeWithTag("role-inner-world-open").performClick();ui.onNodeWithTag("inner-tab-2").performClick()
         ui.onNodeWithText("我写的").performClick();ui.onNodeWithTag("memory-add").assertIsDisplayed();ui.onNodeWithTag("processing-relationship").assertDoesNotExist();shot("memory")
         ui.onNodeWithTag("back").performClick()
         ui.runOnIdle{vm.home();vm.tab=2}

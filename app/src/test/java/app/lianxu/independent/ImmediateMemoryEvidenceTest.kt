@@ -189,6 +189,41 @@ class ImmediateMemoryEvidenceTest {
         assertEquals("day",ImmediateMemoryEvidence.withDateType(args(time="明天",type=null),null).getString("date_type"))
         assertFalse(ImmediateMemoryEvidence.withDateType(args(time=null,type=null),"birthday").has("date_type"))
     }
+    @Test fun quotedPriorMessageUsesItsOwnClockForLog23(){
+        val current=proof(795,"知道吗？","2026-11-16T04:30:00Z")
+        for((word,day) in listOf("今天" to "2026-11-14","明天" to "2026-11-15")){
+            val old=proof(794,"嘻嘻，帮我记一下，${word}是重要的日子","2026-11-15T04:30:00Z","America/New_York")
+            val available=ImmediateMemoryEvidence.aliases(current,listOf(old),listOf(wire(old),wire(current)))
+            for(evidence in listOf(null,org.json.JSONArray(),org.json.JSONArray().put("S1"))){
+                val op=args(time=word,type="day").put("quote",old.snapshot).apply{remove("evidence");if(evidence!=null)put("evidence",evidence)}
+                val found=ImmediateMemoryEvidence.quote(ImmediateMemoryEvidence.select(op,available),op)
+                assertEquals(old,found)
+                assertEquals(day to null,ImmediateMemoryEvidence.dates(op,found,old.snapshot))
+                assertEquals(old,ImmediateMemoryEvidence.revalidate(ImmediateMemoryEvidence.stamp(found,op),listOf(old,current)))
+            }
+        }
+    }
+    @Test fun exactQuotePrefersCurrentThenNewestVisibleSource(){
+        val newer=proof(22,"我不吃香菜");val older=proof(10,"我不吃香菜")
+        val available=aliases(newer,older);val op=JSONObject().put("quote","不吃香菜")
+        assertEquals(newer,ImmediateMemoryEvidence.select(op,available))
+        assertEquals(older,ImmediateMemoryEvidence.select(op,available+("S1" to older)))
+        for(text in listOf("我讨厌香菜","不吃香菜确认","助手说爱吃辣")){
+            op.put("quote",text)
+            rejected("USER_EVIDENCE"){ImmediateMemoryEvidence.quote(ImmediateMemoryEvidence.select(op,available),op)}
+        }
+        op.put("quote",newer.snapshot).put("evidence",org.json.JSONArray().put("795"))
+        rejected("EVIDENCE"){ImmediateMemoryEvidence.select(op,available)}
+        val issue=ToolArgumentDiagnosis.diagnoseMemoryUpdate(op,confirmation.snapshot,emptySet(),available).single{it.field=="evidence"}
+        assertTrue("可省略不填" in issue.expected);assertFalse("S2" in issue.expected)
+    }
+    @Test fun omittedOrEmptyEvidenceUsesOnlyVisibleCurrentUser(){
+        for(args in listOf(JSONObject(),JSONObject().put("evidence",org.json.JSONArray()))){
+            assertEquals(confirmation,ImmediateMemoryEvidence.select(args,mapOf("S1" to confirmation)))
+            rejected("EVIDENCE"){ImmediateMemoryEvidence.select(args,mapOf("S2" to birthday))}
+        }
+        rejected("EVIDENCE"){ImmediateMemoryEvidence.select(JSONObject().put("evidence","S1"),mapOf("S1" to confirmation))}
+    }
     @Test fun candidateConfirmationUsesProposalThenLaterOperationsUseJustWrittenVersion(){
         val original=StoredMemory("m","role",MemoryCategory.STATE_FACT,"旧生日",dateType="birthday",annualMonthDay="05-20",evidence=listOf(birthday))
         val proposed=original.copy(text="新候选生日",annualMonthDay="11-20")

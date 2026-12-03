@@ -37,7 +37,7 @@ class MemoryV2Test {
         val s=repo.sources("a").single();val b=MemoryBatchRepository(repo);val w=b.prepare("a",listOf(s),"mock");b.beginAttempt(w,"test");val add=op(s).put("due_expression","2000-01-01");val id=b.apply(w,add);assertEquals("2000-01-01",repo.memories("a").single().dueDate);assertEquals(MemoryLife.ACTIVE,repo.memories("a").single().life)
         val update=op(s).put("id","two").put("op","UPDATE").put("target","new:one").put("text","Changed current fact").put("category","STATE_FACT").put("tags",JSONArray().put("tea"));b.apply(w,update)
         val complete=JSONObject(update.toString()).put("id","three").put("op","COMPLETE");b.apply(w,complete);assertTrue(b.complete(w,setOf("one","two","three"),3,w.id))
-        val m=repo.memories("a").single();assertEquals(MemoryLife.COMPLETED,m.life);assertEquals(MemoryAbout.BOTH,m.about);assertEquals(listOf("tea"),m.tags);assertEquals(3,repo.history("a",id).size);assertEquals("Garden plan",repo.history("a",id).last().text)
+        val m=repo.memories("a").single();assertEquals(MemoryLife.COMPLETED,m.life);assertEquals(MemoryAbout.BOTH,m.about);assertEquals(listOf("tea"),m.tags);assertEquals(3,repo.memories("a").single{it.id==id}.version);assertEquals("Changed current fact",m.text)
     }
     @Test fun newProtocolRejectsLegacyAndMissingSubjectWithoutRetiring()=runBlocking{
         val s=repo.sources("a").single();val b=MemoryBatchRepository(repo);val w=b.prepare("a",listOf(s),"mock");b.beginAttempt(w,"test")

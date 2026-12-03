@@ -19,7 +19,7 @@ class CompanionPromptTest {
         assertTrue(head.contains("不能假称查过网页"))
         assertFalse(head.contains("只有对方开启主动联系后"));assertFalse(head.contains("不能保证准时联系或一定送到"))
     }
-    @Test fun orderedLayersRawUserAndTwoProgramTails(){
+    @Test fun orderedLayersRawUserAndTimeFooter(){
         val p=RolePrompts(expression="自定义表达 {{character}}",extra="附加要求",examples=listOf(DialogueExample("示例用户","示例回复")),examplesEnabled=true)
         val history=listOf(Message(1,"a","近期原话",true,0),Message(2,"a","近期回复",false,1))
         val result=CompanionPrompt.build(f,p,history,"当前\n用户原文",listOf(PromptReference("记忆","有效事实",true)),listOf("待确认"),Instant.parse("2026-10-25T12:00:00Z"),ZoneId.of("Asia/Shanghai")) as PromptBuild.Ready
@@ -27,16 +27,16 @@ class CompanionPromptTest {
         assertTrue(m[0].content.contains("角色固定要求"));assertTrue(m[0].content.contains("自定义表达 合成甲"));assertFalse(m[0].content.contains(CompanionPrompt.DEFAULT_EXPRESSION))
         assertFalse(m.any{"语气示例" in it.content||it.content in setOf("示例用户","示例回复")})
         assertEquals("近期原话",m[1].content);assertEquals("近期回复",m[2].content);assertEquals(0,m[1].sourcePrefix);assertTrue(m[3].content.contains("有效事实"));assertTrue(m[4].content.contains("待确认"))
-        assertEquals(WireMessage("user","当前\n用户原文"),m[5]);assertTrue(m.single{it.turnContext}.content.contains("2026年10月25日 星期日 20:00"));assertTrue(m.last().thinkingContext);assertFalse(m.any{"内部判断提示" in it.content})
-        assertEquals(1,m.count{it.content.contains("[程序时间参考")});assertEquals(1,m.count{it.content=="当前\n用户原文"});assertEquals(1,m.count{it.content.contains("[思考语言]")});assertEquals("自定义表达 {{character}}",p.expression)
+        assertEquals(WireMessage("user","当前\n用户原文"),m[5]);assertTrue(m.single{it.turnContext}.content.contains("2026年10月25日 星期日 20:00"));assertTrue(m.last().turnContext);assertFalse(m.any{"内部判断提示" in it.content})
+        assertEquals(1,m.count{it.content.contains("[当前时间]")});assertEquals(1,m.count{it.content=="当前\n用户原文"});assertEquals(1,m.count{it.content.contains("[思考语言]")});assertEquals("自定义表达 {{character}}",p.expression)
     }
-    /** 「内部判断提示」已整套删掉：角色以前写过、开过的也不再拼进去，只留程序时间和思考两条尾巴。 */
-    @Test fun oldInternalPromptIsIgnoredAndTailKeepsOnlyTimeAndThinking(){
+    /** 「内部判断提示」已整套删掉：角色以前写过、开过的也不再拼进去，末尾只留程序时间参考。 */
+    @Test fun oldInternalPromptIsIgnoredAndTailKeepsOnlyTime(){
         val old=RolePromptStore.decode("""{"expression":"","extra":"","internalPrompt":"旧的内部规则","internalEnabled":true,"thinkingNone":false}""")
         assertFalse("internalPrompt" in RolePromptStore.encode(old));assertFalse("thinkingNone" in RolePromptStore.encode(old))
         for(p in listOf(RolePrompts(),old)){
             val m=(CompanionPrompt.build(f,p,emptyList(),"hi") as PromptBuild.Ready).request.messages
-            assertFalse(m.any{"内部判断提示" in it.content||"旧的内部规则" in it.content});assertTrue(m.single{it.turnContext}.content.contains("程序时间参考"));assertTrue(m.last().thinkingContext)
+            assertFalse(m.any{"内部判断提示" in it.content||"旧的内部规则" in it.content});assertTrue(m.single{it.turnContext}.content.contains("[当前时间]"));assertTrue(m.last().turnContext)
         }
     }
     @Test fun noSilentHistoryOrCoreTrimming(){
@@ -106,7 +106,7 @@ class CompanionPromptTest {
         assertTrue(fixed.contains(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")));assertEquals(1,fixed.split(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")).size-1);assertFalse(fixed.contains("{{user}}"))
         assertTrue(fixed.contains("别编细节"));assertTrue(fixed.contains("旅人纠正过你的事，就按旅人纠正的来。"))
         assertTrue(fixed.contains("自定义语气"));assertTrue(fixed.contains("保留附加要求"))
-        assertEquals(raw,m.single{it.role=="user"}.content);assertTrue(m.single{it.turnContext}.content.contains("程序时间参考"));assertTrue(m.last().thinkingContext)
+        assertEquals(raw,m.single{it.role=="user"}.content);assertTrue(m.single{it.turnContext}.content.contains("[当前时间]"));assertTrue(m.last().turnContext)
         assertTrue(m.any{"拿不准的记忆，不得当作确定事实" in it.content&&"未确认建议" in it.content})
     }
     @Test fun overhauledPromptsDropCustomerServiceToneAndBackendStateJargon(){
@@ -130,8 +130,8 @@ class CompanionPromptTest {
                 assertFalse("prepared foreground system prompts should not contain '$banned'",banned in systemText)
             }
             val thinking=prepared.request.messages.last().content
-            assertTrue(thinking.contains("不像助手那样分析任务"))
-            assertTrue(thinking.contains("真正符合你本人分寸和口吻"))
+            assertTrue(thinking.contains("别像助手审题"))
+            assertTrue(thinking.contains("真正符合你本人分寸"))
         }
         val polish=RolePolishProtocol.request(RoleCreationText("合成名","话少毒舌。","","短句","",""),config)
         assertTrue(polish.messages.first().content.contains("保留原文的口语感、性格棱角和个人味道"))

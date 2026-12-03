@@ -47,7 +47,11 @@ class OriginalRoleUiTest {
         ui.onNodeWithTag("generate-roles").assertIsEnabled().performClick();ui.waitUntil(15000){vm().candidates.size==3||vm().error.isNotBlank()};assertEquals("calls=$calls, error=${vm().error}",3,vm().candidates.size)
         val batch=vm().candidates;val before=vm().friends.size
         shot("02-generated-synthetic-candidates")
-        ui.onNodeWithTag("candidate-${batch[0].id}").performClick();shot("03-generated-role-detail")
+        ui.onNodeWithTag("candidate-${batch[0].id}").performClick()
+        ui.onNodeWithTag("add-candidate").assertIsDisplayed()
+        ui.onNodeWithText("初见开场白").assertIsDisplayed()
+        ui.onNodeWithTag("role-search-content").assertDoesNotExist()
+        shot("03-generated-role-detail")
         ui.onNodeWithTag("add-candidate").performClick();ui.waitUntil(15000){vm().friends.size==before+1&&!vm().busy}
         ui.onNodeWithTag("add-candidate").assertIsNotEnabled()
         runBlocking{val context=InstrumentationRegistry.getInstrumentation().targetContext;val store=Store(context,fixture.database);try{
@@ -70,6 +74,7 @@ class OriginalRoleUiTest {
         ui.onNodeWithTag("role-requirements").performTextInput("合成测试：温柔的园艺师");hideKeyboard()
         ui.onNodeWithTag("generate-roles").performClick();ui.waitUntil(10000){calls==1}
         ui.onNodeWithTag("role-generation-waiting").assertExists()
+        shot("waiting-folded-cards")
         ui.onNodeWithTag("role-requirements").assertIsNotEnabled();ui.onNodeWithTag("generate-roles").assertDoesNotExist()
         ui.runOnIdle{repeat(4){vm().findAgain()}};assertEquals(1,calls)
         ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)

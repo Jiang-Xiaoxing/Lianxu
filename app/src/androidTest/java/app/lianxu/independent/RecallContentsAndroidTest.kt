@@ -32,14 +32,13 @@ class RecallContentsAndroidTest {
         assertTrue(text.startsWith(result));assertTrue(result.length<text.length);assertTrue(result.length<=600)
         assertFalse(Gson().toJson(refs).contains("只显示实际回想片段"))
     }
-    @Test fun laterMemoryEditsKeepTheExactEarlierVersion()=runBlocking{
+    @Test fun laterMemoryEditsShowTheCurrentText()=runBlocking{
         val m=memory();val refs=memoryRefs(m)
         repo.manualSave("a",m.id,"后来改成喜欢晴天。",m.category,false,false,m.about)
-        assertEquals(listOf(RecallContentPart.Text(m.text)),parts(refs))
+        assertEquals(listOf(RecallContentPart.Text("后来改成喜欢晴天。")),parts(refs))
     }
     @Test fun deletingMemoryHidesItWithoutReadingCorruptOldSnapshots()=runBlocking{
         val m=memory();val refs=memoryRefs(m);repo.deleteMemory("a",m.id)
-        db.update("memory_history",ContentValues().apply{put("json","bad json")},"memory_id=? AND version=1",arrayOf(m.id))
         assertEquals(listOf(RecallContentPart.Deleted),parts(refs))
     }
     @Test fun gistAndTraceDoNotExpandIntoUnrecalledFullMemory()=runBlocking{
@@ -60,13 +59,13 @@ class RecallContentsAndroidTest {
         assertEquals(texts,parts(refs).filterIsInstance<RecallContentPart.Text>().map{it.value})
         assertEquals(before,Gson().toJson(output))
     }
-    @Test fun normalHistorySnippetUsesItsOldVersionAfterAnEditAndHidesAfterRetraction()=runBlocking{
+    @Test fun normalHistorySnippetUsesCurrentTextAfterAnEditAndHidesAfterRetraction()=runBlocking{
         val old="那次我们一起在窗边听雨。";val turn=dialogue(old);val row=historyRow(turn,old,2,8)
         val capture=RecallContentCapture(repo,"a")
         val refs=capture.capture(listOf(row),mapOf("status" to "found","results" to listOf(row)),listOf(RecallContentOrigin("message",turn.userMessageId.toString(),1,"full")))
         assertNotNull(refs)
         val changes=SourceChanges(repo);changes.confirm(changes.preview("a",turn.userMessageId,"user","改写后的聊天内容",false))
-        assertEquals(listOf(RecallContentPart.Text(old.substring(2,10))),parts(refs))
+        assertEquals(listOf(RecallContentPart.Text("改写后的聊天内容")),parts(refs))
         changes.confirm(changes.preview("a",turn.userMessageId,"user","",true))
         assertEquals(listOf(RecallContentPart.Deleted),parts(refs))
     }

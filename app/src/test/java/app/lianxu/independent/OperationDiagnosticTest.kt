@@ -56,7 +56,7 @@ class OperationDiagnosticTest {
     }
 
     @Test fun backupPasswordVerificationKeepsNeitherPasswordNorKeyInEitherExport() {
-        val root = JsonParser.parseString("""{"includesKeys":true,"models":[{"config":{"id":"test"},"key":"$secret"}]}""").asJsonObject
+        val root = JsonParser.parseString("""{"includesKeys":true,"models":[{"config":{"id":"test","providerId":"custom","baseUrl":"https://example.invalid"},"key":"$secret"}]}""").asJsonObject
         val password = ("correct-" + secret).toCharArray()
         val sealed = BackupKeySeal.seal(root, password, iterations=100_000)
         assertTrue(runCatching { BackupKeySeal.open(sealed, null) }.exceptionOrNull() is BackupKeySeal.NeedsPassword)

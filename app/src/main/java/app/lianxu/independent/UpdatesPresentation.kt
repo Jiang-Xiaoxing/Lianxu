@@ -20,6 +20,24 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        80L->listOf("表情单独发送，草稿和引用继续保留","回复前默认等 2 秒，可在设置中调整","连发表情和文字后一起回复","角色可以连续几轮斗图，引用时也会标明表情")
+        79L->listOf(
+            "你和角色都能发静图与 GIF，聊天里直接播放",
+            "一键补全表情标签，也可手填后用文字模型聊",
+            "角色能自己选表情，主动发过后歇两轮",
+            "从底部轻抽屉查看总结进度、重试失败任务",
+            "保留正文大括号，编辑记忆条数与回顾间隔有上限",
+            "换页保护在途总结，备份恢复和表情重试及时刷新"
+        )
+        78L->listOf(
+            "万轮长聊发送更快，占用的内存更少",
+            "暖纸记忆规则可手输轮数，默认 40 / 30",
+            "记忆向量分批建索引，删除记忆会清掉派生总结",
+            "备份密钥核对服务商和地址，覆盖角色会清理旧草稿",
+            "流式回复及时收尾，编辑原话会更新引用",
+            "视频缩略图单独缓存，语音临时断网可恢复",
+            "启动时隔离损坏的模型配置，读取失败可重试"
+        )
         66L->listOf(
             "重做聊天长按暖纸胶囊菜单，支持复制、保存相册与引用回复。",
             "新增每日主动轻规划、夜间免打扰、独立回顾模型与三栏内心页。",
@@ -53,6 +71,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        84L,83L,82L,81L,80L,79L,78L->note.changes
         66L->listOf(
             "重做聊天长按暖纸细胶囊菜单，支持按气泡复制、语音转文字、保存相册与引用回复。思考随回复完成而收起，展开长文时边缘渐隐，工具节点执行中轻轻呼吸，结束后用柔绿或柔赭红提示结果。",
             "主动联系升级为每日轻规划，新增夜间免打扰、后台运行引导与柔和页面过渡。",

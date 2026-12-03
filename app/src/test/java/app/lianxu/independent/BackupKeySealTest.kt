@@ -10,8 +10,8 @@ class BackupKeySealTest {
     private val secret="sk-synthetic-backup-key-0001"
     private fun root(keys:Boolean)=JsonObject().apply{
         addProperty("scope","all");add("roles",JsonArray());add("preferences",JsonObject());add("selections",JsonObject());addProperty("includesKeys",keys)
-        add("models",JsonArray().apply{add(JsonObject().apply{add("config",JsonObject().apply{addProperty("id","chat-1");addProperty("name","合成")});if(keys)addProperty("key",secret)})
-            add(JsonObject().apply{add("config",JsonObject().apply{addProperty("id","empty-2")});if(keys)addProperty("key","")})})
+        add("models",JsonArray().apply{add(JsonObject().apply{add("config",JsonObject().apply{addProperty("providerId","custom");addProperty("baseUrl","https://example.invalid/v1");addProperty("id","chat-1");addProperty("name","合成")});if(keys)addProperty("key",secret)})
+            add(JsonObject().apply{add("config",JsonObject().apply{addProperty("providerId","custom");addProperty("baseUrl","https://example.invalid/v1");addProperty("id","empty-2")});if(keys)addProperty("key","")})})
     }
     @Test fun sealedBackupNeverHoldsThePlainKeyAndOpensWithTheSamePassword(){
         val sealed=BackupKeySeal.seal(root(true),"correct horse".toCharArray(),iterations=100_000)
@@ -20,6 +20,22 @@ class BackupKeySealTest {
         assertTrue(sealed["models"].asJsonArray.all{!it.asJsonObject.has("key")})
         val opened=BackupKeySeal.open(sealed,"correct horse".toCharArray())
         assertEquals(root(true),opened)
+    }
+    @Test fun v2RejectsEditedDestinationsAndMissingModels(){
+        val password="correct horse".toCharArray()
+        val sealed=BackupKeySeal.seal(root(true),password,iterations=100_000)
+        for(field in listOf("id","baseUrl","providerId")){
+            val altered=sealed.deepCopy()
+            altered["models"].asJsonArray[0].asJsonObject["config"].asJsonObject.addProperty(field,"other")
+            assertThrows(BackupKeySeal.EndpointChanged::class.java){BackupKeySeal.open(altered,password)}
+        }
+        sealed["models"].asJsonArray.remove(0)
+        assertThrows(BackupKeySeal.EndpointChanged::class.java){BackupKeySeal.open(sealed,password)}
+    }
+    @Test fun originalV1CiphertextStillOpens(){
+        val old=root(false).apply{addProperty("includesKeys",true)}
+        old.add(BackupKeySeal.FIELD,com.google.gson.JsonParser.parseString("""{"v":1,"kdf":"PBKDF2WithHmacSHA256","iterations":100000,"salt":"AAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","data":"JiYKuEmJfdGk+JhXrudJEloj7tvuqFuoB45xxSkf5g1oJ5il1fc4EOsjw6WOR/Sh3VeQnDIo+cciCw=="}"""))
+        assertEquals("synthetic-old",BackupKeySeal.open(old,"legacy123".toCharArray())["models"].asJsonArray[0].asJsonObject["key"].asString)
     }
     @Test fun wrongPasswordSaysSo(){
         val sealed=BackupKeySeal.seal(root(true),"correct horse".toCharArray(),iterations=100_000)

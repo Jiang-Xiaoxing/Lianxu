@@ -39,7 +39,7 @@ class RecallRecoveryAndroidTest {
   val t=begin();var n=0
   val result=runtime(t).run(config,"synthetic-only",request(),client{r->when(n++){
    0->ask(call("bad","agent_history_read","{\"message_id\":\"zznomatchxx\"}"))
-   1->{assertFalse(outputs(r).last().getBoolean("success"));assertTrue(reads(r));ask(call("other","agent_memory_read","{\"query\":\"garden\"}"))}
+   1->{assertFalse(outputs(r).last().getBoolean("success"));assertTrue(reads(r));ask(call("other","agent_recall_search","{\"query\":\"garden\"}"))}
    else->{assertTrue(outputs(r).last().getJSONArray("results").length()>0);TextChatResult.Success("final")}
   }})
   assertTrue(result is TextChatResult.Success);assertEquals(3,n)

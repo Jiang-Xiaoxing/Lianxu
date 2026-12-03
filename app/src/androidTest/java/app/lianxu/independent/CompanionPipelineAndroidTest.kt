@@ -248,15 +248,16 @@ class CompanionPipelineAndroidTest {
         core.forget("a",a.userMessageId)
         val after=core.snapshot("a");assertFalse(after.prompt.contains("合成秘密甲"));assertTrue(after.prompt.contains("合成爱好乙"))
         assertFalse(core.current(before))
-        assertTrue(ProcessingRepository(store).sources("a").isEmpty()) // mixed old assistant context is conservatively excluded
-        assertTrue(ledger.completedMessages("a").isEmpty())
+        assertEquals(listOf(b.userMessageId),ProcessingRepository(store).sources("a").map{it.source.turnId})
+        val history=ledger.completedMessages("a")
+        assertTrue(history.any{it.id==b.userMessageId});assertFalse(history.any{it.id==a.userMessageId})
         assertTrue(store.messages().any{it.text=="合成秘密甲"})
         assertEquals(1,core.recall("a",listOf("爱好"),5).size)
         assertTrue(core.recall("a",listOf("秘密"),5).isEmpty())
         assertEquals(0,core.recall("b",listOf("爱好"),5).size)
         assertNotEquals(a.userMessageId,b.userMessageId)
     }
-    @Test fun forgottenSourceCannotReturnThroughManualHistoryOrPendingCandidate():Unit=runBlocking{
+    @Test fun withdrawalChecksCurrentEvidenceAndInvalidatesDependentCandidates():Unit=runBlocking{
         val t=event("合成不再使用的事实")
         val repo=ProcessingRepository(store);val source=repo.sources("a").single()
         val original=StoredMemory("historical-private","a",MemoryCategory.EXPERIENCE_MEMORY,"合成不再使用的事实",about=MemoryAbout.USER,
@@ -264,13 +265,12 @@ class CompanionPipelineAndroidTest {
         repo.tx{repo.saveMemory(it,original)}
         repo.manualSave("a",original.id,original.text,original.category,false,true,MemoryAbout.USER)
         val manual=repo.memories("a").single();assertTrue(manual.evidence.isEmpty())
-        repo.tx{repo.candidate(it,"a",manual.id,manual,"合成人工历史候选","old-candidate")}
+        repo.tx{repo.candidate(it,"a",manual.id,original,"合成人工历史候选","old-candidate")}
         core.forget("a",t.userMessageId)
-        assertFalse(repo.memories("a").single().valid)
+        assertEquals(manual,repo.memories("a").single())
         assertFalse(repo.candidates("a").single().valid)
-        assertTrue(runCatching{repo.restore("a",manual.id,manual.version)}.isFailure)
         assertTrue(runCatching{repo.resolveCandidate("a","old-candidate",true,repo.memories("a").single().version)}.isFailure)
-        assertTrue(repo.read{repo.usableMemories(it,"a").isEmpty()})
+        assertTrue(repo.read{repo.usableMemories(it,"a").any{m->m.id==manual.id}})
         assertTrue(store.messages().any{it.text==original.text})
     }
     @Test fun lateBackgroundResultCannotWriteAfterForgetOrPolicyChange():Unit=runBlocking{
@@ -489,17 +489,20 @@ class CompanionPipelineAndroidTest {
     // 后台跑一次会顺手排上关系主动联系（relationship: 开头），这里只看事件自己那一条。
     private fun worker(id:String)=TestListenableWorkerBuilder<CompanionWorker>(context).setInputData(Data.Builder().putString("opportunity",id).build()).build()
     private fun opportunityState(id:String)=store.readableDatabase.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getString(0)}
-    @Test fun laterWorkerExcludesForgottenDialogueAndItsDerivedRepliesWithoutDeletingRawChat():Unit=runBlocking{
+    @Test fun laterWorkerKeepsIndependentTurnsAfterForget():Unit=runBlocking{
         val allowed=event("仍可使用的合成话题哨兵").let{initial->ledger.all().single{it.id==initial.id}}
         val forgotten=event("已经忘记的合成秘密哨兵",reply="忘记前对秘密的合成回复哨兵").let{initial->ledger.all().single{it.id==initial.id}}
-        val derivative=event("仍可独立使用的合成后续事实",reply="衍生回复重述：已经忘记的合成秘密哨兵").let{initial->ledger.all().single{it.id==initial.id}}
+        val derivative=event("仍可独立使用的合成后续事实",reply="下次可以接着聊这个话题").let{initial->ledger.all().single{it.id==initial.id}}
         for(turn in listOf(allowed,forgotten,derivative))assertNotNull("检查实际持久化后的助手消息",turn.assistantMessageId)
         event("另一个角色的合成私话哨兵",role="b")
+        assertEquals(0,android.database.DatabaseUtils.queryNumEntries(store.readableDatabase,"companion_uses").toInt())
+        store.writableDatabase.execSQL("INSERT INTO companion_uses VALUES(?,?,?,?)",arrayOf<Any>("a",derivative.userMessageId,forgotten.userMessageId,1))
         core.forget("a",forgotten.userMessageId)
         assertTrue("独立的用户事实仍有效",core.snapshot("a","仍可独立使用的合成后续事实").prompt.contains("仍可独立使用的合成后续事实"))
         val history=core.contactHistory("a")
         assertTrue(history.any{it.id==allowed.userMessageId})
-        assertFalse(history.any{it.id in setOf(forgotten.userMessageId,forgotten.assistantMessageId,derivative.userMessageId,derivative.assistantMessageId)})
+        assertFalse(history.any{it.id in setOf(forgotten.userMessageId,forgotten.assistantMessageId)})
+        assertTrue(history.any{it.id==derivative.assistantMessageId})
         workerScenario{o,_->
             var calls=0
             AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{

@@ -24,7 +24,9 @@ class ChatSubmissionUiTest {
     private fun open():AppState {
         lateinit var vm:AppState
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
-        ui.waitUntil(15000){vm.ready};ui.runOnIdle{vm.open("chat","seed-lin")}
+        ui.waitUntil(15000){vm.ready}
+        runBlocking { vm.processing.store.setPreference(ReplyDelay.KEY,"0") }
+        ui.runOnIdle{vm.open("chat","seed-lin")}
         return vm
     }
     private fun messages()=runBlocking {
@@ -45,7 +47,7 @@ class ChatSubmissionUiTest {
     private fun delayedPersistenceKeepsNewDraft(replacement:String?,recreate:Boolean=false){
         holdFirst=true;val vm=open();val blocked=CompletableDeferred<Any?>()
         ui.runOnIdle{
-            val runner=AppState::class.java.getDeclaredField("runner").apply{isAccessible=true}.get(vm)
+            val runner=AppState::class.java.getDeclaredMethod("getRunner").apply{isAccessible=true}.invoke(vm)
             val queue=ConversationRunner::class.java.getDeclaredField("inputs").apply{isAccessible=true}.get(runner)
             @Suppress("UNCHECKED_CAST")
             val tails=ChatInputQueue::class.java.getDeclaredField("tails").apply{isAccessible=true}.get(queue) as MutableMap<String,Any>

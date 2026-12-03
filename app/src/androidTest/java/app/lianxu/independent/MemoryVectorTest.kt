@@ -21,14 +21,70 @@ class MemoryVectorTest {
         var action:suspend(List<String>)->List<DoubleArray> = {rows->rows.map{doubleArrayOf(1.0,0.0)}}
         override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>{requests+=texts;return action(texts)}
     }
+    @Test fun queryDeadlineDisconnectsBlockedResponseBeforeReturningToChat():Unit=runBlocking {
+        memory();vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val access=ModelAccess(vault);MemoryVectorIndex(repo,access,Fake()).index("a")
+        val entered=java.util.concurrent.CountDownLatch(1);val closed=java.util.concurrent.CountDownLatch(1)
+        val http=HttpsMemoryEmbeddingClient(HttpsConnectionFactory{url->object:ProviderMockConnection(url,""){
+            override fun getInputStream()=object:java.io.InputStream(){
+                override fun read():Int {entered.countDown();closed.await(8,java.util.concurrent.TimeUnit.SECONDS);return -1}
+            }
+            override fun disconnect(){closed.countDown()}
+        }})
+        val start=android.os.SystemClock.elapsedRealtime()
+        assertTrue(MemoryVectorIndex(repo,access,http).scores("a","new query").isEmpty())
+        assertEquals(0L,entered.count)
+        assertTrue("request stayed blocked",android.os.SystemClock.elapsedRealtime()-start<2700)
+        assertTrue("connection was not closed",closed.await(1,java.util.concurrent.TimeUnit.SECONDS))
+    }
+    @Test fun backgroundBailianV4IndexesAllTwentyOneMemories()=runBlocking{
+        vault.save(config.copy(providerId="bailian-cn",baseUrl="https://dashscope.aliyuncs.com/compatible-mode/v1",modelId="text-embedding-v4"),"synthetic-only")
+        repeat(21){memory("garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake();MemoryVectorIndex(repo,ModelAccess(vault),fake).index("a")
+        assertEquals(listOf(10,10,1),fake.requests.map{it.size})
+    }
+    @Test fun upgrading22DropsOnlyRebuildableVectorRows()=runBlocking {
+        val m=memory()
+        val db=store.writableDatabase
+        db.execSQL("DROP TABLE memory_vectors")
+        db.execSQL("INSERT INTO preferences VALUES(?,?)",arrayOf("memory-vectors-v1:a","x".repeat(3*1024*1024)))
+        db.execSQL("INSERT INTO preferences VALUES('retained-setting','kept')")
+        db.version=22;store.close()
+        store=Store(c,name);repo=ProcessingRepository(store)
+        assertEquals(24,store.readableDatabase.version)
+        assertEquals("kept",store.preference("retained-setting",""))
+        assertEquals("",store.preference("memory-vectors-v1:a",""))
+        assertEquals(m.id,repo.memories("a").single().id)
+        assertTrue(MemoryVectorStore.fingerprints(store.readableDatabase,"a","model").isEmpty())
+    }
+    @Test fun threeHundredTwentyEmbeddingsRemainSearchableAcrossCursorWindows()=runBlocking {
+        repo.tx{db->repeat(320){n->repo.saveMemory(db,StoredMemory("row-$n","a",MemoryCategory.STATE_FACT,"garden $n",manual=true,about=MemoryAbout.USER))}}
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake().apply{action={rows->rows.map{DoubleArray(1024){(it+1)/1025.0}}}}
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        repeat(10){index.index("a")}
+        assertEquals(320,MemoryVectorStore.fingerprints(store.readableDatabase,"a",ModelAccess(vault).credential(ModelPurpose.EMBEDDING)!!.stamp).size)
+        assertEquals(320,index.scores("a","query").size)
+    }
+    @Test fun oversizedDocumentDoesNotBlockShortDocuments()=runBlocking {
+        vault.save(config.copy(providerId="qianfan",baseUrl="https://qianfan.baidubce.com/v2",modelId="embedding-v1"),"synthetic-only")
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        repeat(35){memory("中".repeat(1100)+it)}
+        val short=memory("short garden");val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        index.index("a")
+        assertEquals(listOf("short garden"),fake.requests.flatten().map{it.trim()})
+        val facts=repo.memories("a").map{SemanticFact(it.id,it)}
+        assertEquals(setOf(short.id),index.semanticVectors("a",facts,ModelAccess(vault).credential(ModelPurpose.EMBEDDING)!!){true}.keys)
+        assertEquals(1,fake.requests.size)
+    }
     @Test fun unconfiguredVectorPurposeNeverCallsBackend()=runBlocking{
         memory();val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
         index.index("a");assertTrue(index.scores("a","garden").isEmpty());assertTrue(fake.requests.isEmpty())
     }
     @Test fun backgroundDocumentsAreBoundedAndForegroundOnlyEmbedsOneQuery()=runBlocking{
         repeat(40){memory("garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
-        index.index("a");assertEquals(listOf(16,16),fake.requests.map{it.size});val scores=index.scores("a","query")
-        assertEquals(32,scores.size);assertEquals(listOf("query"),fake.requests.last());assertEquals(3,fake.requests.size)
+        index.index("a");assertEquals(listOf(32),fake.requests.map{it.size});val scores=index.scores("a","query")
+        assertEquals(32,scores.size);assertEquals(listOf("query"),fake.requests.last());assertEquals(2,fake.requests.size)
         index.index("a");assertEquals(8,fake.requests.last().size);assertEquals(40,index.scores("a","query").size)
     }
     @Test fun editedDeletedExpiredAndCrossRoleRecordsCannotUseStaleVectors()=runBlocking{
@@ -101,7 +157,7 @@ class MemoryVectorTest {
         val scores=index.scores("a","query");assertEquals(setOf("${u.id}@1","${v.id}@1"),scores.keys)
         val refs=repo.references("a","query",999,scores);val wire=(CompanionPrompt.build(Friend("a","A","Synthetic"),RolePrompts(),emptyList(),"query",refs.valid,refs.pending) as PromptBuild.Ready).request.messages
         assertFalse(wire.any{"old-coffee-sentinel" in it.content});assertTrue(wire.any{"unrelated garden" in it.content})
-        assertEquals(a,repo.history("a",a.id).last());assertEquals(u,repo.memories("a").first{it.id==u.id})
+        assertEquals(a.copy(version=a.version+1,valid=false),repo.memories("a").single{it.id==a.id});assertEquals(u,repo.memories("a").first{it.id==u.id})
         repo.read{db->val graph=MemoryAssociations(repo);assertEquals(2,graph.read(db,"a").size);assertEquals(1,graph.verified(db,"a",repo.usableMemories(db,"a")).size)}
     }
 }

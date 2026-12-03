@@ -40,7 +40,7 @@ class CoreRetentionTest {
         assertTrue(repo.references("a","episode",source.user.id).valid.any{it.memoryId=="episode"})
         repo.tx{MemoryForgetting.put(it,episode,MemoryRecallState(now,0,120.0,10.0))}
         assertFalse(repo.references("a","episode",source.user.id).valid.any{it.memoryId=="episode"})
-        assertEquals(listOf(1),repo.history("a","episode").map{it.version})
+        assertEquals(1,repo.memories("a").single{it.id=="episode"}.version)
     }
     @Test fun expiredAndDisputedCoreDoNotPushUsableEpisodesOut()=runBlocking {
         repo.savePolicy("a",ProcessingPolicy(coreGoal=1000))

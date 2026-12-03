@@ -47,6 +47,22 @@ class RoleCausalAndroidTest {
         }
         return first to second
     }
+    @Test fun scheduledMessagesSupportFeedbackUntilTheirOwnMessageIsForgotten():Unit=runBlocking{
+        val db=store.writableDatabase
+        for((index,id) in listOf("daily:example","daily:manual:example").withIndex()){
+            db.execSQL("INSERT INTO companion_opportunities(id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?,'a',NULL,0,0,1,1,2,'合成','sent')",arrayOf(id))
+            db.execSQL("INSERT INTO messages(friend_id,body,mine,created) VALUES('a',?,0,?)",arrayOf<Any>("主动提醒$index",now))
+            val message=android.database.DatabaseUtils.longForQuery(db,"SELECT last_insert_rowid()",null)
+            db.execSQL("INSERT INTO companion_receipts(message_id,role,opportunity_id,delivery) VALUES(?,'a',?,'unknown')",arrayOf<Any>(message,id))
+            val response=event("这次提醒很及时"){json,c->
+                assertEquals(message,c.actions.single{it.replyId==message}.source.turnId)
+                json.put("feedback",JSONArray().put(JSONObject().put("actionMessage",message).put("verdict","helpful").put("quote","很及时")))
+            }
+            assertEquals(message,core.roleContext("a",SourceRef("a",0,0)).entries.single{it.source.turnId==response.userMessageId}.flow.feedback.single().actionMessage)
+            core.forget("a",message)
+            assertTrue(core.roleContext("a",SourceRef("a",0,0)).entries.none{it.source.turnId==response.userMessageId})
+        }
+    }
     @Test fun experienceActualResultAutonomousRevisionAndLaterSelectionAreLinked():Unit=runBlocking {
         experience()
         val state=core.roleContext("a",SourceRef("a",0,0));assertEquals("active",state.learning.single().state)

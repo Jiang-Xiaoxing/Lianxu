@@ -87,17 +87,19 @@ class AdaptiveMemoryEngineTest {
     }
     @Test fun productionRunnerKeepsSeventyShortRoundsAndRepliesWithoutForegroundAccounting()=runBlocking {
         turns(70);val config=vault.list().single();vault.save(config.copy(contextTokens=64000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
-        var stages=0;var finalMessages=0
+        val history = ChatLedger(store).completedMessages("a").map { it.id.toString() }
+        assertEquals(140,history.size)
+        var stages=0;var finalMessages=emptyList<String>()
         val transport=object:TextChatClient {override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
             assertEquals("synthetic-key-only",key);assertTrue(sentCost(request)<=config.contextTokens)
             syntheticCompanionStage(request)?.let{stages++;return it}
-            assertFalse(request.messages.last().content.contains("target_dialogue"));finalMessages=request.messages.count{it.sourceMessageId.isNotBlank()}
+            assertFalse(request.messages.last().content.contains("target_dialogue"));finalMessages=request.messages.map{it.sourceMessageId}.filter{it.isNotBlank()}
             return TextChatResult.Success("合成正式回复")
         }}
         val runner=runner(transport);withContext(Dispatchers.Main){assertTrue(runner.send("a","今天好吗"){})}
         withTimeout(20000){while("a" in runner.sending)delay(20)}
         val last=ChatLedger(store).all().last();assertEquals(TurnState.COMPLETED,last.state)
-        assertEquals(0,stages);assertEquals(140,finalMessages);assertEquals(71,repo.recentSources("a").size)
+        assertEquals(0,stages);assertEquals(history + last.userMessageId.toString(),finalMessages);assertEquals(71,repo.recentSources("a").size)
     }
     @Test fun productionRunnerSummarizesLongHistoryThenPublishesReply()=runBlocking {
         turns(10,500);val config=vault.list().single();vault.save(config.copy(contextTokens=16000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)

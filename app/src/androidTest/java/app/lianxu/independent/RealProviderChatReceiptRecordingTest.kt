@@ -172,15 +172,15 @@ class RealProviderChatReceiptRecordingTest {
         ui.onNodeWithTag("tab-1").performClick()
         ui.waitUntil(30000) { ui.onAllNodesWithTag("friend-row-seed-lin").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        ui.waitUntil(30000) { ui.onAllNodesWithTag("role-processing-open").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("role-processing-open").performScrollTo().performClick()
+        ui.waitUntil(30000) { ui.onAllNodesWithTag("role-inner-world-open").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
         ui.waitUntil(30000) { ui.onAllNodesWithTag("memory-list").fetchSemanticsNodes().isNotEmpty() }
         texts.forEach { t -> assertTrue("记忆页里应有这条内容：$t", ui.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()) }
         android.os.SystemClock.sleep(1500)
         shot("05-memory-page")
         android.os.SystemClock.sleep(600)
         ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(30000) { ui.onAllNodesWithTag("role-processing-open").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(30000) { ui.onAllNodesWithTag("role-inner-world-open").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("back").performClick()
         ui.waitUntil(30000) { ui.onAllNodesWithTag("tab-0").fetchSemanticsNodes().isNotEmpty() }
     }

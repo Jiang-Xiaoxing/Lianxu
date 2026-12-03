@@ -52,7 +52,7 @@ class ProcessingEngineTest {
         source.confirm(impact)
         try{batches.complete(w,setOf("one"),1,w.id);fail()}catch(e:ProcessingRejected){assertEquals("SOURCE_CHANGED",e.code)}
         assertEquals(0L,repo.cursor("a"));assertEquals(2L,repo.sources("a").single().source.version)
-        assertEquals(s.user.text,source.history("a",s.user.id).last().body)
+        assertEquals("修改后的原话",repo.sources("a").single().user.text)
         assertEquals("人工原文",repo.memories("a").single().text)
     }
     /**
@@ -110,8 +110,8 @@ class ProcessingEngineTest {
         assertEquals(1,impact.memories.size);assertTrue(repo.memories("a").single().valid);changes.confirm(impact)
         val memory=repo.memories("a").single();assertFalse(memory.valid);assertTrue(memory.locked);assertEquals(1,repo.candidates("a").size)
         assertTrue(repo.reference("a","合成花园",999).first.isEmpty());assertEquals(source.user.text,memory.evidence.single().snapshot)
-        assertEquals("【已撤回】",store.messages().first{it.id==source.user.id}.text);assertEquals(source.user.text,changes.history("a",source.user.id).last().body)
-        assertEquals(3,repo.history("a",id).size)
+        assertEquals("【已撤回】",store.messages().first{it.id==source.user.id}.text)
+        assertEquals(3,repo.memories("a").single{it.id==id}.version)
     }
     @Test fun runnerUsesMemoryBeforeChatAndInjectsSavedFactsOnlyForOwner()=runBlocking{
         repo.saveMemoryRules(MemoryRules(1,1,15));repeat(2){turn(text="合成原话".repeat(400),reply="合成旧回复".repeat(1800))}

@@ -15,7 +15,7 @@ class RecallContentBackupTest {
         assertTrue(mapped.contains("new-memory"));assertTrue(mapped.contains("42"));assertFalse(mapped.contains("\"12\""))
     }
     @Test fun missingExportOrImportReferencesAreDroppedRatherThanMispointed(){
-        assertFalse(ChatToolJournal.forBackup(raw(listOf(ref())),emptySet()).contains("recallRefs"))
+        assertTrue(ChatToolJournal.forBackup(raw(listOf(ref())),emptySet()).contains(ChatToolJournal.DELETED_MEMORY))
         assertFalse(ChatToolJournal.remapBackup(raw(listOf(ref("message","12"))),emptyMap()).contains("recallRefs"))
     }
     @Test fun extraTextFieldsAndInvalidMetadataAreRejected(){
@@ -27,7 +27,7 @@ class RecallContentBackupTest {
     }
     @Test fun partialMissingReferencesAndExplicitNullKeepTheirSafeBoundary(){
         val saved=ChatToolJournal.forBackup(raw(listOf(ref(),ref(id="missing"))),setOf("m"))
-        ChatToolJournal.validateBackup(saved,setOf("m"));assertTrue(saved.contains("null"));assertTrue(saved.contains("\"id\":\"m\""))
+        ChatToolJournal.validateBackup(saved,setOf("m"));assertTrue(saved.contains(ChatToolJournal.DELETED_MEMORY));assertTrue(saved.contains("\"id\":\"m\""))
         val nullValue="""[{"id":"old","attempt":1,"title":"想起来了","state":"success","recallRefs":null}]"""
         ChatToolJournal.validateBackup(nullValue,emptySet());ChatToolJournal.remapBackup(nullValue,emptyMap())
         val noMessage=ChatToolJournal.forBackup(raw(listOf(ref(),ref("message","12"))),setOf("m"),emptySet())

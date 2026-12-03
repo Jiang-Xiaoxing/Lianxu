@@ -428,7 +428,7 @@ class GoMemoryRealUiTest {
                 ui.waitForIdle();shot("ui-contact-final-chat")
             }else{
             ui.mainClock.autoAdvance=true
-            ui.onNodeWithTag("chat-role-detail").performClick();ui.onNodeWithTag("role-processing-open").performScrollTo().performClick()
+            ui.onNodeWithTag("chat-role-detail").performClick();ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
             ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
             val before=snapshot();check(before.getJSONArray("batches").length()==0){"Unexpected earlier summary; cannot attribute this UI click"}
             if(mutationMode){
@@ -443,7 +443,8 @@ class GoMemoryRealUiTest {
                 ui.waitUntil(10000){ui.onAllNodesWithTag("memory-batch-failure").fetchSemanticsNodes().any{n->n.config.getOrNull(SemanticsProperties.Text).orEmpty().any{"缺少必填字段 id" in it.text}}}
                 ui.onNodeWithTag("memory-batch-failure").assertIsDisplayed()
                 val detailed=ui.onNodeWithTag("memory-batch-failure").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString{it.text}
-                val shown=ui.onNodeWithTag("memory-task-status").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString{it.text}
+                ui.onNodeWithTag("memory-task-status").assertTextEquals("待重试")
+                val shown=ui.onNodeWithTag("memory-task-detail").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString{it.text}
                 check(shown==processingMessage("FORMAT")){"Failure task text was not shown"}
                 synchronized(lock){summary!!.put("syntheticFailure",failed).put("memoriesUnchangedAfterSyntheticFailure",unchanged).put("failureUiText",shown).put("detailedFailureUiText",detailed);save()}
                 shot("ui-summary-synthetic-failed");check(unchanged){"Synthetic invalid summary changed memories"}

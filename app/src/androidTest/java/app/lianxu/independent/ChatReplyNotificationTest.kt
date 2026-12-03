@@ -45,7 +45,7 @@ class ChatReplyNotificationTest {
         while (!condition()) delay(100)
     }
 
-    private fun chat(test: suspend (ActivityScenario<MainActivity>, AppState) -> Unit) {
+    private fun chat(sticker:Boolean=false,test: suspend (ActivityScenario<MainActivity>, AppState) -> Unit) {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var vm: AppState
             scenario.onActivity { vm = ViewModelProvider(it)[AppState::class.java] }
@@ -55,7 +55,12 @@ class ChatReplyNotificationTest {
                         until { vm.ready }
                         vm.open("chat", role)
                         assertTrue(vm.isReadingChat(role))
-                        assertTrue(vm.send("合成测试输入"))
+                        if(sticker) withContext(Dispatchers.IO) {
+                            val store=vm.processing.store
+                            Stickers.add(store,StickerFixtures.gif.inputStream())
+                            Stickers.update(store.writableDatabase,Stickers.list(store.readableDatabase).single(),"挥手")
+                        }
+                        assertTrue(vm.send(if(sticker)"发个挥手表情包" else "合成测试输入"))
                     }
                     withTimeout(45_000) { received.await() }
                     if (manager.areNotificationsEnabled()) until { waiting().isNotEmpty() }
@@ -68,7 +73,7 @@ class ChatReplyNotificationTest {
         }
     }
 
-    private suspend fun settled(vm: AppState, state: TurnState) = withContext(Dispatchers.Main) {
+    private suspend fun settled(vm: AppState, state: TurnState, expectedText:String=reply) = withContext(Dispatchers.Main) {
         val finished = withTimeoutOrNull(45_000) {
             while (vm.turns.singleOrNull()?.state != state || vm.isReplying(role)) delay(100)
             true
@@ -76,12 +81,22 @@ class ChatReplyNotificationTest {
         assertEquals("Expected $state, got ${vm.turns.map { it.state to it.failure }} (active=${vm.isReplying(role)})", true, finished)
         if (state == TurnState.COMPLETED) {
             val id = vm.turns.single().assistantMessageId
-            assertEquals(reply, vm.messages.single { it.id == id }.text)
+            assertEquals(expectedText, vm.messages.single { it.id == id }.text)
         }
         until { waiting().isEmpty() }
     }
 
-    @Test fun backgroundSavesThenPostsOnePrivateMessage() = chat { _, vm ->
+    @Test fun backgroundStickerOnlyReplyPostsSnapshotOnce() = chat(sticker=true) { _,vm ->
+        shell("input keyevent KEYCODE_HOME")
+        withContext(Dispatchers.Main) { until { !vm.isReadingChat(role) } }
+        result.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}]}"""))))
+        settled(vm,TurnState.COMPLETED,"")
+        until { replies().size==1 }
+        val entry=replies().single()
+        assertEquals(vm.turns.single().assistantMessageId,entry.id.toLong())
+        assertEquals("[表情：挥手]",entry.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+    }
+    @Test fun backgroundSavesThenPostsOneRoleMessage() = chat { _, vm ->
         shell("input keyevent KEYCODE_HOME")
         withContext(Dispatchers.Main) { until { !vm.isReadingChat(role) } }
         result.complete(TextChatResult.Success(reply))
@@ -90,8 +105,11 @@ class ChatReplyNotificationTest {
         val entry = replies().single()
         assertEquals(vm.turns.single().assistantMessageId, entry.id.toLong())
         assertEquals(Notification.CATEGORY_MESSAGE, entry.notification.category)
-        assertEquals(Notification.VISIBILITY_PRIVATE, entry.notification.visibility)
-        assertEquals("轻点查看聊天", entry.notification.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertEquals(CompanionNotifications.CHANNEL, entry.notification.channelId)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(entry.notification.channelId).importance)
+        assertEquals("林间",entry.notification.extras.getCharSequence(Notification.EXTRA_TITLE))
+        assertEquals(Notification.VISIBILITY_PUBLIC, entry.notification.visibility)
+        assertEquals(reply, entry.notification.extras.getCharSequence(Notification.EXTRA_TEXT))
 
         val automation = inst.uiAutomation
         val info = automation.serviceInfo
@@ -100,7 +118,8 @@ class ChatReplyNotificationTest {
             info.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             automation.serviceInfo = info
             shell("cmd statusbar expand-notifications")
-            val bounds = visibleText("com.android.systemui", "收到新消息")
+            visibleText("com.android.systemui", "林间")
+            val bounds = visibleText("com.android.systemui", reply)
             shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
             withContext(Dispatchers.Main) { until { vm.isReadingChat(role) } }
             visibleText(app.packageName, reply)
@@ -124,12 +143,23 @@ class ChatReplyNotificationTest {
         return withTimeoutOrNull(45_000) {
             var bounds: Rect? = null
             while (bounds == null) {
-                bounds = inst.uiAutomation.windows.mapNotNull { it.root }.filter { it.packageName == pkg }
+                bounds = (listOfNotNull(inst.uiAutomation.rootInActiveWindow) + inst.uiAutomation.windows.mapNotNull { it.root }).filter { it.packageName == pkg }
                     .firstNotNullOfOrNull { find(it) }
                 if (bounds == null) delay(250)
             }
             bounds
         } ?: error("Visible text missing in $pkg")
+    }
+
+    @Test fun openingChatFromHomeClearsReply() = chat { _, vm ->
+        withContext(Dispatchers.Main) { vm.open("home") }
+        result.complete(TextChatResult.Success(reply))
+        settled(vm, TurnState.COMPLETED)
+        until { replies().size == 1 }
+        val bounds = visibleText(app.packageName, "林间")
+        shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
+        withContext(Dispatchers.Main) { until { vm.isReadingChat(role) } }
+        until { replies().isEmpty() }
     }
 
     @Test fun visibleChatFinishesWithoutNotification() = chat { _, vm ->

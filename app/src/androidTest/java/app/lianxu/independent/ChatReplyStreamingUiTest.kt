@@ -26,6 +26,7 @@ class ChatReplyStreamingUiTest {
     private val streamingJob=CompletableDeferred<kotlinx.coroutines.Job>()
     private val calls=AtomicInteger()
     private var emitReasoning=true
+    private var braceReply=false
     private var failReply=false
     private var toolMode=false
     private var toolReasoning=false
@@ -39,6 +40,15 @@ class ChatReplyStreamingUiTest {
             syntheticCompanionStage(request)?.let{return it}
             streamingJob.complete(requireNotNull(kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]))
             val call=calls.incrementAndGet()
+            if(braceReply){
+                onEvent(TextStreamEvent.Content("{"))
+                onEvent(TextStreamEvent.Content(" "))
+                allowBody.await()
+                onEvent(TextStreamEvent.Content("抱抱}\n\n"))
+                finish.await()
+                onEvent(TextStreamEvent.Content("[表情:S3]"))
+                return TextChatResult.Success("{ 抱抱}\n\n[表情:S3]")
+            }
             if(toolMode){
                 if(call==1){
                     if(toolReasoning)onEvent(TextStreamEvent.Reasoning("先去翻翻旧记录。"))
@@ -102,6 +112,22 @@ class ChatReplyStreamingUiTest {
         ui.onAllNodesWithTag("replying-label",useUnmergedTree=true).assertCountEquals(1)
     }
 
+    @Test fun literalLeadingBraceAndStickerMarkerMatchTheVisiblePreviewAndStoredText() {
+        braceReply=true
+        start()
+        val turn=vm.turns.single { it.friendId=="seed-lin" }
+        assertTrue(vm.chatPreview?.text.isNullOrEmpty())
+        allowBody.complete(Unit)
+        ui.waitUntil(10000){ vm.chatPreview?.visible==1 }
+        ui.onNodeWithTag("reply-draft-${turn.id}-${turn.attempt}").assertTextEquals("{ 抱抱}")
+        finish.complete(Unit)
+        ui.waitUntil(15000){ vm.turns.single { it.id==turn.id }.state==TurnState.COMPLETED }
+        val saved=kotlinx.coroutines.runBlocking { vm.processing.store.messages() }.single { it.text=="{ 抱抱}\n\n[表情:S3]" }
+        assertNull(saved.sticker)
+        ui.onNodeWithTag("bubble-${saved.id}-1",true).performScrollTo().assertIsDisplayed().performTouchInput { longClick() }
+        ui.onNodeWithTag("chat-menu-quote").performClick()
+        ui.onNodeWithText("回复 林间：[表情:S3]").assertIsDisplayed()
+    }
     @Test fun listTypingStaysInPlaceAndCompletesAfterReentry() {
         start()
         // Infinite animations started under autoAdvance are cancelled by Compose's test policy.
@@ -283,13 +309,48 @@ class ChatReplyStreamingUiTest {
         finish.complete(Unit)
         ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.COMPLETED}
         val saved=vm.messages.single{it.friendId=="seed-lin"&&!it.mine&&it.text==reply}
-        assertEquals(reply,saved.text);assertEquals(reasoning,saved.displayReasoning)
+        assertEquals(reply,saved.text);assertEquals(reasoning,kotlinx.coroutines.runBlocking { vm.processing.store.reasoning(saved.friendId,saved.id) })
         ui.onNodeWithTag("reply-preview-$owner").assertDoesNotExist()
         ui.onNodeWithTag("thinking-text-message-${saved.id}").assertDoesNotExist()
         ui.onNodeWithTag("thinking-toggle-message-${saved.id}").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-text-message-${saved.id}").assert(hasScrollAction())
         screenshot("03-saved-reasoning-expanded")
         assertEquals(1,calls.get())
+    }
+    @Test fun cancelledEmptyTurnHasNoStatusOrRetryRow(){
+        emitReasoning=false;start()
+        val turn=vm.turns.single{it.friendId=="seed-lin"}
+        ui.runOnIdle {
+            assertFalse(vm.resendMessage(vm.messages.single{it.id==turn.userMessageId}))
+            vm.cancelChat(turn.friendId)
+        }
+        ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.CANCELLED}
+        ui.onNodeWithTag("turn-state-${turn.id}").assertDoesNotExist()
+        ui.onNodeWithTag("retry-turn-${turn.id}").assertDoesNotExist()
+        ui.onNodeWithText("已取消，没有自动重发。").assertDoesNotExist()
+    }
+    @Test fun stoppedBeforeFirstBubbleResendsOriginalTurnFromMenu(){
+        emitReasoning=false
+        val input="这句话只留一个气泡"
+        start(input)
+        val turn=vm.turns.single{it.friendId=="seed-lin"}
+        ui.onNodeWithTag("bubble-${turn.userMessageId}-0",true).performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-resend").assertDoesNotExist()
+        ui.onNodeWithTag("chat-menu-dismiss").performClick()
+        ui.onNodeWithTag("cancel-turn-${turn.id}").performClick()
+        ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.SUPERSEDED}
+        ui.onNodeWithText("已取消，没有自动重发。").assertDoesNotExist()
+        ui.onNodeWithTag("retry-turn-${turn.id}").assertDoesNotExist()
+        ui.onNodeWithTag("bubble-${turn.userMessageId}-0",true).performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-copy").assertIsDisplayed()
+        ui.onNodeWithTag("chat-menu-quote").assertIsDisplayed()
+        ui.onNodeWithTag("chat-menu-resend").assertIsDisplayed().performClick()
+        ui.waitUntil(15000){calls.get()==2}
+        allowBody.complete(Unit);finish.complete(Unit)
+        ui.waitUntil(20000){vm.turns.single{it.id==turn.id}.state==TurnState.COMPLETED}
+        assertEquals(2,vm.turns.single{it.id==turn.id}.attempt)
+        assertEquals(1,vm.messages.count{it.mine&&it.text==input})
+        assertTrue(vm.messages.any{!it.mine&&it.text==reply})
     }
     @Test fun noReasoningCreatesNoEmptyPanelAndStopRejectsTheLateDraft(){
         emitReasoning=false
@@ -368,6 +429,6 @@ class ChatReplyStreamingUiTest {
         finish.complete(Unit)
         ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.COMPLETED}
         val saved=vm.messages.single{it.friendId=="seed-lin"&&!it.mine&&it.text=="刚才没删掉，还没有找到那条消息。"}
-        assertEquals("先去翻翻旧记录。翻完了，没找到。",saved.displayReasoning)
+        assertEquals("先去翻翻旧记录。翻完了，没找到。",kotlinx.coroutines.runBlocking { vm.processing.store.reasoning(saved.friendId,saved.id) })
     }
 }

@@ -206,8 +206,16 @@ class RoleCreationPolishUiTest {
     @Test fun configurationReturnKeepsDraftAndOnlySelectsGlobalChat(){
         model();ui.onNodeWithTag("create-model-config").performScrollTo().performClick()
         ui.onNodeWithTag("config-chat-context").assertExists()
+        listOf("embedding","voice","image").forEach{ui.onNodeWithTag("config-tab-$it").assertDoesNotExist()}
+        shot("wizard-chat-config")
         ui.onNodeWithTag("config-add").performScrollTo().performClick()
-        ui.onNodeWithTag("provider-search").performTextInput("自定义");ui.onNodeWithTag("provider-custom").performClick()
+        ui.onNodeWithTag("provider-search").performTextInput("自定义")
+        ui.activityRule.scenario.onActivity { activity ->
+            WindowInsetsControllerCompat(activity.window,activity.window.decorView).hide(WindowInsetsCompat.Type.ime())
+        }
+        ui.waitUntil(5000){ViewCompat.getRootWindowInsets(ui.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime())!=true}
+        ui.onNodeWithTag("provider-custom").performScrollTo().performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("config-name").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("config-name").performTextReplacement("合成新聊天（仅测试）")
         ui.onNodeWithTag("config-model").performTextInput("synthetic-chat-model")
         ui.onNodeWithTag("config-url").performScrollTo().performTextInput("https://example.invalid/v1")

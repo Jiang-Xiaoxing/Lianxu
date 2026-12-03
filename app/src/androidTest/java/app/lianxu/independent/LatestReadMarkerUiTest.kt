@@ -68,17 +68,18 @@ class LatestReadMarkerUiTest {
         assertTrue(ui.onNodeWithTag("read-$latest").getUnclippedBoundsInRoot().top>=lastBubble.getUnclippedBoundsInRoot().bottom)
         shot("01-latest-split-reply-read.png")
 
-        // The source-control dialog pauses visibility marking, so a newly persisted
+        // The bubble action menu pauses visibility marking, so a newly persisted
         // reply is deterministically unread until the dialog closes (no clock tricks).
         val before=receipts().associate{it.messageId to it.readAt}
-        ui.onNodeWithTag("message-$latest").performTouchInput{longClick()}
+        lastBubble.performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-dismiss").assertExists()
         val next=seed("那我等你。")
         refresh(next)
         labels().assertCountEquals(1)
         ui.onNodeWithTag("read-$next").assertTextEquals("未读")
         ui.onNodeWithTag("read-$latest").assertDoesNotExist()
         assertNull(receipts().single{it.messageId==next}.readAt)
-        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithTag("chat-menu-dismiss").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         ui.waitUntil(10000){receipts().single{it.messageId==next}.readAt!=null}
         ui.waitUntil(10000){ui.onAllNodes(hasTestTag("read-$next") and hasText("已读")).fetchSemanticsNodes().size==1}
         before.forEach{(id,at)->assertEquals(at,receipts().single{it.messageId==id}.readAt)}

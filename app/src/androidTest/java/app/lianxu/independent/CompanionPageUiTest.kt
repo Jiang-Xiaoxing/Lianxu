@@ -65,6 +65,7 @@ class CompanionPageUiTest {
         shot("4-hint")
         Espresso_back()
         ui.onNodeWithTag("companion-last-failure").performClick()
+        ui.onNodeWithTag("turn-failure-detail-toggle").performClick()
         ui.onNodeWithTag("turn-failure-detail").assertExists()
         ui.onNodeWithText("服务返回的原文：",substring=true).assertExists()
         shot("5-dialog")

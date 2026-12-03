@@ -14,13 +14,13 @@ class ChatTimeFooterTest {
         return CompanionPrompt.build(Friend("a","合成","测试"),RolePrompts(),recent,raw,now=at,zone=tz) as PromptBuild.Ready
     }
     private fun tail(previous:Instant?)=build(previous).request.messages.single{it.turnContext}.content
-    @Test fun belowOneMinuteIncludesExactZero(){
-        for(ms in listOf(0L,1L,59_999L))assertTrue(tail(now.minusMillis(ms)).contains("不到 1 分钟"))
+    @Test fun shortGapsAreOmitted(){
+        for(ms in listOf(0L,1L,59_999L,3_599_999L))assertFalse(tail(now.minusMillis(ms)).contains("距上条"))
     }
     @Test fun minuteHourAndDayBoundariesUseExistingUnits(){
-        for((ms,expected) in listOf(60_000L to "1 分钟",3_599_999L to "59 分钟",3_600_000L to "1 小时",86_399_999L to "23 小时",86_400_000L to "1 天",259_200_000L to "3 天")){
+        for((ms,expected) in listOf(3_600_000L to "1 小时",86_399_999L to "23 小时",86_400_000L to "1 天",259_200_000L to "3 天")){
             val text=tail(now.minusMillis(ms))
-            assertTrue(text.contains("距上条原消息约 $expected。"));assertFalse(text.contains("秒"))
+            assertTrue(text.contains("距上条消息约 $expected）"));assertFalse(text.contains("秒"))
         }
     }
     @Test fun fullDateWeekdayAndYearSurviveTheYearBoundary(){
@@ -30,30 +30,29 @@ class ChatTimeFooterTest {
         assertEquals("system",reference.role)
         assertTrue(reference.content.contains("2027年1月1日 星期五 00:05"))
         assertTrue(reference.content.contains("约 1 天"))
-        assertTrue(reference.content.contains("第1条（对方）：昨天 00:05"))
+        assertFalse(reference.content.contains("第1条（对方）：昨天 00:05"))
         assertEquals(raw,m.first{it.sourceMessageId=="1"}.content)
         assertEquals(0,m.first{it.sourceMessageId=="1"}.sourcePrefix)
         assertFalse(reference.content.contains("+08:00"))
         val reply=m.first{it.sourceMessageId=="2"}
         assertEquals("assistant",reply.role);assertEquals("好的",reply.content);assertEquals(0,reply.sourcePrefix)
-        assertTrue(reference.content.contains("第2条（我）：昨天 00:05"))
-        assertTrue(m.last().thinkingContext)
+        assertFalse(reference.content.contains("第2条（我）：昨天 00:05"))
+        assertTrue(m.last().turnContext)
     }
     @Test fun footerAndHistoryUseTheSameExplicitTimezone(){
         for((tz,date,previousLabel) in listOf(Triple(ZoneId.of("Asia/Shanghai"),"2027年1月1日 星期五 08:05","[今天 07:55]"),Triple(ZoneId.of("America/Los_Angeles"),"2026年12月31日 星期四 16:05","[今天 15:55]"))){
             val m=build(now.minusSeconds(600),tz=tz).request.messages
             val reference=m.single{it.turnContext}
             assertEquals("system",reference.role)
-            assertTrue(reference.content.contains(date));assertTrue(reference.content.contains("约 10 分钟"))
-            assertTrue(reference.content.contains("第1条（对方）：${previousLabel.removeSurrounding("[","]")}"))
+            assertTrue(reference.content.contains(date));assertFalse(reference.content.contains("距上条"))
+            assertFalse(reference.content.contains("第1条（对方）：${previousLabel.removeSurrounding("[","]")}"))
             assertEquals(raw,m.first{it.sourceMessageId=="1"}.content)
             assertEquals(0,m.first{it.sourceMessageId=="1"}.sourcePrefix)
         }
     }
-    @Test fun futureHistoryKeepsTheWarningRatherThanClampingToJustNow(){
+    @Test fun futureHistoryOmitsElapsedTime(){
         for(ms in listOf(1L,86_400_000L)){
             val text=tail(now.plusMillis(ms))
-            assertTrue(text.contains("历史消息时间晚于当前设备时间，请勿据此臆测事件日期"))
             assertFalse(text.contains("距上条"));assertFalse(text.contains("不到 1 分钟"))
         }
     }
@@ -66,6 +65,6 @@ class ChatTimeFooterTest {
         assertEquals(raw,m.last{it.role=="user"}.content)
         val previous=m.first{it.sourceMessageId=="1"}
         assertEquals(raw,previous.content.substring(previous.sourcePrefix))
-        assertEquals(1,m.count{it.turnContext});assertEquals(1,m.count{it.thinkingContext});assertTrue(m.last().thinkingContext)
+        assertEquals(1,m.count{it.turnContext});assertTrue(m.none{it.thinkingContext});assertTrue(m.last().turnContext)
     }
 }

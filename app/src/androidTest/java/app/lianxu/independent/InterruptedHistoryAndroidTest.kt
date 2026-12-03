@@ -47,6 +47,41 @@ class InterruptedHistoryAndroidTest {
         assertNull(l.retry(old.id,"fake"))
         assertEquals(1,ProcessingRepository(store).sources("a").size)
     }
+    @Test fun resendUnansweredTurnReusesMessageQuoteAndQueuesNewAttempt()=runBlocking {
+        val ledger=ChatLedger(store)
+        val previous=ledger.begin("a","先前原话","fake");ledger.finish(previous.id,1,"收到")
+        val quote=ChatReplyQuote(previous.userMessageId,true,"先前原话")
+        val t=ledger.begin("a","重发这句","old",quote=quote)
+        assertTrue(ledger.interrupt(t.id,1,""));assertNull(ledger.retry(t.id,"new"))
+        val retry=requireNotNull(ledger.retry(t.id,"new",allowEmptySuperseded=true))
+        assertEquals(t.userMessageId,retry.userMessageId);assertEquals(quote,retry.replyQuote)
+        assertEquals(2,retry.attempt);assertEquals(TurnState.PENDING,retry.state);assertEquals("new",retry.configId)
+        assertEquals(1,store.messages().count{it.text=="重发这句"})
+        val marker=store.readableDatabase.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(ReplyAccountingQueue.key(t.id))).use{
+            check(it.moveToFirst());org.json.JSONObject(it.getString(0))
+        }
+        assertEquals(2,marker.getInt("attempt"));assertEquals("pending",marker.getString("state"))
+        assertTrue(ledger.interrupt(t.id,2,"已经弹出"))
+        assertNull(ledger.retry(t.id,"new",allowEmptySuperseded=true))
+    }
+    @Test fun archivedUnansweredResendCreatesFreshTextOnlyWhenRequested()=runBlocking {
+        val ledger=ChatLedger(store);val t=ledger.begin("a","已归档原话","fake")
+        ledger.interrupt(t.id,1,"")
+        store.writableDatabase.execSQL("INSERT INTO memory_retired SELECT friend_id,user_message_id,source_revision,'batch' FROM chat_turns WHERE id=?",arrayOf(t.id))
+        assertNull(ledger.retry(t.id,"new",allowEmptySuperseded=true))
+        val fresh=requireNotNull(ledger.retry(t.id,"new",allowEmptySuperseded=true,resendArchivedText=true))
+        assertNotEquals(t.userMessageId,fresh.userMessageId);assertEquals(1,fresh.attempt)
+        assertNull(ledger.retry(t.id,"new",allowEmptySuperseded=true,resendArchivedText=true))
+        assertEquals(2,store.messages().count{it.text=="已归档原话"})
+        assertEquals(TurnState.SUPERSEDED,ledger.all().first().state)
+    }
+    @Test fun deletedUnansweredTurnCannotBeResentInPlaceOrCopied()=runBlocking {
+        val ledger=ChatLedger(store);val t=ledger.begin("a","原话","fake")
+        ledger.interrupt(t.id,1,"")
+        store.writableDatabase.execSQL("INSERT OR REPLACE INTO message_state(message_id,revision,deleted) VALUES(?,2,1)",arrayOf(t.userMessageId))
+        assertNull(ledger.retry(t.id,"new",allowEmptySuperseded=true,resendArchivedText=true))
+        assertEquals(1,ledger.all().size)
+    }
     @Test fun delayedSaveNeverTruncatesOrCrossesResetEpoch()=runBlocking {
         val l=ChatLedger(store);val t=l.begin("a","原话","fake");val epoch=AppMutationGate.epoch()
         l.recordSpoken(t.id,1,"一\n\n二",epoch)

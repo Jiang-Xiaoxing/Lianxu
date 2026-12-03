@@ -16,17 +16,17 @@ class CompanionSendPromptTest {
         assertTrue(sent.messages.first().content.contains("目前没有可用的网页搜索或浏览工具，不能假称查过网页"))
         assertFalse(sent.messages.first().content.contains("只有对方开启主动联系后，你才有机会再考虑要不要找对方，不能保证准时联系或一定送到"))
         assertFalse(sent.messages.first().content.contains("没有开放联网、主动聊天或工具执行能力"))
-        assertEquals(original.messages.map{it.role},sent.messages.map{it.role})
-        val pending=sent.messages.single{it.content.startsWith("[拿不准的记忆")}
+        assertEquals(listOf("system","system","user","system"),sent.messages.map{it.role})
+        val pending=sent.messages.single{"[拿不准的记忆" in it.content}
         assertTrue("待确认事实" in pending.content)
         assertEquals(write in tools,"若本次提供记忆写入工具" in pending.content)
         assertEquals(read in tools,"必要时可以翻一翻之前的聊天记录。" in sent.messages.first().content)
-        assertEquals(original.messages.drop(1).filter{it.toolInstructions.isEmpty()},sent.messages.drop(1).filter{it.toolInstructions.isEmpty()})
+        assertEquals(listOf("M1"),pending.memoryIds);assertTrue("合成事实" in pending.content)
         assertEquals(tools,sent.tools)
         assertEquals("原话",original.messages.single{it.role=="user"}.content)
         assertEquals("原话",sent.messages.single{it.role=="user"}.content)
-        assertEquals(sent.messages[sent.messages.size-2],sent.messages.single{it.turnContext})
-        assertTrue(sent.messages.last().thinkingContext)
+        assertEquals(sent.messages.last(),sent.messages.single{it.turnContext})
+        assertTrue(sent.messages.last().turnContext)
         assertEquals(sent,CompanionPrompt.forSend(sent,tools))
         assertFalse(CompanionPrompt.THINKING_REMINDER.contains("【"));assertFalse(CompanionPrompt.THINKING_REMINDER.contains("】"))
         assertTrue(original.messages.first().content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
@@ -54,20 +54,20 @@ class CompanionSendPromptTest {
             assertEquals(input,sent.messages.single{it.role=="user"}.content)
             assertEquals(tools,sent.tools)
             assertEquals(sent.messages.indexOfFirst{it.role=="assistant"}+1,sent.messages.indexOfFirst{it.role=="tool"})
-            assertTrue(sent.messages.last().thinkingContext)
+            assertTrue(sent.messages.last().turnContext)
             if(write in tools)assertTrue(head.content.substring(range).contains("核对来源和版本，并遵守保护要求"))
         }
     }
     @Test fun repeatedToolRoundsKeepOneOriginalTailAfterIntactPairs(){
-        val original=request();val context=original.messages.takeLast(2);var current=original
+        val original=request();val context=original.messages.last();var current=original
         repeat(3){i->
             val call=ChatToolCall("call-$i","agent_history_search","{}")
             current=current.copy(messages=current.messages+WireMessage("assistant","",listOf(call))+WireMessage("tool","原始结果 $i",toolCallId=call.id,name=call.name))
             val before=current.messages.filterNot{it.turnContext||it.thinkingContext}
             current=CompanionPrompt.forSend(current,listOf(read))
-            assertEquals(context,current.messages.takeLast(2));assertEquals(2,current.messages.count{it.turnContext||it.thinkingContext})
+            assertEquals(context,current.messages.last());assertEquals(1,current.messages.count{it.turnContext||it.thinkingContext})
             // The program-owned capability wording in the first message changes on the first send.
-            assertEquals(before.drop(1).filter{it.toolInstructions.isEmpty()},current.messages.dropLast(2).drop(1).filter{it.toolInstructions.isEmpty()})
+            assertEquals(before.filter{it.role!="system"},current.messages.filter{it.role!="system"})
             assertTrue(current.messages.first().content.contains("本次仅提供记忆回查工具"))
             assertEquals("原话",current.messages.single{it.role=="user"}.content)
             assertEquals(1,current.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
@@ -82,7 +82,7 @@ class CompanionSendPromptTest {
         val sent=CompanionPrompt.forSend(original,listOf(write))
         assertEquals(input,sent.messages.single{it.role=="user"}.content)
         assertFalse(sent.messages.last().content.contains("内部判断提示"))
-        assertTrue(sent.messages.single{it.turnContext}.content.contains("程序时间参考"))
+        assertTrue(sent.messages.single{it.turnContext}.content.contains("[当前时间]"))
         assertEquals(original.messages.last(),sent.messages.last())
     }
     @Test fun droppedToolsAndFallbackDoNotRetainPermissionClaims(){
@@ -108,8 +108,8 @@ class CompanionSendPromptTest {
         val user=sent.messages.single{it.role=="user"}
         assertEquals("带图原话",user.content);assertEquals(listOf(image),user.imageRefs);assertEquals("7",user.sourceMessageId)
         assertEquals(tool,sent.messages.single{it.role=="tool"})
-        assertTrue(sent.messages.last().thinkingContext)
-        assertEquals(sent.messages[sent.messages.size-2],sent.messages.single{it.turnContext})
+        assertTrue(sent.messages.last().turnContext)
+        assertEquals(sent.messages.last(),sent.messages.single{it.turnContext})
     }
     @Test fun naturalRulesSurviveToolContinuationWithoutMovingTimeOrPayloads(){
         val original=request();val call=ChatToolCall("natural-call","agent_history_search","{}")
@@ -117,7 +117,7 @@ class CompanionSendPromptTest {
         val continued=CompanionPrompt.forSend(original.copy(messages=original.messages+WireMessage("assistant","",listOf(call))+result),listOf(read))
         assertTrue(continued.messages.first().content.contains(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")))
         assertEquals(1,continued.messages.count{CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人") in it.content})
-        assertEquals(original.messages.takeLast(2),continued.messages.takeLast(2));assertEquals(result,continued.messages.first{it.role=="tool"})
+        assertEquals(original.messages.last(),continued.messages.last());assertEquals(result,continued.messages.first{it.role=="tool"})
         assertTrue(continued.messages.first().content.contains("不能调用记忆写入工具"))
     }
 }

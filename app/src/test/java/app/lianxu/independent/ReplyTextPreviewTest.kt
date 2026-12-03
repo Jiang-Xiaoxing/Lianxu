@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplyTextPreviewTest {
+    @Test fun ordinaryBracesAndEnvelopesAgreeAtEverySplit() {
+        for ((raw, expected) in listOf("{抱抱}" to "{抱抱}", "  {1, 2}" to "  {1, 2}", "{  抱抱}" to "{  抱抱}",
+            """ {"nested":{"reply":"hidden"},"reply":"ok"}""" to "ok", """{"bad":""" to "", "{}" to "")) {
+            for (split in 0..raw.length) {
+                val decoder = ChatDisplayDecoder()
+                assertEquals(expected, decoder.append(raw.take(split)) + decoder.append(raw.drop(split)))
+            }
+        }
+        val decoder = ChatDisplayDecoder()
+        assertEquals("", decoder.append("{"))
+        assertEquals("", decoder.append("  "))
+        assertEquals("{  抱抱}", decoder.append("抱抱}"))
+    }
+
     @Test fun onlyTheTopLevelReplyBecomesVisible(){
         val parser=ReplyTextPreview()
         assertEquals("",parser.append("{\"appraisal\":{\"reply\":\"内部字段\"},\"reason\":\"不是 \\\"reply\\\"\",\"reply\":\""))

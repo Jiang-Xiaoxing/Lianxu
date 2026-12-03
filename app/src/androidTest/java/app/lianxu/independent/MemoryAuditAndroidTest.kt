@@ -20,7 +20,6 @@ class MemoryAuditAndroidTest {
         val m=StoredMemory("old","r",MemoryCategory.USER_PROFILE,"手动原文",manual=true,createdAt=0)
         repo.tx{db->repo.saveMemory(db,m);val raw=m.json().apply{remove("createdAt")}.toString()
             db.execSQL("UPDATE memory_current SET json=? WHERE id='old'",arrayOf(raw))
-            db.execSQL("UPDATE memory_history SET json=? WHERE memory_id='old'",arrayOf(raw))
             db.delete("memory_recall_state",null,null)
             MemoryForgetting.migrate(db,123456L)
         }
@@ -32,8 +31,7 @@ class MemoryAuditAndroidTest {
         assertEquals(migrated,repo.memories("r").single());assertEquals(before,repo.read{MemoryForgetting.state(it,migrated,123456L)})
         repo.manualSave("r","old","手动原文修正",MemoryCategory.USER_PROFILE,false,false)
         assertEquals(before,repo.read{MemoryForgetting.state(it,repo.memory(it,"r","old")!!,123456L)})
-        assertFalse(repo.read{db->db.rawQuery("SELECT json FROM memory_history WHERE memory_id='old' AND version=1",null).use{it.moveToFirst();JSONObject(it.getString(0)).has("createdAt")}})
-        repo.restore("r","old",1)
+        assertEquals("手动原文修正",repo.memories("r").single{it.id=="old"}.text)
         assertEquals(before,repo.read{MemoryForgetting.state(it,repo.memory(it,"r","old")!!,123456L)})
     }
     @Test fun evidenceCreationAndReadOnlyConcurrentInitialization():Unit=runBlocking {
