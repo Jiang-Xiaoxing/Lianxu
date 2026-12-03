@@ -227,7 +227,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(id))).use{if(it.moveToFirst())it.getString(0)else""}
             val previous=RolePromptStore.decode(raw)
             val p=change(previous);require(p.characterDefinition.isNotBlank()&&p.initialRelationship.length<=4000&&listOf(p.characterDefinition,p.expression,p.opening,p.extra,p.thinkingPrompt).all{it.length<=8000})
-            db.compileStatement("UPDATE friends SET name=?,bio=CASE WHEN bio=? THEN ? ELSE bio END WHERE id=?").use{statement->
+            db.compileStatement("UPDATE friends SET name=?,bio=CASE WHEN bio<>'' AND bio=? THEN ? ELSE bio END WHERE id=?").use{statement->
                 statement.bindAllArgsAsStrings(arrayOf(name.trim(),characterSummary(previous.characterDefinition),characterSummary(p.characterDefinition),id))
                 check(statement.executeUpdateDelete()==1)
             }
