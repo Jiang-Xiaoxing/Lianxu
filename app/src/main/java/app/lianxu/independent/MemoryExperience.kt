@@ -2,6 +2,8 @@ package app.lianxu.independent
 
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.saveable.listSaver
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
@@ -57,12 +59,20 @@ import kotlinx.coroutines.launch
     var mode by navigation.mode
     var maintenanceOpen by navigation.maintenanceOpen
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
-    var editing by remember(friend.id){mutableStateOf(false)};var busy by remember(friend.id){mutableStateOf(false)};var error by remember(friend.id){mutableStateOf("")}
+    var editorSession by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
+    var editorTarget by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
+    var loaded by remember(friend.id){mutableStateOf(false)}
+    var busy by remember(friend.id){mutableStateOf(false)};var error by remember(friend.id){mutableStateOf("")}
+    fun openEditor(target:String?){
+        editorTarget=target
+        editorSession=java.util.UUID.randomUUID().toString()
+    }
     var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var sourceRows by remember(friend.id){mutableStateOf<List<SourceDialogue>?>(null)};var sourceEdit by remember(friend.id){mutableStateOf<SourceDialogue?>(null)};var demote by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var failure by remember(friend.id){mutableStateOf<MemoryBatchRepository.Failure?>(null)}
     LaunchedEffect(friend.id,vm.processingRevision){
         memories=repo.memories(friend.id)
+        loaded=true
         candidates=repo.candidates(friend.id)
         val batches=MemoryBatchRepository(repo)
         reviews=batches.reviews(friend.id)
@@ -136,7 +146,7 @@ import kotlinx.coroutines.launch
                     }
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                if(detail.category.modern)Button({editing=true},enabled=!summarizing,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
+                if(detail.category.modern)Button({openEditor(detail.id)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
                     OutlinedButton({deleting=detail},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
                 }
             }
@@ -205,7 +215,7 @@ import kotlinx.coroutines.launch
                 SoftPage(mine){mine->
                 val shown=remember(memories,mine){memories.filter{it.manual==mine}.sortedByDescending{it.createdAt}}
                 MemoryTimeline(shown,memories,edges,clarity,memoryLists[if(mine)1 else 0],mine,!summarizing,
-                    {editing=true},{detailId=it})
+                    {openEditor(null)},{detailId=it})
                 }
             }
         }
@@ -218,7 +228,22 @@ import kotlinx.coroutines.launch
             onDemote={demote=it}, onSources={action{sourceRows=repo.sources(friend.id)}}, action=::action)
     }
     deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后，她的记忆里就不会再有这条记录（聊天原话仍会保留）。")},confirmButton={TextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({deleting=null}){Text("取消")}})}
-    if(editing)MemoryV2Editor(detail,{editing=false},!summarizing){text,c,a,t,d,l,core,lock,birthday->action{repo.manualSave(friend.id,detail?.id,text,c,core,lock,a,t,d,l,birthday);editing=false}}
+    editorSession?.let { session ->
+        val target=editorTarget
+        val original=memories.firstOrNull { it.id==target }
+        key(friend.id,session) {
+            if(target==null || original!=null){
+                MemoryV2Editor(original,{if(!busy)editorSession=null},!summarizing,busy){text,c,a,t,d,l,core,lock,birthday->
+                    action {
+                        repo.manualSave(friend.id,target,text,c,core,lock,a,t,d,l,birthday)
+                        if(editorSession==session)editorSession=null
+                    }
+                }
+            }else if(loaded){
+                LaunchedEffect(session){error="这条记忆已不存在，无法保存修改。";editorSession=null}
+            }
+        }
+    }
     demote?.let{m->AlertDialog({demote=null},title={Text("改为普通记忆？")},text={Text("只取消核心标记，保留正文、来源和锁定状态。")},confirmButton={TextButton({action{repo.chooseCore(friend.id,m.id,m.version,false);demote=null}},enabled=!summarizing,modifier=Modifier.testTag("core-demote-confirm")){Text("确认改为普通")}},dismissButton={TextButton({demote=null}){Text("取消")}})}
     evidence?.let { memory ->
         val close={evidence=null}
@@ -414,9 +439,11 @@ import kotlinx.coroutines.launch
 }
 
 internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中";MemoryLife.COMPLETED->"已完成";MemoryLife.CANCELLED->"已取消";MemoryLife.RETRACTED->"已撤回"}
-@Composable private fun MemoryV2Editor(old:StoredMemory?,dismiss:()->Unit,editable:Boolean,save:(String,MemoryCategory,MemoryAbout,List<String>,String,MemoryLife,Boolean,Boolean,String?)->Unit){
+@Composable private fun MemoryV2Editor(old:StoredMemory?,dismiss:()->Unit,editable:Boolean,saving:Boolean,save:(String,MemoryCategory,MemoryAbout,List<String>,String,MemoryLife,Boolean,Boolean,String?)->Unit){
     var text by rememberSaveable{mutableStateOf(old?.text.orEmpty())};var category by rememberSaveable{mutableStateOf(old?.category?:MemoryCategory.STATE_FACT)};var about by rememberSaveable{mutableStateOf(old?.about?:MemoryAbout.USER)}
-    var tags by rememberSaveable{mutableStateOf(ArrayList(old?.tags.orEmpty()))}
+    var tags by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){
+        mutableStateOf(old?.tags.orEmpty().toList())
+    }
     var draft by rememberSaveable(stateSaver=TextFieldValue.Saver){mutableStateOf(TextFieldValue())}
     fun consume(next:TextFieldValue, finish:Boolean=false) {
         draft=next
@@ -424,20 +451,23 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
         val split=if(finish)next.text.length else next.text.indexOfLast { it in ",，;；\n" }
         if(split<0)return
         try {
-            tags=ArrayList(MemoryFacets.parseTags((tags+next.text.substring(0,split)).joinToString("，")))
+            tags=MemoryFacets.parseTags((tags+next.text.substring(0,split)).joinToString("，"))
             draft=TextFieldValue(if(finish)"" else next.text.substring(split+1),selection=androidx.compose.ui.text.TextRange(if(finish)0 else (next.selection.end-split-1).coerceIn(0,next.text.length-split-1)))
         } catch(_:IllegalArgumentException){ /* Keep invalid text editable; Save reports the rule. */ }
     };var due by rememberSaveable{mutableStateOf(old?.dueDate.orEmpty())};var life by rememberSaveable{mutableStateOf(old?.life?:MemoryLife.ACTIVE)}
     var birthday by rememberSaveable{mutableStateOf(old?.annualMonthDay.orEmpty())}
     var core by rememberSaveable{mutableStateOf(old?.core?:false)};var lock by rememberSaveable{mutableStateOf(old?.locked?:true)};var menu by remember{mutableStateOf(false)};var lifeMenu by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
     BackupSheet(if(old==null)"记下一件小事" else "编辑记忆","",dismiss,footer={
-        BackupActions(dismiss,"保存","memory-save",enabled=editable&&text.isNotBlank()){
-            try {
-                val parsed=MemoryFacets.parseTags((tags+draft.text).joinToString("，"))
-                MemoryFacets.dueDate(due)
-                if(birthday.isNotBlank())MemoryDates.monthDay(birthday)
-                save(text,category,about,parsed,due,life,core,lock,birthday.takeUnless{it==old?.annualMonthDay.orEmpty()})
-            } catch(_:Exception){error="请检查标签数量、长度和日期格式。"}
+        BackupActions(dismiss,"保存","memory-save",enabled=editable&&!saving&&text.isNotBlank()){
+            val parsed=try { MemoryFacets.parseTags((tags+draft.text).joinToString("，")) }
+            catch(_:IllegalArgumentException){error="主题标签最多 12 项，每项最多 24 个字符。";return@BackupActions}
+            try { MemoryFacets.dueDate(due) }
+            catch(_:java.time.DateTimeException){error="到期提醒请输入有效日期，格式为 YYYY-MM-DD。";return@BackupActions}
+            try { if(birthday.isNotBlank())MemoryDates.monthDay(birthday) }
+            catch(_:IllegalArgumentException){error="年度生日请输入有效月日，格式为 MM-DD。";return@BackupActions}
+            catch(_:java.time.DateTimeException){error="年度生日请输入有效月日，格式为 MM-DD。";return@BackupActions}
+            error=""
+            save(text,category,about,parsed,due,life,core,lock,birthday.takeUnless{it==old?.annualMonthDay.orEmpty()})
         }
     }) {
         SheetPanel { AppField(text,{text=it.take(8000)},"记忆内容","memory-text",minLines=4) }
@@ -460,7 +490,7 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
         SheetPanel {
             Text("主题标签",style=MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                tags.forEach{tag->InputChip(selected=true,onClick={tags=ArrayList(tags-tag)},label={Text(tag)},trailingIcon={Text("×")})}
+                tags.forEach{tag->InputChip(selected=true,onClick={tags=tags-tag},label={Text(tag)},trailingIcon={Text("×")})}
             }
             OutlinedTextField(draft,{consume(it)},Modifier.fillMaxWidth().testTag("memory-tags"),placeholder={Text("输入标签，回车添加")},
                 singleLine=true,keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),keyboardActions=KeyboardActions(onDone={consume(draft.copy(composition=null),true)}))
@@ -469,16 +499,21 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
         AppField(due,{due=it.take(10)},"到期提醒 YYYY-MM-DD（可空）","memory-due",true)
         Text("到期只提醒，不会自动完成。双方也只属于当前AI。",style=MaterialTheme.typography.bodySmall,color=Muted)
         SheetPanel {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("核心记忆",Modifier.weight(1f));LianxuInkSwitch(core,{core=it},Modifier.testTag("memory-core"))
-            }
+            MemoryEditorSwitch("核心记忆","memory-core",core){core=it}
             HorizontalDivider(color=Line,thickness=.5.dp)
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("锁定",Modifier.weight(1f));LianxuInkSwitch(lock,{lock=it},Modifier.testTag("memory-lock"))
-            }
+            MemoryEditorSwitch("锁定","memory-lock",lock){lock=it}
         }
         if(!editable)Text("正在总结记忆，结束或停止后可保存；草稿保留。",style=MaterialTheme.typography.bodySmall,color=Muted)
         if(error.isNotEmpty())Text(error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable private fun MemoryEditorSwitch(label:String,tag:String,checked:Boolean,change:(Boolean)->Unit){
+    val ink=remember { InkAction() }
+    Row(Modifier.fillMaxWidth().toggleable(checked,role=Role.Switch){ink.change(it,change)}.testTag(tag),
+        verticalAlignment=Alignment.CenterVertically){
+        Text(label,Modifier.weight(1f))
+        LianxuInkSwitch(checked,null,action=ink)
     }
 }
 
