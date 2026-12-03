@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
@@ -29,6 +30,8 @@ import kotlinx.coroutines.launch
     var help by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
+    var direction by remember { mutableIntStateOf(0) }
+    var focused by remember { mutableStateOf(false) }
     val seconds=ReplyDelay.parse(raw)
     val scope=rememberCoroutineScope()
     ModalBottomSheet(onDismissRequest=dismiss,containerColor=Paper,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
@@ -51,16 +54,16 @@ import kotlinx.coroutines.launch
             }
             Text("发送后稍等片刻再回复，输入中自动暂停。",style=MaterialTheme.typography.bodyMedium,color=Muted)
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                DelayStep("−",seconds!=0) { raw=((seconds?:current)-1).coerceAtLeast(0).toString() }
+                DelayStep("−",seconds!=0) { direction=-1;raw=((seconds?:current)-1).coerceAtLeast(0).toString() }
                 Row(Modifier.weight(1f).height(48.dp).border(1.dp,if(seconds==null)MaterialTheme.colorScheme.error else Line,RoundedCornerShape(14.dp)),
                     horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-                    BasicTextField(raw,{raw=it},Modifier.width(54.dp).testTag("delay-input").semantics { contentDescription="延迟秒数" },
+                    BasicTextField(raw,{direction=0;raw=it},Modifier.onFocusChanged{focused=it.isFocused}.width(54.dp).testTag("delay-input").semantics { contentDescription="延迟秒数" },
                         singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
                         textStyle=MaterialTheme.typography.titleLarge.copy(color=Ink,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold),
-                        cursorBrush=SolidColor(MaterialTheme.colorScheme.primary))
+                        cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),decorationBox={field->LianxuOdometerValue(raw,direction,focused,field)})
                     Text("秒",color=Muted,style=MaterialTheme.typography.bodySmall)
                 }
-                DelayStep("+",seconds!=30) { raw=((seconds?:current)+1).coerceAtMost(30).toString() }
+                DelayStep("+",seconds!=30) { direction=1;raw=((seconds?:current)+1).coerceAtMost(30).toString() }
             }
             if(seconds==null)Text("请输入 0 到 30 之间的整数秒",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -69,7 +72,7 @@ import kotlinx.coroutines.launch
                     val shape=RoundedCornerShape(50)
                     Box(Modifier.weight(1f).clip(shape).background(if(selected) MaterialTheme.colorScheme.primaryContainer else Chrome)
                         .border(.5.dp,if(selected) MaterialTheme.colorScheme.primary else Line,shape)
-                        .clickable { raw=value.toString() }.heightIn(min=38.dp),contentAlignment=Alignment.Center) {
+                        .clickable { direction=0;raw=value.toString() }.heightIn(min=38.dp),contentAlignment=Alignment.Center) {
                         Text(if(value==0)"立刻回复" else "$value 秒",style=MaterialTheme.typography.labelMedium,color=if(selected)MaterialTheme.colorScheme.onPrimaryContainer else Ink)
                     }
                 }

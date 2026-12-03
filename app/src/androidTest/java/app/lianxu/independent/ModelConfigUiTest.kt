@@ -152,6 +152,7 @@ class ModelConfigUiTest {
         edit()
         ui.waitUntil(10000){ui.onNodeWithTag("config-key").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.InputText].text=="synthetic-key-only"}
         ui.onNodeWithTag("config-key").assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password))
+        captureUpgradeScreen("model-editor")
         ui.onNodeWithTag("config-key-reveal").assertContentDescriptionEquals("显示密钥").performClick()
         ui.onNodeWithTag("config-key").assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.EditableText,androidx.compose.ui.text.AnnotatedString("synthetic-key-only")))
         ui.onNodeWithTag("config-key-reveal").assertContentDescriptionEquals("隐藏密钥").performClick()
