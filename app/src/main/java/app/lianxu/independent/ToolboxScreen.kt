@@ -6,6 +6,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -181,28 +183,43 @@ private val toolboxCards=mapOf(
     Column(Modifier.fillMaxSize().background(Chrome).testTag("toolbox-memory-page")){
         AppTopBar("记忆工具",{vm.back()},extra={FilledTonalButton({busy=true;scope.launch{try{vm.processing.saveMemoryTools(recall,write);vm.refreshProcessing();error=false;status="已保存，所有角色共用这两个开关。"}catch(e:CancellationException){throw e}catch(_:Exception){error=true;status="保存未完成，请重试。"}finally{busy=false}}},enabled=ready&&!busy,modifier=Modifier.testTag("memory-tools-save")){Text(if(busy)"保存中"else"保存")}})
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
-            MemoryToolRow("主动回查",recall,ready&&!busy,"rules-recall-enabled",{recall=it;status=""},{help="主动回查"})
-            MemoryToolRow("当场写记忆",write,ready&&!busy,"rules-write-enabled",{write=it;status=""},{help="当场写记忆"})
+            MemoryToolRow("主动回查",recall,ready&&!busy,"rules-recall-enabled",{recall=it;status=""},{help=if(help=="主动回查")"" else "主动回查"})
+            androidx.compose.animation.AnimatedVisibility(help=="主动回查"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以主动查找相关记忆和过往聊天。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
+            MemoryToolRow("当场写记忆",write,ready&&!busy,"rules-write-enabled",{write=it;status=""},{help=if(help=="当场写记忆")"" else "当场写记忆"})
+            androidx.compose.animation.AnimatedVisibility(help=="当场写记忆"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以根据你当下说的话保存或更新记忆，不必等总结；写入成功才算记住，不确定或受保护的内容会留待确认。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
             ToolNotes("按需自动回查，资料足够即停，无需额外配额度。","所有角色共用开关，各自记忆独立保存。保存不调用模型。",Modifier.testTag("recall-adaptive-info"))
             if(status.isNotBlank())Text(status,Modifier.testTag("memory-tools-status"),style=MaterialTheme.typography.bodySmall,color=if(error)MaterialTheme.colorScheme.error else GreenText)
         }
     }
-    if(help.isNotEmpty())AlertDialog(onDismissRequest={help=""},title={Text(help)},text={Text(if(help=="主动回查")"聊天时，她可以主动查找相关记忆和过往聊天。"else"聊天时，她可以根据你当下说的话保存或更新记忆，不必等总结；写入成功才算记住，不确定或受保护的内容会留待确认。")},confirmButton={TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}})
+
 }
 
 @Composable private fun MemoryToolRow(title:String,value:Boolean,enabled:Boolean,tag:String,onValue:(Boolean)->Unit,help:()->Unit){
     val action=remember(tag){InkAction()}
     Row(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(16.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).toggleable(value,enabled=enabled,role=Role.Switch){action.change(it,onValue)}.testTag(tag).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
+            ToolIcon(if(tag=="rules-recall-enabled")"search" else "edit")
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)){
                 Text(title,style=MaterialTheme.typography.titleSmall)
-                Text(if(tag=="rules-recall-enabled")"聊天时查找相关记忆和原话" else "对话中及时记下新线索",style=MaterialTheme.typography.bodySmall,color=Muted)
+                Text(if(tag=="rules-recall-enabled")"聊天时主动翻看相关记忆与原话" else "聊到重点当场记下，不必等总结",style=MaterialTheme.typography.bodySmall,color=Muted)
             }
             LianxuInkSwitch(value,null,enabled=enabled,action=action)
         }
         IconButton(help,Modifier.size(48.dp).testTag(tag.removeSuffix("-enabled")+"-info").semantics{contentDescription="${title}说明"}){ControlIcon("info")}
     }
 }
+@Composable internal fun ToolIcon(kind:String){
+    val dark=Paper.luminance()<.5f
+    val (bg,fg)=when(kind){
+        "search" -> if(dark) Color(0xFF26352B) to Color(0xFF8EC29E) else Color(0xFFE5EFE8) to Color(0xFF3F6B4E)
+        "eye" -> if(dark) Color(0xFF332B36) to Color(0xFFC7AED4) else Color(0xFFEEE6F0) to Color(0xFF6D5478)
+        "camera","document" -> if(dark) Color(0xFF2A303A) to Color(0xFFA9BDD9) else Color(0xFFE7EAF1) to Color(0xFF506684)
+        else -> if(dark) Color(0xFF3A2E24) to Color(0xFFE2B48D) else Color(0xFFF2E7DC) to Color(0xFF8A5C38)
+    }
+    Box(Modifier.size(38.dp).background(bg,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){ControlIcon(kind,fg,21.dp)}
+}
+
 @Composable private fun ToolBadge(label:String){
     Text(label,Modifier.background(SelectedBackground,RoundedCornerShape(50)).padding(horizontal=8.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall,color=GreenText)
 }
@@ -222,8 +239,11 @@ private val toolboxCards=mapOf(
                 vm.saveVideoMode(value){saved->if(saved){mode=value;error=""}else error="保存视频方式失败，请重试。";busy=false}
             }){value->
             val frames=value==ToolboxPreferences.VideoMode.FRAMES
-            Text(if(frames)"智能均匀抽帧（推荐）" else "直传原视频",style=MaterialTheme.typography.titleMedium)
-            Text(if(frames)"短视频约每秒取一帧，长视频均匀取样。" else "发送完整原件给支持视频的模型。",style=MaterialTheme.typography.bodySmall,color=Muted)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+            ToolIcon(if(frames)"film" else "camera")
+            Column {Text(if(frames)"智能均匀抽帧（推荐）" else "直传原视频",style=MaterialTheme.typography.titleMedium)
+            Text(if(frames)"短视频约每秒 1 帧，长视频均匀截取最多 24 张清晰画面。" else "发送完整原件与原声音轨，仅少数支持原生视频的接口可用。",style=MaterialTheme.typography.bodySmall,color=Muted)
+            }}
             Spacer(Modifier.height(10.dp))
             FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 (if(frames)listOf("最多 24 帧","720p 清晰图","仅画面与字幕 · 无声音") else listOf("含原声音轨","上限 70 MB","需接口原生支持")).forEach{ToolBadge(it)}

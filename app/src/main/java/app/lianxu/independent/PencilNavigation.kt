@@ -119,6 +119,12 @@ private val badgeArt=mapOf(
     Canvas(Modifier.size(box)) {
         withTransform({scale(size.width/24f,size.height/24f,pivot=Offset.Zero)}) {
             when(kind) {
+                "film"->{
+                    drawPath(Path().apply{addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(3f,5f,21f,19f),2f,2f))
+                        for(x in listOf(7f,17f)){moveTo(x,5f);lineTo(x,19f)}
+                        for(y in listOf(10f,14f)){moveTo(3f,y);lineTo(7f,y);moveTo(17f,y);lineTo(21f,y)}
+                    },iconColor,style=IconStroke)
+                }
                 "smile"->{
                     drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
                     drawCircle(iconColor,1f,Offset(9f,10f));drawCircle(iconColor,1f,Offset(15f,10f))

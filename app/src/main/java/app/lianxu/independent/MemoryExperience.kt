@@ -142,13 +142,11 @@ import kotlinx.coroutines.launch
             }
         }else if(shownMode=="candidates"){
             // Keep a removed row in composition just long enough to draw its exit.
-            val leaving=remember(friend.id){mutableStateListOf<ProcessingRepository.Candidate>()}
-            var previous by remember(friend.id){mutableStateOf(candidates)}
-            SideEffect{
-                previous.filter { old -> candidates.none { it.id==old.id } && leaving.none { it.id==old.id } }.forEach(leaving::add)
-                previous=candidates
+            var shown by remember(friend.id){mutableStateOf(candidates)}
+            LaunchedEffect(candidates){
+                val retained=shown.map { old -> candidates.firstOrNull { it.id==old.id } ?: old }
+                shown=retained+candidates.filter { fresh -> retained.none { it.id==fresh.id } }
             }
-            val shown=(previous+candidates+leaving).distinctBy{it.id}
             LazyColumn(Modifier.fillMaxSize().padding(horizontal=UiSpace.page),verticalArrangement=Arrangement.spacedBy(20.dp)){
                 item{Text("先核对，再成为记忆",style=MaterialTheme.typography.titleLarge)}
                 items(shown,key={it.id}){c->
@@ -156,7 +154,7 @@ import kotlinx.coroutines.launch
                     val present=candidates.any{it.id==c.id}
                     visibility.targetState=present
                     LaunchedEffect(present){
-                        if(!present){snapshotFlow { visibility.isIdle && !visibility.currentState }.first { it };leaving.removeAll{it.id==c.id}}
+                        if(!present){snapshotFlow { visibility.isIdle && !visibility.currentState }.first { it };shown=shown.filterNot{it.id==c.id}}
                     }
                     val target=memories.firstOrNull{it.id==c.targetId}
                     var source by rememberSaveable(c.id){mutableStateOf(false)}

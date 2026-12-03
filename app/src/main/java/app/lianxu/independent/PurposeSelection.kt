@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.border
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
@@ -24,10 +25,19 @@ import androidx.compose.ui.unit.dp
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (only == null) Text("所有角色共用下面的模型分工；标“可选”的项目不单独选时，会自动沿用聊天模型。",
             style = MaterialTheme.typography.bodySmall, color = Muted)
-            if (only == ModelPurpose.AUX_VISION) Row(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(18.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("辅助看图", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                LianxuInkSwitch(state.auxiliaryVision, state::changeAuxiliaryVision, enabled = !state.busy, modifier = Modifier.testTag("auxiliary-vision-switch"))
+        if (only == ModelPurpose.AUX_VISION) {
+            val action=remember { InkAction() }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)
+                .toggleable(state.auxiliaryVision,enabled=!state.busy,role=Role.Switch){action.change(it,state::changeAuxiliaryVision)}
+                .testTag("auxiliary-vision-switch").padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                ToolIcon("eye")
+                Column(Modifier.weight(1f)){
+                    Text("辅助看图",style=MaterialTheme.typography.titleSmall)
+                    Text(if(state.auxiliaryVision)"先用看图模型理解画面，再交给聊天模型" else "直接将图片交给聊天模型",style=MaterialTheme.typography.bodySmall,color=Muted)
+                }
+                LianxuInkSwitch(state.auxiliaryVision,null,enabled=!state.busy,action=action)
             }
+        }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)) {
             purposes.forEachIndexed { index, purpose ->
                 val chosen = state.configs.firstOrNull { it.id == state.purposes[purpose] }
@@ -40,7 +50,7 @@ import androidx.compose.ui.unit.dp
                 }
                 Row(Modifier.fillMaxWidth().clickable(enabled = !state.busy, role = Role.Button) { selecting = purpose }
                     .testTag("purpose-select-${purpose.key}").padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DirectoryBadge(if (purpose == ModelPurpose.AUX_VISION) "tools" else purpose.key)
+                    if(only==ModelPurpose.AUX_VISION)ToolIcon("document") else DirectoryBadge(purpose.key)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if(only==ModelPurpose.AUX_VISION)"看图模型" else purpose.title.substringBefore("（"), style = MaterialTheme.typography.titleSmall)
