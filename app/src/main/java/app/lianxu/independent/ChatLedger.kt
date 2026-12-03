@@ -108,7 +108,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val claimed=db.update("chat_turns",ContentValues().apply { put("owner_session",session) },
             "id=? AND attempt=? AND state='PENDING'",arrayOf(t.id,t.attempt.toString()))
         if(claimed!=1)return@atomic null
-        if(first<t.userMessageId) db.execSQL("INSERT INTO preferences(key,value) VALUES(?,?)",arrayOf(ReplyDelay.BATCH_PREFIX+t.id,first.toString()))
+        if(first<t.userMessageId) db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(ReplyDelay.BATCH_PREFIX+t.id,first.toString()))
         db.delete("preferences","key=?",arrayOf(key))
         first
     } }
