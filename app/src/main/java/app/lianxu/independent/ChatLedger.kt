@@ -108,6 +108,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val claimed=db.update("chat_turns",ContentValues().apply { put("owner_session",session) },
             "id=? AND attempt=? AND state='PENDING'",arrayOf(t.id,t.attempt.toString()))
         if(claimed!=1)return@atomic null
+        if(first<t.userMessageId) db.execSQL("INSERT INTO preferences(key,value) VALUES(?,?)",arrayOf(ReplyDelay.BATCH_PREFIX+t.id,first.toString()))
         db.delete("preferences","key=?",arrayOf(key))
         first
     } }
@@ -163,6 +164,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         check(!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",arrayOf(friendId)).use{it.moveToFirst()})
         // Once a new input follows, the old failed/recovered turn is immutable history, not retryable.
         // Its real user text and optional spoken prefix must then be eligible for memory compaction.
+        db.execSQL("DELETE FROM preferences WHERE key=(SELECT ?||id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1)",arrayOf(ReplyDelay.BATCH_PREFIX,friendId))
         db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE friend_id=? AND user_message_id=(SELECT MAX(user_message_id) FROM chat_turns WHERE friend_id=?) AND state IN ('FAILED','CANCELLED','INTERRUPTED')",arrayOf(friendId,friendId))
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",input);put("mine",1);put("created",System.currentTimeMillis())})
         sticker?.let{Stickers.attach(db,friendId,message,it)}
@@ -223,6 +225,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(sticker!=null) Stickers.attachAssistant(db,current.friendId,message,requireNotNull(position),sticker)
         if(displayReasoning.isNotEmpty())db.insertOrThrow("message_reasoning",null,ContentValues().apply{put("message_id",message);put("display_reasoning",displayReasoning)})
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.COMPLETED.name);put("assistant_message_id",message);putNull("error_code")},"id=?",arrayOf(id))
+        db.delete("preferences","key=?",arrayOf(ReplyDelay.BATCH_PREFIX+id))
         deleteError(db,id);onCompleted(db);true
     }}
         // Repository/tool writes already own the mutation gate before checking the attempt.

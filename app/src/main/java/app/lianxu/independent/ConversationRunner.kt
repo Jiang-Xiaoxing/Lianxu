@@ -354,7 +354,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
         val credentials=auth()
         if(credentials==null){ledger.fail(current.id,current.attempt,ChatFailure.MISSING_CONFIG);changed();return}
-        val imageRoute=ChatImageRoute(store,vault,client,current,credentials.config,credentials.epoch,st.batchFirst?:current.userMessageId){lease.isActive()}
+        val batchFirst=st.batchFirst ?: retryId?.let { store.preference(ReplyDelay.BATCH_PREFIX+it,"").toLongOrNull() } ?: current.userMessageId
+        val imageRoute=ChatImageRoute(store,vault,client,current,credentials.config,credentials.epoch,batchFirst){lease.isActive()}
         fun modelCurrent()=imageRoute.current()&&lease.isActive()&&AppMutationGate.epoch()==credentials.epoch&&vault.purposeId(ModelPurpose.CHAT)==credentials.config.id&&vault.matchesCached(credentials.config)
         st.current=::modelCurrent
         suspend fun resetPreview()=withContext(Dispatchers.Main.immediate){

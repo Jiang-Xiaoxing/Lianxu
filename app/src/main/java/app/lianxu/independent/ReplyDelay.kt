@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.mapLatest
 internal object ReplyDelay {
     const val KEY = "reply-delay-seconds"
     const val WAIT_PREFIX = "local-reply-wait:"
+    const val BATCH_PREFIX = "local-reply-batch:"
     const val DEFAULT = 2
 
     fun parse(value: String) = value.toIntOrNull()?.takeIf { it in 0..30 }
