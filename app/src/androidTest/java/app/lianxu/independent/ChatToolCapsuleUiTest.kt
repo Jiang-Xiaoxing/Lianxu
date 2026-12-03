@@ -36,7 +36,7 @@ class ChatToolCapsuleUiTest {
         assertEquals("staged",staged.state)
         val item=mutableStateOf(staged)
         var neutralColor=Color.Unspecified;var savedColor=Color.Unspecified
-        ui.setContent{LianxuTheme(false){neutralColor=Muted;savedColor=GreenText;ChatToolActivities(listOf(item.value))}}
+        ui.setContent{LianxuTheme(false){neutralColor=Muted;savedColor=TimelineMarkerKind.TOOL_SUCCESS.tone();ChatToolActivities(listOf(item.value))}}
         val neutralDisplayed=runCatching{ui.onNodeWithText("正在记住").assertIsDisplayed();true}.getOrDefault(false)
         val successDisplayed=runCatching{ui.onNodeWithText("我记住了").assertIsDisplayed();true}.getOrDefault(false)
         val instrument=InstrumentationRegistry.getInstrumentation()
@@ -62,7 +62,7 @@ class ChatToolCapsuleUiTest {
         val staged=settled("agent_memory_update","{}","",mapOf("success" to true,"status" to "staged_until_reply_commit"))
         val item=mutableStateOf(staged)
         var errorColor=Color.Unspecified
-        ui.setContent{LianxuTheme(false){errorColor=androidx.compose.material3.MaterialTheme.colorScheme.error;ChatToolActivities(listOf(item.value))}}
+        ui.setContent{LianxuTheme(false){errorColor=TimelineMarkerKind.TOOL_FAILURE.tone();ChatToolActivities(listOf(item.value))}}
         ui.onNodeWithText("正在记住").assertIsDisplayed()
         ui.onNodeWithText("我记住了").assertDoesNotExist()
         ui.runOnIdle{item.value=staged.copy(state="failed",detail="合成失败，本条未保存")}

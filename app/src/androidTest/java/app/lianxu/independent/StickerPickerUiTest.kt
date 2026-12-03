@@ -30,7 +30,7 @@ class StickerPickerUiTest {
     @Test fun multiSelectImportsBothFormatsReportsBadFileAndAllowsOrganizedRemoval() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val bytes = StickerFixtures.png("猫","收到",0xffeac48c.toInt())
-        val selection = listOf(bytes, StickerFixtures.gif, bytes, byteArrayOf(1,2,3)).map { data ->
+        val selection = listOf(bytes, StickerFixtures.stillGif, bytes, byteArrayOf(1,2,3)).map { data ->
             val uri = Uri.parse("content://${archiveFixtureAuthority()}/saved/capture-${System.nanoTime()}")
             inst.context.contentResolver.openOutputStream(uri)!!.use { it.write(data) }
             uri
