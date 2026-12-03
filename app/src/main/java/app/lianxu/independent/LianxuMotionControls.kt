@@ -24,7 +24,7 @@ import kotlin.math.*
 
 /** Only the owner of the input event can arm a transition. A database refresh simply snaps. */
 internal class InkAction {
-    var requested: Boolean? = null
+    var requested: Boolean? by mutableStateOf(null)
     fun change(next: Boolean, commit: (Boolean) -> Unit) {
         requested = next
         commit(next)
@@ -38,9 +38,13 @@ internal class InkAction {
 ) {
     val target = if (checked) 1f else 0f
     val progress = remember { Animatable(target) }
+    val request = action.requested
+    // While a writer disables the switch it can still publish its committed value.
+    // Once idle, an unchanged value acknowledges a rejected click as well.
+    SideEffect { if (enabled && request != null && request != checked) action.requested = null }
     LaunchedEffect(checked) {
-        val animate = action.requested == checked && android.animation.ValueAnimator.areAnimatorsEnabled()
-        action.requested = null
+        val animate = request == checked && android.animation.ValueAnimator.areAnimatorsEnabled()
+        if (request == checked) action.requested = null
         if (animate) progress.animateTo(target, tween(520, easing = LinearEasing)) else progress.snapTo(target)
     }
     val input = if (onCheckedChange == null) modifier else modifier.toggleable(

@@ -74,12 +74,13 @@ internal enum class BannerNotificationStatus(val label:String,val hint:String) {
     var status by remember { mutableStateOf(BannerNotificationStatus.read(context)) }
     var show by rememberSaveable { mutableStateOf(false) }
     var awaitingSettings by rememberSaveable { mutableStateOf(false) }
+    var disablingFromSettings by rememberSaveable { mutableStateOf(false) }
     var awaitingPermission by rememberSaveable { mutableStateOf(false) }
     val prefs=remember(context) { context.getSharedPreferences("notification-permissions",Context.MODE_PRIVATE) }
     val ink=remember { InkAction() }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         status=BannerNotificationStatus.read(context)
-        if (status==BannerNotificationStatus.APP_DISABLED) ink.requested=null
+        ink.requested=true.takeIf { awaitingPermission && status!=BannerNotificationStatus.APP_DISABLED }
         if (awaitingPermission && status!=BannerNotificationStatus.APP_DISABLED) show=true
         awaitingPermission=false
     }
@@ -95,14 +96,18 @@ internal enum class BannerNotificationStatus(val label:String,val hint:String) {
         }
     }
     OnGuideResume {
+        val previous=status
         status=BannerNotificationStatus.read(context)
         if(awaitingSettings && status!=BannerNotificationStatus.APP_DISABLED) show=true
-        if(ink.requested!=(status!=BannerNotificationStatus.APP_DISABLED)) ink.requested=null
+        if((awaitingSettings || disablingFromSettings) && (status==BannerNotificationStatus.APP_DISABLED)!=(previous==BannerNotificationStatus.APP_DISABLED)){
+            ink.requested=status!=BannerNotificationStatus.APP_DISABLED
+        }
         awaitingSettings=false
+        disablingFromSettings=false
     }
     if(toolbox) CompanionSwitchRow("允许消息通知",CompanionHints.NOTIFY,"companion-notification",
         status!=BannerNotificationStatus.APP_DISABLED,true,ink) { want ->
-        if(want) enable(true) else openNotificationSettings(context)
+        if(want) enable(true) else {disablingFromSettings=true;openNotificationSettings(context)}
     }
     HorizontalDivider(color=Line,thickness=.5.dp)
     Row(Modifier.fillMaxWidth().clickable { show=true }.testTag(if(toolbox)"toolbox-banner-settings" else "contact-banner-settings")

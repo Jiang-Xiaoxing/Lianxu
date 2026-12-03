@@ -67,6 +67,45 @@ class MotionControlsUiTest {
         } finally {ui.mainClock.autoAdvance=true}
     }
 
+    @Test fun rejectedClickCannotAnimateALaterExternalRefresh() {
+        val action=InkAction()
+        var checked by mutableStateOf(false)
+        var saving by mutableStateOf(false)
+        ui.setContent { LianxuTheme { LianxuInkSwitch(checked,null,Modifier.testTag("ink"),enabled=!saving,action=action) } }
+        fun image()=ui.onNodeWithTag("ink").captureToImage().asAndroidBitmap()
+        val off=image()
+        for (deferred in listOf(false,true)){
+            ui.runOnIdle { action.change(true){saving=deferred} }
+            ui.waitForIdle()
+            ui.runOnIdle { saving=false }
+            ui.waitForIdle()
+            ui.mainClock.autoAdvance=false
+            try {
+                ui.runOnIdle { checked=true }
+                ui.mainClock.advanceTimeBy(96)
+                val middle=image()
+                ui.mainClock.advanceTimeBy(720)
+                val end=image()
+                assertFalse(off.sameAs(end))
+                assertTrue("拒绝后外部刷新应直接就位",middle.sameAs(end))
+            } finally { ui.mainClock.autoAdvance=true }
+            ui.runOnIdle { checked=false }
+        }
+        // A successful asynchronous write still animates when its owner publishes the value.
+        ui.runOnIdle { action.change(true){saving=true} }
+        ui.waitForIdle()
+        ui.mainClock.autoAdvance=false
+        try {
+            ui.runOnIdle { checked=true;saving=false }
+            ui.mainClock.advanceTimeBy(96)
+            val middle=image()
+            ui.mainClock.advanceTimeBy(720)
+            val end=image()
+            if(ValueAnimator.areAnimatorsEnabled())assertFalse(middle.sameAs(off)||middle.sameAs(end))
+            else assertTrue(middle.sameAs(end))
+        } finally {ui.mainClock.autoAdvance=true}
+    }
+
     @Test fun stepperEntersFromThePressedDirectionAndStopsDuringEditing() {
         var value by mutableIntStateOf(4)
         var direction by mutableIntStateOf(0)
