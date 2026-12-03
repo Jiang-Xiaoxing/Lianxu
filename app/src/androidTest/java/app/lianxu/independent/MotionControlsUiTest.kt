@@ -1,0 +1,82 @@
+package app.lianxu.independent
+
+import android.animation.ValueAnimator
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.dp
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class MotionControlsUiTest {
+    @get:Rule val ui=createComposeRule()
+
+    @Test fun inkAndMovingFrameDrawIntermediateFramesWithoutMovingTheCards() {
+        var checked by mutableStateOf(false)
+        var selection by mutableStateOf<Int?>(null)
+        var clicks=0
+        ui.setContent {
+            LianxuTheme {
+                Column(Modifier.background(Paper).padding(12.dp)) {
+                    LianxuInkSwitch(checked,{clicks++;checked=it},Modifier.testTag("ink"))
+                    Box(Modifier.testTag("plans")){
+                        LianxuPlanPicker(listOf(0,1),selection,tag={"choice-$it"},select={selection=it}){
+                            Text(if(it==0)"短卡" else "换行高度")
+                            Spacer(Modifier.height(if(it==0)12.dp else 52.dp))
+                        }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("choice-0").assertIsNotSelected().performClick()
+        ui.waitForIdle()
+        fun image(tag:String):Bitmap=ui.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
+        val off=image("ink")
+        val start=image("plans")
+        val bounds=ui.onNodeWithTag("choice-1").getUnclippedBoundsInRoot()
+        ui.mainClock.autoAdvance=false
+        try {
+            ui.onNodeWithTag("ink").performClick()
+            ui.onNodeWithTag("choice-1").performClick()
+            ui.mainClock.advanceTimeBy(96)
+            val inkFrame=image("ink")
+            val slideFrame=image("plans")
+            ui.mainClock.advanceTimeBy(1400)
+            val on=image("ink")
+            val end=image("plans")
+            assertFalse(off.sameAs(on))
+            assertFalse(start.sameAs(end))
+            if(ValueAnimator.areAnimatorsEnabled()){
+                assertFalse("墨滴中间帧应区别于两端",inkFrame.sameAs(off)||inkFrame.sameAs(on))
+                assertFalse("滑框应跨卡移动",slideFrame.sameAs(start)||slideFrame.sameAs(end))
+            } else {
+                assertTrue(inkFrame.sameAs(on))
+                assertTrue(slideFrame.sameAs(end))
+            }
+            assertEquals(bounds,ui.onNodeWithTag("choice-1").getUnclippedBoundsInRoot())
+            assertEquals(1,clicks)
+            ui.onNodeWithTag("choice-1").assertIsSelected()
+        } finally {ui.mainClock.autoAdvance=true}
+    }
+
+    @Test fun copyAndTrackReflectTheCompletedBusinessAction(){
+        var step by mutableIntStateOf(0)
+        ui.setContent { LianxuTheme { Column {
+            LianxuStepTrack(step)
+            LianxuCopyButton("复制原文",Modifier.testTag("copy")){step++}
+        } } }
+        ui.onNodeWithTag("copy").performClick()
+        ui.onNodeWithTag("copy").assertTextContains("✓ 已复制")
+        assertEquals(1,step)
+        ui.mainClock.advanceTimeBy(2050)
+        ui.onNodeWithTag("copy").assertTextContains("复制原文")
+    }
+}

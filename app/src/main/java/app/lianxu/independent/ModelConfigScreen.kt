@@ -329,7 +329,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                     }else Row(Modifier.heightIn(min=48.dp).clickable(enabled=!state.busy,role=Role.Button){ProcessDiagnostics.action(ProcessAction.TEST_MODEL);reveal=false;state.request(draft(),enteredKey(),false)}.testTag("config-test").padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){ControlIcon("plug");Spacer(Modifier.width(8.dp));Text(if(state.probe.phase==ProbePhase.TESTING)"正在等模型回话…" else if(state.probe.phase==ProbePhase.FAILED)"重新测试" else "测试连接",color=ConfigGreen,style=MaterialTheme.typography.bodyMedium);if(state.probe.phase==ProbePhase.TESTING)CircularProgressIndicator(Modifier.padding(start=12.dp).size(18.dp),strokeWidth=2.dp)}
                     val result=state.probe
                     androidx.compose.animation.AnimatedContent(result.phase,label="probe-receipt"){phase->
-                        val tone=when(phase){ProbePhase.REACHABLE->ConfigGreen;ProbePhase.FAILED->ConfigErrorColor;else->ConfigMuted}
+                        val tone=when(phase){ProbePhase.REACHABLE->ConfigSuccess;ProbePhase.FAILED->ConfigErrorColor;else->ConfigMuted}
                         val label=when(phase){ProbePhase.UNTESTED->"未测试";ProbePhase.TESTING->"正在等模型回话…";ProbePhase.REACHABLE->"✓ "+result.text;else->result.text}
                         Text(label,Modifier.fillMaxWidth().background(tone.copy(alpha=.08f),RoundedCornerShape(10.dp)).padding(10.dp).testTag("config-probe-inline"),style=MaterialTheme.typography.bodySmall,color=tone)
                     }

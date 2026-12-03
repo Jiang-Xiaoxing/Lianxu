@@ -140,10 +140,10 @@ internal class InkAction {
             offset.animateTo(0f,tween(220))
         } else offset.snapTo(0f)
     }
-    Box(Modifier.clipToBounds().graphicsLayer {
+    Box(Modifier.clipToBounds()){Box(Modifier.graphicsLayer {
         translationY=offset.value*delta
         alpha=1f-.7f*abs(offset.value)
-    }){field()}
+    }){field()}}
 }
 
 @Composable internal fun LianxuCopyButton(label:String,modifier:Modifier=Modifier,copy:()->Unit) {
@@ -152,7 +152,7 @@ internal class InkAction {
     TextButton({copy();receipt++},modifier) {
         Box(contentAlignment=Alignment.Center){
             Text(if(label.length>5)label else "✓ 已复制",Modifier.alpha(0f).clearAndSetSemantics {})
-            Crossfade(receipt!=0,label="copy-receipt"){done->Text(if(done)"✓ 已复制" else label,color=if(done)GreenText else MaterialTheme.colorScheme.primary)}
+            Crossfade(receipt!=0,label="copy-receipt"){done->Text(if(done)"✓ 已复制" else label,color=if(done)ConfigSuccess else MaterialTheme.colorScheme.primary)}
         }
     }
 }
