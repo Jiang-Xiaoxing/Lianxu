@@ -30,6 +30,56 @@ class StickerWallUiTest {
         val image=inst.uiAutomation.takeScreenshot()
         file.outputStream().use{assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))};image.recycle()
     }
+    @Test fun panelPreservesBottomAndHistoricalReadingPosition() {
+        val vm=ViewModelProvider(ui.activity)[AppState::class.java]
+        ui.waitUntil(20000){vm.ready}
+        val role="seed-lin"
+        val ledger=ChatLedger(vm.processing.store)
+        kotlinx.coroutines.runBlocking {
+            repeat(18) { i ->
+                val turn=ledger.begin(role,"第${i+1}次散步","fixture")
+                check(ledger.finish(turn.id,turn.attempt,"今天也一起走到了第${i+1}站。"))
+            }
+            vm.refreshChat()
+        }
+        ui.runOnIdle { vm.open("chat",role) }
+        val latest=ui.onNodeWithText("今天也一起走到了第18站。",useUnmergedTree=true)
+        val toggle=ui.onNodeWithTag("chat-stickers")
+        fun assertBottom() {
+            latest.assertIsDisplayed()
+            val bottom=latest.fetchSemanticsNode().boundsInRoot.bottom
+            val input=ui.onNodeWithTag("message-input").fetchSemanticsNode().boundsInRoot.top
+            assertTrue(bottom <= input)
+        }
+        assertBottom()
+        shot("chat-before")
+        toggle.performClick()
+        assertBottom()
+        shot("chat-anchored-panel")
+        ui.activityRule.scenario.onActivity{it.onBackPressedDispatcher.onBackPressed()}
+        ui.onNodeWithTag("sticker-tray").assertDoesNotExist()
+        assertBottom()
+        ui.onNodeWithTag("message-input").performClick()
+        fun imeVisible()=ui.activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true
+        ui.waitUntil(6000){imeVisible()}
+        toggle.performClick()
+        ui.waitUntil(6000){!imeVisible()}
+        assertBottom()
+        ui.onNodeWithTag("message-input").performClick()
+        ui.waitUntil(6000){imeVisible()}
+        ui.onNodeWithTag("sticker-tray").assertDoesNotExist()
+        assertBottom()
+        ui.activityRule.scenario.onActivity { it.window.insetsController?.hide(android.view.WindowInsets.Type.ime()) }
+        ui.waitUntil(6000){!imeVisible()}
+        ui.onNodeWithTag("chat-history").performScrollToIndex(7)
+        val anchor=ui.onNodeWithText("第4次散步",useUnmergedTree=true)
+        val y=anchor.fetchSemanticsNode().boundsInRoot.top
+        toggle.performClick()
+        assertEquals(y,anchor.fetchSemanticsNode().boundsInRoot.top,1f)
+        toggle.performClick()
+        assertEquals(y,anchor.fetchSemanticsNode().boundsInRoot.top,1f)
+    }
+
     @Test fun panelSendsWithoutCaptionAndRoundCompletes(){
         lateinit var vm:AppState
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}

@@ -165,6 +165,19 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var submittedAt by draftState.submittedAt
     var lastSeen by rememberSaveable(friend.id){mutableStateOf<Long?>(null)}
     var tray by rememberSaveable(friend.id){mutableStateOf(false)}
+    var followPanelResize by remember(friend.id){ mutableStateOf<Boolean?>(null) }
+    var keyboardHandoff by remember(friend.id){ mutableStateOf(false) }
+    fun setTray(open:Boolean, toKeyboard:Boolean=false) {
+        followPanelResize = !list.canScrollForward && !list.isScrollInProgress
+        keyboardHandoff = toKeyboard
+        tray = open
+        vm.composerChanged(friend.id,open || draft.isNotBlank())
+    }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect {
+            if(it is androidx.compose.foundation.interaction.DragInteraction.Start) followPanelResize=false
+        }
+    }
     val composerPaused=tray || draft.isNotBlank()
     SideEffect { vm.composerChanged(friend.id,composerPaused) }
     var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
@@ -238,7 +251,24 @@ private suspend fun LazyListState.showEndOf(index:Int){
         if(VideoPolicy.isVideo(mime)){focusManager.clearFocus();keyboardController?.hide()}
         viewedImage=ChatMediaPreview(source,mime)
     }
-    val imeVisible=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val imeBottom=WindowInsets.ime.getBottom(density)
+    val imeVisible=imeBottom>0
+    val keyboardHeight=with(density){ (imeBottom-WindowInsets.navigationBars.getBottom(this)).coerceAtLeast(0).toDp() }
+    // The parent already reserves the IME inset. Fill only the remaining panel space.
+    val panelHeight=(230.dp-keyboardHeight).coerceAtLeast(0.dp)
+    LaunchedEffect(keyboardHandoff,imeBottom) {
+        if(keyboardHandoff) {
+            // A hardware keyboard can leave the inset at zero.
+            kotlinx.coroutines.delay(if(imeVisible) 90L else 450L)
+            keyboardHandoff=false
+        }
+    }
+    androidx.activity.compose.BackHandler(tray && menu==null && viewedImage==null && memoryBatch==null && editSticker==null) { setTray(false) }
+    var stickerRows by remember(vm.processing.store){ mutableStateOf<List<StickerEntry>?>(null) }
+    LaunchedEffect(tray,stickerRows==null) {
+        if(tray && stickerRows==null) stickerRows=withContext(Dispatchers.IO){Stickers.list(vm.processing.store.readableDatabase)}
+    }
     var keyboardWasVisible by remember(friend.id){mutableStateOf(false)}
     LaunchedEffect(imeVisible,selectedImage){
         if(imeVisible)keyboardWasVisible=true
@@ -304,8 +334,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
             val historyHeight=maxHeight
             // The keyboard can finish opening after the turn state changes. Lazy items outside the shrunken viewport are disposed,
             // so the list itself keeps the latest unfinished turn's status and retry/cancel control at the bottom edge.
-            LaunchedEffect(historyHeight,openTurn?.id,openTurn?.state,openTurn?.attempt,timeline.size){
+            LaunchedEffect(openTurn?.id,openTurn?.state,openTurn?.attempt,timeline.size){
                 if(jump==null&&openTurn!=null&&timeline.isNotEmpty()){withFrameNanos{};list.showEndOf(timeline.lastIndex)}
+            }
+            LaunchedEffect(historyHeight) {
+                if(timeline.isNotEmpty() && (followPanelResize ?: (jump==null && openTurn!=null))) {
+                    withFrameNanos { }
+                    if(followPanelResize!=false) list.showEndOf(timeline.lastIndex)
+                }
             }
             LaunchedEffect(preview?.text?.length,preview?.phase,preview?.tools){
                 if(preview!=null&&!list.isScrollInProgress&&list.layoutInfo.visibleItemsInfo.lastOrNull()?.index==timeline.lastIndex){
@@ -453,7 +489,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 draftState.quote.value=null; draftVersion++
             } }
         }
-        editSticker?.let{StickerEditor(vm.processing.store,it,true,{editSticker=null},{blankSticker=null})}
+        editSticker?.let{StickerEditor(vm.processing.store,it,true,{editSticker=null},{blankSticker=null;stickerRows=null})}
         blankSticker?.let{entry->Row(verticalAlignment=Alignment.CenterVertically){Text("这张未补标签，纯文字模式下看不到画面",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodySmall,color=Muted);TextButton({editSticker=entry}){Text("补标签")}}}
         val lastStickerTurn=vm.turns.lastOrNull{it.friendId==friend.id}
         if(lastStickerTurn?.state==TurnState.FAILED && messages.lastOrNull{it.id==lastStickerTurn.userMessageId}?.sticker?.let{it.label.isNotBlank()&&!it.textOnly}==true){
@@ -467,11 +503,15 @@ private suspend fun LazyListState.showEndOf(index:Int){
             HorizontalDivider(color=ChatInputBorder,thickness=.5.dp)
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 IconButton(onClick={vm.imagePickerRole=friend.id;picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!importingImage,modifier=Modifier.size(UiSpace.action).testTag("chat-attach").semantics{contentDescription="选择图片或视频"}){ControlIcon("plus")}
-                IconButton({tray=!tray;vm.composerChanged(friend.id,tray || draft.isNotBlank());if(tray){focusManager.clearFocus();keyboardController?.hide()}},modifier=Modifier.size(UiSpace.action).testTag("chat-stickers").semantics{contentDescription="表情包"}){StickerFace(if(tray)GreenText else Muted)}
+                IconButton({setTray(!tray);if(tray){focusManager.clearFocus();keyboardController?.hide()}},modifier=Modifier.size(UiSpace.action).testTag("chat-stickers").semantics{contentDescription="表情包"}){StickerFace(if(tray)GreenText else Muted)}
                 val shape=RoundedCornerShape(28.dp)
                 val interaction=remember{MutableInteractionSource()}
                 val fieldColors=TextFieldDefaults.colors(focusedContainerColor=Paper,unfocusedContainerColor=Paper,disabledContainerColor=Paper,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,cursorColor=ChatSendButton)
-                BasicTextField(draft,{draft=it.take(2000);draftVersion++;vm.composerChanged(friend.id,tray || draft.isNotBlank())},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus;if(it.hasFocus && tray){tray=false;vm.composerChanged(friend.id,draft.isNotBlank())}}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
+                BasicTextField(draft,{draft=it.take(2000);draftVersion++;vm.composerChanged(friend.id,tray || draft.isNotBlank())},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus
+                    if(focused) {
+                        if(tray) setTray(false,toKeyboard=true)
+                        else followPanelResize=!list.canScrollForward && !list.isScrollInProgress
+                    }}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
                     textStyle=MaterialTheme.typography.bodyLarge.copy(color=colors.onSurface),maxLines=4,interactionSource=interaction,cursorBrush=SolidColor(ChatSendButton),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={send()}),decorationBox={inner->
                         TextFieldDefaults.DecorationBox(draft,inner,true,false,VisualTransformation.None,interaction,
@@ -510,11 +550,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 }
             }
         }}
-        if(tray)StickerPanel(vm,friend.id){entry->
+        if(tray)StickerPanel(vm,friend.id,stickerRows.orEmpty(),panelHeight){entry->
             if(!guard.sendBlocked && vm.chatInputAvailable){
                 if(vm.sendSticker(StickerSnapshot(entry.hash,entry.label,entry.origin))){
-                    tray=false
-                    vm.composerChanged(friend.id,draft.isNotBlank())
+                    setTray(false)
                     blankSticker=null
                     if(entry.label.isBlank())imageScope.launch {
                         val labelsOnly=withContext(Dispatchers.IO){ChatImages.enabled(vm.processing.store.readableDatabase)} || vm.modelAccess.credential(ModelPurpose.CHAT)?.config?.stickerTextOnly==true
@@ -522,7 +561,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     }
                 }
             }
-        }
+        } else if(keyboardHandoff) Spacer(Modifier.height(panelHeight))
     }
     }
     val canResend=menu?.let{item->

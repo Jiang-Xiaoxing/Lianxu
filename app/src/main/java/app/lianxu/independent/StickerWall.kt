@@ -85,11 +85,10 @@ import kotlinx.coroutines.*
     }
 }
 
-@Composable internal fun StickerPanel(vm:AppState,role:String,tap:(StickerEntry)->Unit) {
-    val store=vm.processing.store;var items by remember { mutableStateOf(emptyList<StickerEntry>()) }
+@Composable internal fun StickerPanel(vm:AppState,role:String,items:List<StickerEntry>,height:androidx.compose.ui.unit.Dp,tap:(StickerEntry)->Unit) {
+    val store=vm.processing.store
     var preview by remember { mutableStateOf<StickerEntry?>(null) }
-    LaunchedEffect(store){items=withContext(Dispatchers.IO){Stickers.list(store.readableDatabase)}}
-    StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().height(230.dp).background(Paper),
+    StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().height(height).background(Paper),
         {vm.open("toolbox-stickers",role)},tap,{preview=it})
     preview?.let{StickerEditor(store,it,false,{preview=null})}
 }
