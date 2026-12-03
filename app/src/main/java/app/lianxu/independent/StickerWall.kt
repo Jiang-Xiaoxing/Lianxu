@@ -122,23 +122,36 @@ import kotlinx.coroutines.*
             }finally{importing=false;revision++}
         }
     }
-    fun toggle(e:StickerEntry){selected=if(e.id in selected)selected-e.id else selected+e.id}
-    var confirmRemove by remember { mutableStateOf(false) }
-    fun batch(remove:Boolean){val ids=selected;scope.launch{
-        try{withContext(Dispatchers.IO){if(remove)Stickers.remove(store,ids)else Stickers.move(store.writableDatabase,ids)}
-            organize=false;selected=emptySet();revision++}catch(e:Exception){info=e.localizedMessage.orEmpty()}
-    }}
-    if(confirmRemove) AlertDialog(onDismissRequest={confirmRemove=false},containerColor=Paper,
-        title={Text("移出所选的 ${selected.size} 张表情？")},text={Text("历史聊天中已发送的表情会完整保留。")},
-        dismissButton={TextButton({confirmRemove=false}){Text("先留着")}},
-        confirmButton={TextButton({confirmRemove=false;batch(true)}){Text("移出收藏",color=MaterialTheme.colorScheme.error)}})
+    var pendingRemoval by remember { mutableStateOf<Set<String>?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
+    fun toggle(e:StickerEntry){
+        if(!batchBusy && pendingRemoval==null)selected=if(e.id in selected)selected-e.id else selected+e.id
+    }
+    fun batch(ids:Set<String>,remove:Boolean){
+        if(batchBusy || ids.isEmpty())return
+        batchBusy=true
+        scope.launch {
+            try{
+                withContext(Dispatchers.IO){if(remove)Stickers.remove(store,ids) else Stickers.move(store.writableDatabase,ids)}
+                organize=false;selected=emptySet();revision++
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){info=e.localizedMessage.orEmpty()}
+            finally{batchBusy=false}
+        }
+    }
+    pendingRemoval?.let { ids ->
+        AlertDialog(onDismissRequest={pendingRemoval=null},containerColor=Paper,
+            title={Text("移出所选的 ${ids.size} 张表情？")},text={Text("历史聊天中已发送的表情会完整保留。")},
+            dismissButton={TextButton({pendingRemoval=null}){Text("先留着")}},
+            confirmButton={TextButton({if(pendingRemoval===ids){pendingRemoval=null;batch(ids,true)}}){Text("移出收藏",color=MaterialTheme.colorScheme.error)}})
+    }
     Column(Modifier.fillMaxSize().background(Paper)){
         Row(Modifier.fillMaxWidth().background(Chrome).heightIn(min=56.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             IconButton({vm.back()},Modifier.testTag("back").semantics{contentDescription="返回"}){ControlIcon("back",Ink)}
             Text("添加的表情",style=MaterialTheme.typography.titleMedium)
             Text(rows.size.toString(),Modifier.padding(start=8.dp),color=Muted,style=MaterialTheme.typography.labelMedium)
             Spacer(Modifier.weight(1f))
-            TextButton({organize=!organize;selected=emptySet()},enabled=job==null&&!importing){Text(if(organize)"完成" else "整理",color=GreenText)}
+            TextButton({organize=!organize;selected=emptySet()},enabled=job==null&&!importing&&!batchBusy){Text(if(organize)"完成" else "整理",color=GreenText)}
         }
         if(!organize && (missing.isNotEmpty()||job!=null)){
             Column(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,top=10.dp).background(Chrome,RoundedCornerShape(12.dp)).border(.5.dp,Line,RoundedCornerShape(12.dp)).padding(horizontal=10.dp)){
@@ -156,8 +169,8 @@ import kotlinx.coroutines.*
         StickerGrid(store,rows,true,organize,selected,Modifier.fillMaxWidth().weight(1f),
             {if(!importing)picker.launch(arrayOf("image/*"))},{if(organize)toggle(it)else editor=it},{if(organize)toggle(it)else editor=it})
         if(organize)Row(Modifier.fillMaxWidth().background(Chrome).padding(horizontal=12.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceBetween){
-            TextButton({batch(false)},enabled=selected.isNotEmpty()){Text("移到最前")}
-            TextButton({confirmRemove=true},enabled=selected.isNotEmpty()){Text("删除",color=if(selected.isEmpty())Muted else MaterialTheme.colorScheme.error)}
+            TextButton({batch(selected,false)},enabled=selected.isNotEmpty()&&!batchBusy){Text("移到最前")}
+            TextButton({if(!batchBusy && pendingRemoval==null)pendingRemoval=selected.toSet()},enabled=selected.isNotEmpty()&&!batchBusy){Text("删除",color=if(selected.isEmpty())Muted else MaterialTheme.colorScheme.error)}
         }
     }
     editor?.let{StickerEditor(store,it,true,{editor=null},{revision++})}

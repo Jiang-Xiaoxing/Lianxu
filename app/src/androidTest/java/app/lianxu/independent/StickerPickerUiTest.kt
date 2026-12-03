@@ -71,12 +71,32 @@ class StickerPickerUiTest {
         ui.onNodeWithTag("sticker-manage").performClick()
         ui.onNodeWithText("整理").performClick()
         entries.forEach { ui.onNodeWithTag("sticker-"+it.id).performClick() }
+        // A queued accessibility click may have been obtained before the dialog opened.
+        val staleToggle=requireNotNull(ui.onNodeWithTag("sticker-"+entries.first().id)
+            .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action)
         ui.onNodeWithText("删除").performClick()
+        ui.runOnIdle { staleToggle() }
         ui.onNodeWithText("移出所选的 ${entries.size} 张表情？").assertExists()
         captureUpgradeScreen("sticker-confirm")
         ui.onNodeWithText("先留着").performClick()
         ui.onNodeWithText("删除").performClick()
-        ui.onNodeWithText("移出收藏").performClick()
+        ui.onNodeWithText("移出收藏").assertIsDisplayed()
+        ui.waitUntil(5000){!ui.activity.hasWindowFocus()}
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5000){ui.onAllNodesWithText("移出收藏").fetchSemanticsNodes().isEmpty() && ui.activity.hasWindowFocus()}
+        ui.onNodeWithText("完成").assertIsDisplayed()
+        ui.onNodeWithText("删除").performClick()
+        ui.onNodeWithText("移出所选的 ${entries.size} 张表情？").assertExists()
+        val db=store.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val staleConfirm=requireNotNull(ui.onNodeWithText("移出收藏").fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action)
+            // Deliver both queued clicks in the same UI turn, while the node is still attached.
+            ui.runOnIdle { staleConfirm();staleConfirm() }
+            for(label in listOf("删除","移到最前","完成"))ui.onNodeWithText(label).assertIsNotEnabled()
+            ui.onNodeWithText("移出收藏").assertDoesNotExist()
+        } finally {db.endTransaction()}
         ui.waitUntil(10000) { Stickers.list(store.readableDatabase).isEmpty() && ui.onAllNodesWithText("一键补全").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText("一键补全").assertDoesNotExist()
     }
