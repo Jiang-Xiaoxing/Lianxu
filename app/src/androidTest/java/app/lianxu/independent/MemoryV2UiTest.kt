@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.activity.compose.setContent
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Offset
@@ -123,5 +124,36 @@ class MemoryV2UiTest {
         ui.activityRule.scenario.recreate();ui.onNodeWithText("旧版原文，不做迁移。").assertExists()
         assertEquals(original,runBlocking{repo.memories("modern-ui").single{it.id==legacyId}})
         runBlocking{val p=repo.memories("modern-ui").first{it.id==preferenceId};assertEquals(MemoryAbout.USER,p.about);assertTrue(p.core&&p.locked&&p.manual);assertEquals(listOf("饮食"),p.tags);assertEquals(MemoryLife.ACTIVE,repo.memories("modern-ui").first{it.category==MemoryCategory.COMMITMENT_OPEN}.life);assertTrue(repo.memories("seed-an").isEmpty())}
+    }
+
+    @Test fun sourceImpactKeepsSelectionInDraftUntilConfirmed(){
+        val vm=app()
+        ui.waitUntil(15000){vm.ready}
+        val repo=vm.processing
+        val source=runBlocking {
+            val ledger=ChatLedger(repo.store)
+            val turn=ledger.begin("seed-lin","合成原话","fixture")
+            ledger.finish(turn.id,turn.attempt,"合成回复")
+            val row=repo.sources("seed-lin").first{it.source.turnId==turn.userMessageId}
+            val evidence=MemoryEvidence(row.source,"user",row.user.text,row.user.text,row.user.created,row.zone)
+            val proposal=StoredMemory("source-test","seed-lin",MemoryCategory.USER_PROFILE,"合成候选",evidence=listOf(evidence))
+            repo.tx{repo.candidate(it,"seed-lin",null,proposal,"合成建议","source-test")}
+            row
+        }
+        var confirmed:SourceImpact?=null
+        ui.activityRule.scenario.onActivity { activity->
+            activity.setContent{LianxuTheme{SourceEditor(repo,source,{}){confirmed=it}}}
+        }
+        ui.onNodeWithTag("source-text").performTextReplacement("已修订的原话")
+        ui.onNodeWithTag("source-save").performClick()
+        val keep="保留记忆文字（仅标旧证据失效）"
+        val invalidate="连同相关自动记忆一起作废"
+        ui.waitUntil(10000){ui.onAllNodesWithTag("source-confirm").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText(keep).assertIsSelected()
+        ui.onNodeWithText(invalidate).performClick().assertIsSelected()
+        assertNull(confirmed)
+        ui.onNodeWithTag("source-confirm").performClick()
+        assertEquals(SourceMemoryChoice.INVALIDATE,confirmed?.choice)
+        assertEquals("已修订的原话",confirmed?.text)
     }
 }
