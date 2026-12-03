@@ -7,6 +7,12 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(83,"1.0.8","恋叙 1.0.8（83）",listOf(
+            "工具包显示当前配置，记忆、视频和看图设置换上暖纸卡。移出多张表情前可以再次确认。",
+            "待确认记忆可对照原文与建议，编辑时可以逐个增删主题标签。",
+            "手动创建角色时可以预览人物小传；模型配置按连接、选模型和验证三步排列。",
+            "主动联系分别展示角色和共用设置，备份导入可查看当前步骤。"
+        ),emptyList()),
         LocalReleaseNote(82,"1.0.8","恋叙 1.0.8（82）",listOf(
             "聊天开关表情时保留阅读位置，按返回先收起表情。",
             "整理记忆时优先参考本批已记过的事，同源同事实的待确认建议继续等你决定。",
