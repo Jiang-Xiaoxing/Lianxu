@@ -49,12 +49,13 @@ class ChatFailureGuidanceUiTest {
         ui.waitUntil(15000){ui.onAllNodesWithTag("turn-failure-action").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("等待回复时连接中断").assertIsDisplayed()
         ui.onNodeWithTag("turn-failure-guidance-steps").assertIsDisplayed()
+        ui.onNodeWithTag("turn-failure-detail-toggle").performClick()
         ui.onNodeWithTag("turn-failure-detail").assertIsDisplayed()
         ui.onNodeWithTag("turn-failure-copy").assertIsDisplayed()
         ui.captureSheet("02-chat-failure-light")
         ui.runOnIdle { dark.value=true }
         ui.captureSheet("02-chat-failure-dark")
-        ui.onNodeWithTag("turn-failure-copy").performClick().assertTextContains("已复制")
+        ui.onNodeWithTag("turn-failure-copy").performClick().assertTextContains("✓ 已复制")
 
         ui.onNodeWithTag("turn-failure-action").performClick()
         val deadline=SystemClock.elapsedRealtime()+10000

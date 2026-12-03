@@ -34,7 +34,7 @@ private fun label(minutes:Int)=String.format(Locale.ROOT,"%02d:%02d",minutes/60,
         Row(verticalAlignment=Alignment.CenterVertically){Text(if(edit)"免打扰" else "夜间免打扰",Modifier.weight(1f))
             if(edit)LianxuInkSwitch(q.enabled,{save(q.copy(enabled=it))},enabled=!busy,modifier=Modifier.testTag("quiet-enabled"))
         }
-        if(edit && q.enabled)for(start in listOf(true,false)){
+        androidx.compose.animation.AnimatedVisibility(edit && q.enabled){Column { for(start in listOf(true,false)){
             val minute=if(start)q.start else q.end
             Row(Modifier.fillMaxWidth().clickable(enabled=!busy){
                 TimePickerDialog(context,{_,h,m->
@@ -43,9 +43,10 @@ private fun label(minutes:Int)=String.format(Locale.ROOT,"%02d:%02d",minutes/60,
                     else save(if(start)q.copy(start=changed)else q.copy(end=changed))
                 },minute/60,minute%60,true).show()
             }.testTag(if(start)"quiet-start" else "quiet-end").heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                Text(if(start)"开始时间" else "结束时间",Modifier.weight(1f));Text(label(minute)+" ›",color=GreenText)
+                Text(if(start)"开始时间" else "结束时间",Modifier.weight(1f));Text((if(!start && q.start>q.end)"次日 " else "")+label(minute)+" ›",color=GreenText)
             }
         }
+        }}
         if(!edit){
             Text(if(!q.enabled)"已关闭" else label(q.start)+(if(q.start>q.end)" 至次日 " else " 至 ")+label(q.end),color=Muted,modifier=Modifier.padding(vertical=8.dp))
             val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle

@@ -29,7 +29,7 @@ class RoleArchiveUiTest {
     private lateinit var vm:AppState
     @get:Rule(order=0)val fixture=object:ExternalResource(){override fun before(){oldName=AppServices.databaseName;name="archive-ui-${System.nanoTime()}.db";AppServices.databaseName=name;seedLegacyTestRoles(instrument.targetContext,name)};override fun after(){AppServices.databaseName=oldName;instrument.targetContext.deleteDatabase(name)}}
     @get:Rule(order=1)val ui=createAndroidComposeRule<ComponentActivity>()
-    private fun show(dark:Boolean=false,big:Boolean=false,invalid:Boolean=false){
+    private fun show(dark:Boolean=instrument.targetContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES,big:Boolean=false,invalid:Boolean=false){
         ui.runOnUiThread{vm=ViewModelProvider(ui.activity)[AppState::class.java]}
         ui.waitUntil(30000){vm.ready}
         val owner=object:ActivityResultRegistryOwner{

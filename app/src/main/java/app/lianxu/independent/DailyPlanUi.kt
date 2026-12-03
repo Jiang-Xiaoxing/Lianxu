@@ -149,13 +149,18 @@ private fun displayTime(at:Long):String {
                     Text("暂无待发时间，点下方「+ 添加时间」或「重新规划」",color=Muted,style=MaterialTheme.typography.bodySmall)
                 }else LazyVerticalGrid(GridCells.Fixed(2),Modifier.fillMaxWidth().heightIn(max=260.dp).testTag("pending-plans-grid"),
                     horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    items(queue,key={it.id}){item->
+                    queue.groupBy{local(it.notBefore).toLocalDate()}.toSortedMap().forEach{(date,entries)->
+                    item(key="day-$date",span={androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan)}){
+                        Text(displayTime(entries.first().notBefore).substringBefore(" "),style=MaterialTheme.typography.labelMedium,color=Muted)
+                    }
+                    items(entries,key={it.id}){item->
                         Row(Modifier.animateItem(placementSpec=spring(dampingRatio=0.85f,stiffness=420f)).height(46.dp)
                             .background(Chrome,pill).border(.5.dp,Line,pill).padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){
-                            Text(displayTime(item.notBefore),Modifier.weight(1f),maxLines=1,color=Ink,fontWeight=FontWeight.Bold,
+                            Text(displayTime(item.notBefore).substringAfter(" "),Modifier.weight(1f),maxLines=1,color=Ink,fontWeight=FontWeight.Bold,
                                 style=MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings="tnum"))
                             IconButton({change{if(vm.cancelQueuedContact(role,item.id))"" else "已开始处理，无法取消"}},Modifier.width(36.dp).testTag("plan-delete-${item.id}"),enabled=!busy){Text("×",color=Muted)}
                         }
+                    }
                     }
                 }
                 if(note.isNotBlank())Text(note,color=Muted,style=MaterialTheme.typography.bodySmall)

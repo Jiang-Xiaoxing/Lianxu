@@ -55,7 +55,7 @@ class StickerPickerUiTest {
         ui.waitUntil(20000) { vm.ready }
         ui.runOnIdle {
             vm.open("toolbox-stickers")
-            ui.activity.setContent { CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { LianxuTheme(false) { Lianxu(vm) } } }
+            ui.activity.setContent { CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { LianxuTheme() { Lianxu(vm) } } }
         }
         ui.onNodeWithTag("sticker-import").performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithText("已添加 2 张，重复 1 张，失败 1 张",substring=true).fetchSemanticsNodes().isNotEmpty() }
@@ -73,6 +73,7 @@ class StickerPickerUiTest {
         entries.forEach { ui.onNodeWithTag("sticker-"+it.id).performClick() }
         ui.onNodeWithText("删除").performClick()
         ui.onNodeWithText("移出所选的 ${entries.size} 张表情？").assertExists()
+        captureUpgradeScreen("sticker-confirm")
         ui.onNodeWithText("先留着").performClick()
         ui.onNodeWithText("删除").performClick()
         ui.onNodeWithText("移出收藏").performClick()

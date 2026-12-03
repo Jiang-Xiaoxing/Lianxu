@@ -76,8 +76,10 @@ internal enum class BannerNotificationStatus(val label:String,val hint:String) {
     var awaitingSettings by rememberSaveable { mutableStateOf(false) }
     var awaitingPermission by rememberSaveable { mutableStateOf(false) }
     val prefs=remember(context) { context.getSharedPreferences("notification-permissions",Context.MODE_PRIVATE) }
+    val ink=remember { InkAction() }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         status=BannerNotificationStatus.read(context)
+        if (status==BannerNotificationStatus.APP_DISABLED) ink.requested=null
         if (awaitingPermission && status!=BannerNotificationStatus.APP_DISABLED) show=true
         awaitingPermission=false
     }
@@ -95,10 +97,11 @@ internal enum class BannerNotificationStatus(val label:String,val hint:String) {
     OnGuideResume {
         status=BannerNotificationStatus.read(context)
         if(awaitingSettings && status!=BannerNotificationStatus.APP_DISABLED) show=true
+        if(ink.requested!=(status!=BannerNotificationStatus.APP_DISABLED)) ink.requested=null
         awaitingSettings=false
     }
     if(toolbox) CompanionSwitchRow("允许消息通知",CompanionHints.NOTIFY,"companion-notification",
-        status!=BannerNotificationStatus.APP_DISABLED,true) { want ->
+        status!=BannerNotificationStatus.APP_DISABLED,true,ink) { want ->
         if(want) enable(true) else openNotificationSettings(context)
     }
     HorizontalDivider(color=Line,thickness=.5.dp)
