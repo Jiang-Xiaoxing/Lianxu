@@ -7,7 +7,10 @@ class UpdatesPresentationTest {
     @Test fun build81ShowsInnerWorldChangesAndKeepsThePreviousVersion() {
         val build = InstalledBuild("app.lianxu.independent", "1.0.8", 81)
         val note = requireNotNull(UpdatesPresentation.current(build))
-        assertEquals(note, LocalReleaseNotes.forRelease("1.0.8"))
+        val latest=InstalledBuild("app.lianxu.independent","1.0.8",82)
+        val current=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(current,LocalReleaseNotes.forRelease("1.0.8"))
+        assertEquals(81L,UpdatesPresentation.history(latest,current).first().code)
         assertEquals(note.changes, UpdatesPresentation.noticeSummary(note))
         assertTrue(note.changes.any { "内心与记忆" in it })
         assertEquals(80L, UpdatesPresentation.history(build, note).first().code)

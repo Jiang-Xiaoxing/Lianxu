@@ -7,6 +7,12 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(82,"1.0.8","恋叙 1.0.8（82）",listOf(
+            "聊天开关表情时保留阅读位置，按返回先收起表情。",
+            "整理记忆时优先参考本批已记过的事，同源同事实的待确认建议继续等你决定。",
+            "寻找角色换上暖纸人物卡，点开资料就能看到初见开场白。",
+            "创建向导里可以直接配置聊天模型。"
+        ),emptyList()),
         LocalReleaseNote(81,"1.0.8","恋叙 1.0.8（81）",listOf(
             "角色资料里的「内心与记忆」会先打开心情，可以左右滑动查看学习和记忆。",
             "切栏时顶栏和标签固定在原处，回看已加载的列表会保留原来的位置。"
