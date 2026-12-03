@@ -206,6 +206,8 @@ class RoleCreationPolishUiTest {
     @Test fun configurationReturnKeepsDraftAndOnlySelectsGlobalChat(){
         model();ui.onNodeWithTag("create-model-config").performScrollTo().performClick()
         ui.onNodeWithTag("config-chat-context").assertExists()
+        listOf("embedding","voice","image").forEach{ui.onNodeWithTag("config-tab-$it").assertDoesNotExist()}
+        shot("wizard-chat-config")
         ui.onNodeWithTag("config-add").performScrollTo().performClick()
         ui.onNodeWithTag("provider-search").performTextInput("自定义");ui.onNodeWithTag("provider-custom").performClick()
         ui.onNodeWithTag("config-name").performTextReplacement("合成新聊天（仅测试）")

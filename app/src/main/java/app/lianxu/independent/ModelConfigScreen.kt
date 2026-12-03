@@ -176,13 +176,16 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         )
         if(saveForPurpose==ModelPurpose.CHAT&&!embeddingEditor)Text("这里只设置全局聊天。其他用途正在使用的配置可直接选用，但不能在这里修改或删除；可另加全局聊天配置。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("config-chat-context"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
         if(panel=="overview"){
-            SlidingPageTabs(tabs, listOf("聊天模型","向量","语音","画图"),
+            if(saveForPurpose==null) SlidingPageTabs(tabs, listOf("聊天模型","向量","语音","画图"),
                 listOf("config-tab-chat","config-tab-embedding","config-tab-voice","config-tab-image"),
                 "config-tab-indicator", inactive = ConfigGreen, labelStyle = MaterialTheme.typography.labelMedium)
             if(saveForPurpose!=null){
                 LazyColumn(Modifier.fillMaxSize().testTag("config-overview"),state=purposesScroll,contentPadding=PaddingValues(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                     if(state.status.isNotBlank())item("status"){Notice(state.status,state.statusError)}
                     item("purposes"){PurposeSelection(state,only=saveForPurpose)}
+                    if(saveForPurpose==ModelPurpose.CHAT)item("add-chat"){
+                        AddServiceRow("+ 添加聊天服务商","config-add"){add()}
+                    }
                 }
             }else{
             // 四个用途各占一个 tab，每个 tab 只列这个用途的服务商；互相不看对方的列表。
