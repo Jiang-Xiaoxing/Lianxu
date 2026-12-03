@@ -168,7 +168,7 @@ internal object CompanionHints {
         Text(title,style=MaterialTheme.typography.bodyLarge,color=Ink)
         InfoMark(title,hint,tag)
         Spacer(Modifier.weight(1f))
-        Switch(checked,onChange,Modifier.testTag(tag),enabled=enabled)
+        LianxuInkSwitch(checked,onChange,Modifier.testTag(tag),enabled=enabled)
     }
 }
 

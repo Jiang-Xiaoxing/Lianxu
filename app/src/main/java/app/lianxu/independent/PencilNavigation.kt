@@ -119,6 +119,11 @@ private val badgeArt=mapOf(
     Canvas(Modifier.size(box)) {
         withTransform({scale(size.width/24f,size.height/24f,pivot=Offset.Zero)}) {
             when(kind) {
+                "smile"->{
+                    drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
+                    drawCircle(iconColor,1f,Offset(9f,10f));drawCircle(iconColor,1f,Offset(15f,10f))
+                    drawArc(iconColor,10f,160f,false,Offset(7f,10f),androidx.compose.ui.geometry.Size(10f,7f),style=IconStroke)
+                }
                 "waveform"->drawPath(Path().apply { moveTo(2f,12f);lineTo(6f,12f);lineTo(9f,4f);lineTo(13f,20f);lineTo(16f,9f);lineTo(18f,12f);lineTo(22f,12f) },iconColor,style=IconStroke)
                 "landscape"->{drawPath(Path().apply{addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(3f,4f,21f,20f),3f,3f));moveTo(4f,17f);lineTo(9f,11f);lineTo(14f,17f);lineTo(17f,13f);lineTo(20f,17f)},iconColor,style=IconStroke);drawCircle(iconColor,1.5f,Offset(16f,8f),style=IconStroke)}
                 "camera"->{drawPath(Path().apply{addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(2f,6f,16f,19f),2.5f,2.5f));moveTo(16f,10f);lineTo(22f,7f);lineTo(22f,18f);lineTo(16f,15f)},iconColor,style=IconStroke)}

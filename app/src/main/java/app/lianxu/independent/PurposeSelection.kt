@@ -24,11 +24,11 @@ import androidx.compose.ui.unit.dp
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (only == null) Text("所有角色共用下面的模型分工；标“可选”的项目不单独选时，会自动沿用聊天模型。",
             style = MaterialTheme.typography.bodySmall, color = Muted)
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)) {
-            if (only == ModelPurpose.AUX_VISION) Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (only == ModelPurpose.AUX_VISION) Row(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(18.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("辅助看图", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                Switch(state.auxiliaryVision, state::changeAuxiliaryVision, enabled = !state.busy, modifier = Modifier.testTag("auxiliary-vision-switch"))
+                LianxuInkSwitch(state.auxiliaryVision, state::changeAuxiliaryVision, enabled = !state.busy, modifier = Modifier.testTag("auxiliary-vision-switch"))
             }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)) {
             purposes.forEachIndexed { index, purpose ->
                 val chosen = state.configs.firstOrNull { it.id == state.purposes[purpose] }
                 val description = when (purpose) {
@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
                     DirectoryBadge(if (purpose == ModelPurpose.AUX_VISION) "tools" else purpose.key)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(purpose.title.substringBefore("（"), style = MaterialTheme.typography.titleSmall)
+                            Text(if(only==ModelPurpose.AUX_VISION)"看图模型" else purpose.title.substringBefore("（"), style = MaterialTheme.typography.titleSmall)
                             if (purpose != ModelPurpose.CHAT) Text("可选", Modifier.background(Chrome, RoundedCornerShape(8.dp)).padding(horizontal=5.dp),
                                 style = MaterialTheme.typography.labelSmall, color = Muted)
                         }
@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
                 if (index < purposes.lastIndex) HorizontalDivider(Modifier.padding(start=64.dp,end=16.dp), thickness=.5.dp, color=Line)
             }
         }
+        if(only==ModelPurpose.AUX_VISION)ToolNotes("聊天模型看不了图时，可以指定辅助视觉模型。","此页即时保存，视频理解也沿用这里的配置。")
     }
     selecting?.let { purpose ->
         var includeUnknown by remember(purpose) { mutableStateOf(false) }

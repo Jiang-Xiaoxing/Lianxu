@@ -32,7 +32,7 @@ private fun label(minutes:Int)=String.format(Locale.ROOT,"%02d:%02d",minutes/60,
     Text(if(edit)"夜间免打扰" else "后台运行",style=MaterialTheme.typography.titleMedium)
     Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(UiSpace.radius)).padding(16.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){Text(if(edit)"免打扰" else "夜间免打扰",Modifier.weight(1f))
-            if(edit)Switch(q.enabled,{save(q.copy(enabled=it))},enabled=!busy,modifier=Modifier.testTag("quiet-enabled"))
+            if(edit)LianxuInkSwitch(q.enabled,{save(q.copy(enabled=it))},enabled=!busy,modifier=Modifier.testTag("quiet-enabled"))
         }
         if(edit && q.enabled)for(start in listOf(true,false)){
             val minute=if(start)q.start else q.end

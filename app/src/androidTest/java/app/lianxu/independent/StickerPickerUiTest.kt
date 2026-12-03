@@ -72,6 +72,10 @@ class StickerPickerUiTest {
         ui.onNodeWithText("整理").performClick()
         entries.forEach { ui.onNodeWithTag("sticker-"+it.id).performClick() }
         ui.onNodeWithText("删除").performClick()
+        ui.onNodeWithText("移出所选的 ${entries.size} 张表情？").assertExists()
+        ui.onNodeWithText("先留着").performClick()
+        ui.onNodeWithText("删除").performClick()
+        ui.onNodeWithText("移出收藏").performClick()
         ui.waitUntil(10000) { Stickers.list(store.readableDatabase).isEmpty() && ui.onAllNodesWithText("一键补全").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText("一键补全").assertDoesNotExist()
     }

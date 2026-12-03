@@ -328,8 +328,9 @@ private val RoleLearningState.displayStatus get()=when{
 }
 
 @Composable private fun ControlRow(title:String,note:String,tag:String,checked:Boolean?=null,titleColor:Color=Ink,action:()->Unit){
+    val ink=remember(tag){InkAction()}
     val interaction=if(checked==null)Modifier.clickable(onClick=action)
-        else Modifier.toggleable(checked,role=Role.Switch,onValueChange={action()})
+        else Modifier.toggleable(checked,role=Role.Switch,onValueChange={ink.change(it){action()}})
     Row(Modifier.fillMaxWidth().then(interaction).heightIn(min=56.dp).testTag(tag).padding(horizontal=16.dp,vertical=10.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -337,7 +338,7 @@ private val RoleLearningState.displayStatus get()=when{
             Text(note,style=MaterialTheme.typography.bodySmall,color=Muted)
         }
         if(checked==null)Text("›",color=Muted,fontSize=20.sp)
-        else Switch(checked=checked,onCheckedChange=null,colors=SwitchDefaults.colors(checkedTrackColor=if(tag=="learning-pin")learningGold else GreenText))
+        else LianxuInkSwitch(checked,null,accentColor=if(tag=="learning-pin")learningGold else GreenText,action=ink)
     }
 }
 

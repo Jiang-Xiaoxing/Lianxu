@@ -96,7 +96,7 @@ private fun displayTime(at:Long):String {
     Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(UiSpace.radius)).padding(horizontal=16.dp,vertical=6.dp)){
         if(role==null){
             PlanRow("每日自动规划","忘了聊天时也会自动安排联系"){
-                Switch(plan.enabled,{save(plan.copy(enabled=it))},Modifier.testTag("daily-plan-enabled"),enabled=!busy)
+                LianxuInkSwitch(plan.enabled,{save(plan.copy(enabled=it))},Modifier.testTag("daily-plan-enabled"),enabled=!busy)
             }
         }
         if(role!=null || plan.enabled){

@@ -401,11 +401,11 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
         Text("到期只提醒，不会自动完成。双方也只属于当前AI。",style=MaterialTheme.typography.bodySmall,color=Muted)
         SheetPanel {
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("核心记忆",Modifier.weight(1f));Switch(core,{core=it},Modifier.testTag("memory-core"))
+                Text("核心记忆",Modifier.weight(1f));LianxuInkSwitch(core,{core=it},Modifier.testTag("memory-core"))
             }
             HorizontalDivider(color=Line,thickness=.5.dp)
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("锁定",Modifier.weight(1f));Switch(lock,{lock=it},Modifier.testTag("memory-lock"))
+                Text("锁定",Modifier.weight(1f));LianxuInkSwitch(lock,{lock=it},Modifier.testTag("memory-lock"))
             }
         }
         if(!editable)Text("正在总结记忆，结束或停止后可保存；草稿保留。",style=MaterialTheme.typography.bodySmall,color=Muted)
