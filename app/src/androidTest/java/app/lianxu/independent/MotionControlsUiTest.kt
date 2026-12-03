@@ -67,6 +67,46 @@ class MotionControlsUiTest {
         } finally {ui.mainClock.autoAdvance=true}
     }
 
+    @Test fun stepperEntersFromThePressedDirectionAndStopsDuringEditing() {
+        var value by mutableIntStateOf(4)
+        var direction by mutableIntStateOf(0)
+        var focused by mutableStateOf(false)
+        ui.setContent {
+            Box(Modifier.testTag("odometer").background(androidx.compose.ui.graphics.Color.White)) {
+                LianxuOdometerValue(value.toString(),direction,focused) {
+                    Box(Modifier.size(48.dp),contentAlignment=androidx.compose.ui.Alignment.Center) {
+                        Spacer(Modifier.size(6.dp).background(androidx.compose.ui.graphics.Color.Red))
+                    }
+                }
+            }
+        }
+        fun redCenter(): Float {
+            val bitmap=ui.onNodeWithTag("odometer").captureToImage().asAndroidBitmap()
+            val x=bitmap.width/2
+            val pixels=(0 until bitmap.height).filter { y ->
+                val pixel=bitmap.getPixel(x,y)
+                android.graphics.Color.red(pixel)-android.graphics.Color.green(pixel)>25
+            }
+            return pixels.average().toFloat().also { assertFalse(it.isNaN()) }
+        }
+        val resting=redCenter()
+        ui.mainClock.autoAdvance=false
+        try {
+            for(sign in listOf(1,-1)){
+                ui.runOnIdle { direction=sign;value+=sign }
+                ui.mainClock.advanceTimeBy(64)
+                val shift=redCenter()-resting
+                if(ValueAnimator.areAnimatorsEnabled())assertTrue("步进方向 $sign 的实际位移 $shift",shift*sign>1f)
+                else assertEquals(0f,shift,.5f)
+                ui.mainClock.advanceTimeBy(350)
+                assertEquals(resting,redCenter(),.5f)
+            }
+            ui.runOnIdle { focused=true;direction=1;value++ }
+            ui.mainClock.advanceTimeBy(64)
+            assertEquals(resting,redCenter(),.5f)
+        } finally { ui.mainClock.autoAdvance=true }
+    }
+
     @Test fun copyAndTrackReflectTheCompletedBusinessAction(){
         var step by mutableIntStateOf(0)
         ui.setContent { LianxuTheme { Column {

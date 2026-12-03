@@ -28,7 +28,16 @@ class ChatFailureGuidanceUiTest {
         }
     }
     @get:Rule(order=0) val fixture=MockChatFixture({client})
-    @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
+    @get:Rule(order=1) val auxiliaryFixture=object:org.junit.rules.TestWatcher(){
+        override fun starting(description:org.junit.runner.Description){
+            if(description.methodName!="truncatedFailureAutoShowsGuidanceAndReturnsToChatFromModelConfig")return
+            ModelVault(instrumentation.targetContext,fixture.namespace).apply{
+                save(ModelConfig("vision-aux","合成辅助看图","custom","https://example.invalid/v1","vision-model",128000,3072),"synthetic-key-only")
+                setPurpose(ModelPurpose.AUX_VISION,"vision-aux")
+            }
+        }
+    }
+    @get:Rule(order=2) val ui=createAndroidComposeRule<MainActivity>()
     private val instrumentation get()=InstrumentationRegistry.getInstrumentation()
     private val automation get()=instrumentation.uiAutomation
     private fun vm():AppState {
@@ -76,10 +85,6 @@ class ChatFailureGuidanceUiTest {
     }
 
     @Test fun truncatedFailureAutoShowsGuidanceAndReturnsToChatFromModelConfig() {
-        ModelVault(instrumentation.targetContext,fixture.namespace).apply{
-            save(ModelConfig("vision-aux","合成辅助看图","custom","https://example.invalid/v1","vision-model",128000,3072),"synthetic-key-only")
-            setPurpose(ModelPurpose.AUX_VISION,"vision-aux")
-        }
         nextFailure.set(
             TextChatResult.Failure(
                 ChatFailure.TRUNCATED,
