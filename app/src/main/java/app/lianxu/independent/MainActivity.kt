@@ -326,15 +326,38 @@ class MainActivity:ComponentActivity(){
     Column(Modifier.fillMaxSize().background(Chrome)){
         AppTopBar("创建角色",{leave()},enabled=!vm.busy&&!saved)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(UiSpace.group)){
-            Text("从一个名字开始",style=MaterialTheme.typography.titleLarge)
-            Text("手动创建 AI 角色，只保存在本机。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            AppField(name,{name=creationText(it,30)},"名字（必填）","friend-name",singleLine=true,enabled=!vm.busy&&!saved)
-            AppField(bio,{bio=creationText(it,8000)},"角色设定（必填）","friend-bio",minLines=3,enabled=!vm.busy&&!saved)
-            AppField(expression,{expression=creationText(it,8000)},"说话方式（可选）","friend-expression",minLines=2,enabled=!vm.busy&&!saved)
-            AppField(opening,{opening=creationText(it,8000)},"开场白（可选）","friend-opening",minLines=2,enabled=!vm.busy&&!saved)
-            AppField(prompt,{prompt=creationText(it,4000)},"自定义提示词（可选）","friend-prompt",minLines=3,enabled=!vm.busy&&!saved)
-            Text("自定义内容用于本角色提示段，模型统一在设置中选择。未配置聊天模型时不会生成演示回复。",style=MaterialTheme.typography.bodySmall,color=Muted)
+            Row(Modifier.fillMaxWidth().background(Paper,backupPanel).padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                val title=name.trim()
+                Box(Modifier.size(54.dp).background(SelectedBackground,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center){
+                    Text(if(title.isEmpty())"她" else String(Character.toChars(title.codePointBefore(title.length))),style=MaterialTheme.typography.headlineSmall,color=GreenText)
+                }
+                Column{
+                    Text(title.ifEmpty{"她的名字"},fontFamily=androidx.compose.ui.text.font.FontFamily.Serif,style=MaterialTheme.typography.headlineSmall)
+                    Text(bio.ifBlank{"写下她的故事"},maxLines=2,overflow=TextOverflow.Ellipsis,color=Muted,style=MaterialTheme.typography.bodySmall)
+                }
+            }
+            SheetPanel {
+                AppField(name,{name=creationText(it,30)},"她的名字（必填）","friend-name",singleLine=true,enabled=!vm.busy&&!saved)
+                AppField(bio,{bio=creationText(it,8000)},"角色设定（必填）","friend-bio",minLines=3,enabled=!vm.busy&&!saved)
+            }
+            CreationSection("说话方式",expression){AppField(expression,{expression=creationText(it,8000)},"说话方式（可选）","friend-expression",minLines=2,enabled=!vm.busy&&!saved)}
+            CreationSection("初见开场白",opening){AppField(opening,{opening=creationText(it,8000)},"开场白（可选）","friend-opening",minLines=2,enabled=!vm.busy&&!saved)}
+            CreationSection("自定义提示词",prompt){AppField(prompt,{prompt=creationText(it,4000)},"自定义提示词（可选）","friend-prompt",minLines=3,enabled=!vm.busy&&!saved)}
             PrimaryAction(if(saved)"打开已创建的角色"else"创建角色",enabled=!vm.busy,modifier=Modifier.align(Alignment.End).testTag("create-friend")){vm.createCompanion(name,bio,expression,opening,prompt,creationId=creationId)}
         }
+    }
+}
+
+@Composable private fun CreationSection(title:String,summary:String,field:@Composable ()->Unit){
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().background(Paper,backupPanel)){
+        Row(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(16.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text(title,style=MaterialTheme.typography.titleSmall)
+                if(!expanded)Text(summary.lineSequence().firstOrNull().orEmpty().ifBlank{"可选"},maxLines=1,overflow=TextOverflow.Ellipsis,color=Muted,style=MaterialTheme.typography.bodySmall)
+            }
+            ControlIcon(if(expanded)"up" else "chevron")
+        }
+        androidx.compose.animation.AnimatedVisibility(expanded){Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){field()}}
     }
 }
