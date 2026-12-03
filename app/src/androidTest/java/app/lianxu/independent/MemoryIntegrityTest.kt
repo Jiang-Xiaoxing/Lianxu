@@ -52,12 +52,12 @@ class MemoryIntegrityTest {
         b.keepCurrent("a",w.id,id,2);assertTrue(b.complete(w,setOf("one"),1,w.id))
         assertEquals("current-tea",repo.memories("a").single().text)
     }
-    private suspend fun stageTools(input:String,texts:List<String>):Pair<ChatTurn,MemoryTools>{
+    private suspend fun stageTools(input:String,texts:List<String>,doubt:String=""):Pair<ChatTurn,MemoryTools>{
         repo.saveMemoryRules(MemoryRules(immediateWrite=true));val t=ChatLedger(store).begin("a",input,"synthetic")
         val tools=MemoryTools(repo,t,input,repo.references("a",input,t.userMessageId)){true};var calls=0
         val config=ModelConfig("synthetic","Synthetic","custom","https://example.invalid/v1","fake",64000,2048)
         val request=TextChatRequest(listOf(WireMessage("user",input)))
-        val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=if(calls++==0)TextChatResult.Success("",texts.mapIndexed{i,text->ChatToolCall("call-$i","agent_memory_update",JSONObject().put("op","add").put("category","PREFERENCE_BOUNDARY").put("about","USER").put("content",text).put("tags",JSONArray().put("tag-$i")).put("evidence",JSONArray().put("S1")).toString())})else TextChatResult.Success("synthetic reply")}
+        val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=if(calls++==0)TextChatResult.Success("",texts.mapIndexed{i,text->ChatToolCall("call-$i","agent_memory_update",JSONObject().put("op","add").put("category","PREFERENCE_BOUNDARY").put("about","USER").put("content",text).put("doubt",doubt).put("tags",JSONArray().put("tag-$i")).put("evidence",JSONArray().put("S1")).toString())})else TextChatResult.Success("synthetic reply")}
         assertTrue(tools.run(config,"synthetic-only",request,client) is TextChatResult.Success);return t to tools
     }
     @Test fun toolsAndLaterSummaryDoNotDuplicateTheSameSourceFact()=runBlocking {
@@ -67,6 +67,59 @@ class MemoryIntegrityTest {
         val s=repo.sources("a").single();val b=MemoryBatchRepository(repo);val w=work(b,s)
         assertEquals(m.id,b.apply(w,op(s)));assertTrue(b.complete(w,setOf("one"),1,w.id));assertEquals(1,repo.memories("a").single{it.id==m.id}.version)
     }
+    @Test fun summaryLeavesRealtimeProposalForOneUserDecision()=runBlocking {
+        val (turn,tools)=stageTools("coffee",listOf("No coffee"),"confirm")
+        assertTrue(ChatLedger(store).finishWithMemory(turn.id,turn.attempt,"reply",onCompleted={tools.commit(it)}))
+        val pending=repo.candidates("a").single()
+        assertNull(pending.targetId)
+        val s=repo.sources("a").single()
+        val batches=MemoryBatchRepository(repo)
+        val w=work(batches,s)
+        assertEquals(pending.proposed.id,batches.apply(w,op(s)))
+        assertTrue(batches.complete(w,setOf("one"),1,w.id))
+        assertTrue(repo.memories("a").isEmpty())
+        assertEquals(pending,repo.candidates("a").single())
+        repo.resolveCandidate("a",pending.id,true)
+        assertEquals(1,repo.memories("a").single().evidence.size)
+        assertTrue(repo.candidates("a").isEmpty())
+    }
+
+    @Test fun batchCanRewriteReferencedFactAndKeepAnotherFactFromSameTurn()=runBlocking {
+        val (turn,tools)=stageTools("coffee and tea",listOf("No coffee"))
+        assertTrue(ChatLedger(store).finishWithMemory(turn.id,turn.attempt,"reply",onCompleted={tools.commit(it)}))
+        val old=repo.memories("a").single()
+        val s=repo.sources("a").single()
+        repo.tx { db -> repeat(99){ repo.saveMemory(db,old.copy(id="filler-$it",text="coffee and tea",manual=true,evidence=emptyList())) } }
+        val rows=repo.read { repo.usableMemories(it,"a") }
+        assertEquals(100,rows.size)
+        assertFalse(MemoryRecall.summaryContext(s.user.text,rows).any{it.id==old.id})
+        val vault=ModelVault(context,"batch-context-${System.nanoTime()}")
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+        try {
+            val config=ModelConfig("synthetic","Synthetic","custom","https://example.invalid/v1","fake",64000,2048)
+            vault.save(config,"synthetic-only")
+            vault.setPurpose(ModelPurpose.MEMORY,config.id)
+            val client=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                    val data=JSONObject(request.messages.last().content)
+                    val selected=data.getJSONArray("existing_memories")
+                    assertEquals(32,selected.length())
+                    val row=(0 until selected.length()).map { selected.getJSONObject(it) }.single { it.getString("id")==old.id }
+                    val update=op(s,alias=row.getString("ref"),text="Avoids coffee").put("op","UPDATE")
+                    val add=op(s,"two","N1","Likes tea")
+                    val batch=data.getString("batch_id")
+                    return TextChatResult.Success(JSONObject().put("batch_id",batch).put("character_id","a")
+                        .put("operations",JSONArray().put(update).put(add)).put("operation_count",2)
+                        .put("complete",true).put("end_marker",batch).toString())
+                }
+            }
+            assertTrue(MemoryEngine(scope,repo,ModelAccess(vault),client,{}).ensureRoom("a",forceOne=true).success)
+        } finally { scope.cancel();vault.list().forEach{vault.delete(it.id)} }
+        assertEquals(101,repo.memories("a").size)
+        assertEquals("Avoids coffee",repo.memories("a").single{it.id==old.id}.text)
+        assertTrue(repo.candidates("a").isEmpty())
+    }
+
     @Test fun failedFinalReplyTransactionRollsBackToolsAndCanRetryWithoutLoss()=runBlocking {
         val (turn,tools)=stageTools("coffee and tea",listOf("No coffee","Likes tea"));val ledger=ChatLedger(store)
         runCatching{ledger.finishWithMemory(turn.id,turn.attempt,"reply",onCompleted={tools.commit(it);throw IllegalStateException("synthetic rollback")})}

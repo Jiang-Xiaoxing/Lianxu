@@ -144,7 +144,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 // After an invalidation the withdrawn rounds may leave nothing to summarize: that is a clean no-op.
                 if(sources.isEmpty())return if(restarts>0)ProcessingRun(true,changed=didChange) else ProcessingRun(false,"CAPACITY",didChange)
                 val credentials=access.memoryCredential()?:return ProcessingRun(false,"NO_MEMORY_MODEL",didChange)
-                var existing=repo.read{db->repo.usableMemories(db,friendId).filter{it.category.modern}}
+                val usable=repo.read{db->repo.usableMemories(db,friendId).filter{it.category.modern}}
                 val previous=batches.pending(friendId)
                 val oldInfo=previous?.let{status(it.id)}
                 if(!manualRetry&&previous!=null&&previous.rulesVersion!=rulesState.second){batches.fail(previous,"SOURCE_CHANGED");changed();return ProcessingRun(false,"MANUAL_RETRY",didChange)}
@@ -160,7 +160,8 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 sources=previous?.targets?:sources.take(if(rules.adaptiveContext)AdaptiveContext.summaryCount(sources.map{it.tokens},historyBudget?:sources.sumOf{it.tokens}).coerceAtLeast(if(force)1 else 0)else rules.summaryRounds)
                 if(sources.isEmpty())return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
                 var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
-                existing=MemoryRecall.summaryContext(summaryQuery,existing)
+                fun batchContext()=MemoryRecall.summaryContext(summaryQuery,usable,sources.map { it.source }.toSet())
+                var existing=batchContext()
                 var auxiliary=repo.recentSources(friendId).filter{r->sources.none{it.source==r.source}}.takeLast(6)
                 while(auxiliary.sumOf{it.tokens}>2000&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
                 val applied=previous?.let{batches.appliedOperations(it)}?:emptyList()
@@ -172,8 +173,13 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 // Only a not-yet-started adaptive batch may shrink. A retry keeps its original sources.
                 val requestLimit=if(rules.adaptiveContext)AdaptiveContext.inputLimit(credentials.config.contextTokens,output)-512 else credentials.config.contextTokens-output
                 if(rules.adaptiveContext&&previous==null){
+                    val originalCount=sources.size
                     while(inputCost(request())>requestLimit&&sources.size>1)sources=sources.dropLast(1)
-                    summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
+                    if(sources.size!=originalCount){
+                        summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
+                        existing=batchContext()
+                        while(inputCost(request())>requestLimit&&existing.isNotEmpty())existing=existing.dropLast(1)
+                    }
                     if(inputCost(request())>requestLimit)return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
                 }
                 val work=batches.prepare(friendId,sources,credentials.stamp,existing.map{it.id}.toSet(),rulesState.second,MemoryRecall.relationCandidates(summaryQuery,existing).map{it.id}.toSet(),existing.associate{it.id to it.version}){taskCurrent()};running.work=work

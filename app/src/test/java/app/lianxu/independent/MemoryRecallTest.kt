@@ -15,6 +15,19 @@ class MemoryRecallTest {
         assertEquals("zz-best",MemoryRecall.relationCandidates("garden tea",rows).first().id)
         assertTrue(MemoryRecall.summaryContext("garden tea",rows).any{it.id=="zz-best"})
     }
+    @Test fun batchPriorityRequiresSameRoleTurnAndVersion() {
+        val ref=SourceRef("a",12,2)
+        val proof=MemoryEvidence(ref,"user","tea","tea",1L,"UTC")
+        val row=m("zz-current","herbal").copy(evidence=listOf(proof))
+        val stale=row.copy(id="zz-old",evidence=listOf(proof.copy(source=ref.copy(version=1))))
+        val rows=(1..98).map{m("other-$it","tea")}+stale+row
+        val chosen=MemoryRecall.summaryContext("tea",rows,setOf(ref))
+        assertEquals(32,chosen.size)
+        assertEquals(row,chosen.first())
+        assertFalse(stale in chosen)
+        assertFalse(row in MemoryRecall.summaryContext("tea",rows,setOf(ref.copy(characterId="b"))))
+    }
+
     @Test fun sharedNeighbourIsUniqueAndDegreeDoesNotAccumulate(){
         val a=m("a","garden");val b=m("b","garden");val n=m("n","Saturday afternoon")
         val one=select("garden",listOf(a,b,n),listOf(edge("a","n"))).first{it.memory.id=="n"}
