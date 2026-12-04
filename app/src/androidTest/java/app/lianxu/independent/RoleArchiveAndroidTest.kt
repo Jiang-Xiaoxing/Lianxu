@@ -21,15 +21,77 @@ class RoleArchiveAndroidTest {
         repo.tx{db->repo.saveMemory(db,m);repo.candidate(db,"a","m1",m,"Synthetic question","candidate1")
         }
     }
+    private suspend fun seedPreferences(role: String): Map<String, String> {
+        val opportunity = "op-$role"
+        val preferences = mutableMapOf(LearningControls.key(role) to """{"habit":{"pinned":true}}""",
+            ContactFailures.errorKey(opportunity) to "error-$role")
+        repo.tx { db ->
+            db.execSQL("INSERT INTO companion_opportunities(id,role,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?,?,1,0,0,0,1,'fixture','cancelled')",
+                arrayOf(opportunity, role))
+            for (state in listOf("COMMITTED", "COMPLETED", "FAILED")) {
+                val batch = "$role-$state"
+                db.execSQL("INSERT INTO memory_batches(id,friend_id,json,state) VALUES(?,?,'{}',?)", arrayOf(batch, role, state))
+                preferences["memory-dropped:$batch"] = "dropped-$batch"
+            }
+        }
+        for ((key, value) in preferences) store.setPreference(key, value)
+        return preferences
+    }
+    private suspend fun assertPreferences(expected: Map<String, String>, removed: Set<String> = emptySet()) {
+        for ((key, value) in expected) {
+            assertEquals(key, if (key in removed) "<absent>" else value, store.preference(key, "<absent>"))
+        }
+    }
     @Test fun roundTripAddsIsolatedCopyWithSourcesAndMemory()=runBlocking{seed();val oldB=transfer.export("b",true);val source=repo.sources("a").single();val p=pack(transfer.export("a",true));val id=transfer.commit(transfer.preview(p,null))
         assertNotEquals("a",id);val copied=repo.memories(id).single();assertNotEquals("m1",copied.id);assertTrue(copied.locked);assertTrue(copied.core);assertEquals(id,copied.friendId);assertNotEquals(source.source.turnId,copied.evidence.single().source.turnId);assertTrue(repo.read{repo.sourceValid(it,copied.evidence.single().source)})
         assertEquals(1,repo.candidates(id).size);assertEquals(oldB,transfer.export("b",true));assertEquals(1,repo.memories("a").size)
     }
-    @Test fun overwriteNeedsConfirmationAndPreservesUnrelatedRole()=runBlocking{seed();store.setPreference(ChatUnread.KEY_PREFIX+"b","42");val p=pack(transfer.export("a",true));val before=transfer.export("b",true);val plan=transfer.preview(p,"b");assertTrue(plan.impact.contains("覆盖"));assertTrue(runCatching{transfer.commit(plan)}.isFailure);assertEquals(before,transfer.export("b",true));transfer.commit(plan,true);assertEquals(store.messagesFor("b").maxOf{it.id}.toString(),store.preference(ChatUnread.KEY_PREFIX+"b",""));assertEquals(1,repo.memories("b").size);assertEquals(1,repo.memories("a").size)}
-    @Test fun failedTransactionRestoresEverythingAfterPartialWrites()=runBlocking{seed();val p=pack(transfer.export("a",true));val before=transfer.export("b",true);val plan=transfer.preview(p,"b");var n=0;assertTrue(runCatching{transfer.commit(plan,true){if(++n==4)error("synthetic interruption")}}.isFailure);assertEquals(before,transfer.export("b",true));assertEquals(1,repo.memories("a").size)}
+    @Test fun overwriteNeedsConfirmationAndPreservesUnrelatedRole()=runBlocking {
+        seed()
+        val other = seedPreferences("a")
+        val target = seedPreferences("b")
+        store.setPreference(ChatUnread.KEY_PREFIX+"b","42")
+        val before = transfer.export("b",true)
+        val plan = transfer.preview(pack(transfer.export("a",true)),"b")
+        assertTrue(plan.impact.contains("覆盖"))
+        assertTrue(runCatching{transfer.commit(plan)}.isFailure)
+        assertEquals(before,transfer.export("b",true))
+        assertPreferences(target)
+        transfer.commit(plan,true)
+        assertPreferences(target, target.keys)
+        assertPreferences(other)
+        assertEquals(store.messagesFor("b").maxOf{it.id}.toString(),store.preference(ChatUnread.KEY_PREFIX+"b",""))
+        assertEquals(1,repo.memories("b").size);assertEquals(1,repo.memories("a").size)
+    }
+    @Test fun failedTransactionRestoresEverythingAfterPartialWrites()=runBlocking {
+        seed()
+        val other = seedPreferences("a")
+        val target = seedPreferences("b")
+        val before = transfer.export("b",true)
+        val plan = transfer.preview(pack(transfer.export("a",true)),"b")
+        var writes = 0
+        val failure = runCatching { transfer.commit(plan,true) { if (++writes == 4) error("synthetic interruption") } }.exceptionOrNull()
+        assertEquals("synthetic interruption", failure?.message)
+        assertEquals(before,transfer.export("b",true));assertEquals(1,repo.memories("a").size)
+        assertPreferences(target)
+        assertPreferences(other)
+        transfer.commit(plan,true)
+        assertPreferences(target, target.keys)
+        assertPreferences(other)
+    }
     @Test fun stalePreviewRejectedWithoutOverwritingNewData()=runBlocking{seed();val plan=transfer.preview(pack(transfer.export("a",true)),"b");store.exchange(Friend("b","b","b"),"New synthetic message","New synthetic reply");val newer=transfer.export("b",true);assertTrue(runCatching{transfer.commit(plan,true)}.isFailure);assertEquals(newer,transfer.export("b",true))}
     @Test fun invalidSourceVersionAndSnapshotNeverHalfWrite()=runBlocking{seed();val before=store.friends();for(mode in 0..1){val r=transfer.export("a",true);val row=r["records"].asJsonObject["memory_current"].asJsonArray[0].asJsonObject;val j=JSONObject(row["json"].asString);val e=j.getJSONArray("evidence").getJSONObject(0);if(mode==0)e.put("version",999)else e.put("snapshot","not an original message");row.addProperty("json",j.toString());assertTrue(runCatching{transfer.preview(pack(r),null)}.isFailure)};assertEquals(before,store.friends())}
-    @Test fun roleOnlyOverwritePreservesAllChatAndMemoryRecords()=runBlocking{seed();val before=transfer.export("a",true)["records"];val p=pack(transfer.export("b",false));transfer.commit(transfer.preview(p,"a"),true);assertEquals(before,transfer.export("a",true)["records"])}
+    @Test fun roleOnlyOverwritePreservesAllChatAndMemoryRecords()=runBlocking {
+        seed()
+        val target = seedPreferences("a")
+        val other = seedPreferences("b")
+        val before = transfer.export("a",true)["records"]
+        val plan = transfer.preview(pack(transfer.export("b",false)),"a")
+        transfer.commit(plan,true)
+        assertEquals(before,transfer.export("a",true)["records"])
+        assertPreferences(target, setOf("memory-dropped:a-FAILED"))
+        assertPreferences(other)
+    }
     @Test fun runningWorkBlocksExportAndOverwrite()=runBlocking{val p=pack(transfer.export("a",false));ChatLedger(store).begin("b","pending synthetic","unused");assertTrue(runCatching{transfer.export("b",true)}.isFailure);assertTrue(runCatching{transfer.preview(p,"b")}.isFailure)}
     @Test fun editedSourceHistoryAndInvalidMemoryRemainReadable()=runBlocking{seed();val source=repo.sources("a").single();val changes=SourceChanges(repo);changes.confirm(changes.preview("a",source.source.turnId,"user","Synthetic correction",false));val p=pack(transfer.export("a",true));val id=transfer.commit(transfer.preview(p,null));assertEquals(1,repo.memories(id).size);assertFalse(repo.memories(id).single().valid);assertTrue(repo.read{repo.usableMemories(it,id)}.isEmpty())}
     @Test fun deliveredLinchePackageParsesAndImportsWithoutSeededRecords()=runBlocking{

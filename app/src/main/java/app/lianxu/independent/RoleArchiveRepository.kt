@@ -87,6 +87,7 @@ internal class RoleArchiveRepository(private val store:Store) {
     }}
     private fun clearJobs(db:SQLiteDatabase,id:String,onlyPending:Boolean=false){
         val filter=if(onlyPending)"friend_id=? AND state NOT IN ('COMMITTED','COMPLETED')" else "friend_id=?"
+        db.delete("preferences", "key IN (SELECT 'memory-dropped:' || id FROM memory_batches WHERE $filter)", arrayOf(id))
         listOf("memory_operations","memory_batch_reviews").forEach{db.delete(it,"batch_id IN (SELECT id FROM memory_batches WHERE $filter)",arrayOf(id))}
         db.delete("memory_batches",filter,arrayOf(id))
     }
@@ -98,10 +99,12 @@ internal class RoleArchiveRepository(private val store:Store) {
         val transientKeys=db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext()){val key=c.getString(0)
             if(key==ReplyAccountingQueue.batchKey(id)||storedTurnKey(key,turns)||transientTurnKey(key,turns))add(key)}}}
         transientKeys.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        db.delete("preferences", "key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
+            arrayOf(ContactFailures.ERROR_PREFIX, id))
         listOf("companion_action_learning","companion_receipts","companion_opportunities","companion_uses","companion_blocks","companion_sources","companion_vectors","companion_state").forEach{db.delete(it,"role=?",arrayOf(id))}
         db.delete("relationship_snapshots","role=?",arrayOf(id))
         db.delete("memory_recall_state","friend_id=?",arrayOf(id))
-        listOf(RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
+        listOf(LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
         // No old message IDs: a baseline at epoch zero preserves the effective personality for all imported records.
         RelationStorage.write(db,id,RelationHistory(changes=listOf(RelationChange(0,view.parameters,view.parameters,view.label))))
         clearJobs(db,id)
