@@ -314,7 +314,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val pages=db.rawQuery("PRAGMA page_count",null).use{it.moveToFirst();it.getLong(0)}
             val pageSize=db.rawQuery("PRAGMA page_size",null).use{it.moveToFirst();it.getLong(0)}
             val resources=BackupAssetIO.total(pack.files);val metadata=BackupJson.measure(pack.root).first
-            val needed=Math.addExact(Math.multiplyExact(resources,2),Math.addExact(Math.multiplyExact(metadata,4),if(plan.mode=="REPLACE")Math.multiplyExact(pages,pageSize)else 0))
+            val needed=Math.addExact(Math.multiplyExact(resources,2L),Math.addExact(Math.multiplyExact(metadata,4L),if(plan.mode=="REPLACE")Math.multiplyExact(pages,pageSize)else 0))
             LocalStep.CHECK_SPACE.observe { ImageDisk.space(store.applicationContext.filesDir,needed,availableSpace(store.applicationContext.filesDir)) };valid()
             val restoredAvatar=if(plan.mode=="REPLACE"&&pack.all)pack.root["preferences"].asJsonObject[UserAvatarData.KEY]?.asString?.let(UserAvatarData::forRestore)else null
             val replaced=when{

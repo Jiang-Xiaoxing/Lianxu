@@ -82,8 +82,8 @@ internal object BackupArchive {
             }
             // Available working/storage capacity, not a fixed archive total. Reject expansion
             // bombs before inflating resources; allow normal highly compressible video padding.
-            work.space(if(reserveRestore)Math.multiplyExact(expanded,2)else 0)
-            require(expanded<=Math.addExact(Math.multiplyExact(work.zip.length(),4096),16L*1024*1024)){"备份压缩膨胀异常，未解压或改动资料"}
+            work.space(if(reserveRestore)Math.multiplyExact(expanded,2L)else 0)
+            require(expanded<=Math.addExact(Math.multiplyExact(work.zip.length(),4096L),16L*1024*1024)){"备份压缩膨胀异常，未解压或改动资料"}
             val manifestEntry=entries["manifest.json"]?:error("备份缺少清单")
             val manifest=parseEntry(zip,manifestEntry,valid)
             if(manifest["format"]?.asString==RoleArchive.FORMAT){
