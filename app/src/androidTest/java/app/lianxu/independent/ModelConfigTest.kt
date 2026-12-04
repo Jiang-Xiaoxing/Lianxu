@@ -104,7 +104,7 @@ class ModelConfigTest {
         assertEquals(ConfigError.UNSUPPORTED,(HttpsModelClient().request(config("https://example.invalid").copy(providerId="ark-cn"),"synthetic-key-only",true) as ConfigResult.Failure).error)
     }
     @Test fun newlySupportedProvidersUseTheirDeclaredAuthWithoutChangingOrigin():Unit=runBlocking {
-        for(id in listOf("mimo","moonshot","minimax-cn","minimax-intl"))LocalTlsMock().use {s->
+        for(id in listOf("mimo","moonshot","minimax-cn","minimax-intl","opendesign-go"))LocalTlsMock().use {s->
             val config=ModelConfig("route","合成目录",id,s.base,"unchanged")
             assertEquals(listOf("synthetic-model"),(s.client().request(config,"synthetic-key-only",true) as ConfigResult.Success).modelIds)
             assertEquals("GET /v1/models HTTP/1.1",s.requestLine)

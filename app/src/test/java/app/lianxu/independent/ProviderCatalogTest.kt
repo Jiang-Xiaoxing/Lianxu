@@ -5,7 +5,7 @@ import org.junit.Test
 class ProviderCatalogTest {
  private fun config(p:String,m:String,base:String=ProviderPresets.get(p).base)=ModelConfig("c","synthetic",p,base,m)
  @Test fun uniquePresetsAndLegacyAddressesRemainUnchanged(){
-  assertEquals(20,ProviderPresets.all.size);assertEquals(20,ProviderPresets.all.map{it.id}.toSet().size)
+  assertEquals(21,ProviderPresets.all.size);assertEquals(ProviderPresets.all.size,ProviderPresets.all.map{it.id}.toSet().size)
   mapOf("moonshot" to "https://api.moonshot.ai/v1","silicon-cn" to "https://api.siliconflow.cn/v1","deepseek" to "https://api.deepseek.com","minimax-cn" to "https://api.minimax.cn/v1","minimax-intl" to "https://api.minimax.io/v1").forEach{(id,url)->assertEquals(url,ProviderPresets.get(id).base)}
   assertEquals("custom",ProviderPresets.get("unrecognized-old-id").id)
  }
@@ -13,9 +13,35 @@ class ProviderCatalogTest {
   mapOf("gemini" to "https://generativelanguage.googleapis.com/v1beta/openai","tokenhub-cn" to "https://tokenhub.tencentmaas.com/v1","tokenhub-intl" to "https://tokenhub-intl.tencentmaas.com/v1","qianfan" to "https://qianfan.baidubce.com/v2","stepfun-cn" to "https://api.stepfun.com/v1","stepfun-intl" to "https://api.stepfun.ai/v1","moonshot-cn" to "https://api.moonshot.cn/v1","opencode-go" to "https://opencode.ai/inference/go/openai/v1").forEach{(id,url)->val p=ProviderPresets.get(id);assertEquals(url,p.base);assertEquals("Authorization",p.authHeader);assertNull(ConfigRules.urlError(p.base))}
   assertNull(ProviderPresets.get("opencode-go").modelsPath);assertEquals("https://opencode.ai/inference/go/v1/models",ProviderPresets.get("opencode-go").modelsUrl);assertTrue(ProviderPresets.get("opencode-go").openAiChatModelsOnly);assertNull(ConfigRules.urlError(ProviderPresets.get("opencode-go").modelsUrl!!))
  }
- @Test fun regionsGroupWithoutDuplicatingBrands(){val groups=ProviderCatalog.groups(false,all=true);assertEquals(16,groups.size);for(n in listOf("腾讯 TokenHub","Moonshot / Kimi","阶跃星辰","MiniMax"))assertEquals(2,groups.single{it.name==n}.regions.size)}
+ @Test fun regionsGroupWithoutDuplicatingBrands(){val groups=ProviderCatalog.groups(false,all=true);assertEquals(17,groups.size);for(n in listOf("腾讯 TokenHub","Moonshot / Kimi","阶跃星辰","MiniMax"))assertEquals(2,groups.single{it.name==n}.regions.size)}
+ @Test fun openDesignGoUsesItsOwnBearerEndpointForCatalogAndConnectionTest() {
+  val preset = ProviderPresets.get("opendesign-go")
+  val route = config("opendesign-go", "deepseek-v4.1-flash")
+  assertEquals("https://amr-link.open-design.ai/v1", preset.base)
+  assertEquals("Authorization", preset.authHeader)
+  assertEquals("models", preset.modelsPath)
+  assertEquals("models", preset.testPath)
+  for (fetchModels in listOf(true, false)) {
+   assertEquals("https://amr-link.open-design.ai/v1/models", ModelDirectoryRules.url(route, preset, fetchModels))
+  }
+  val request = TextChatRequest(listOf(WireMessage("user", "synthetic")))
+  assertFalse(ProviderCatalog.info(preset).sessionHeader)
+  assertTrue(ProviderRequestMetadata.headers(route, request).isEmpty())
+  assertFalse(ProviderRequestMetadata.blockedGoPreset(route))
+  assertNull(preset.thinkingParam)
+ }
+ @Test fun openDesignGoAliasesFindOnlyItsChatGroup() {
+  val preset = ProviderPresets.get("opendesign-go")
+  assertEquals("OpenDesign Go", preset.label)
+  for (query in listOf("opendesign", "opendesigngo", "corouter", "amr-link")) {
+   val group = ProviderCatalog.groups(embedding = false, query = query).single()
+   assertEquals(query, "OpenDesign Go", group.name)
+   assertEquals(query, listOf(preset), group.regions)
+  }
+  assertTrue(ProviderCatalog.groups(embedding = true, query = "corouter").isEmpty())
+ }
  @Test fun commonListStaysSmallAndSearchFindsNewAliases(){assertEquals(5,ProviderCatalog.groups(false).size);mapOf("谷歌" to "gemini","腾讯 新加坡" to "tokenhub-intl","文心" to "qianfan","opencodego" to "opencode-go","月之暗面" to "moonshot-cn","stepfun" to "stepfun-cn").forEach{(q,id)->assertTrue(q,ProviderCatalog.groups(false,q).flatMap{it.regions}.any{it.id==id})}}
- @Test fun embeddingServicesRequireDocumentedTextSupport(){val ids=ProviderCatalog.groups(true,all=true).flatMap{it.regions}.map{it.id};assertTrue(ids.containsAll(listOf("silicon-cn","openai","bailian-cn","zhipu-cn","gemini","tokenhub-cn","tokenhub-intl","qianfan","custom")));assertFalse(ids.any{it in setOf("ark-cn","opencode-go","stepfun-cn","deepseek")})}
+ @Test fun embeddingServicesRequireDocumentedTextSupport(){val ids=ProviderCatalog.groups(true,all=true).flatMap{it.regions}.map{it.id};assertTrue(ids.containsAll(listOf("silicon-cn","openai","bailian-cn","zhipu-cn","gemini","tokenhub-cn","tokenhub-intl","qianfan","custom")));assertFalse(ids.any{it in setOf("ark-cn","opencode-go","opendesign-go","stepfun-cn","deepseek")})}
  @Test fun modelIdsAreNotGuessedByEmbeddingSubstring(){assertEquals(ProviderModelKind.UNKNOWN,ProviderCatalog.modelKind(config("gemini","imaginary-embedding-unknown")));assertEquals(ProviderModelKind.TEXT_EMBEDDING,ProviderCatalog.modelKind(config("gemini","gemini-embedding-001")));assertEquals(ProviderModelKind.TEXT_EMBEDDING,ProviderCatalog.modelKind(config("silicon-cn","Qwen/Qwen3-Embedding-4B")))}
  @Test fun multimodalProtocolsAreNotSentToTextEndpoint(){for(c in listOf(config("ark-cn","doubao-embedding-vision-251215"),config("tokenhub-cn","kinfra-vl-embedding-8b"),config("bailian-cn","qwen3-vl-embedding")))assertEquals(ProviderModelKind.OTHER_PROTOCOL,ProviderCatalog.modelKind(c))}
  @Test fun overriddenAndCustomUrlsStayUnknownButEditable(){assertEquals(ProviderModelKind.UNKNOWN,ProviderCatalog.modelKind(config("gemini","gemini-embedding-001","https://example.invalid/original/v1")));assertEquals(ProviderModelKind.UNKNOWN,ProviderCatalog.modelKind(config("custom","my-vector-model","https://example.invalid/v1")));assertNull(ConfigRules.validate("custom","https://example.invalid/v1","my-vector-model","synthetic-only"))}

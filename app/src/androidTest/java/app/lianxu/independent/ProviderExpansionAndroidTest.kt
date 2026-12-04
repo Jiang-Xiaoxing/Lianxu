@@ -45,12 +45,13 @@ class ProviderExpansionAndroidTest {
  private fun delta(vararg p:JSONObject)=JSONObject().put("tool_calls",JSONArray(p.toList()))
  private fun toolStream(name:String="agent_history_search",args:String="{\"query\":\"synthetic\"}",done:Boolean=true)=event(delta(fragment(0,"call_a",name,args)))+event(finish="tool_calls")+(if(done)"data: [DONE]\n\n" else "")
  @Test fun newChatPresetsSendExactNormalizedEndpointAndBearer()=runBlocking{
-  for(id in listOf("gemini","tokenhub-cn","tokenhub-intl","qianfan","stepfun-cn","stepfun-intl","moonshot-cn","opencode-go")){
+  for(id in listOf("gemini","tokenhub-cn","tokenhub-intl","qianfan","stepfun-cn","stepfun-intl","moonshot-cn","opencode-go","opendesign-go")){
    lateinit var connection:ProviderMockConnection
    val c=config(id).copy(baseUrl=config(id).baseUrl+"/")
    val client=HttpsTextChatClient(HttpsConnectionFactory{url->ProviderMockConnection(url,success).also{connection=it}})
    assertTrue(id,client.complete(c,key,request()) is TextChatResult.Success)
    assertEquals(config(id).baseUrl+"/chat/completions",connection.url.toString());assertEquals("Bearer $key",connection.getRequestProperty("Authorization"))
+   assertEquals(id,id=="opencode-go",connection.getRequestProperty("x-opencode-session")!=null)
    val sent=JSONObject(connection.sent.toString("UTF-8"));assertEquals("synthetic-model",sent.getString("model"));assertEquals("synthetic request",sent.getJSONArray("messages").getJSONObject(0).getString("content"))
   }
  }

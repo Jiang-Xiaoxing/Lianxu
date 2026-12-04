@@ -126,6 +126,7 @@ class ThinkingFieldsTest {
             deepSeek(ThinkingMode.LOW,model="deepseek-chat"),
             go(ThinkingMode.LOW,base="https://opencode.ai/v1"),
             go(ThinkingMode.LOW,model="glm-5.2"),
+            config("opendesign-go",ProviderPresets.get("opendesign-go").base,"deepseek-v4.1-flash",ThinkingMode.HIGH),
             config("openai",deepSeekBase,"deepseek-flash",ThinkingMode.LOW)
         )
         for(route in routes){
