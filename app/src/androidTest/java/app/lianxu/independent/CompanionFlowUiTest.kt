@@ -250,7 +250,7 @@ class CompanionFlowUiTest {
         ui.onNodeWithText("这条消息的使用方式").assertDoesNotExist()
         shot("04-message-menu")
         ui.onNodeWithTag("chat-menu-dismiss").performClick()
-        ui.runOnIdle { vm().sourceControl(receipt.messageId,true) }
+        runBlocking { repo.forget("seed-lin",opportunity.source) }
         ui.waitUntil(10000){runBlocking{!repo.snapshot("seed-lin").prompt.contains("今天做一个练习面试")}}
         assertTrue(runBlocking{store.messages().any{it.text.contains("今天做一个练习面试")}})
         ui.onNodeWithTag("companion-forget").assertDoesNotExist()

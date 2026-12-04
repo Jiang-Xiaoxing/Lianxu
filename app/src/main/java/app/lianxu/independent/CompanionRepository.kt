@@ -21,6 +21,9 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     private val repo=ProcessingRepository(store)
     internal val gson=Gson()
     companion object {
+        const val CANCEL_PENDING_REMINDERS =
+            "UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND source_id=? AND state IN('queued','running')"
+
         fun create(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS companion_vectors(role TEXT NOT NULL,source_id INTEGER NOT NULL,revision INTEGER NOT NULL,config_stamp TEXT NOT NULL,fingerprint TEXT NOT NULL,dimension INTEGER NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(role,source_id),FOREIGN KEY(role,source_id) REFERENCES messages(friend_id,id) ON DELETE CASCADE)")
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS messages_role_id ON messages(friend_id,id)")
@@ -259,7 +262,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val newControl=!accounting&&proposal.control!="none"&&previous?.first?.control.let{it==null||it=="none"}
         if(newControl)when(proposal.control){
             "forget","correct"->{proposal.targets.forEach{withdraw(db,turn.friendId,it)};if(proposal.control=="forget")db.execSQL("INSERT OR IGNORE INTO companion_blocks(role,source_id) VALUES(?,?)",arrayOf<Any>(turn.friendId,turn.userMessageId))}
-            "stop_reminding"->proposal.targets.forEach{db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND source_id=? AND state IN('queued','running')",arrayOf<Any>(turn.friendId,it))}
+            "stop_reminding"->proposal.targets.forEach{db.execSQL(CANCEL_PENDING_REMINDERS,arrayOf<Any>(turn.friendId,it))}
         }
         if(previous!=null){
             if(accounting||newControl||previous.second==0&&(controlFacts||previous.first.understanding!=proposal.understanding||previous.first.appraisalProfileStamp!=proposal.appraisalProfileStamp||previous.first.relationInput!=proposal.relationInput||previous.first.relationAttempted!=proposal.relationAttempted||previous.first.relationIssues!=proposal.relationIssues||previous.first.recordIssues!=proposal.recordIssues||previous.first.parameterProposal!=proposal.parameterProposal)){
@@ -353,12 +356,6 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 if(sourceAllowed&&contactAllowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4)))
             }
         }}
-    }
-    suspend fun stopReminder(role:String,id:Long)=repo.tx{db->
-        db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND source_id=? AND state IN('queued','running','send')",arrayOf<Any>(role,id))
-    }
-    suspend fun sourceOfMessage(role:String,id:Long):Long?=repo.read{db->
-        db.rawQuery("SELECT user_message_id FROM chat_turns WHERE friend_id=? AND (user_message_id=? OR assistant_message_id=?) UNION ALL SELECT COALESCE(o.source_id,r.message_id) FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id WHERE r.role=? AND r.message_id=? LIMIT 1",arrayOf(role,id.toString(),id.toString(),role,id.toString())).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
     }
     suspend fun recall(role:String,terms:List<String>,limit:Int)=repo.read { db ->
         experiences(db,role)

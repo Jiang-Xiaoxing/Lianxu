@@ -107,6 +107,8 @@ class ChatMessageMenuUiTest {
     }
     private fun resendEarlierMessage(dark:Boolean){
         val replyId=open(dark)
+        // 非空草稿会暂停回复倒计时。这里验证重发完成后草稿与引用仍在。
+        runBlocking { vm.processing.store.setPreference(ReplyDelay.KEY, "0") }
         val original=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
         hold(replyId)
         ui.onNodeWithTag("chat-menu-resend").assertDoesNotExist()

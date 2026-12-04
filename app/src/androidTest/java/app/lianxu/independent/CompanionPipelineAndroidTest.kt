@@ -5,8 +5,24 @@ import androidx.work.Data
 import androidx.work.testing.TestListenableWorkerBuilder
 import com.google.gson.Gson
 import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
+
+internal suspend fun stopRemindersThroughModel(core: CompanionRepository, ledger: ChatLedger, role: String, source: Long) {
+    val request = "请别再提醒我这件事了"
+    val turn = ledger.begin(role, request, "synthetic")
+    val snapshot = core.snapshot(role)
+    val arguments = JSONObject().put("action", "stop_reminding").put("authorization", "current_direct_request")
+        .put("quote", request).put("targets", JSONArray().put(source))
+    val proposal = JointControl.parse(arguments, request, core.clock(), snapshot.sources.map { it.turnId }.toSet(), null)
+    assertTrue(core.accept(turn, proposal, snapshot) { true })
+    val after = core.snapshot(role)
+    assertTrue(ledger.finishWithMemory(turn.id, turn.attempt, requireNotNull(proposal.controlReply()),
+        expectedStamp = ledger.context(turn.id).stamp, onCompleted = { core.finish(it, turn, after, proposal) }
+    ) { core.current(core.store.readableDatabase, after) })
+}
 
 /** All IDs, bodies, clocks and credentials are synthetic. No external request. */
 class CompanionPipelineAndroidTest {
@@ -240,7 +256,9 @@ class CompanionPipelineAndroidTest {
         core.clicked("a",id);assertNull(core.receipts("a").single{it.messageId==id}.readAt)
         core.markRead("b",id);assertNull(core.receipts("a").single{it.messageId==id}.readAt)
         core.markRead("a",id);assertEquals(now,core.receipts("a").single{it.messageId==id}.readAt)
-        assertEquals(t.userMessageId,core.sourceOfMessage("a",id))
+        store.readableDatabase.rawQuery("SELECT o.source_id FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id AND o.role=r.role WHERE r.role=? AND r.message_id=?",arrayOf("a",id.toString())).use {
+            assertTrue(it.moveToFirst());assertEquals(t.userMessageId,it.getLong(0))
+        }
     }
     @Test fun forgettingRebuildsMixedProjectionAndExcludesRawReExtraction():Unit=runBlocking{
         val a=event("合成秘密甲");val b=event("合成爱好乙")
@@ -286,10 +304,13 @@ class CompanionPipelineAndroidTest {
     }
     @Test fun reminderCancellationKeepsMemoryAndCorrectedSourceRevokesAffect():Unit=runBlocking{
         val t=event("合成旧事件",reconsider=true,relation="appreciation")
-        core.stopReminder("a",t.userMessageId);assertTrue(core.queued().isEmpty());assertTrue(core.snapshot("a").prompt.contains("合成旧事件"))
+        assertTrue(core.queued().any{it.source==t.userMessageId})
+        stopRemindersThroughModel(core,ledger,"a",t.userMessageId)
+        assertTrue(core.queued().isEmpty());assertTrue(core.snapshot("a").prompt.contains("合成旧事件"))
+        assertEquals("合成旧事件",ledger.completedMessages("a").single{it.id==t.userMessageId}.text)
         val changes=SourceChanges(ProcessingRepository(store));changes.confirm(changes.preview("a",t.userMessageId,"user","合成更正事件",false))
         assertFalse(core.snapshot("a").prompt.contains("合成旧事件"));assertTrue(core.snapshot("a").prompt.contains("0条明确感谢"))
-        assertTrue(ProcessingRepository(store).sources("a").single().user.text.contains("更正"))
+        assertTrue(ProcessingRepository(store).sources("a").single{it.source.turnId==t.userMessageId}.user.text.contains("更正"))
     }
     @Test fun deferPreservesExpirySilentStopsAndModelSwitchRejects():Unit=runBlocking{
         event("合成延期事件",reconsider=true);now+=900_000

@@ -209,7 +209,7 @@ class RoleCausalAndroidTest {
             val action=later.roleContext("a",SourceRef("a",0,0)).actions.single{it.replyId==id}
             assertEquals("proactive_$kind",action.situation)
             assertEquals(if(kind=="interest_share")"role_interest"else"current_request",action.goalOrigin)
-            later.stopReminder("a",turn.userMessageId)
+            stopRemindersThroughModel(later,ledger,"a",turn.userMessageId)
             assertTrue(later.roleContext("a",SourceRef("a",0,0)).actions.any{it.replyId==id})
         }
     }
