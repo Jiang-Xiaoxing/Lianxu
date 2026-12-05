@@ -187,18 +187,19 @@ class ProcessingRepository(val store:Store) {
         val values=usableMemories(db,friendId,all,pending)
         val clarity=MemoryForgetting.clarities(db,friendId,values,at,ensure=true)
         fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describe(m)}
+        fun available(m:StoredMemory)=clarity.getValue(m.id)>=20 && body(m).isNotBlank()
         val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{PromptReference("核心记忆 ${it.id}@${it.version}",body(it),true,it.id,sources=it.evidence.map{e->e.source}.toSet())}
         val rules=memoryRules(db).first
         val limit=if(rules.adaptiveContext)values.size.coerceAtLeast(1)else rules.relatedCount
         val graph=MemoryAssociations(this)
         val coreIds=core.map{it.memoryId}.toSet()
-        val recalled=MemoryRecall.select(friendId,input,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors).filter{clarity.getValue(it.memory.id)>=20&&body(it.memory).isNotBlank()}.sortedWith(compareByDescending<MemoryRecall.Hit>{it.score}.thenByDescending{clarity.getValue(it.memory.id)}).map{hit->
+        val recalled=MemoryRecall.select(friendId,input,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors,::available).sortedWith(compareByDescending<MemoryRecall.Hit>{it.score}.thenByDescending{clarity.getValue(it.memory.id)}).map{hit->
             val m=hit.memory
             PromptReference("${if(hit.via==null)"关键词记忆" else "关联记忆"} ${m.id}@${m.version}",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score)
         }
         val retainedIds=MemoryReferenceHistory.retain(db,friendId,recentMessageIds(db,friendId))
         val already=(core+recalled).map{it.memoryId}.toSet()
-        val retained=retainedIds.mapNotNull{id->values.firstOrNull{it.id==id&&id !in already&&clarity.getValue(id)>=20&&body(it).isNotBlank()}}
+        val retained=retainedIds.mapNotNull{id->values.firstOrNull{it.id==id&&id !in already&&available(it)}}
             .take((limit-recalled.size).coerceAtLeast(0))
             .map{PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)}
         MemoryReferenceHistory.snapshot(db,friendId,userMessageId,recalled.map{it.memoryId})

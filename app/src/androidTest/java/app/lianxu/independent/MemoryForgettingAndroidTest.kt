@@ -8,6 +8,28 @@ import org.junit.Test
 
 class MemoryForgettingAndroidTest {
     private fun store()=Store(InstrumentationRegistry.getInstrumentation().targetContext,"forgetting-${System.nanoTime()}.db")
+    @Test fun fixedRelatedCountSkipsFadedAndEmptyTextBeforeTakingOne(): Unit = runBlocking {
+        store().use { store ->
+            store.addConfigured(Friend("r","合成角色","合成设定"),RolePrompts(characterDefinition="合成设定"))
+            val repo=ProcessingRepository(store)
+            repo.saveMemoryRules(MemoryRules(relatedCount=1,adaptiveContext=false))
+            val now=AppServices.companionClock()
+            val faded=StoredMemory("faded","r",MemoryCategory.STATE_FACT,"旧正文",manual=true,about=MemoryAbout.USER,createdAt=now,trace="模糊印象")
+            val empty=faded.copy(id="empty",trace=null)
+            val next=empty.copy(id="next",gist="仍然记得的大意")
+            repo.tx { db ->
+                for ((memory,clarity) in listOf(faded to 15.0,empty to 45.0,next to 45.0)) {
+                    repo.saveMemory(db,memory)
+                    MemoryForgetting.put(db,memory,MemoryRecallState(now,0,100.0,clarity))
+                }
+            }
+            val scores=mapOf("faded@1" to .97,"empty@1" to .93,"next@1" to .84)
+            val hit=repo.references("r","散步",123,scores).valid.single()
+            assertEquals(next.id,hit.memoryId)
+            assertEquals(next.gist,hit.text)
+        }
+    }
+
     @Test fun recallDoesNotVersionAndRollbackDoesNotReinforce():Unit=runBlocking {
         store().use{s->s.addConfigured(Friend("r","合成角色","成年虚构"),RolePrompts(characterDefinition="成年合成测试角色"));val repo=ProcessingRepository(s)
             val m=StoredMemory("m","r",MemoryCategory.EXPERIENCE_MEMORY,"合成原话",manual=true,about=MemoryAbout.BOTH,createdAt=0)
