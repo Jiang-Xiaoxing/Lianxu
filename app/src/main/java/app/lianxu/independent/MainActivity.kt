@@ -189,7 +189,7 @@ class MainActivity:ComponentActivity(){
                 Text(labels[vm.tab].let{if(vm.tab==0)"恋叙" else it},Modifier.testTag("home-title"),style=BrandStyle)
                 if(vm.tab==0){Spacer(Modifier.width(2.dp));CompanionBirds(Modifier.weight(1f,fill=false).widthIn(max=104.dp))}
             }
-            if(vm.tab<=1)Box{
+            if(vm.tab==0)Box{
                 IconButton(onClick={menu=true},modifier=Modifier.size(UiSpace.action).testTag("add-menu").semantics{contentDescription="添加角色"}){ControlIcon("plus",GreenText,20.dp)}
                 DropdownMenu(menu,{menu=false}){
                     DropdownMenuItem(text={Text("寻找角色")},leadingIcon={ControlIcon("search")},onClick={menu=false;vm.startSearch()})
@@ -203,10 +203,27 @@ class MainActivity:ComponentActivity(){
                 if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-chat"){vm.open("create")}}
                 items(vm.friends,key={it.id}){friend->val message=vm.messages.lastOrNull{it.friendId==friend.id};FriendRow(friend,message?.searchText?:"开始聊天",message?.let{time.format(Date(it.created))}.orEmpty(),!removing,{askDelete(friend)},unread=vm.unreadCounts[friend.id] ?: 0,typing=vm.isReplying(friend.id)){vm.open("chat",friend.id)}}
             }
-            1->LazyColumn(Modifier.fillMaxSize().testTag("contacts-list")){
-                item{SectionLabel("全部角色 · ${vm.friends.size} 位",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp))}
-                if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-contacts"){vm.open("create")}}
-                items(vm.friends,key={it.id}){friend->FriendRow(friend,friend.bio,"",!removing,{askDelete(friend)},2){vm.open("detail",friend.id)}}
+            1->LazyColumn(Modifier.fillMaxSize().background(Chrome).testTag("contacts-list"),
+                contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,bottom=16.dp)){
+                item{SectionLabel("全部角色 · ${vm.friends.size} 位",Modifier.padding(vertical=10.dp))}
+                items(vm.friends.size,key={vm.friends[it].id}){index->
+                    val friend=vm.friends[index]
+                    val top=if(index==0)18.dp else 0.dp
+                    val bottom=if(index==vm.friends.lastIndex)18.dp else 0.dp
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(top,top,bottom,bottom)).background(Paper)){
+                        FriendRow(friend,friend.bio,"",!removing,{askDelete(friend)}){vm.open("detail",friend.id)}
+                    }
+                }
+                item {
+                    val shape=RoundedCornerShape(18.dp)
+                    Row(Modifier.fillMaxWidth().padding(top=12.dp).clip(shape).background(Paper).border(1.dp,Line,shape)
+                        .clickable(role=Role.Button){vm.open("create")}.testTag(if(vm.friends.isEmpty())"roles-empty-contacts" else "contacts-create")
+                        .heightIn(min=60.dp).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        ControlIcon("plus",GreenText,20.dp)
+                        Text("创建新角色",style=MaterialTheme.typography.titleSmall,color=Ink)
+                    }
+                }
             }
             2->SettingsDirectory(vm)
             3->Profile(vm)

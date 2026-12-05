@@ -95,6 +95,17 @@ class InteriorPagesUiTest {
     }
     private fun open(page:String,id:String=first.id){ui.runOnIdle{vm.open(page,id)};ui.waitForIdle()}
 
+    @Test fun contactsShowOneCreateActionBelowRoleList() {
+        ui.onNodeWithTag("tab-1").performClick()
+        ui.onNodeWithTag("add-menu").assertDoesNotExist()
+        ui.onNodeWithText("全部角色 · ${vm.friends.size} 位").assertIsDisplayed()
+        val create=ui.onNodeWithText("创建新角色")
+        create.performScrollTo().assertIsDisplayed()
+        shot("polish-contacts")
+        create.performClick()
+        ui.onNodeWithTag("friend-name").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun allReachablePagesAndImportantInteractions(){
         ui.onNodeWithTag("home-title").assertTextEquals("恋叙");shot("01-chat-home")
         ui.onNodeWithTag("add-menu").performClick();shot("02-add-menu")

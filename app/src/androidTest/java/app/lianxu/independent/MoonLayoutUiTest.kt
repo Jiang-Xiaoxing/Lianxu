@@ -71,7 +71,9 @@ class MoonLayoutUiTest {
     @Test fun emptyTabsAndIndependentMemoryReturn(){
         ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed()
         ui.onNodeWithTag("tab-1").performClick()
-        ui.onNodeWithTag("roles-empty-contacts").assertIsDisplayed()
+        ui.onNodeWithTag("roles-empty-contacts").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("add-menu").assertDoesNotExist()
+        ui.onNodeWithText("创建新角色").assertIsDisplayed()
         ui.runOnIdle{vm.createCompanion("合成记忆角色","合成角色设定","","","")}
         ui.waitUntil(10000){!vm.busy&&vm.friends.size==1}
         val id=vm.friends.single().id

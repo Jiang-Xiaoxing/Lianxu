@@ -29,6 +29,9 @@ class RoleDeletionUiTest {
         ui.waitUntil(15000){vm.ready}
         runBlocking{LocalUpdateRepository(vm.processing.store).acknowledge(InstalledBuild.read(context).versionCode)}
         ui.setContent{LianxuTheme{Lianxu(vm)}}
+        ui.onNodeWithTag("first-encounter").performClick()
+        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+        ui.onNodeWithTag("tab-1").assertIsDisplayed()
     }
     private fun add(vararg friends:Friend)=runBlocking{vm.processing.store.add(friends.toList(),false);vm.refreshProcessing()}
     @Test fun freshUiHasNoDemoRolesInEitherTab(){
