@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.ui.graphics.luminance
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
@@ -73,6 +74,41 @@ class BackupUiTest {
                 assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
             }
         } finally { image.recycle() }
+    }
+
+    @Test fun previewActionColorsRemainReadableInBothThemes() {
+        val ratios=mutableListOf<Float>()
+        ui.setContent {
+            for(night in listOf(false,true)) LianxuTheme(night) {
+                val scheme=androidx.compose.material3.MaterialTheme.colorScheme
+                val colors=listOf(ConfigSuccess to Paper,scheme.errorContainer to scheme.onErrorContainer)
+                androidx.compose.runtime.SideEffect {
+                    colors.forEach { (background,foreground)->
+                        val a=background.luminance();val b=foreground.luminance()
+                        ratios+=(maxOf(a,b)+.05f)/(minOf(a,b)+.05f)
+                    }
+                }
+            }
+        }
+        ui.runOnIdle {
+            assertTrue(ratios.size>=4)
+            assertTrue("备份按钮字色对比度 $ratios",ratios.all{it>=4.5f})
+        }
+    }
+
+    @Test fun previewShowsRoleCountsAndSeparateActions() {
+        val night=instrument.targetContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        show(dark=night)
+        exportAll(false)
+        open("ADD")
+        ui.onNodeWithTag("archive-import").performScrollTo().assertIsEnabled()
+        ui.onAllNodesWithText("新增角色").onFirst().assertExists()
+        ui.onAllNodesWithText("条 · 记忆",substring=true).onFirst().assertExists()
+        val left=ui.onNodeWithTag("archive-preview").fetchSemanticsNode().boundsInRoot
+        val right=ui.onNodeWithTag("archive-import").fetchSemanticsNode().boundsInRoot
+        assertTrue(left.right<=right.left)
+        sheetShot("polish-preview")
     }
 
     @Test fun lightSheetsPreserveSelectionsAndCancelSafely() = verifySheets(false)
@@ -187,7 +223,7 @@ class BackupUiTest {
         ui.onNodeWithTag("backup-detailed").performScrollTo().performClick();ui.waitUntil(15000){runBlocking{vm.processing.store.preference(EXPORT_DETAIL_PREF,"0")}=="1"}
         ui.onNodeWithTag("role-archive-page").performTouchInput{swipeUp()};ui.onNodeWithTag("backup-tab-diagnostics").assertIsSelected();shot("swipe-diagnostics-dark-large")
         swipeTab(false);ui.onNodeWithTag("backup-tab-data").assertIsSelected();assertEquals(before,scroll(),2f)
-        ui.onNodeWithTag("archive-impact").assertTextEquals(impact);ui.onNodeWithTag("backup-choose-mode").assertTextEquals("导入方式：覆盖");shot("swipe-import-preview-returned")
+        ui.onAllNodesWithText("将被覆盖").onFirst().performScrollTo().assertIsDisplayed();ui.onNodeWithTag("archive-impact").assertTextEquals(impact);ui.onNodeWithTag("backup-choose-mode").assertTextEquals("导入方式：覆盖");shot("swipe-import-preview-returned")
         ui.onNodeWithTag("backup-role-entry").performScrollTo().performClick();ui.onNodeWithTag("archive-export-seed-lin").assertIsSelected();ui.onNodeWithText("取消").performClick()
         assertTrue(vm.diagnosticDetailed);assertEquals(0,calls.get())
     }

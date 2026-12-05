@@ -66,6 +66,7 @@ class SystemBarContrastUiTest {
             ui.onNodeWithTag("archive-mode-add").performClick()
             ui.onNodeWithTag("archive-preview").performScrollTo().performClick()
             ui.waitUntil(20000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("archive-import").performScrollTo().assertIsDisplayed()
             verifyBars("backup-preview")
         } finally {inst.removeMonitor(monitor)}
     }
