@@ -482,7 +482,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
         val voiceAccount=BreezeVoiceAccount(store.applicationContext)
         val stickerOffer=withContext(Dispatchers.IO){StickerCandidates.load(store,current,context)}
-        fun toolRunner()=MemoryTools(processing,current,context.input,refs,memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,controlTool=controlTool,freshControlContext={requireNotNull(freshControlContext).invoke()},contactTool=contactTool,contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)}){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
+        val researchAvailable=AppServices.researchSource?.let { source ->
+            processing.read { db -> ResearchTasks.enabled(db,source.id) }
+        }==true
+        fun toolRunner()=MemoryTools(processing,current,context.input,refs,research=if(researchAvailable) { query -> ResearchRuntime.submit(store,vault,current,query){modelCurrent() && lease.isActive()} } else null,memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,controlTool=controlTool,freshControlContext={requireNotNull(freshControlContext).invoke()},contactTool=contactTool,contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)}){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
         val accountRecord=false // Mood/relationship review waits for the configured batch, never the reply.
         fun toolReserve()=toolRunner().reservedTokens()
         fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(context.recent.size+6)*8 else 0

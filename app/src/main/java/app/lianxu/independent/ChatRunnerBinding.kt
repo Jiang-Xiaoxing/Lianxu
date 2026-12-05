@@ -9,6 +9,10 @@ import kotlinx.coroutines.cancel
 internal class ChatRunnerBinding private constructor(private val key:Pair<String,String>){
     companion object {
         private val bindings=mutableMapOf<Pair<String,String>,ChatRunnerBinding>()
+        suspend fun refreshResearch(store:Store,vault:ModelVault) {
+            bindings[store.databaseName to vault.statusNamespace]?.host?.refreshChat()
+        }
+        fun reading(store:Store,vault:ModelVault,role:String)=bindings[store.databaseName to vault.statusNamespace]?.host?.isReadingChat(role)==true
         fun acquire(store:Store,vault:ModelVault,client:TextChatClient,processing:ProcessingRepository,host:AppState):ChatRunnerBinding {
             val key=store.databaseName to vault.statusNamespace
             val binding=bindings.getOrPut(key){ChatRunnerBinding(key)}
