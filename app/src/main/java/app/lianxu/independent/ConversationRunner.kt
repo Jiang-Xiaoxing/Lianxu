@@ -80,9 +80,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             }
         }
     }
-    fun retry(turn:ChatTurn,allowEmptySuperseded:Boolean=false):Boolean {
+    fun retry(turn:ChatTurn,allowEmptySuperseded:Boolean=false,useStickerLabel:Boolean=false):Boolean {
         if(turn.friendId in sending)return false
-        launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded)
+        launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded,
+            labelOnlyAttempt=turn.attempt.takeIf { useStickerLabel })
         return true
     }
     fun cancel(friendId:String,origin:String="caller"){
@@ -131,7 +132,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         ledger.waitingTurns().filterNot { it.friendId in sending }.forEach { turn -> launch(turn.friendId,null,null,{},waitingTurn=turn) }
         ledger.claimReceived().forEach{(turn,result)->launch(turn.friendId,null,null,{},recovered=turn to result)}
     }
-    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,waitingTurn:ChatTurn?=null){
+    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,waitingTurn:ChatTurn?=null,labelOnlyAttempt:Int?=null){
         val imageHold=image?.retain()
         CompanionRuntime.foreground(friendId)
         val lease=ChatAttemptLease();leases[friendId]=lease;sending=sending+friendId
@@ -155,7 +156,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             st.delaySeconds=if(input!=null) ReplyDelay.seconds(store) else 0
             st.turn=waitingTurn?:recovered?.first?:run{
                 companion.beginInput(friendId)
-                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote,sticker,st.delaySeconds>0,previous?.turn?.id) else ledger.retry(retryId,selected,st.epoch,allowEmptySuperseded,resendArchivedText=allowEmptySuperseded)
+                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote,sticker,st.delaySeconds>0,previous?.turn?.id)
+                else ledger.retry(retryId,selected,st.epoch,allowEmptySuperseded,resendArchivedText=allowEmptySuperseded,labelOnlyAttempt=labelOnlyAttempt)
             }
             st.turn?.let{t->
                 st.initialSpoken=ledger.spoken(t.id)

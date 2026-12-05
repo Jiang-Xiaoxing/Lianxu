@@ -492,8 +492,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         editSticker?.let{StickerEditor(vm.processing.store,it,true,{editSticker=null},{blankSticker=null;stickerRows=null})}
         blankSticker?.let{entry->Row(verticalAlignment=Alignment.CenterVertically){Text("这张未补标签，纯文字模式下看不到画面",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodySmall,color=Muted);TextButton({editSticker=entry}){Text("补标签")}}}
         val lastStickerTurn=vm.turns.lastOrNull{it.friendId==friend.id}
-        if(lastStickerTurn?.state==TurnState.FAILED && messages.lastOrNull{it.id==lastStickerTurn.userMessageId}?.sticker?.let{it.label.isNotBlank()&&!it.textOnly}==true){
-            TextButton({vm.retryStickerLabel(lastStickerTurn)}){Text("改用标签发送")}
+        if(!vm.chatSending && lastStickerTurn?.state==TurnState.FAILED && messages.lastOrNull{it.id==lastStickerTurn.userMessageId}?.sticker?.let{it.label.isNotBlank()&&!it.textOnly}==true){
+            TextButton({vm.retryStickerLabel(lastStickerTurn)}, enabled=!guard.sendBlocked){Text("改用标签发送")}
         }
         selectedImage?.let{image->PendingPicture(image,focused,{inputFocus.requestFocus()},{openMedia(image.source,image.mime)},{selectedImage?.close();selectedImage=null;draftVersion++})}
         if(importingImage)Text("正在读取图片或视频…",Modifier.padding(horizontal=56.dp),style=MaterialTheme.typography.bodySmall,color=Muted)

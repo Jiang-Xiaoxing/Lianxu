@@ -436,17 +436,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(saving||friends.none{it.id==activeId}||summaryGuard(activeId,false).sendBlocked)return false
         return runner.sendSticker(activeId,sticker)
     }
-    internal fun retryStickerLabel(turn:ChatTurn){
-        val role=activeId
-        if(role!=turn.friendId||chatSending||summaryGuard(role,false).sendBlocked)return
-        viewModelScope.launch{
-            val updated=withContext(Dispatchers.IO){
-                val db=store.writableDatabase
-                db.compileStatement("UPDATE message_stickers SET text_only=1 WHERE message_id=? AND friend_id=? AND label<>'' AND EXISTS(SELECT 1 FROM chat_turns WHERE id=? AND state='FAILED' AND attempt=?)").use{
-                    it.bindLong(1,turn.userMessageId);it.bindString(2,role);it.bindString(3,turn.id);it.bindLong(4,turn.attempt.toLong());it.executeUpdateDelete()
-                }
-            }
-            if(updated==1 && activeId==role)runner.retry(turn)
+    internal fun retryStickerLabel(turn:ChatTurn) {
+        if (turn.friendId == activeId && !summaryGuard(activeId,false).sendBlocked) {
+            runner.retry(turn, useStickerLabel=true)
         }
     }
     fun send(text:String,onPersisted:()->Unit={}):Boolean=sendImage(text,null,onPersisted=onPersisted)

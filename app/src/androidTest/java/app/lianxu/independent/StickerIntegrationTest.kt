@@ -136,6 +136,58 @@ class StickerIntegrationTest {
         assertTrue(store.messagesFor(role.id).none { !it.mine })
     }
 
+    @Test fun labelOnlyRetryCommitsTheFailedAttemptAndStickerTogether():Unit=runBlocking {
+        val original=snap(item("抱抱"))
+        val db=store.writableDatabase
+        val ledger=ChatLedger(store)
+        val turn=ledger.begin(role.id,"",config.id,sticker=original)
+        fun sticker()=Stickers.snapshot(db,turn.userMessageId)
+        assertTrue(ledger.cancel(turn.id,turn.attempt))
+        assertNull(ledger.retry(turn.id,config.id,labelOnlyAttempt=turn.attempt))
+        assertEquals(original,sticker())
+        val second=requireNotNull(ledger.retry(turn.id,config.id))
+        assertTrue(ledger.fail(second.id,second.attempt,ChatFailure.IMAGE_LIMIT))
+        assertNull(ledger.retry(turn.id,config.id,labelOnlyAttempt=turn.attempt))
+        assertEquals(original,sticker())
+
+        db.execSQL("""CREATE TRIGGER reject_sticker_retry BEFORE UPDATE OF state ON chat_turns
+            WHEN NEW.state='PENDING' BEGIN SELECT RAISE(ABORT, 'reject retry'); END""")
+        try {
+            val error=runCatching { ledger.retry(turn.id,config.id,labelOnlyAttempt=second.attempt) }.exceptionOrNull()
+            assertTrue(error.toString(),error is android.database.sqlite.SQLiteConstraintException)
+            assertEquals(original,sticker())
+            val failed=ledger.all().single()
+            assertEquals(TurnState.FAILED,failed.state)
+            assertEquals(second.attempt,failed.attempt)
+        } finally { db.execSQL("DROP TRIGGER reject_sticker_retry") }
+
+        val retry=requireNotNull(ledger.retry(turn.id,config.id,labelOnlyAttempt=second.attempt))
+        assertEquals(turn.userMessageId,retry.userMessageId)
+        assertEquals(second.attempt+1,retry.attempt)
+        assertEquals(TurnState.PENDING,retry.state)
+        assertEquals(original.copy(textOnly=true),sticker())
+        assertTrue(ledger.fail(retry.id,retry.attempt,ChatFailure.TIMEOUT))
+        assertNull(ledger.retry(retry.id,config.id,labelOnlyAttempt=retry.attempt))
+        assertEquals(retry.attempt,ledger.all().single().attempt)
+    }
+
+    @Test fun competingOriginalAndLabelRetriesUseOnlyTheWinningMode():Unit=runBlocking {
+        val ledger=ChatLedger(store)
+        val original=snap(item("鼓掌"))
+        val turn=ledger.begin(role.id,"",config.id,sticker=original)
+        assertTrue(ledger.fail(turn.id,turn.attempt,ChatFailure.IMAGE_LIMIT))
+        val start=CompletableDeferred<Unit>()
+        val byLabel=async(Dispatchers.Default){start.await();ledger.retry(turn.id,config.id,labelOnlyAttempt=turn.attempt)}
+        val byImage=async(Dispatchers.Default){start.await();ledger.retry(turn.id,config.id)}
+        start.complete(Unit)
+        val labelTurn=byLabel.await()
+        val winner=listOfNotNull(labelTurn,byImage.await()).single()
+        assertEquals(turn.userMessageId,winner.userMessageId)
+        assertEquals(turn.attempt+1,winner.attempt)
+        assertEquals(TurnState.PENDING,winner.state)
+        assertEquals(original.copy(textOnly=labelTurn!=null),Stickers.snapshot(store.readableDatabase,turn.userMessageId))
+    }
+
     @Test fun earlierStickersTravelWithTheLastTextOnlyWithinThisBatch():Unit=runBlocking {
         val ledger=ChatLedger(store)
         val sticker=snap(item("抱抱"))

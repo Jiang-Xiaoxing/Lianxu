@@ -180,9 +180,10 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         return turn(db,id)!!.copy(replyQuote=readQuote(db,id))
     }
     suspend fun retry(id:String,configId:String,expectedEpoch:Long?=null,allowEmptySuperseded:Boolean=false,
-                      resendArchivedText:Boolean=false):ChatTurn?=withContext(Dispatchers.IO){atomic{db->
+                      resendArchivedText:Boolean=false,labelOnlyAttempt:Int?=null):ChatTurn?=withContext(Dispatchers.IO){atomic{db->
         if(expectedEpoch!=null&&expectedEpoch!=AppMutationGate.epoch())return@atomic null
         val old=turn(db,id)?:return@atomic null
+        if(labelOnlyAttempt!=null && (old.state!=TurnState.FAILED || old.attempt!=labelOnlyAttempt))return@atomic null
         if(allowEmptySuperseded){
             if(!old.canRetryUnanswered())return@atomic null
         }else if(old.state !in setOf(TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED))return@atomic null
@@ -201,6 +202,12 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
                         begin(db,old.friendId,text,configId,UUID.randomUUID().toString(),null,null) else null
                 }
             }
+        }
+        if(labelOnlyAttempt!=null){
+            val updated=db.update("message_stickers",ContentValues().apply{put("text_only",1)},
+                "message_id=? AND position=0 AND friend_id=? AND mine=1 AND label<>'' AND text_only=0",
+                arrayOf(old.userMessageId.toString(),old.friendId))
+            if(updated!=1)return@atomic null
         }
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.PENDING.name);put("attempt",old.attempt+1);put("config_id",configId);putNull("error_code");put("owner_session",session)},"id=?",arrayOf(id))
         deleteError(db,id)
