@@ -35,7 +35,10 @@ class ProfileLayoutAndroidTest {
         ui.onNodeWithTag("tab-3").performClick()
         ui.onNodeWithText("点击更换头像").assertIsDisplayed()
         ui.onNodeWithText("资料保存在本机 · 无需注册").assertDoesNotExist()
-        ui.onNodeWithText("保存资料").assertIsDisplayed()
+        val avatar=ui.onNodeWithTag("profile-avatar").fetchSemanticsNode().boundsInRoot
+        val section=ui.onNodeWithText("聊天中的你").fetchSemanticsNode().boundsInRoot
+        assertTrue(avatar.bottom < section.top)
+        ui.onNodeWithText("保存资料").assertExists()
         shot("portrait")
         ui.onNodeWithTag("nickname").performTextReplacement("合成名字")
         ui.onNodeWithTag("persona-address").performTextReplacement("合成称呼")
@@ -43,6 +46,7 @@ class ProfileLayoutAndroidTest {
         intro.performScrollTo().performClick()
         ui.waitUntil(6000){ViewCompat.getRootWindowInsets(ui.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime())==true}
         intro.performTextReplacement("合成介绍")
+        ui.onNodeWithText("4 / 4000").assertExists()
         shot("keyboard")
         ui.activityRule.scenario.onActivity { it.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
         try {
