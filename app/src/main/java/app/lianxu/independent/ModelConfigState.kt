@@ -9,7 +9,7 @@ import java.security.MessageDigest
 import java.util.UUID
 
 enum class ProbePhase { UNTESTED, TESTING, REACHABLE, FAILED }
-data class ProbeDisplay(val phase:ProbePhase=ProbePhase.UNTESTED,val text:String="未测试")
+data class ProbeDisplay(val phase:ProbePhase=ProbePhase.UNTESTED,val text:String="未测试",val elapsedMs:Long?=null)
 private class SharedCreationModel:Exception()
 private class StaleModelEditor:Exception()
 
@@ -197,10 +197,11 @@ class ModelConfigState @JvmOverloads constructor(
             val selected=credential(config,key);resolved=selected
             val invalid=ConfigRules.validate(config,selected.key)
             if(invalid!=null){probe=ProbeDisplay(ProbePhase.FAILED,invalid);return@launch}
+            val started=System.nanoTime()
             val vectors=withContext(Dispatchers.IO){embeddingClient.embed(ModelCredential(config,selected.key,"configuration-probe"),listOf("向量连接测试"),10000)}
             if(version!=requestVersion)return@launch
             val vector=vectors.single();require(MemoryVectorIndex.valid(vector))
-            tested(config,key,selected,ProbeDisplay(ProbePhase.REACHABLE,"向量接口可用 · 返回 ${vector.size} 维（自动）"),true,"",version)
+            tested(config,key,selected,ProbeDisplay(ProbePhase.REACHABLE,"向量接口可用 · 返回 ${vector.size} 维（自动）",(System.nanoTime()-started)/1_000_000),true,"",version)
         }catch(e:CancellationException){throw e}
         catch(_:Exception){if(version==requestVersion){val failed=ProbeDisplay(ProbePhase.FAILED,"向量测试未通过，请核对模型 ID、权限和 /embeddings 兼容性。");val selected=resolved;if(selected==null)probe=failed else tested(config,key,selected,failed,false,"向量接口未通过",version)}}
         finally{if(version==requestVersion)testing=false}}
@@ -276,13 +277,14 @@ class ModelConfigState @JvmOverloads constructor(
             val tokenError=ModelTokenPolicy.error(config)
             if(tokenError!=null){probe=ProbeDisplay(ProbePhase.FAILED,tokenError);return@launch}
             val request=probeRequest(config)
+            val started=System.nanoTime()
             val result=if(config.streamReplies)testClient.streamEvents(config,resolved.key,request){} else testClient.complete(config,resolved.key,request)
             if(version!=requestVersion)return@launch
             when(result){
                 is TextChatResult.Success->{
                     val text=result.text.trim()
                     if(text.isEmpty()){val reason="服务器通了，但模型没有回正文。可能是模型 ID 不对，或者思考把额度用光了。";tested(config,key,resolved,ProbeDisplay(ProbePhase.FAILED,reason),false,reason,version)}
-                    else tested(config,key,resolved,ProbeDisplay(ProbePhase.REACHABLE,"模型已回话：${text.take(24)}"),true,"",version)
+                    else tested(config,key,resolved,ProbeDisplay(ProbePhase.REACHABLE,"模型已回话：${text.take(24)}",(System.nanoTime()-started)/1_000_000),true,"",version)
                 }
                 is TextChatResult.Failure->{val reason=probeFailure(result);tested(config,key,resolved,ProbeDisplay(ProbePhase.FAILED,reason),false,reason,version)}
             }
