@@ -69,11 +69,13 @@ internal class ResearchTasks(val store:Store) {
     suspend fun one(id:String)=repo.read { tasks(it,"id=?",id).singleOrNull() }
     suspend fun submit(turn:ChatTurn,question:String,backend:String,stamp:String,current:()->Boolean):String = repo.tx { db ->
         require(question.isNotBlank() && question.length<=480 && current() && enabled(db,backend))
-        tasks(db,"turn_id=?",turn.id).firstOrNull()?.id ?: run {
-            val revision=db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=? AND friend_id=? AND attempt=? AND state='PENDING'",arrayOf(turn.id,turn.friendId,turn.attempt.toString())).use { check(it.moveToFirst());it.getLong(0) }
+        val revision=db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=? AND friend_id=? AND attempt=? AND state='PENDING'",arrayOf(turn.id,turn.friendId,turn.attempt.toString())).use { check(it.moveToFirst());it.getLong(0) }
+        val attempts=tasks(db,"turn_id=?",turn.id)
+        attempts.firstOrNull{it.revision==revision}?.id ?: run {
+            val attempt=(attempts.maxOfOrNull{it.attempt} ?: 0)+1
             val id=UUID.randomUUID().toString()
             db.execSQL("""INSERT INTO research_tasks(id,friend_id,turn_id,source_id,revision,attempt,backend,question,stamp,state,updated)
-                VALUES(?,?,?,?,?,1,?,?,?,'queued',?)""",arrayOf<Any>(id,turn.friendId,turn.id,turn.userMessageId,revision,backend,question,stamp,System.currentTimeMillis()))
+                VALUES(?,?,?,?,?,?,?,?,?,'queued',?)""",arrayOf<Any>(id,turn.friendId,turn.id,turn.userMessageId,revision,attempt,backend,question,stamp,System.currentTimeMillis()))
             id
         }
     }
@@ -82,9 +84,10 @@ internal class ResearchTasks(val store:Store) {
         if(t.state!="failed" || t.steps>=4 || !enabled(db,t.backend) || !valid(db,t) ||
             exists(db,"SELECT 1 FROM research_tasks WHERE turn_id=? AND attempt>?",t.turn,t.attempt.toString()))return@tx null
         val next=UUID.randomUUID().toString()
-        db.execSQL("""INSERT INTO research_tasks(id,friend_id,turn_id,source_id,revision,attempt,backend,question,stamp,state,steps,followed,updated)
-            SELECT ?,friend_id,turn_id,source_id,revision,attempt+1,backend,question,?,'queued',steps,followed,? FROM research_tasks WHERE id=?""",
-            arrayOf<Any>(next,stamp,System.currentTimeMillis(),id))
+        db.execSQL("""INSERT INTO research_tasks(id,friend_id,turn_id,source_id,revision,attempt,backend,question,stamp,state,steps,followed,evidence,updated)
+            SELECT ?,friend_id,turn_id,source_id,revision,attempt+1,backend,question,?,'queued',steps,followed,
+            CASE WHEN stamp=? THEN evidence ELSE '[]' END,? FROM research_tasks WHERE id=?""",
+            arrayOf<Any>(next,stamp,stamp,System.currentTimeMillis(),id))
         next
     }
     suspend fun claim(id:String,owner:String)=repo.tx { db ->
@@ -97,11 +100,18 @@ internal class ResearchTasks(val store:Store) {
         db.execSQL("UPDATE research_tasks SET steps=steps+1,followed=?,updated=? WHERE id=?",arrayOf<Any>(if(follow||t.followed)1 else 0,System.currentTimeMillis(),id))
         true
     }
+    suspend fun saveEvidence(id:String,items:List<ResearchEvidence>)=repo.tx { db ->
+        require(items.size in 1..3)
+        db.update("research_tasks",ContentValues().apply{put("evidence",JSONArray(items.map{it.json()}).toString())},
+            "id=? AND state='working'",arrayOf(id))==1
+    }
     suspend fun finish(id:String,state:String,answer:String,evidence:List<ResearchEvidence> = emptyList())=repo.tx { db ->
         require(state in setOf("ready","failed","cancelled") && evidence.size<=3)
         val predicate=if(state=="cancelled") "state IN ('queued','working','ready')" else "state='working'"
         db.update("research_tasks",ContentValues().apply {
-            put("state",state);put("answer",answer.take(2000));put("evidence",JSONArray(evidence.map{it.json()}).toString());put("updated",System.currentTimeMillis())
+            put("state",state);put("answer",answer.take(2000))
+            if(state!="failed") put("evidence",JSONArray(evidence.map{it.json()}).toString())
+            put("updated",System.currentTimeMillis())
         },"id=? AND $predicate",arrayOf(id))==1
     }
     suspend fun disable(backend:String,disabled:Boolean)=repo.tx { db ->
@@ -123,7 +133,7 @@ internal class ResearchTasks(val store:Store) {
         }
         // A new published message changes ChatLedger's prompt stamp. Wait for any ordinary turn.
         if(exists(db,"SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",t.role))return@tx null
-        val changed=t.state=="ready" && (!enabled(db,t.backend)||!current(t.stamp))
+        val changed=(t.state=="ready" || (t.state=="failed" && t.evidence!="[]")) && (!enabled(db,t.backend)||!current(t.stamp))
         val state=when {changed->"failed";t.state=="ready"->"done";else->t.state}
         val body=if(changed)"查资料的配置已变化，请重试" else t.answer
         val message=db.insertOrThrow("messages",null,ContentValues().apply {

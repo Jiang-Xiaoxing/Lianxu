@@ -52,6 +52,36 @@ class ResearchLedgerAndroidTest {
         tasks.disable("public",false);assertFalse(tasks.claim(other,"new"))
         assertEquals("cancelled",tasks.one(other)?.state)
     }
+    @Test fun redispatchRespectsTheVersionOfTheOriginalQuestion()=runBlocking {
+        val turn=ledger.begin("a","查第一版问题","fixture")
+        val old=tasks.submit(turn,"第一版","public","stamp"){true}
+        store.writableDatabase.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(turn.id))
+        val next=tasks.submit(turn,"第二版","public","stamp"){true}
+        assertNotEquals(old,next)
+        assertEquals(next,tasks.submit(turn,"第二版","public","stamp"){true})
+        tasks.claim(old,"old");assertFalse(tasks.step(old))
+        tasks.claim(next,"current");assertTrue(tasks.step(next))
+    }
+    @Test fun replacingOrDeletingRoleRevokesOnlyItsUnpublishedWork()=runBlocking {
+        val repo=RoleArchiveRepository(store)
+        val saved=RoleArchive.validateRoot(repo.export("a",false))
+        suspend fun working(role:String):String {
+            val chat=ledger.begin(role,"查这间书店","fixture")
+            val id=tasks.submit(chat,"营业时间","public","stamp"){true}
+            tasks.claim(id,"process");ledger.finish(chat.id,1,"收到")
+            return id
+        }
+        val first=working("a")
+        val other=working("b")
+        repo.commit(repo.preview(saved,"a"),true)
+        assertNull(tasks.one(first));assertFalse(tasks.finish(first,"ready","迟到",evidence))
+        val next=working("a")
+        val backup=BackupRepository(store,ModelVault(ctx,"delete-research-"+System.nanoTime(),store))
+        backup.deleteRole(backup.previewRoleDeletion("a"),true)
+        assertNull(tasks.one(next))
+        assertTrue(tasks.finish(other,"ready","乙的结果",evidence))
+        assertNotNull(tasks.deliver(other){true})
+    }
     @Test fun reopenedStoreRecoversInterruptedAttemptWithoutReplayingIt()=runBlocking {
         val origin=ledger.begin("a","再核对一次","chat")
         val id=tasks.submit(origin,"书店","public","stamp"){true}
