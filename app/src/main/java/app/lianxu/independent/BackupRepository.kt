@@ -376,7 +376,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
-        db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id))
+        db.delete("preferences","key IN (?,?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id,ReplyDelay.WAIT_PREFIX+id))
+        db.delete("preferences","key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
+            arrayOf(ContactFailures.ERROR_PREFIX,id))
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
