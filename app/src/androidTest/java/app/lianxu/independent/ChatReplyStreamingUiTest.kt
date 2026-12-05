@@ -256,6 +256,7 @@ class ChatReplyStreamingUiTest {
         ui.runOnIdle { vm.open("chat",other) }
         assertRoleTitle(other)
         ui.runOnIdle { assertTrue(vm.send("第二段合成对话")) }
+        ui.waitUntil(10000) { vm.activeId == other && vm.chatReplyStarted }
         ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
         ui.onNodeWithTag("back").performClick()
         ui.onAllNodesWithTag("replying-label",useUnmergedTree=true).assertCountEquals(2)
