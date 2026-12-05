@@ -65,6 +65,7 @@ class CompleteBackupAndroidTest {
         f.backup.export("a").use { assertEquals(0,it.root["selections"].asJsonObject.size()) }
         f.vault.delete("helper")
         assertEquals("service", access.researchCredential()?.config?.id)
+        assertFalse(access.researchCurrent(inherited.stamp))
     }
     private fun pw()="合成备份密码-synthetic-0123456789".toCharArray()
     private fun pack(export:BackupRepository.Export):BackupArchive.Package=BackupArchive.read(ByteArrayOutputStream().also{BackupArchive.write(export.root,export.files,it)}.toByteArray().inputStream())

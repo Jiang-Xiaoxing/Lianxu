@@ -148,6 +148,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     fun defaultId():String = purposeId(ModelPurpose.CHAT)
     fun setDefault(id:String) {setPurpose(ModelPurpose.CHAT,id)}
+    internal fun purposeRevision(purpose:ModelPurpose):String = AppMutationGate.read { purposeValues().optString(purpose.key+".revision") }
     internal fun recordStamp(id:String):String = AppMutationGate.read {
         if(!file(id).exists())"" else stableDigest(java.util.Base64.getEncoder().encodeToString(AtomicFile(file(id)).readFully()))
     }
