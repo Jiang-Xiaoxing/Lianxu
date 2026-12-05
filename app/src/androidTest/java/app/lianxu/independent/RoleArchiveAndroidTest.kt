@@ -14,7 +14,7 @@ class RoleArchiveAndroidTest {
     private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var store:Store;private lateinit var repo:ProcessingRepository;private lateinit var transfer:RoleArchiveRepository;private lateinit var dbName:String
     @Before fun setup()=runBlocking{dbName="archive-${System.nanoTime()}.db";store=Store(context,dbName);repo=ProcessingRepository(store);transfer=RoleArchiveRepository(store);store.add(listOf(Friend("a","Synthetic A","Adult test role"),Friend("b","Synthetic B","Unrelated role")),false)}
-    @After fun cleanup(){store.close();context.deleteDatabase(dbName)}
+    @After fun cleanup(){Stickers.directory(store).deleteRecursively();store.close();context.deleteDatabase(dbName)}
     private fun pack(root:JsonObject):RoleArchive.Package=RoleArchive.read(ByteArrayOutputStream().also{RoleArchive.write(root,it)}.toByteArray().inputStream())
     private suspend fun seed(){val ledger=ChatLedger(store);val t=ledger.begin("a","Synthetic preference: low sugar","unused-config");check(ledger.finish(t.id,1,"Synthetic reply"));val source=repo.sources("a").single()
         val m=StoredMemory("m1","a",MemoryCategory.PREFERENCE_BOUNDARY,"Synthetic low sugar",core=true,locked=true,about=MemoryAbout.USER,evidence=listOf(MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)))
@@ -24,7 +24,7 @@ class RoleArchiveAndroidTest {
     private suspend fun seedPreferences(role: String): Map<String, String> {
         val opportunity = "op-$role"
         val preferences = mutableMapOf(LearningControls.key(role) to """{"habit":{"pinned":true}}""",
-            ContactFailures.errorKey(opportunity) to "error-$role")
+            ContactFailures.errorKey(opportunity) to "error-$role", ReplyDelay.WAIT_PREFIX+role to "waiting-$role:1")
         repo.tx { db ->
             db.execSQL("INSERT INTO companion_opportunities(id,role,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?,?,1,0,0,0,1,'fixture','cancelled')",
                 arrayOf(opportunity, role))
@@ -62,6 +62,48 @@ class RoleArchiveAndroidTest {
         assertPreferences(other)
         assertEquals(store.messagesFor("b").maxOf{it.id}.toString(),store.preference(ChatUnread.KEY_PREFIX+"b",""))
         assertEquals(1,repo.memories("b").size);assertEquals(1,repo.memories("a").size)
+    }
+    @Test fun onlyCommittedRecordsOverwriteCollectsUnreferencedStickerFiles()=runBlocking {
+        val records=pack(transfer.export("a",true))
+        val roleOnly=pack(transfer.export("a",false))
+        val db=store.writableDatabase
+        val ledger=ChatLedger(store)
+        fun favorite(caption:String):StickerEntry {
+            assertTrue(Stickers.add(store,StickerFixtures.png("猫",caption,0xffeacdae.toInt()).inputStream()))
+            return Stickers.list(db).first()
+        }
+        suspend fun send(id:String,entry:StickerEntry):Long {
+            val turn=ledger.begin(id,"","fixture",sticker=StickerSnapshot(entry.hash,entry.label,entry.origin))
+            assertTrue(ledger.finish(turn.id,turn.attempt,"收到"))
+            return turn.userMessageId
+        }
+        val exclusive=favorite("仅目标角色")
+        val shared=favorite("两人都用过")
+        val library=favorite("保留收藏")
+        val exclusiveMessage=send("b",exclusive)
+        val sharedMessage=send("b",shared)
+        val otherMessage=send("a",shared)
+        Stickers.remove(store,setOf(exclusive.id,shared.id))
+        fun assertTargetIntact() {
+            assertEquals(exclusive.hash,Stickers.snapshot(db,exclusiveMessage)?.hash)
+            assertEquals(shared.hash,Stickers.snapshot(db,sharedMessage)?.hash)
+            assertTrue(Stickers.file(store,exclusive.hash).isFile)
+        }
+        transfer.commit(transfer.preview(roleOnly,"b"),true)
+        assertTargetIntact()
+        val overwrite=transfer.preview(records,"b")
+        val failure=runCatching { transfer.commit(overwrite,true) { error("interrupt after clear") } }.exceptionOrNull()
+        assertEquals("interrupt after clear",failure?.message)
+        assertTargetIntact()
+
+        transfer.commit(overwrite,true)
+        assertNull(Stickers.snapshot(db,exclusiveMessage))
+        assertNull(Stickers.snapshot(db,sharedMessage))
+        assertFalse(Stickers.file(store,exclusive.hash).exists())
+        assertEquals(shared.hash,Stickers.snapshot(db,otherMessage)?.hash)
+        assertTrue(Stickers.file(store,shared.hash).isFile)
+        assertEquals(listOf(library),Stickers.list(db))
+        assertTrue(Stickers.file(store,library.hash).isFile)
     }
     @Test fun failedTransactionRestoresEverythingAfterPartialWrites()=runBlocking {
         seed()

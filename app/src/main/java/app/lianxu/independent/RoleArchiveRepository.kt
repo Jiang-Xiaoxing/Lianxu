@@ -83,7 +83,10 @@ internal class RoleArchiveRepository(private val store:Store) {
         checkpoint();check(lease.commit{true}){"导入已取消"};id
     }.also{preview.target?.let{id->
         ChatReplyNotifications.cancelForRole(store.applicationContext,id)
-        if(preview.archive.scope=="records")BreezeVoiceAccount(store.applicationContext).clearRole(id)
+        if(preview.archive.scope=="records"){
+            BreezeVoiceAccount(store.applicationContext).clearRole(id)
+            Stickers.collect(store)
+        }
     }}
     private fun clearJobs(db:SQLiteDatabase,id:String,onlyPending:Boolean=false){
         val filter=if(onlyPending)"friend_id=? AND state NOT IN ('COMMITTED','COMPLETED')" else "friend_id=?"
@@ -92,8 +95,9 @@ internal class RoleArchiveRepository(private val store:Store) {
         db.delete("memory_batches",filter,arrayOf(id))
     }
     private fun clearRecords(db:SQLiteDatabase,id:String){
+        db.delete("message_stickers","friend_id=?",arrayOf(id))
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
-        db.delete("preferences","key=?",arrayOf(ChatUnread.KEY_PREFIX+id))
+        db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,ReplyDelay.WAIT_PREFIX+id))
         val view=CompanionRepository(store).relationship(db,id)
         val turns=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val transientKeys=db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext()){val key=c.getString(0)
