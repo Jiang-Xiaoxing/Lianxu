@@ -40,6 +40,32 @@ class CompleteBackupAndroidTest {
         f.vault.save(config(),"synthetic-key-original");f.vault.setPurpose(ModelPurpose.CHAT,"service")
     }
     /** 带密钥的备份必须用备份密码封存（至少 BackupKeySeal.MIN_PASSWORD 位）；这里用一条 16 位以上的合成密码。 */
+    @Test fun researchSelectionAndLegacyBackups() = runBlocking {
+        val access = ModelAccess(f.vault)
+        val inherited = requireNotNull(access.researchCredential())
+        assertEquals("service", inherited.config.id)
+        for (keys in listOf(false, true)) {
+            f.backup.export(includeKeys=keys,password=if(keys) pw() else null).use {
+                assertFalse(it.root["selections"].asJsonObject.has("research"))
+            }
+            val target = fixture()
+            roundTrip(target, all=true, keys=keys)
+            assertEquals("", target.vault.purposeId(ModelPurpose.RESEARCH))
+        }
+        f.vault.save(config("helper"), "synthetic-helper")
+        f.vault.setPurpose(ModelPurpose.RESEARCH,"helper")
+        assertFalse(access.researchCurrent(inherited.stamp))
+        for (keys in listOf(false,true)) {
+            val target = fixture()
+            roundTrip(target, all=true, keys=keys)
+            assertEquals("helper",target.vault.purposeId(ModelPurpose.RESEARCH))
+            if (keys) assertEquals("helper",ModelAccess(target.vault).researchCredential()?.config?.id)
+            else assertNull(ModelAccess(target.vault).researchCredential())
+        }
+        f.backup.export("a").use { assertEquals(0,it.root["selections"].asJsonObject.size()) }
+        f.vault.delete("helper")
+        assertEquals("service", access.researchCredential()?.config?.id)
+    }
     private fun pw()="合成备份密码-synthetic-0123456789".toCharArray()
     private fun pack(export:BackupRepository.Export):BackupArchive.Package=BackupArchive.read(ByteArrayOutputStream().also{BackupArchive.write(export.root,export.files,it)}.toByteArray().inputStream())
     private suspend fun roundTrip(target:Fixture,all:Boolean=false,keys:Boolean=false):List<String>{val p=pack(f.backup.export(if(all)null else "a",keys,if(keys)pw()else null));return target.backup.commit(target.backup.preview(p,if(all)"REPLACE"else"ADD"),all,password=if(keys)pw()else null)}

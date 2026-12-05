@@ -110,7 +110,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val order=ToolboxPreferences.order(stored.asString)
             if(order.last()=="stickers")settings.addProperty(ToolboxPreferences.ORDER_KEY,ToolboxPreferences.encodeOrder(order.dropLast(1)))
         }
-        val models=JsonArray();val selections=JsonObject();if(id==null){val saved=vault.backup(includeKeys);saved.first.forEach{models.add(modelJson(it,includeKeys))};saved.second.forEach{(p,v)->selections.addProperty(p.key,v)}}
+        val models=JsonArray();val selections=JsonObject();if(id==null){val saved=vault.backup(includeKeys);saved.first.forEach{models.add(modelJson(it,includeKeys))};saved.second.forEach{(p,v)->if (p != ModelPurpose.RESEARCH || v.isNotEmpty()) selections.addProperty(p.key,v)}}
         val root=JsonObject().apply{addProperty("scope",if(id==null)"all" else "role");add("roles",roles);add("preferences",settings);add("models",models);add("selections",selections);addProperty("includesKeys",includeKeys)}
         StickerBackup.export(store,db,root,sources)
         val safe=if(includeKeys)BackupKeySeal.seal(root,requireNotNull(password))else root
