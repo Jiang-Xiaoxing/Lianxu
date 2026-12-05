@@ -160,7 +160,12 @@ import kotlinx.coroutines.launch
                 shown=retained+candidates.filter { fresh -> retained.none { it.id==fresh.id } }
             }
             LazyColumn(Modifier.fillMaxSize().padding(horizontal=UiSpace.page),verticalArrangement=Arrangement.spacedBy(20.dp)){
-                item{Text("先核对，再成为记忆",style=MaterialTheme.typography.titleLarge)}
+                item {
+                    Column(Modifier.fillMaxWidth().padding(top=8.dp).background(Paper,backupPanel).padding(16.dp)) {
+                        Text("${candidates.size} 条等你确认",style=MaterialTheme.typography.titleMedium)
+                        Text("确认前她不会拿这些当依据",style=MaterialTheme.typography.bodySmall,color=Muted)
+                    }
+                }
                 items(shown,key={it.id}){c->
                     val visibility=remember(c.id){MutableTransitionState(true)}
                     val present=candidates.any{it.id==c.id}
@@ -177,6 +182,26 @@ import kotlinx.coroutines.launch
                     }
                     AnimatedVisibility(visibility){
                         Column(Modifier.fillMaxWidth().background(Paper,backupPanel).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            val sourceTone=when { !c.valid -> MaterialTheme.colorScheme.error
+                                c.proposed.evidence.isEmpty() -> Muted
+                                else -> ConfigSuccess }
+                            Row(Modifier.background(sourceTone.copy(alpha=.10f),backupPanel).padding(horizontal=8.dp,vertical=4.dp),
+                                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                                if(c.valid) ControlIcon("memory",sourceTone,16.dp)
+                                else Canvas(Modifier.size(18.dp)) {
+                                    val triangle=androidx.compose.ui.graphics.Path().apply {
+                                        moveTo(size.width*.5f,size.height*.12f)
+                                        lineTo(size.width*.94f,size.height*.86f)
+                                        lineTo(size.width*.06f,size.height*.86f)
+                                        close()
+                                    }
+                                    drawPath(triangle,sourceTone,style=androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+                                    drawLine(sourceTone,center.copy(y=size.height*.36f),center.copy(y=size.height*.56f),1.5.dp.toPx())
+                                    drawCircle(sourceTone,1.dp.toPx(),center.copy(y=size.height*.70f))
+                                }
+                                Text(when { !c.valid -> "来源对不上"; c.proposed.evidence.isEmpty() -> "未附原话"; else -> "来源可核对" },
+                                    style=MaterialTheme.typography.labelMedium,color=sourceTone)
+                            }
                             target?.let {
                                 Text("目前记着",color=Muted,style=MaterialTheme.typography.labelMedium)
                                 Text(it.text,color=Muted,textDecoration=TextDecoration.LineThrough)
