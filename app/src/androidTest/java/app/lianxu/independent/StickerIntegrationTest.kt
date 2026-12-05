@@ -403,8 +403,16 @@ class StickerIntegrationTest {
     }
     @Test fun interruptedRestoreCannotPublishPartialLibrary():Unit=runBlocking {
         val e=item("原件",true)
+        val shared=item("两边都有")
+        val repaired=item("旧库缺失的原件")
         val dest=Store(app,"cancel-"+dbName)
         try {
+            for (entry in listOf(shared,repaired)) Stickers.file(store,entry.hash).inputStream().use { assertTrue(Stickers.add(dest,it)) }
+            val localBytes=StickerFixtures.png("本地","只在旧库",0xfff2e4ae.toInt())
+            assertTrue(Stickers.add(dest,localBytes.inputStream()))
+            val local=Stickers.list(dest.readableDatabase).single { it.hash !in setOf(shared.hash,repaired.hash) }
+            val oldLibrary=Stickers.list(dest.readableDatabase)
+            assertTrue(Stickers.file(dest,repaired.hash).delete())
             val vault2=ModelVault(app,"cancel-"+dbName,dest)
             val target=BackupRepository(dest,vault2)
             BackupRepository(store,vault).export().use{export->
@@ -412,20 +420,42 @@ class StickerIntegrationTest {
                 BackupArchive.read(bytes.inputStream(),app.cacheDir).use{p->
                     val plan=target.preview(p,"REPLACE")
                     val result=runCatching{target.commit(plan,true,checkpoint={
-                        if(Stickers.file(dest,e.hash).exists())throw CancellationException("在原件发布后中断")
+                        if(Stickers.file(dest,e.hash).exists() && Stickers.file(dest,repaired.hash).exists())
+                            throw CancellationException("在原件发布后中断")
                     })}
                     assertTrue(result.exceptionOrNull() is CancellationException)
-                    assertTrue(Stickers.list(dest.readableDatabase).isEmpty())
-                    assertTrue(dest.friends().isEmpty());Stickers.collect(dest)
+                    assertEquals(oldLibrary,Stickers.list(dest.readableDatabase))
+                    assertTrue(dest.friends().isEmpty())
                     assertFalse(Stickers.file(dest,e.hash).exists())
+                    for(entry in listOf(shared,repaired)) assertArrayEquals(Stickers.file(store,entry.hash).readBytes(),Stickers.file(dest,entry.hash).readBytes())
+                    assertArrayEquals(localBytes,Stickers.file(dest,local.hash).readBytes())
                     target.commit(target.preview(p,"REPLACE"),true)
-                    assertEquals(e.hash,Stickers.list(dest.readableDatabase).single().hash)
+                    assertEquals(setOf(e.hash,shared.hash,repaired.hash),Stickers.list(dest.readableDatabase).map { it.hash }.toSet())
                     val copy=p.root.deepCopy()
                     copy["stickers"].asJsonObject["library"].asJsonArray.first().asJsonObject.addProperty("hash","f".repeat(64))
                     assertTrue(runCatching{target.preview(p.copy(root=copy),"ADD")}.isFailure)
                 }
             }
         } finally {Stickers.directory(dest).deleteRecursively();dest.close();app.deleteDatabase(dest.databaseName)}
+    }
+    @Test fun failureBetweenFilePublicationAndRowInsertionRemovesTheNewFile(): Unit = runBlocking {
+        val incoming=item("待恢复",true)
+        val dest=Store(app,"failed-publish-"+dbName)
+        try {
+            val target=BackupRepository(dest,ModelVault(app,"failed-publish-"+dbName,dest))
+            BackupRepository(store,vault).export().use { export ->
+                val bytes=ByteArrayOutputStream().also { BackupArchive.write(export.root,export.files,it) }.toByteArray()
+                BackupArchive.read(bytes.inputStream(),app.cacheDir).use { pack ->
+                    val plan=target.preview(pack,"ADD")
+                    dest.writableDatabase.execSQL("""CREATE TRIGGER fail_asset BEFORE INSERT ON sticker_assets
+                        BEGIN SELECT RAISE(ABORT,'synthetic asset write failure'); END""")
+                    val failure=runCatching { target.commit(plan) }.exceptionOrNull()
+                    assertTrue(failure.toString(),failure is android.database.sqlite.SQLiteConstraintException)
+                    assertFalse(Stickers.file(dest,incoming.hash).exists())
+                    assertTrue(Stickers.list(dest.readableDatabase).isEmpty())
+                }
+            }
+        } finally { Stickers.directory(dest).deleteRecursively();dest.close();app.deleteDatabase(dest.databaseName) }
     }
     @Test fun archivesRoundTripAndRoleImportKeepsWallEmpty():Unit=runBlocking {
         val repo=BackupRepository(store,vault);val ledger=ChatLedger(store)

@@ -308,6 +308,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val keysRoot=if(plan.mode=="REPLACE"&&pack.all&&BackupKeySeal.sealed(pack.root)) BackupKeySeal.open(pack.root,password) else pack.root
         AppMutationGate.read {
         require(plan.mode!="REPLACE"||confirmed){"覆盖需要明确确认"};if(plan.mode=="REPLACE"){if(pack.all)store.memorySummary.requireAllEditable()else store.memorySummary.requireEditable(requireNotNull(plan.target))};val db=store.writableDatabase;var staged:ModelVault.Prepared?=null
+        val newStickerFiles = mutableSetOf<String>()
         db.beginTransaction();var committed=false
         try {
             check(lease.isActive()){ "导入已取消" };LocalStep.RECHECK.observe { require(contentDigest(pack,assetHashes(pack.files,valid))==plan.contentDigest){"备份内容已变化，请重新预览"};require(fingerprint(db,plan.mode,pack.all,plan.target,valid)==plan.fingerprint){"资料或配置已变化，请重新预览"};validate(db,pack.root,pack.files,valid) }
@@ -323,7 +324,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 else->listOf(requireNotNull(plan.target))
             }
             if(plan.mode=="REPLACE"&&pack.all){staged=LocalStep.STAGE_MODELS.observe { vault.prepareRestore(models(keysRoot),backupPurposeSelections(pack.root["selections"].asJsonObject),pack.includesKeys) };clearAll(db);checkpoint()}
-            StickerBackup.restore(store,db,pack.root,pack.files,plan.mode=="REPLACE"&&pack.all,valid)
+            StickerBackup.restore(store,db,pack.root,pack.files,plan.mode=="REPLACE"&&pack.all,newStickerFiles,valid)
             val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);if(plan.mode=="REPLACE"&&!pack.all)Store.replaceDraftGeneration(db,target);target} }
             if(plan.mode=="REPLACE"&&pack.all){pack.root["preferences"].asJsonObject.entrySet().forEach{(k,v)->if(k==UserAvatarData.KEY){restoredAvatar?.let{pref(db,k,it)}}else pref(db,k,v.asString)};pref(db,vault.generationKey,staged!!.generation)
                 // This database already has the current schema; an older backup without the marker must not reopen proactive recall later.
@@ -345,6 +346,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         }finally{
             try{if(!committed && db.inTransaction())db.endTransaction()}finally{
                 // A failed/uncertain SQLite commit must never delete the generation it may have published.
+                if (!committed && !db.inTransaction()) finishRestoreStep { StickerBackup.discardUncommittedFiles(store,newStickerFiles) }
                 if(!committed)staged?.let{if(vault.isActive(it)==false)vault.abort(it)}
             }
         }
