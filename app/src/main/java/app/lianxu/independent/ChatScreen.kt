@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -328,6 +330,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
             IconButton(onClick={vm.open("detail",friend.id)},modifier=Modifier.size(UiSpace.action).testTag("chat-role-detail").semantics{contentDescription="角色资料"}){ControlIcon("more")}
         }
+        val research=visibleResearch(vm.researchRows,friend.id)
+        val capsuleTextHeight=with(androidx.compose.ui.platform.LocalDensity.current){MaterialTheme.typography.labelMedium.lineHeight.toDp()}
+        val capsuleClearance=16.dp+maxOf(28.dp,capsuleTextHeight+8.dp)
+        val researchMessages=remember(vm.researchRows,friend.id){vm.researchRows.filter{it.role==friend.id&&it.message>0}.associateBy{it.message}}
         ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{val p=it.localToWindow(Offset.Zero);viewport=Rect(p,it.size.toSize())}){
             val width=minOf(320.dp,maxWidth*.78f-32.dp)
@@ -353,7 +359,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     withFrameNanos{};list.showEndOf(timeline.lastIndex)
                 }
             }
-            LazyColumn(Modifier.fillMaxSize().then(if(selectedImage==null)Modifier else Modifier.pointerInput(friend.id){detectTapGestures(onTap={focusManager.clearFocus();keyboardController?.hide()})}).testTag("chat-history"),state=list,contentPadding=PaddingValues(horizontal=UiSpace.page,vertical=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            LazyColumn(Modifier.fillMaxSize().drawWithContent {
+                if(research==null) drawContent() else clipRect(top=capsuleClearance.toPx()) { this@drawWithContent.drawContent() }
+            }.then(if(selectedImage==null)Modifier else Modifier.pointerInput(friend.id){detectTapGestures(onTap={focusManager.clearFocus();keyboardController?.hide()})}).testTag("chat-history"),state=list,contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,top=if(research!=null)capsuleClearance else 20.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 items(timeline,key={it.key}){row->when(row){
                     is ChatRow.Date->{val date=LocalDate.ofEpochDay(row.day);Text(if(date==LocalDate.now())"今天" else date.format(DateTimeFormatter.ofPattern("M月d日")),Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.labelSmall,color=Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)}
                     is ChatRow.Pill->MemorySummaryPill(row.value){memoryBatch=row.value.batchId}
@@ -367,6 +375,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     key(message.id) { CompositionLocalProvider(LocalBubbleMessage provides message) {
                                     var bounds by remember(message.id){mutableStateOf(Rect.Zero)}
                                     val shape=RoundedCornerShape(topStart=if(!group.mine)6.dp else 18.dp,topEnd=if(group.mine)6.dp else 18.dp,bottomStart=18.dp,bottomEnd=18.dp)
+                                    researchMessages[message.id]?.let { ResearchReceipt(it,vm) }
                                     if(!message.mine){
                                         val turn=byAssistant[message.id]
                                         val activities=turn?.toolActivities.orEmpty()
@@ -475,6 +484,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     }
                 }}
             }
+            ResearchOverlayHost(research,vm,Modifier.align(Alignment.TopCenter))
             notice?.let { (_, label) ->
                 val shape = RoundedCornerShape(50)
                 val surface = if (Paper.luminance() < .5f) colors.surfaceContainerHigh else Paper
@@ -515,7 +525,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     textStyle=MaterialTheme.typography.bodyLarge.copy(color=colors.onSurface),maxLines=4,interactionSource=interaction,cursorBrush=SolidColor(ChatSendButton),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={send()}),decorationBox={inner->
                         TextFieldDefaults.DecorationBox(draft,inner,true,false,VisualTransformation.None,interaction,
-                            placeholder={Text("说点什么…",style=MaterialTheme.typography.bodyLarge)},shape=shape,colors=fieldColors,contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp))
+                            placeholder={Text(if(research?.running==true)"她查的时候也能继续聊…" else "说点什么…",style=MaterialTheme.typography.bodyLarge)},shape=shape,colors=fieldColors,contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp))
                     })
                 val stopping=vm.chatReplyStarted&&draft.isBlank()&&selectedImage==null
                 val enabled=stopping||!guard.sendBlocked&&(draft.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable
