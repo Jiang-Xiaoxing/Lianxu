@@ -60,6 +60,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         val root=archive.readOnlyRoot()
         val id=target?:UUID.randomUUID().toString()
         if(target!=null&&archive.scope=="records")clearRecords(db,id)
+        if(target!=null) db.delete("research_tasks","friend_id=? AND message_id IS NULL",arrayOf(id))
         // Old job snapshots must never commit into newly imported character settings.
         if(target!=null){if(archive.scope=="role")clearJobs(db,id,onlyPending=true);Store.replaceDraftGeneration(db,id)}
         val friend=root["character"].asJsonObject.deepCopy().apply{addProperty("id",id)}

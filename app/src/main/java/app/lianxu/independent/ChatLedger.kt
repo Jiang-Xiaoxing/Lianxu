@@ -348,7 +348,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             val allowed=if(c.isNull(5)) c.getString(7).startsWith("daily:") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
         }}}
-        return (dialogue+proactive).sortedBy{it.id}
+        return (dialogue+proactive+ResearchTasks.history(db,friendId)).sortedBy{it.id}
     }
     /** Real conversation: completed replies and the actually spoken prefix of stopped replies. */
     suspend fun completedMessages(friendId:String):List<Message> = withContext(Dispatchers.IO){completed(store.readableDatabase,friendId)}

@@ -93,6 +93,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             valid();val path=c.getString(0);val size=c.getInt(3);require(size>=0);val name="assets/${files.size}.bin";files[name]=BackupAssetSource(size.toLong()){RoleAssets.stream(db,id,path,size,valid)}
             assets.add(JsonObject().apply{addProperty("path",c.getString(0));addProperty("kind",c.getString(1));addProperty("mime",c.getString(2));addProperty("entry",name)})
         }}
+        ResearchBackup.export(db,id,tables,assets,files)
         return JsonObject().apply{add("character",friend);add("tables",tables);add("preferences",preferences);add("assets",assets)}
     }
     /** Keys are only ever exported sealed with the user's backup password. */
@@ -416,11 +417,12 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         tables["image_observations"]?.asJsonArray?.forEach{strings[it.asJsonObject["id"].asString]=UUID.randomUUID().toString()}
         val map=BackupRemapper(oldId,id,strings,messages)
         db.insertOrThrow("friends",null,cv(map.json(role["character"]).asJsonObject.apply{addProperty("id",id)}))
-        role["assets"].asJsonArray.forEach{v->checkpoint();val a=v.asJsonObject;val key=a["entry"].asString;BackupAssetIO.open(files,key).use{RoleAssets.restoreStream(db,id,a["path"].asString,a["kind"].asString,a["mime"].asString,it,BackupAssetIO.length(files,key),hashes.getValue(key),checkpoint)}}
+        role["assets"].asJsonArray.forEach{v->checkpoint();val a=v.asJsonObject;if(ResearchBackup.matches(a))return@forEach;val key=a["entry"].asString;BackupAssetIO.open(files,key).use{RoleAssets.restoreStream(db,id,a["path"].asString,a["kind"].asString,a["mime"].asString,it,BackupAssetIO.length(files,key),hashes.getValue(key),checkpoint)}}
         for(table in order-"companion_uses"){for(value in (tables[table]?.asJsonArray?:JsonArray())){checkpoint();val row=map.json(if(table=="memory_operations")portableOperation(value.asJsonObject)else value).asJsonObject
             if(table=="processing_policies"){val p=ProcessingPolicy.from(JSONObject(row["json"].asString));row.addProperty("json",p.json().toString())}
             db.insertOrThrow(table,null,cv(row))
         }}
+        ResearchBackup.restore(db,id,tables,role["assets"].asJsonArray,files,messages,strings)
         role["preferences"].asJsonObject.entrySet().forEach{(key,value)->pref(db,map.preferenceKey(key),if(key.startsWith(ChatToolJournal.PREFIX))map.toolDisplayValue(value.asString) else map.preferenceValue(value.asString))}
         ChatUnread.markRestored(db,id)
         CompanionRepository(store).relationship(db,id)
