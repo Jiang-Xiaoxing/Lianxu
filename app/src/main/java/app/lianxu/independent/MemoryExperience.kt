@@ -207,7 +207,14 @@ import kotlinx.coroutines.launch
             }
         }else{
             Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
-                Text("流年竖脉",Modifier.padding(top=10.dp),fontFamily=androidx.compose.ui.text.font.FontFamily.Serif,style=MaterialTheme.typography.headlineSmall,color=Ink)
+                Row(Modifier.fillMaxWidth().padding(top=8.dp).background(Paper, backupPanel)
+                    .padding(horizontal=16.dp, vertical=8.dp), verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("共 ${memories.size} 条关于你的事", style=MaterialTheme.typography.titleSmall)
+                        Text("${candidates.size} 条提案待确认", style=MaterialTheme.typography.bodySmall, color=Muted)
+                    }
+                    if (candidates.isNotEmpty()) TextButton({ mode="candidates" },Modifier.testTag("memory-review-shortcut")) { Text("去确认") }
+                }
                 Row(Modifier.fillMaxWidth().selectableGroup().padding(vertical=10.dp).background(Line.copy(alpha=.35f),androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(4.dp)){
                     listOf(false to "她记下的",true to "我写的").forEach{(value,label)->
                         Box(Modifier.weight(1f).background(softColor(if(mine==value)Paper else androidx.compose.ui.graphics.Color.Transparent),androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).selectable(mine==value,role=androidx.compose.ui.semantics.Role.Tab){mine=value}.testTag(if(value)"memory-tab-mine"else"memory-tab-hers").padding(vertical=12.dp),contentAlignment=Alignment.Center){Text(label,color=softColor(if(mine==value)MaterialTheme.colorScheme.onSurface else Muted))}
@@ -216,7 +223,7 @@ import kotlinx.coroutines.launch
                 if(failure!=null&&!summarizing)TextButton({maintenanceOpen=true},modifier=Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer.copy(alpha=.45f),RoundedCornerShape(14.dp)).testTag("memory-failure-banner")){Text("有一段聊天没总结成功　重试 ›",maxLines=1)}
                 SoftPage(mine){mine->
                 val shown=remember(memories,mine){memories.filter{it.manual==mine}.sortedByDescending{it.createdAt}}
-                MemoryTimeline(shown,memories,edges,clarity,memoryLists[if(mine)1 else 0],mine,!summarizing,
+                MemoryTimeline(shown,memories,edges,clarity,candidates.mapNotNull { it.targetId }.toSet(),memoryLists[if(mine)1 else 0],mine,!summarizing,
                     {openEditor(null)},{detailId=it})
                 }
             }
