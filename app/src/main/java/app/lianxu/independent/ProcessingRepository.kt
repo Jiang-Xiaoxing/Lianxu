@@ -7,6 +7,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
+internal data class MemoryEditTarget(val id: String, val version: Int) {
+    constructor(memory: StoredMemory) : this(memory.id, memory.version)
+
+    fun requireCurrent(memory: StoredMemory?): StoredMemory =
+        memory?.takeIf { it.id == id && it.version == version && !it.userDeleted }
+            ?: throw ProcessingRejected("MEMORY_EDIT_CONFLICT")
+}
+
 class ProcessingRepository(val store:Store) {
     internal fun memoryRules(db:SQLiteDatabase):Pair<MemoryRules,Int> = db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(MemoryRules.KEY)).use{c->if(c.moveToFirst()){val j=JSONObject(c.getString(0));MemoryRules.from(j) to j.getInt("version")}else MemoryRules() to 0}
     suspend fun memoryRules()=read{memoryRules(it)}
@@ -118,13 +126,14 @@ class ProcessingRepository(val store:Store) {
         db.insertWithOnConflict("memory_current",null,ContentValues().apply{put("id",m.id);put("friend_id",m.friendId);put("json",m.json().toString());put("version",m.version);put("valid",if(m.valid)1 else 0)},SQLiteDatabase.CONFLICT_REPLACE)
         Diagnostics.event("memory.write.staged",mapOf("character" to m.friendId,"memory" to m.id,"version" to m.version,"text" to Diagnostics.raw(m.text),"valid" to m.valid,"manual" to m.manual,"locked" to m.locked))
     }
-    suspend fun manualSave(friendId:String,id:String?,text:String,category:MemoryCategory,core:Boolean,locked:Boolean,about:MemoryAbout?=null,tags:List<String> = emptyList(),dueDate:String?=null,life:MemoryLife?=null,birthday:String?=null)=tx{db->
+    internal suspend fun manualSave(friendId:String,target:MemoryEditTarget?,text:String,category:MemoryCategory,core:Boolean,locked:Boolean,about:MemoryAbout?=null,tags:List<String> = emptyList(),dueDate:String?=null,life:MemoryLife?=null,birthday:String?=null)=tx{db->
         store.memorySummary.requireEditable(friendId)
-        require(text.isNotBlank()&&text.length<=8000);val old=id?.let{memory(db,friendId,it)?:error("Unknown memory")}
+        require(text.isNotBlank()&&text.length<=8000)
+        val old=target?.requireCurrent(memory(db,friendId,target.id))
         require(!category.modern||about!=null);require(old==null||old.category.modern==category.modern){"旧记录本轮不重分类"}
         val due=if(category.modern)MemoryFacets.dueDate(dueDate.orEmpty()) else null
         val annual=birthday?.trim()?.takeIf{it.isNotEmpty()}?.let{MemoryDates.monthDay(it)}
-        val value=StoredMemory(id?:"manual-${UUID.randomUUID()}",friendId,category,text,life?:old?.life?:MemoryLife.ACTIVE,core,locked,true,(old?.version?:0)+1,about=about,tags=if(category.modern)MemoryFacets.tags(tags) else emptyList(),dueExpression=due,dueDate=due,dateType=if(birthday==null)old?.dateType else if(annual!=null)"birthday" else null,annualMonthDay=if(birthday==null)old?.annualMonthDay else annual,eventDate=if(birthday==null)old?.eventDate else null,dateExpression=if(birthday==null)old?.dateExpression else annual,createdAt=old?.createdAt?:AppServices.companionClock(),importance=old?.importance)
+        val value=StoredMemory(old?.id?:"manual-${UUID.randomUUID()}",friendId,category,text,life?:old?.life?:MemoryLife.ACTIVE,core,locked,true,(old?.version?:0)+1,about=about,tags=if(category.modern)MemoryFacets.tags(tags) else emptyList(),dueExpression=due,dueDate=due,dateType=if(birthday==null)old?.dateType else if(annual!=null)"birthday" else null,annualMonthDay=if(birthday==null)old?.annualMonthDay else annual,eventDate=if(birthday==null)old?.eventDate else null,dateExpression=if(birthday==null)old?.dateExpression else annual,createdAt=old?.createdAt?:AppServices.companionClock(),importance=old?.importance)
         saveMemory(db,value);value
     }
     suspend fun setLock(friendId:String,id:String,locked:Boolean)=tx{db->store.memorySummary.requireEditable(friendId);val old=memory(db,friendId,id)?:error("Unknown memory");saveMemory(db,old.copy(locked=locked,version=old.version+1))}

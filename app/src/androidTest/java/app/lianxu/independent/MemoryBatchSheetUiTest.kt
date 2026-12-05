@@ -126,7 +126,7 @@ class MemoryBatchChatUiTest {
         ui.waitUntil(10000){ui.onAllNodesWithText("批次当时保存的原文").fetchSemanticsNodes().isNotEmpty()}
         batchSheetShot("chat-open-history.png")
         val app=ViewModelProvider(ui.activity)[AppState::class.java]
-        runBlocking{app.processing.manualSave("seed-lin","sheet-memory","后来人工修改的内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER);app.refreshProcessing()}
+        runBlocking{app.processing.manualSave("seed-lin",MemoryEditTarget("sheet-memory",1),"后来人工修改的内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER);app.refreshProcessing()}
         ui.waitUntil(10000){ui.onAllNodesWithText("后来人工修改的内容").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("批次当时保存的原文").assertDoesNotExist()
         runBlocking{app.processing.deleteMemory("seed-lin","sheet-memory");app.refreshProcessing()}

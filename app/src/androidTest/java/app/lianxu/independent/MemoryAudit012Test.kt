@@ -31,8 +31,8 @@ class MemoryAudit012Test {
     }
     @Test fun manualEditAfterAcknowledgementNeedsFreshDecisionAndCannotHideSourceChange()=runBlocking{
         val s=repo.sources("a").single();val b=MemoryBatchRepository(repo);val w=b.prepare("a",listOf(s),"mock");b.beginAttempt(w,"test");val id=b.apply(w,op(s))
-        repo.manualSave("a",id,"First manual edit",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER);b.keepCurrent("a",w.id,id,2)
-        repo.manualSave("a",id,"Second manual edit",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER)
+        repo.manualSave("a",MemoryEditTarget(id,1),"First manual edit",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER);b.keepCurrent("a",w.id,id,2)
+        repo.manualSave("a",MemoryEditTarget(id,2),"Second manual edit",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER)
         rejected("BATCH_REVIEW_REQUIRED"){b.complete(w,setOf("one"),1,w.id)};assertFalse(b.reviews("a").single().acknowledged)
         rejected("SOURCE_CHANGED"){b.keepCurrent("a",w.id,id,2)};b.keepCurrent("a",w.id,id,3)
         rejected("INCOMPLETE"){b.complete(w,emptySet(),0,w.id)}

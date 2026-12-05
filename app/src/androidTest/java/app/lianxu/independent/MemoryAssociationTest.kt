@@ -84,7 +84,7 @@ class MemoryAssociationTest {
     }
     @Test fun editingTargetInvalidatesVersionedLinksAndDoesNotRewriteHistory()=runBlocking{
         val(b,w)=work();val id=b.apply(w,op().put("links",JSONArray().put(link())));b.complete(w,setOf("one"),1,w.id)
-        repo.manualSave("a",old.id,"garden walk rescheduled",old.category,false,true,MemoryAbout.BOTH)
+        repo.manualSave("a",MemoryEditTarget(old),"garden walk rescheduled",old.category,false,true,MemoryAbout.BOTH)
         assertFalse(references("a","garden",99).valid.any{it.memoryId==id});assertEquals(2,repo.memories("a").single{it.id==old.id}.version)
         assertEquals(1,graph().single().targetVersion)
     }
@@ -102,7 +102,7 @@ class MemoryAssociationTest {
      */
     @Test fun changedTargetDuringSummaryInvalidatesWholeBatchThenResummarizesLatest()=runBlocking{
         val(b,w)=work()
-        repo.manualSave("a",old.id,"garden walk moved",old.category,false,true,MemoryAbout.BOTH)
+        repo.manualSave("a",MemoryEditTarget(old),"garden walk moved",old.category,false,true,MemoryAbout.BOTH)
         val e=runCatching{b.applyDocument(w,listOf(op().put("links",JSONArray().put(link()))),1,w.id,{true},ChatAttemptLease())}.exceptionOrNull()
         assertEquals("SOURCE_CHANGED",(e as? ProcessingRejected)?.code);assertEquals("MEMORY_CHANGED",b.invalidation(w))
         assertTrue(graph().isEmpty());assertEquals(1,repo.memories("a").size);assertEquals(1,repo.recentSources("a").size);assertEquals(0L,repo.cursor("a"))
@@ -130,7 +130,7 @@ class MemoryAssociationTest {
     }
     @Test fun editedBridgeVersionStopsSecondHop()=runBlocking{
         val(bridge,deep)=twoHopChain();val m=repo.memories("a").first{it.id==bridge}
-        repo.manualSave("a",bridge,"Updated plans",m.category,false,true,MemoryAbout.BOTH)
+        repo.manualSave("a",MemoryEditTarget(m),"Updated plans",m.category,false,true,MemoryAbout.BOTH)
         assertFalse(references("a","garden",100).valid.any{it.memoryId==deep})
     }
     @Test fun secondEdgeMustPassOriginalEvidenceCheck()=runBlocking{

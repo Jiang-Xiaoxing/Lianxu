@@ -29,7 +29,7 @@ class MemoryAuditAndroidTest {
         val before=repo.read{MemoryForgetting.state(it,migrated,123456L)};assertEquals(1,before.count)
         repo.tx{MemoryForgetting.migrate(it,999999L)}
         assertEquals(migrated,repo.memories("r").single());assertEquals(before,repo.read{MemoryForgetting.state(it,migrated,123456L)})
-        repo.manualSave("r","old","手动原文修正",MemoryCategory.USER_PROFILE,false,false)
+        repo.manualSave("r",MemoryEditTarget(migrated),"手动原文修正",MemoryCategory.USER_PROFILE,false,false)
         assertEquals(before,repo.read{MemoryForgetting.state(it,repo.memory(it,"r","old")!!,123456L)})
         assertEquals("手动原文修正",repo.memories("r").single{it.id=="old"}.text)
         assertEquals(before,repo.read{MemoryForgetting.state(it,repo.memory(it,"r","old")!!,123456L)})

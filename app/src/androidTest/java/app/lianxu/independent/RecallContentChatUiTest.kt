@@ -61,7 +61,7 @@ class RecallContentChatUiTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("tool-result-recall-error").fetchSemanticsNodes().isNotEmpty()}
         ui.waitUntil(5000){ui.onAllNodesWithText("回想出错").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText(original).assertExists();ui.onNodeWithText("回想出错").performScrollTo().assertIsDisplayed();shot("chat-recalled-mixed.png")
-        runBlocking{app.processing.manualSave("seed-lin",memoryId,"后来修改成的新内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER);app.refreshProcessing()}
+        runBlocking{app.processing.manualSave("seed-lin",MemoryEditTarget(memoryId,1),"后来修改成的新内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER);app.refreshProcessing()}
         ui.waitUntil(10000){ui.onAllNodesWithText("后来修改成的新内容").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText(original).assertDoesNotExist()
         runBlocking{app.processing.deleteMemory("seed-lin",memoryId);app.refreshProcessing()}

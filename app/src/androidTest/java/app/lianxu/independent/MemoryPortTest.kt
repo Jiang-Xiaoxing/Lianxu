@@ -117,7 +117,7 @@ class MemoryPortTest {
         },{})
         assertTrue(engine.ensureRoom("a",forceOne=true).success)
         val m=repo.memories("a").single();assertEquals("02-29",m.annualMonthDay);assertNull(m.eventDate)
-        val edited=repo.manualSave("a",m.id,"人工补充正文",m.category,m.core,m.locked,m.about,m.tags)
+        val edited=repo.manualSave("a",MemoryEditTarget(m),"人工补充正文",m.category,m.core,m.locked,m.about,m.tags)
         assertEquals(m.annualMonthDay,edited.annualMonthDay)
     }
     @Test fun independentToolsAndStrictFallback()=runBlocking {

@@ -86,7 +86,7 @@ class MemorySemanticAndroidTest {
         assertTrue(engine(m,e).ensureRoom("a",forceOne=true).success);assertEquals(4,repo.memories("a").size);assertEquals(before,repo.memories("a").single{it.id==before.id})
     }
     @Test fun protectedDuplicateBecomesOneCandidateAndNeverOverwritesTheManualMemory()=runBlocking {
-        val automatic=old();val protected=repo.manualSave("a",automatic.id,automatic.text,automatic.category,false,true,MemoryAbout.USER)
+        val automatic=old();val protected=repo.manualSave("a",MemoryEditTarget(automatic),automatic.text,automatic.category,false,true,MemoryAbout.USER)
         source("我仍不喝咖啡，咖啡不喝。");val m=Model(listOf("我不喝咖啡","我不再喝咖啡"));val e=Embeddings()
         assertTrue(engine(m,e).ensureRoom("a",forceOne=true).success);assertEquals(protected,repo.memories("a").single());assertEquals(1,repo.candidates("a").size)
         assertTrue(repo.candidates("a").single().proposed.evidence.isNotEmpty())

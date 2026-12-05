@@ -61,10 +61,12 @@ import kotlinx.coroutines.launch
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editorSession by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var editorTarget by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
+    var editorVersion by rememberSaveable(friend.id){mutableIntStateOf(0)}
     var loaded by remember(friend.id){mutableStateOf(false)}
     var busy by remember(friend.id){mutableStateOf(false)};var error by remember(friend.id){mutableStateOf("")}
-    fun openEditor(target:String?){
-        editorTarget=target
+    fun openEditor(target:StoredMemory?){
+        editorTarget=target?.id
+        editorVersion=target?.version ?: 0
         editorSession=java.util.UUID.randomUUID().toString()
     }
     var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
@@ -146,7 +148,7 @@ import kotlinx.coroutines.launch
                     }
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                if(detail.category.modern)Button({openEditor(detail.id)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
+                if(detail.category.modern)Button({openEditor(detail)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
                     OutlinedButton({deleting=detail},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
                 }
             }
@@ -230,17 +232,28 @@ import kotlinx.coroutines.launch
     deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后，她的记忆里就不会再有这条记录（聊天原话仍会保留）。")},confirmButton={TextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({deleting=null}){Text("取消")}})}
     editorSession?.let { session ->
         val target=editorTarget
+        val draftTarget=target?.let { MemoryEditTarget(it,editorVersion) }
         val original=memories.firstOrNull { it.id==target }
         key(friend.id,session) {
-            if(target==null || original!=null){
-                MemoryV2Editor(original,{if(!busy)editorSession=null},!summarizing,busy){text,c,a,t,d,l,core,lock,birthday->
+            if(target==null || loaded){
+                var writeConflict by rememberSaveable { mutableStateOf(false) }
+                val conflict = when {
+                    target == null -> null
+                    original == null -> "这条记忆已删除。草稿已保留，可以复制需要的内容。"
+                    writeConflict || original.version != editorVersion -> "这条记忆已更新。草稿已保留，可复制需要的修改，重新打开后核对。"
+                    else -> null
+                }
+                MemoryV2Editor(original,target!=null,conflict,{if(!busy)editorSession=null},!summarizing,busy){text,c,a,t,d,l,core,lock,birthday->
                     action {
-                        repo.manualSave(friend.id,target,text,c,core,lock,a,t,d,l,birthday)
-                        if(editorSession==session)editorSession=null
+                        try {
+                            repo.manualSave(friend.id,draftTarget,text,c,core,lock,a,t,d,l,birthday)
+                            if(editorSession==session)editorSession=null
+                        } catch (e: ProcessingRejected) {
+                            if (e.code != "MEMORY_EDIT_CONFLICT") throw e
+                            writeConflict = true
+                        }
                     }
                 }
-            }else if(loaded){
-                LaunchedEffect(session){error="这条记忆已不存在，无法保存修改。";editorSession=null}
             }
         }
     }
@@ -439,7 +452,7 @@ import kotlinx.coroutines.launch
 }
 
 internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中";MemoryLife.COMPLETED->"已完成";MemoryLife.CANCELLED->"已取消";MemoryLife.RETRACTED->"已撤回"}
-@Composable private fun MemoryV2Editor(old:StoredMemory?,dismiss:()->Unit,editable:Boolean,saving:Boolean,save:(String,MemoryCategory,MemoryAbout,List<String>,String,MemoryLife,Boolean,Boolean,String?)->Unit){
+@Composable private fun MemoryV2Editor(old:StoredMemory?,editing:Boolean,conflict:String?,dismiss:()->Unit,editable:Boolean,saving:Boolean,save:(String,MemoryCategory,MemoryAbout,List<String>,String,MemoryLife,Boolean,Boolean,String?)->Unit){
     var text by rememberSaveable{mutableStateOf(old?.text.orEmpty())};var category by rememberSaveable{mutableStateOf(old?.category?:MemoryCategory.STATE_FACT)};var about by rememberSaveable{mutableStateOf(old?.about?:MemoryAbout.USER)}
     var tags by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){
         mutableStateOf(old?.tags.orEmpty().toList())
@@ -457,8 +470,10 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
     };var due by rememberSaveable{mutableStateOf(old?.dueDate.orEmpty())};var life by rememberSaveable{mutableStateOf(old?.life?:MemoryLife.ACTIVE)}
     var birthday by rememberSaveable{mutableStateOf(old?.annualMonthDay.orEmpty())}
     var core by rememberSaveable{mutableStateOf(old?.core?:false)};var lock by rememberSaveable{mutableStateOf(old?.locked?:true)};var menu by remember{mutableStateOf(false)};var lifeMenu by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
-    BackupSheet(if(old==null)"记下一件小事" else "编辑记忆","",dismiss,footer={
-        BackupActions(dismiss,"保存","memory-save",enabled=editable&&!saving&&text.isNotBlank()){
+    val savedText = if (conflict != null && old != null) "当前保存的正文\n${old.text}" else ""
+    BackupSheet(if(editing)"编辑记忆" else "记下一件小事",savedText,dismiss,footer={
+        if (conflict != null) Text(conflict, color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
+        BackupActions(dismiss,"保存","memory-save",enabled=editable&&!saving&&conflict==null&&text.isNotBlank()){
             val parsed=try { MemoryFacets.parseTags((tags+draft.text).joinToString("，")) }
             catch(_:IllegalArgumentException){error="主题标签最多 12 项，每项最多 24 个字符。";return@BackupActions}
             try { MemoryFacets.dueDate(due) }

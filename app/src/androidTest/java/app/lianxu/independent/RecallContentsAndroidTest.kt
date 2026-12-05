@@ -34,7 +34,7 @@ class RecallContentsAndroidTest {
     }
     @Test fun laterMemoryEditsShowTheCurrentText()=runBlocking{
         val m=memory();val refs=memoryRefs(m)
-        repo.manualSave("a",m.id,"后来改成喜欢晴天。",m.category,false,false,m.about)
+        repo.manualSave("a",MemoryEditTarget(m),"后来改成喜欢晴天。",m.category,false,false,m.about)
         assertEquals(listOf(RecallContentPart.Text("后来改成喜欢晴天。")),parts(refs))
     }
     @Test fun deletingMemoryHidesItWithoutReadingCorruptOldSnapshots()=runBlocking{

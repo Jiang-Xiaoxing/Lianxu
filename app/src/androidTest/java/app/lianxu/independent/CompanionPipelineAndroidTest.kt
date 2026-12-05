@@ -281,7 +281,7 @@ class CompanionPipelineAndroidTest {
         val original=StoredMemory("historical-private","a",MemoryCategory.EXPERIENCE_MEMORY,"合成不再使用的事实",about=MemoryAbout.USER,
             evidence=listOf(MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)))
         repo.tx{repo.saveMemory(it,original)}
-        repo.manualSave("a",original.id,original.text,original.category,false,true,MemoryAbout.USER)
+        repo.manualSave("a",MemoryEditTarget(original),original.text,original.category,false,true,MemoryAbout.USER)
         val manual=repo.memories("a").single();assertTrue(manual.evidence.isEmpty())
         repo.tx{repo.candidate(it,"a",manual.id,original,"合成人工历史候选","old-candidate")}
         core.forget("a",t.userMessageId)
