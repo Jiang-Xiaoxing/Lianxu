@@ -67,7 +67,7 @@ internal class ReplyReceipt(
         writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 }
 
     val summary: String get() {
-        if (!hasMemory) return if (sources.size==1) sources.first().title else sources.first().title.substringBefore(" · ")+"等 "+sources.size+" 处来源"
+        if (!hasMemory) return sources.first().title
         if (sources.isEmpty() && writes.isEmpty() && batches.isEmpty()) return if (counted)
             "想起了 $recalled 段回忆" else RecallReceiptGroup(recalls).label()
         if (sources.isEmpty() && recalls.isEmpty()) {
@@ -108,7 +108,11 @@ internal class ReplyReceipt(
     ).testTag(tag).padding(horizontal=10.dp,vertical=5.dp),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically) {
         ReceiptGlyph(icon,ink)
         Text(receipt.summary,Modifier.weight(1f,fill=false),color=ink,style=MaterialTheme.typography.labelMedium,
-            maxLines=if(receipt.sources.isNotEmpty())2 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
+            maxLines=if(receipt.sources.isNotEmpty())1 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
+        if (!receipt.hasMemory && receipt.sources.size > 1) {
+            Text("· 等 ${receipt.sources.size} 处来源", color=ink, style=MaterialTheme.typography.labelMedium,
+                maxLines=1, softWrap=false, overflow=TextOverflow.Ellipsis)
+        }
         if(action!=null) ReceiptGlyph(ReceiptIcon.Chevron,ink)
     }
 }
@@ -180,16 +184,63 @@ internal class ReplyReceipt(
                     }
                 }
                 if(receipt.sources.isNotEmpty()) {
-                    val uri=LocalUriHandler.current
                     if(receipt.hasMemory) SectionLabel("参考来源（"+receipt.sources.size+"）")
                     Column(Modifier.fillMaxWidth().testTag("research-sources"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        receipt.sources.forEach { source-> DetailCard {
-                            Text(source.title,style=MaterialTheme.typography.titleSmall,color=Ink)
-                            Text(source.excerpt,style=MaterialTheme.typography.bodySmall,color=Muted)
-                            Text(URI(source.url).host+" ↗",Modifier.clip(RoundedCornerShape(50)).background(Accent)
-                                .clickable{runCatching{uri.openUri(source.url)}}.padding(horizontal=8.dp,vertical=3.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
-                        } }
+                        receipt.sources.forEachIndexed { index, source -> key(source.url) { SourceDetailCard(source, index) } }
                     }
+                }
+            }
+        }
+    }
+}
+
+private val sourceHeading = Regex("""(^|：)[ \t]*#{1,6}[ \t]+""")
+private val sourceTableRule = Regex("""\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?""")
+private val sourceInline = Regex("""`+([^`]+)`+|(\*\*|__)(?=\S)(.+?)(?<=\S)\2|(?<![a-zA-Z0-9])([*_])(?=\S)(.+?)(?<=\S)\4(?![a-zA-Z0-9])""")
+
+/** Formatting for the receipt sheet only. Stored excerpts, provenance and model inputs keep their original text. */
+internal fun sourceDisplayExcerpt(raw: String): String {
+    val lines = raw.lineSequence().map(String::trim).toList()
+    fun divider(line: String) = '|' in line && sourceTableRule.matches(line)
+    var table = false
+    return lines.mapIndexedNotNull { index, line ->
+        if (divider(line)) {
+            table = true
+            return@mapIndexedNotNull null
+        }
+        if ('|' !in line) table = false
+        if (line.isEmpty() || line.startsWith("```") && !line.drop(3).contains("```")) return@mapIndexedNotNull null
+        val isTableRow = table || line.startsWith('|') || line.endsWith('|') || lines.getOrNull(index+1)?.let(::divider)==true
+        val cells = if (isTableRow) line.trim('|').split('|').joinToString(" · ") { it.trim() } else line
+        val plain = sourceHeading.replace(cells) { it.groupValues[1] }
+        sourceInline.replace(plain) { it.groups[1]?.value ?: it.groups[3]?.value ?: it.groupValues[5] }.replace("`", "")
+    }.joinToString("\n")
+}
+
+@Composable private fun SourceDetailCard(source: ResearchEvidence, index: Int) {
+    val excerpt = remember(source.excerpt) { sourceDisplayExcerpt(source.excerpt) }
+    val domain = remember(source.url) { URI(source.url).host.removePrefix("www.") }
+    val uri = LocalUriHandler.current
+    var expanded by remember(excerpt) { mutableStateOf(false) }
+    var overThreeLines by remember(excerpt) { mutableStateOf(false) }
+    DetailCard {
+        Text(source.title, style=MaterialTheme.typography.titleSmall, color=Ink)
+        Text(excerpt, style=MaterialTheme.typography.bodySmall, color=Muted,
+            maxLines=if (expanded) Int.MAX_VALUE else 3, overflow=TextOverflow.Ellipsis,
+            onTextLayout={ overThreeLines = it.lineCount > 3 || it.hasVisualOverflow })
+        Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) {
+                Text("$domain ↗", Modifier.clip(RoundedCornerShape(50)).background(Accent)
+                    .clickable(role=Role.Button) { runCatching { uri.openUri(source.url) } }
+                    .padding(horizontal=8.dp, vertical=3.dp), maxLines=1, overflow=TextOverflow.Ellipsis,
+                    style=MaterialTheme.typography.labelSmall, color=MaterialTheme.colorScheme.primary)
+            }
+            if (overThreeLines) {
+                Box(Modifier.testTag("receipt-source-toggle-$index").clip(RoundedCornerShape(50)).clickable(role=Role.Button) { expanded = !expanded }
+                    .minimumInteractiveComponentSize().padding(horizontal=4.dp), contentAlignment=Alignment.Center) {
+                    Text(if (expanded) "收起" else "展开全文", style=MaterialTheme.typography.labelMedium,
+                        color=MaterialTheme.colorScheme.primary)
                 }
             }
         }
