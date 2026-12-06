@@ -348,6 +348,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 else db.endTransaction()
                 committed=true
             }
+            if (plan.mode=="REPLACE" && pack.all) OnDemandBrowser.closeAll()
+            else replaced.forEach(OnDemandBrowser::closeRole)
             finishRestoreStep { Stickers.collect(store) }
             replaced.forEach{id->
                 finishRestoreStep { ChatReplyNotifications.cancelForRole(store.applicationContext,id) }
@@ -383,6 +385,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 clearRole(db,plan.friendId);checkpoint()
                 check(lease.commit{db.setTransactionSuccessful();true}){"删除已取消"}
             }finally{db.endTransaction()}
+            OnDemandBrowser.closeRole(plan.friendId)
             Stickers.collect(store)
             ChatReplyNotifications.cancelForRole(store.applicationContext,plan.friendId)
             BreezeVoiceAccount(store.applicationContext).clearRole(plan.friendId)

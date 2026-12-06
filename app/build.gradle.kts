@@ -50,6 +50,7 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:5.5.1")
     androidTestImplementation("androidx.work:work-testing:2.12.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     "localTestImplementation"("androidx.compose.ui:ui-test-manifest")

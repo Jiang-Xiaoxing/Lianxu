@@ -12,6 +12,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.nio.charset.Charset
 
+internal class StaticPageNeedsBrowser(val url:String) : IOException("静态网页未提供正文")
+
 internal interface ToolboxApi {
     suspend fun search(provider: String, key: String, question: String): List<ResearchEvidence>
     suspend fun read(url: String): List<ResearchEvidence>
@@ -77,7 +79,9 @@ internal class ToolboxNetwork(
                 val bytes = PublicWebTransport.bytes(response,512*1024)
                 val text = decodePage(bytes,type)
                 if (type?.subtype == "plain") listOfNotNull(publicEvidence(target.host,target.toString(),text,"网页正文"))
-                else extractPage(target.toString(),text)
+                else extractPage(target.toString(),text).also { evidence ->
+                    if (evidence.isEmpty() && text.contains("<script",ignoreCase=true)) throw StaticPageNeedsBrowser(target.toString())
+                }
             }
             target = next ?: return result
         }
@@ -100,10 +104,18 @@ internal class ToolboxNetwork(
             return String(bytes,declared ?: Charsets.UTF_8)
         }
 
+        private val loadingPage = Regex("""(?:loading|please wait|正在加载|加载中|请稍候)[\s.。…!]*""",RegexOption.IGNORE_CASE)
+        private val blockedPage = Regex("""(?:请(?:先)?登录(?:后(?:查看|阅读)(?:全文)?)?|请完成(?:安全|人机)?验证|请付费(?:阅读|解锁)|sign in to (?:continue|read)|verify (?:you are|that you are) human)[\s。.!！…]*""", RegexOption.IGNORE_CASE)
+
         internal suspend fun extractPage(url: String, html: String): List<ResearchEvidence> {
             if (html.isBlank()) return emptyList()
             val parsed = Klead.parseHtml(html,url,KleadOptions(setOf(KleadOutput.MARKDOWN, KleadOutput.HTML)))
             val body = parsed.content.requireMarkdown().trim()
+            if (body.length <= 200) {
+                val visible=body.trimStart('#','*','_',' ').trimEnd('*','_',' ')
+                if (blockedPage.matches(visible)) throw BrowserReadUnavailable("页面要求登录、验证或付费，本次未读取正文。")
+                if (html.contains("<script",ignoreCase=true) && loadingPage.matches(visible)) return emptyList()
+            }
             if (body.isEmpty() || body == parsed.metadata.title ||
                 Regex("""^(please enable javascript|you need to enable javascript|请开启\s*javascript|请启用\s*javascript).{0,100}$""",RegexOption.IGNORE_CASE).matches(body))
                 return emptyList()

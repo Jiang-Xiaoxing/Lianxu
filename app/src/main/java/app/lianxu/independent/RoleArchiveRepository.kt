@@ -83,6 +83,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         if(target==null&&archive.scope=="role")store.seedOpening(db,id,RolePromptStore.decode(prompts.toString()).opening)
         checkpoint();check(lease.commit{true}){"导入已取消"};id
     }.also{preview.target?.let{id->
+        OnDemandBrowser.closeRole(id)
         ChatReplyNotifications.cancelForRole(store.applicationContext,id)
         if(preview.archive.scope=="records"){
             BreezeVoiceAccount(store.applicationContext).clearRole(id)

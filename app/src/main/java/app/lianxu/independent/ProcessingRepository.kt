@@ -36,13 +36,16 @@ class ProcessingRepository(val store:Store) {
             tx { db -> value(db).let { it to saveRules(db, it) } }
         }.first
     internal suspend fun <T> read(block:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO){AppMutationGate.read{block(store.readableDatabase)}}
-    internal suspend fun <T> tx(block:(SQLiteDatabase)->T):T=Diagnostics.span("db.transaction"){withContext(Dispatchers.IO){AppMutationGate.read{
+    internal suspend fun <T> tx(commitMonitor:Any?=null,block:(SQLiteDatabase)->T):T=Diagnostics.span("db.transaction"){withContext(Dispatchers.IO){AppMutationGate.read{
         val db=store.writableDatabase;val start=System.nanoTime();var success=false;Diagnostics.event("db.transaction.begin");db.beginTransaction()
-        try{val value=block(db);db.setTransactionSuccessful();success=true;value}
-        catch(e:Exception){Diagnostics.failure("db.transaction.failed",e);throw e}finally{
-            try{db.endTransaction();Diagnostics.event(if(success)"db.transaction.commit" else "db.transaction.rollback",elapsed=(System.nanoTime()-start)/1_000_000)}
-            catch(e:Exception){Diagnostics.failure("db.transaction.end_failed",e);throw e}
+        fun commit():T {
+            try{val value=block(db);db.setTransactionSuccessful();success=true;return value}
+            catch(e:Exception){Diagnostics.failure("db.transaction.failed",e);throw e}finally{
+                try{db.endTransaction();Diagnostics.event(if(success)"db.transaction.commit" else "db.transaction.rollback",elapsed=(System.nanoTime()-start)/1_000_000)}
+                catch(e:Exception){Diagnostics.failure("db.transaction.end_failed",e);throw e}
+            }
         }
+        if(commitMonitor==null) commit() else synchronized(commitMonitor){commit()}
     }}}
     internal fun policy(db:SQLiteDatabase,friendId:String):Pair<ProcessingPolicy,Int> = db.rawQuery("SELECT json,version FROM processing_policies WHERE friend_id=?",arrayOf(friendId)).use{if(it.moveToFirst())ProcessingPolicy.from(JSONObject(it.getString(0))) to it.getInt(1) else ProcessingPolicy() to 0}
     suspend fun policy(friendId:String)=read{policy(it,friendId)}

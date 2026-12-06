@@ -32,7 +32,7 @@ internal data class ExternalTool(val id:String, val name:String, val endpoint:St
     }
 }
 internal data class ToolSettings(val search:Boolean, val read:Boolean, val browser:Boolean, val provider:String,
-    val keyed:Set<String>, val plugins:List<ExternalTool>)
+    val keyed:Set<String>, val plugins:List<ExternalTool>, val browserMaxPages:Int=1, val browserAutoRepair:Boolean=true)
 internal data class ResearchTarget(val id:String,val label:String,val revision:String,val acceptsQuery:Boolean=true) {
     fun followUpQuestion(review: String): String? {
         if (!acceptsQuery || !review.startsWith("追查：")) return null
@@ -95,10 +95,13 @@ internal class ToolRegistry(private val store:Store) {
             val status = row.getString("status").let { if(it == "connecting" && row.optString("owner") != process) "failed" else it }
             return ExternalTool(row.getString("id"),row.getString("name"),row.getString("endpoint"),status,(0 until names.length()).map(names::getString))
         }
+        // The phase 2 placeholder used "browser". Only a fresh explicit choice can enable rendering.
+        private const val BROWSER = "browser-enabled-v1"
         private fun targets(doc:JSONObject):List<ResearchTarget> = buildList {
             val provider = doc.optString("provider","bocha")
             if (doc.optBoolean("search") && doc.has("key-"+provider)) add(ResearchTarget("search","搜索公开网页（只返回摘要）",doc.optString("rev-search")+":"+if(doc.optBoolean("read")) doc.getString("rev-read") else "off"))
             if (doc.optBoolean("read")) add(ResearchTarget("read","读取指定 HTTPS 网页正文，问题栏填写网页地址",doc.getString("rev-read"), acceptsQuery=false))
+            if (doc.optBoolean(BROWSER)) add(ResearchTarget("browser","仅在需要浏览器渲染的公开网页使用，问题栏只填完整 HTTPS 地址",doc.getString("rev-browser"), acceptsQuery=false))
             for (row in plugins(doc)) {
                 val plugin = plugin(row)
                 if (plugin.status == "connected") for(tool in plugin.tools) add(plugin.target(tool, row.getString("rev")))
@@ -108,8 +111,9 @@ internal class ToolRegistry(private val store:Store) {
     fun targets() = targets(document(store.readableDatabase))
     fun snapshot():ToolSettings {
         val doc = document(store.readableDatabase)
-        return ToolSettings(doc.optBoolean("search"),doc.optBoolean("read"),doc.optBoolean("browser"),doc.optString("provider","bocha"),
-            providers.filterTo(mutableSetOf()) { doc.has("key-"+it) },plugins(doc).map(::plugin))
+        return ToolSettings(doc.optBoolean("search"),doc.optBoolean("read"),doc.optBoolean(BROWSER),doc.optString("provider","bocha"),
+            providers.filterTo(mutableSetOf()) { doc.has("key-"+it) },plugins(doc).map(::plugin),
+            doc.optInt("browser-max-pages",1).coerceIn(1,3),doc.optBoolean("browser-auto-repair",true))
     }
 
     private suspend fun <T> mutate(edit:(JSONObject)->T):T {
@@ -134,7 +138,21 @@ internal class ToolRegistry(private val store:Store) {
     }
     suspend fun setSwitch(id:String,enabled:Boolean) {
         require(id in setOf("search","read","browser"))
-        mutate { doc -> if(doc.optBoolean(id)!=enabled){doc.put(id,enabled);doc.put("rev-"+id,newRevision())}; Unit }
+        val key=if(id=="browser") BROWSER else id
+        mutate { doc ->
+            if (id=="browser") doc.remove("browser")
+            if(doc.optBoolean(key)!=enabled){doc.put(key,enabled);doc.put("rev-"+id,newRevision())}
+            Unit
+        }
+        if (id=="browser" && !enabled) OnDemandBrowser.closeAll()
+    }
+    suspend fun setBrowserMaxPages(value:Int) {
+        require(value in 1..3)
+        mutate { it.put("browser-max-pages",value); Unit }
+        OnDemandBrowser.setLimit(snapshot().browserMaxPages)
+    }
+    suspend fun setBrowserAutoRepair(value:Boolean) {
+        mutate { it.put("browser-auto-repair",value); Unit }
     }
     private fun cipher(provider:String, value:String, encrypt:Boolean):String {
         val alias = "lianxu.search."+stableDigest(store.databaseName)+"."+provider
@@ -242,14 +260,19 @@ internal class ToolRegistry(private val store:Store) {
             doc.put("plugins",JSONArray(ids.map(list::getValue)));Unit }
     }
 
-    suspend fun read(target:ResearchTarget,question:String):List<ResearchEvidence> {
+    suspend fun read(target:ResearchTarget,question:String, render:(suspend (String)->ResearchEvidence)?=null):List<ResearchEvidence> {
         val doc=repo.read { db-> document(db).also{check(target in targets(it)){"工具配置已变化"}} }
         val rows=when(target.id){
             "search" -> withContext(Dispatchers.IO) {
                 val provider=doc.optString("provider","bocha")
                 network.search(provider,searchKey(doc,provider),question)
             }
-            "read" -> network.read(question)
+            "browser", "read" -> {
+                suspend fun dynamic(url:String) = listOf(render?.invoke(url)
+                    ?: throw BrowserReadUnavailable("网页需要动态渲染，本次未读取正文。"))
+                if (target.id == "browser" && !doc.optBoolean("read")) dynamic(question)
+                else try { network.read(question) } catch (shell: StaticPageNeedsBrowser) { dynamic(shell.url) }
+            }
             else -> {
                 val id = target.id.substringBefore('.')
                 val tool = target.id.substringAfter('.')

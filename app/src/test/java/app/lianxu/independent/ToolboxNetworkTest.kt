@@ -43,6 +43,20 @@ class ToolboxNetworkTest {
         api=ToolboxNetwork(PublicWebTransport(client),url(server,"/bocha"),url(other,"/tavily"))
     }
     @After fun stop() { server.shutdown(); other.shutdown() }
+
+    @Test fun onlyAnHtmlShellRequestsRenderingAtTheFinalAuthorizedUrl() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location",url(other,"/public-shell")))
+        other.enqueue(MockResponse().setHeader("Content-Type","text/html")
+            .setBody("<html><body><main>正在加载…</main><script src='/article.js'></script></body></html>"))
+        val shell=runCatching { api.read(url(server,"/from")) }.exceptionOrNull()
+        assertTrue(shell is StaticPageNeedsBrowser)
+        assertEquals(url(other,"/public-shell"),(shell as StaticPageNeedsBrowser).url)
+        server.enqueue(MockResponse().setHeader("Content-Type","text/plain").setBody(""))
+        assertTrue(api.read(url(server,"/blank")).isEmpty())
+        server.enqueue(MockResponse().setResponseCode(403))
+        val blocked=runCatching { api.read(url(server,"/restricted")) }.exceptionOrNull()
+        assertTrue(blocked is IOException && blocked !is StaticPageNeedsBrowser)
+    }
     private fun json(body:String,code:Int=200)= MockResponse().setResponseCode(code).setHeader("Content-Type","application/json").setBody(body)
     private fun sse(events:String)= MockResponse().setHeader("Content-Type","text/event-stream").setChunkedBody(events,11)
     private fun message(id:Int,result:JSONObject)=JSONObject().put("jsonrpc","2.0").put("id",id).put("result",result)

@@ -73,6 +73,14 @@ internal class ResearchTasks(val store:Store) {
             buildList { while(c.moveToNext()) add(Message(c.getLong(0),role,c.getString(1),false,c.getLong(2))) }
         }
     }
+    fun active(id:String) = exists(store.readableDatabase, "SELECT 1 $ACTIVE_SOURCE", id)
+
+    suspend fun markBrowser(id:String, oldStamp:String, newStamp:String, current:()->Boolean) = repo.tx { db ->
+        current() && exists(db, "SELECT 1 $ACTIVE_SOURCE", id) &&
+            db.update("research_tasks",ContentValues().apply { put("stamp",newStamp) },
+                "id=? AND stamp=? AND state='working'",arrayOf(id,oldStamp)) == 1
+    }
+
     suspend fun canSend(task:ResearchTask) = repo.read { db ->
         exists(db,"SELECT 1 $ACTIVE_SOURCE",task.id)
     }
@@ -143,7 +151,7 @@ internal class ResearchTasks(val store:Store) {
         db.execSQL("UPDATE research_tasks SET state='failed',answer='上次查询中断，可手动重试',updated=? WHERE state='working' AND owner<>?",arrayOf<Any>(System.currentTimeMillis(),owner))
         tasks(db,"notified=0").map{it.id}
     }
-    suspend fun deliver(id:String,current:(String)->Boolean)=repo.tx { db ->
+    suspend fun deliver(id:String,rendered:Boolean=false,current:(String)->Boolean)=repo.tx(if(rendered) BrowserDeliveryGate else null) { db ->
         val t=tasks(db,"id=?",id).singleOrNull() ?: return@tx null
         if(t.message>0)return@tx t.message
         if(t.state !in setOf("ready","failed","cancelled","tool_offline","offline"))return@tx null
