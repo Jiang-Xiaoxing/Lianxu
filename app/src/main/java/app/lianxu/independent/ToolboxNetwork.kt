@@ -1,0 +1,120 @@
+package app.lianxu.independent
+
+import com.prof18.klead.Klead
+import com.prof18.klead.KleadOptions
+import com.prof18.klead.KleadOutput
+import okhttp3.HttpUrl
+import okhttp3.MediaType
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.nio.charset.Charset
+
+internal interface ToolboxApi {
+    suspend fun search(provider: String, key: String, question: String): List<ResearchEvidence>
+    suspend fun read(url: String): List<ResearchEvidence>
+    suspend fun inspectMcp(endpoint: String): List<String>
+    suspend fun queryMcp(endpoint: String, tool: String, question: String): List<ResearchEvidence>
+}
+
+internal class ToolboxNetwork(
+    private val wire: PublicWebTransport = PublicWebTransport(),
+    private val bocha: String = "https://api.bocha.cn/v1/web-search",
+    private val tavily: String = "https://api.tavily.com/search"
+) : ToolboxApi {
+    override suspend fun search(provider: String, key: String, question: String): List<ResearchEvidence> {
+        val query = question.trim()
+        require(query.isNotEmpty() && query.length <= 1000) { "查询问题过长或为空" }
+        require(key.isNotBlank() && key.length <= 4096 && key.all { it.code in 33..126 }) { "请检查服务商密钥" }
+        val body = JSONObject().put("query",query)
+        val target = when (provider) {
+            "bocha" -> { body.put("summary",true).put("count",3); bocha }
+            "tavily" -> {
+                body.put("search_depth","basic").put("auto_parameters",false).put("max_results",3)
+                    .put("include_answer",false).put("include_raw_content",false)
+                tavily
+            }
+            else -> throw IOException("未识别的搜索服务商")
+        }
+        val request = Request.Builder().url(PublicWeb.url(target)).header("Authorization","Bearer "+key)
+            .post(PublicWebTransport.json(body.toString())).build()
+        return wire.use(request,RequestSafety.MayCharge) { response ->
+            PublicWebTransport.requireSuccess(response)
+            val result = JSONObject(String(PublicWebTransport.bytes(response,256*1024),Charsets.UTF_8))
+            val pages = if (provider == "bocha") {
+                if (result.optInt("code") != 200) throw IOException("博查未能完成本次搜索")
+                result.getJSONObject("data").optJSONObject("webPages")?.getJSONArray("value") ?: JSONArray()
+            } else result.getJSONArray("results")
+            val evidence = ArrayList<ResearchEvidence>()
+            for (i in 0 until pages.length()) {
+                val row = pages.optJSONObject(i) ?: continue
+                val text = if (provider == "bocha") row.text("summary").ifEmpty { row.text("snippet") } else row.text("content")
+                publicEvidence(row.text(if(provider=="bocha") "name" else "title"),row.text("url"),text,"搜索摘要（未读原文）")?.let {
+                    if (evidence.none { old -> old.url == it.url }) evidence.add(it)
+                }
+                if (evidence.size == 3) break
+            }
+            evidence
+        }
+    }
+
+    override suspend fun read(url: String): List<ResearchEvidence> {
+        var target = PublicWeb.url(url)
+        for (hop in 0..4) {
+            var next: HttpUrl? = null
+            val result = wire.use(Request.Builder().url(target).header("Accept","text/html, text/plain").build(),RequestSafety.ReadOnly) { response ->
+                if (response.code in listOf(301,302,303,307,308)) {
+                    val location = response.header("Location") ?: throw IOException("网页跳转地址缺失")
+                    next = PublicWeb.url(target.resolve(location)?.toString() ?: throw IOException("网页跳转地址无效"))
+                    return@use emptyList()
+                }
+                PublicWebTransport.requireSuccess(response)
+                val type = response.body.contentType()
+                if (type?.toString()?.substringBefore(';') !in setOf("text/html","application/xhtml+xml","text/plain"))
+                    throw IOException("仅支持静态 HTML 或纯文本网页")
+                val bytes = PublicWebTransport.bytes(response,512*1024)
+                val text = decodePage(bytes,type)
+                if (type?.subtype == "plain") listOfNotNull(publicEvidence(target.host,target.toString(),text,"网页正文"))
+                else extractPage(target.toString(),text)
+            }
+            target = next ?: return result
+        }
+        throw IOException("网页跳转次数过多")
+    }
+
+    override suspend fun inspectMcp(endpoint: String) = ReadOnlyMcp(wire).list(endpoint)
+    override suspend fun queryMcp(endpoint: String, tool: String, question: String) =
+        ReadOnlyMcp(wire).query(endpoint,tool,question)
+
+    companion object {
+        private val metaCharset = Regex("""<meta\b[^>]{0,512}?charset\s*=\s*["']?\s*([a-zA-Z0-9_-]+)""",RegexOption.IGNORE_CASE)
+        internal fun decodePage(bytes: ByteArray, type: MediaType?): String {
+            if (bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() && bytes[2] == 0xbf.toByte())
+                return String(bytes,3,bytes.size-3,Charsets.UTF_8)
+            if (bytes.size >= 2 && ((bytes[0] == 0xff.toByte() && bytes[1] == 0xfe.toByte()) ||
+                    (bytes[0] == 0xfe.toByte() && bytes[1] == 0xff.toByte()))) return String(bytes,Charsets.UTF_16)
+            val declared = type?.charset() ?: metaCharset.find(String(bytes,0,minOf(4096,bytes.size),Charsets.ISO_8859_1))
+                ?.groupValues?.get(1)?.let { runCatching { Charset.forName(it) }.getOrNull() }
+            return String(bytes,declared ?: Charsets.UTF_8)
+        }
+
+        internal suspend fun extractPage(url: String, html: String): List<ResearchEvidence> {
+            if (html.isBlank()) return emptyList()
+            val parsed = Klead.parseHtml(html,url,KleadOptions(setOf(KleadOutput.MARKDOWN)))
+            val body = parsed.content.requireMarkdown().trim()
+            if (body.isEmpty() || body == parsed.metadata.title ||
+                Regex("""^(please enable javascript|you need to enable javascript|请开启\s*javascript|请启用\s*javascript).{0,100}$""",RegexOption.IGNORE_CASE).matches(body))
+                return emptyList()
+            return listOfNotNull(publicEvidence(parsed.metadata.title.orEmpty().ifBlank { PublicWeb.url(url).host },url,body,"网页正文"))
+        }
+    }
+}
+
+internal fun JSONObject.text(key: String) = (opt(key) as? String)?.trim().orEmpty()
+
+internal fun publicEvidence(title: String, url: String, text: String, provenance: String): ResearchEvidence? {
+    if (title.isBlank() || text.isBlank()) return null
+    val href = try { PublicWeb.url(url).toString() } catch (_: IOException) { return null }
+    return ResearchEvidence(title.trim().take(160),href,(provenance+"："+text.trim()).take(1200))
+}

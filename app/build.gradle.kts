@@ -29,6 +29,8 @@ androidComponents.beforeVariants { variant ->
 }
 tasks.withType<Test>().configureEach { maxHeapSize = "160m"; maxParallelForks = 1 }
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("com.prof18:klead:1.0.2")
     implementation("androidx.work:work-runtime:2.12.0")
     implementation("com.google.code.gson:gson:2.13.2")
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
@@ -39,6 +41,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:5.5.1")
     testRuntimeOnly("org.xerial:sqlite-jdbc:3.41.2.2")
     testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
