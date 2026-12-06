@@ -19,12 +19,12 @@ internal class BrowserPageDocument(private val wire: PublicWebTransport, private
     private var requests = 0
     private data class Resource(val url: HttpUrl, val text: String)
 
-    private suspend fun fetch(initial: HttpUrl, origin: HttpUrl?, types: Set<String>, limit: Long): Resource {
+    private suspend fun fetch(initial: HttpUrl, types: Set<String>, limit: Long, requiredOrigin: HttpUrl? = null): Resource {
         var url = initial
         repeat(4) {
             currentCoroutineContext().ensureActive()
             if (!current()) throw BrowserPageClosed()
-            if (origin != null && (url.host != origin.host || url.port != origin.port))
+            if (requiredOrigin != null && (url.host != requiredOrigin.host || url.port != requiredOrigin.port))
                 throw BrowserReadUnavailable("这个网页依赖其他站点的动态资源，未读到正文。")
             if (++requests > 12 || remaining <= 0) throw BrowserReadUnavailable("网页超过本次读取范围。")
             var next: HttpUrl? = null
@@ -36,11 +36,11 @@ internal class BrowserPageDocument(private val wire: PublicWebTransport, private
                 }
                 if (response.code in setOf(401,402,403,429)) throw BrowserReadUnavailable("网页限制匿名读取，未取得正文。")
                 PublicWebTransport.requireSuccess(response)
-                if (origin == null && (response.headers.values("Content-Security-Policy").any(::constrainsReader) ||
-                    !response.header("Integrity-Policy").isNullOrBlank())) unsupportedPolicy()
                 val type=response.body.contentType()
                 val mime=type?.let { it.type+"/"+it.subtype }
                 if (mime !in types) throw BrowserReadUnavailable("这个网页使用了不支持的资源类型。")
+                if (mime in pageTypes && (response.headers.values("Content-Security-Policy").any(::constrainsReader) ||
+                    !response.header("Integrity-Policy").isNullOrBlank())) unsupportedPolicy()
                 val bytes=PublicWebTransport.bytes(response,minOf(remaining,limit))
                 remaining-=bytes.size
                 Resource(url,ToolboxNetwork.decodePage(bytes,type))
@@ -54,8 +54,13 @@ internal class BrowserPageDocument(private val wire: PublicWebTransport, private
     private fun resolve(base: HttpUrl, value: String): HttpUrl =
         base.resolve(value)?.let { PublicWeb.url(it.toString()) } ?: throw IOException("动态资源地址无效")
 
+    // Classic scripts and styles may come from a public CDN. Resources that require CORS
+    // stay same-origin because the offline reader does not implement the browser's CORS protocol.
+    private fun resourceOrigin(page: HttpUrl, element: Element): HttpUrl? =
+        page.takeIf { element.hasAttr("crossorigin") || element.attr("type").substringBefore(';').trim().equals("module", true) }
+
     suspend fun prepare(address: String): OfflinePage = withContext(Dispatchers.Default) {
-        val page=fetch(PublicWeb.url(address),null,setOf("text/html","application/xhtml+xml"),512*1024)
+        val page=fetch(PublicWeb.url(address),pageTypes,512*1024)
         val doc=Ksoup.parse(page.text,page.url.toString())
         if (doc.select("meta[http-equiv][content]").any {
                 it.attr("http-equiv").trim().equals("Content-Security-Policy",true) && constrainsReader(it.attr("content"))
@@ -80,14 +85,15 @@ internal class BrowserPageDocument(private val wire: PublicWebTransport, private
         val scripts=mutableListOf<String>()
         for (element in programs) {
             val code = if (element.hasAttr("src"))
-                fetch(resolve(page.url,element.attr("src")),page.url,setOf("text/javascript","application/javascript","application/ecmascript"),64*1024).text
+                fetch(resolve(page.url,element.attr("src")),setOf("text/javascript","application/javascript","application/ecmascript"),
+                    64*1024,resourceOrigin(page.url,element)).text
             else element.data()
             if (code.isBlank()) continue
             if (scripts.size>=5) throw BrowserReadUnavailable("网页需要的脚本超出本次读取范围。")
             val program=BrowserReadScript.parse(code)
             val resource=program.resource
             val data=if (resource!=null) {
-                val content=fetch(resolve(page.url,resource),page.url,setOf("application/json","text/json","text/plain"),128*1024)
+                val content=fetch(resolve(page.url,resource),setOf("application/json","text/json","text/plain"),128*1024,page.url)
                 JSONObject.quote(content.text)
             } else "null"
             // Lexical fetch only serves the one credential-free GET already bound to this program.
@@ -100,7 +106,7 @@ internal class BrowserPageDocument(private val wire: PublicWebTransport, private
         for (element in stylesheets) {
             if (styles.size >= 4) throw BrowserReadUnavailable("网页样式超出本次读取范围。")
             val css = if (element.hasAttr("href"))
-                fetch(resolve(page.url,element.attr("href")),page.url,setOf("text/css"),96*1024).text
+                fetch(resolve(page.url,element.attr("href")),setOf("text/css"),96*1024,resourceOrigin(page.url,element)).text
             else element.data()
             if (css.contains("@import",ignoreCase=true)) throw BrowserReadUnavailable("网页依赖额外样式，暂时无法确认可见正文。")
             val media=element.attr("media").trim()
@@ -126,6 +132,7 @@ internal class BrowserPageDocument(private val wire: PublicWebTransport, private
     }
 
     companion object {
+        private val pageTypes=setOf("text/html","application/xhtml+xml")
         private val relevantDirectives=setOf("default-src","script-src","script-src-elem","connect-src","style-src",
             "style-src-elem","style-src-attr","sandbox","require-trusted-types-for","trusted-types","require-sri-for")
         private fun constrainsReader(policy: String) = policy.split(';',',').any { clause ->

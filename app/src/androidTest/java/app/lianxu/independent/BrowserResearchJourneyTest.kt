@@ -112,6 +112,7 @@ class BrowserResearchJourneyTest {
             report.put("evidence",evidence.json()).put("requests",org.json.JSONArray(site.requests)).put("openBefore",OnDemandBrowser.openPages.value)
             assertTrue(site.requests.count { it.startsWith("GET /article HTTP") } >= 2)
             assertTrue(site.requests.any { it.startsWith("GET /article.js ") })
+            assertTrue(site.requests.any { it.startsWith("GET /article.css ") })
             assertTrue(site.requests.any { it.startsWith("GET /notice.json ") })
             val chip=ui.onNodeWithTag("reply-receipt-"+task.message)
             repeat(4) {

@@ -46,9 +46,36 @@ class BrowserPageDocumentTest {
         assertTrue(doc.scripts.single().contains("晚星的公开资料"))
     }
 
-    @Test fun rejectsForeignResourcesAndReservedRedirectsBeforeAnySecondRequest() {
-        for (destination in listOf("https://127.0.0.1/private","file:///sdcard/private","content://provider/document",
-            "https://news.example.net/title.json")) {
+    @Test fun classicScriptsAndStylesCanFollowPublicCdnRedirects() = runBlocking {
+        val doc=loader { path -> when(path) {
+            "/doc" -> Triple(200,"text/html","""<main id="app"></main><script src="https://cdn.example.org/news.js"></script>
+                <link rel="stylesheet" href="https://cdn.example.org/page.css">""")
+            "/news.js" -> Triple(302,"text/plain","https://assets.example.net/news-final.js")
+            "/news-final.js" -> Triple(200,"text/javascript","document.getElementById('app').textContent='刊登公告';")
+            "/page.css" -> Triple(200,"text/css","main { color: black }")
+            else -> error(path)
+        } }.prepare("$origin/doc")
+        assertTrue(doc.scripts.single().contains("刊登公告"))
+        assertEquals(listOf("main { color: black }"),doc.styles)
+        assertEquals(listOf("$origin/doc","https://cdn.example.org/news.js","https://assets.example.net/news-final.js",
+            "https://cdn.example.org/page.css"),calls)
+    }
+
+    @Test fun corsResourcesAndDataStaySameOrigin() {
+        for (markup in listOf(
+            """<script type="module" src="https://cdn.example.org/news.js"></script>""",
+            """<script crossorigin="anonymous" src="https://cdn.example.org/news.js"></script>""",
+            """<main id="app"></main><script>fetch('https://data.example.org/notice.json').then(r=>r.json()).then(d=>document.getElementById('app').textContent=d.body)</script>"""
+        )) {
+            calls.clear()
+            val loader=loader { Triple(200,"text/html",markup) }
+            assertThrows(BrowserReadUnavailable::class.java) { runBlocking { loader.prepare("$origin/doc") } }
+            assertEquals(listOf("$origin/doc"),calls)
+        }
+    }
+
+    @Test fun rejectsNonPublicAssetsAndRedirectsBeforeContactingThem() {
+        for (destination in listOf("https://127.0.0.1/private","file:///sdcard/private","content://provider/document")) {
             calls.clear()
             val loader=loader { Triple(200,"text/html","<main id='x'></main><script src='$destination'></script>") }
             assertThrows(IOException::class.java) { runBlocking { loader.prepare("$origin/doc") } }
@@ -58,6 +85,13 @@ class BrowserPageDocumentTest {
         val loader=loader { Triple(302,"text/plain","https://127.0.0.1/private") }
         assertThrows(IOException::class.java){runBlocking{loader.prepare("$origin/doc")}}
         assertEquals(listOf("$origin/doc"),calls)
+        calls.clear()
+        val cdn=loader { path ->
+            if (path == "/doc") Triple(200,"text/html","<script src='https://cdn.example.org/news.js'></script>")
+            else Triple(302,"text/plain","https://127.0.0.1/private")
+        }
+        assertThrows(IOException::class.java) { runBlocking { cdn.prepare("$origin/doc") } }
+        assertEquals(listOf("$origin/doc","https://cdn.example.org/news.js"),calls)
     }
 
     @Test fun protectedContentAndOversizePageReturnNoEvidence() {

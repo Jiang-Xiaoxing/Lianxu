@@ -29,8 +29,9 @@ internal class Stage4HttpsFixture : AutoCloseable {
                 requests += request
                 val (mime, body) = when (path.substringBefore('?')) {
                     "/static" -> "text/html" to """<!doctype html><html><head><title>书店静态公告</title></head><body><article><h1>书店静态公告</h1><p>本周六的公开读书会在二楼青竹厅举行，下午两点开放签到。请带上报名回执，在一楼服务台领取座位号。</p><p>活动结束后，读者可以把喜欢的段落抄在门口的留言本上，与其他参加活动的读者交流。</p></article></body></html>"""
-                    "/article" -> "text/html" to """<!doctype html><html><head><title>河边书店 · 公开活动日历</title></head><body><main id="app"></main><script src="/article.js"></script></body></html>"""
+                    "/article" -> "text/html" to """<!doctype html><html><head><title>河边书店 · 公开活动日历</title><link rel="stylesheet" href="https://cdn.journal.example.org/article.css"></head><body><main id="app"></main><script src="https://cdn.journal.example.org/article.js"></script></body></html>"""
                     "/article.js" -> "application/javascript" to """fetch("/notice.json").then(r=>r.json()).then(data=>{document.getElementById("app").textContent=data.body;});"""
+                    "/article.css" -> "text/css" to "main { white-space: pre-wrap }"
                     "/notice.json" -> "application/json" to """{"body":"河边书店本周六的夜读会在晚上七点四十分开始，集合地点是二楼枫叶阅览室。入场口令为松果七号。请提前十分钟到服务台签到，自带一本想要分享的书。"}"""
                     else -> "text/plain" to ""
                 }
@@ -50,7 +51,11 @@ internal class Stage4HttpsFixture : AutoCloseable {
         .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
         .addInterceptor { chain ->
             val req = chain.request()
-            check(req.url.host == "journal.example.org" && req.method == "GET" && req.header("Cookie") == null)
+            val expectedHost = when (req.url.encodedPath) {
+                "/article.js", "/article.css" -> "cdn.journal.example.org"
+                else -> "journal.example.org"
+            }
+            check(req.url.host == expectedHost && req.method == "GET" && req.header("Cookie") == null)
             chain.proceed(req.newBuilder().url(req.url.newBuilder().host("localhost").port(socket.localPort).build()).build())
         }.build()
     val wire = PublicWebTransport(client)

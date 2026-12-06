@@ -34,9 +34,9 @@ internal interface OnDemandBrowserEngine {
                      autoRepair: Boolean, isCurrent: () -> Boolean): ResearchEvidence
 }
 
-/** This floor excludes the final Chromium release line for Android 8 and 9. */
+/** Android 8 and 9 retain the static reader, even when a newer provider is installed. */
 internal fun browserVersionSupported(sdk: Int, providerVersion: String?): Boolean =
-    sdk >= Build.VERSION_CODES.Q && (providerVersion?.substringBefore('.')?.toIntOrNull() ?: 0) >= 139
+    sdk >= Build.VERSION_CODES.Q && (providerVersion?.substringBefore('.')?.toIntOrNull() ?: 0) >= 110
 
 internal open class ControlledSystemWebViewEngine(
     internal var rendererFactory: () -> BrowserPageRenderer = { SystemBrowserPageRenderer() },
