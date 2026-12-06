@@ -12,7 +12,7 @@ import java.time.Instant
 
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
-    private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val controlTool:(suspend(JSONObject)->Map<String,Any>)?=null,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val freshControlContext:(suspend()->Pair<TextChatRequest,ProcessingRepository.References>)?=null,private val recordNeedsExperience:Boolean=false,private val contactTool:(suspend(String)->Map<String,Any>)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val research:(suspend (String)->Boolean)?=null,private val active:()->Boolean) {
+    private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val controlTool:(suspend(JSONObject)->Map<String,Any>)?=null,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val freshControlContext:(suspend()->Pair<TextChatRequest,ProcessingRepository.References>)?=null,private val recordNeedsExperience:Boolean=false,private val contactTool:(suspend(String)->Map<String,Any>)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val researchTargets:()->List<ResearchTarget> = { emptyList() },private val research:(suspend (String,ResearchTarget)->Boolean)?=null,private val active:()->Boolean) {
     private var contactAttempts=0
     private var controlAttempts=0
     private var recordAttempts=0
@@ -132,7 +132,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         private set
     private val stickerDefinition=stickerOffer?.let(SendSticker::definition)
 
-    private fun definitions(target:VoiceTarget?=voiceEligibility().target)=listOfNotNull(stickerDefinition,ResearchRuntime.definition.takeIf{research!=null && !researchUsed})+(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactTool!=null)listOf(ImmediateContact.definition(turn.userMessageId,contactTime,contactZone))else emptyList())+(if(controlTool!=null)listOf(JointControl.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
+    private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets())=listOfNotNull(stickerDefinition,ResearchRuntime.definition(sources).takeIf{research!=null && !researchUsed})+(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactTool!=null)listOf(ImmediateContact.definition(turn.userMessageId,contactTime,contactZone))else emptyList())+(if(controlTool!=null)listOf(JointControl.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
     internal fun reservedTokens():Int {val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList());return if(offered.isEmpty())0 else ConservativeTokens.tokens(gson.toJson(offered))+(if(rules.proactiveRecall)ConservativeTokens.tokens(CompanionRecallBudget.QUERY_RULES) else 0)+768}
     /** Read-only planning, before any model/tool execution. Same messages and cost as the first send. */
     internal suspend fun initialCapacityFailure(config:ModelConfig,request:TextChatRequest):ChatFailure? {
@@ -144,7 +144,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         return if(requestCost(outgoing,offered)>=config.contextTokens)ChatFailure.CONTEXT_CAPACITY else null
     }
     private var researchUsed=false
-    private fun noTools(eligibility:VoiceEligibility=voiceEligibility())=(research==null || researchUsed)&&stickerDefinition==null&&eligibility.target==null&&controlTool==null&&contactTool==null&&recordTool==null&&!relationEnabled&&!rules.proactiveRecall&&!(rules.immediateWrite&&allowWrite&&writeSourceAllowed)
+    private fun noTools(eligibility:VoiceEligibility=voiceEligibility())=(research==null || researchUsed || researchTargets().isEmpty())&&stickerDefinition==null&&eligibility.target==null&&controlTool==null&&contactTool==null&&recordTool==null&&!relationEnabled&&!rules.proactiveRecall&&!(rules.immediateWrite&&allowWrite&&writeSourceAllowed)
     private fun messageMaps(messages:List<WireMessage>)=messages.map{m->buildMap<String,Any>{
         put("role",m.role);put("content",m.content)
         if(m.name.isNotEmpty())put("name",m.name)
@@ -220,7 +220,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val actor="${turn.id}:${turn.attempt}:$step"
             val eligibility=voiceEligibility()
             val offeredVoice=eligibility.target
-            val definitions=definitions(offeredVoice)+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
+            val sources=researchTargets()
+            val definitions=definitions(offeredVoice,sources)+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
             val stepDefinitions=definitions.filterNot{(contactAttempts>=3&&toolNameOf(it)==ImmediateContact.NAME)||(controlAttempts>=3&&toolNameOf(it)==JointControl.NAME)||(recordAttempts>=3&&toolNameOf(it)==CompanionRecord.NAME)||(relationCalls>RelationshipRecall.LIMIT&&toolNameOf(it)==RelationshipRecall.NAME)||(writeBatches>=7&&toolNameOf(it)=="agent_memory_update")||(progress.stopped!=null&&toolNameOf(it) in CompanionRecallBudget.readNames)}
             val preparedMessages=CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages
             val maps=messageMaps(preparedMessages)
@@ -233,6 +234,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
             // One batch span per model request so its reasoning, tool calls and reply can be tied
             // back to the same turn even when the tool loop runs several requests.
+            if(offered.any{toolNameOf(it)==ResearchRuntime.TOOL} && researchTargets()!=sources)return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
             val result=Diagnostics.span("model.batch",mapOf("turn" to turn.id,"attempt" to turn.attempt,"step" to step,"offered_tools" to offered.map(::toolNameOf))){send(outgoing,eligibility)}
             if(result is TextChatResult.Success&&result.displayReasoning.isNotEmpty())displayReasoning+=result.displayReasoning
             currentCoroutineContext().ensureActive();if(!active()||repo.memoryRules(repo.store.readableDatabase)!=rulesState)return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
@@ -247,9 +249,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(result.toolCalls.isEmpty())return result.copy(displayReasoning=displayReasoning)
             if(result.toolCalls.any { it.name==ResearchRuntime.TOOL }) {
                 val call=result.toolCalls.singleOrNull() ?: return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-                val question=runCatching { JSONObject(call.arguments).getString("question").trim() }.getOrNull()
+                val args=runCatching { JSONObject(call.arguments) }.getOrNull()
+                val question=args?.optString("question")?.trim()
+                val selected=if(args?.has("source")==true) sources.firstOrNull{it.id==args.optString("source")} else sources.singleOrNull()
                 if(question.isNullOrEmpty() || question.length>480 || offered.none{toolNameOf(it)==ResearchRuntime.TOOL} ||
-                    research?.invoke(question)!=true)return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+                    selected==null || selected !in researchTargets() || research?.invoke(question,selected)!=true)return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
                 researchUsed=true
                 return result.copy(text=result.text.ifBlank{"我去查一下，查到后告诉你。"},toolCalls=emptyList())
             }

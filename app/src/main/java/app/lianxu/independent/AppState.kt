@@ -290,7 +290,13 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal var researchRows by mutableStateOf(emptyList<ResearchTask>())
         private set
     internal fun cancelResearch(id:String) { viewModelScope.launch { ResearchRuntime.cancel(store,modelVault,id) } }
-    internal fun retryResearch(id:String) { viewModelScope.launch { ResearchRuntime.retry(store,modelVault,id) } }
+    internal fun retryResearch(id:String) {
+        val role=activeId
+        viewModelScope.launch {
+            val notice=ResearchRuntime.retry(store,modelVault,id)
+            if(notice!=null && page=="chat" && activeId==role) chatNotice(notice)
+        }
+    }
     private var reloadSerial=0L
     private val avatarCache=RoleAvatarCache()
     private var messagePrints=emptyMap<String,MessageFingerprint>()

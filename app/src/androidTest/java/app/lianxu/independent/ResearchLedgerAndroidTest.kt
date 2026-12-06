@@ -60,7 +60,12 @@ class ResearchLedgerAndroidTest {
         assertNotEquals(old,next)
         assertEquals(next,tasks.submit(turn,"第二版","public","stamp"){true})
         tasks.claim(old,"old");assertFalse(tasks.step(old))
+        assertFalse(tasks.canSend(requireNotNull(tasks.one(old))))
         tasks.claim(next,"current");assertTrue(tasks.step(next))
+        val current=requireNotNull(tasks.one(next))
+        assertTrue(tasks.canSend(current))
+        CompanionRepository(store).forget("a",turn.userMessageId)
+        assertFalse(tasks.canSend(current))
     }
     @Test fun replacingOrDeletingRoleRevokesOnlyItsUnpublishedWork()=runBlocking {
         val repo=RoleArchiveRepository(store)

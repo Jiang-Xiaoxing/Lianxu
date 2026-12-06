@@ -68,6 +68,10 @@ internal class ResearchTasks(val store:Store) {
             buildList { while(c.moveToNext()) add(Message(c.getLong(0),role,c.getString(1),false,c.getLong(2))) }
         }
     }
+    suspend fun canSend(task:ResearchTask) = repo.read { db ->
+        exists(db,"SELECT 1 FROM research_tasks WHERE id=? AND state='working'",task.id) &&
+            enabled(db,task.backend) && valid(db,task)
+    }
     suspend fun list()=repo.read { tasks(it,"1") }
     suspend fun one(id:String)=repo.read { tasks(it,"id=?",id).singleOrNull() }
     suspend fun submit(turn:ChatTurn,question:String,backend:String,stamp:String,current:()->Boolean):String = repo.tx { db ->
@@ -103,12 +107,15 @@ internal class ResearchTasks(val store:Store) {
         db.execSQL("UPDATE research_tasks SET steps=steps+1,followed=?,updated=? WHERE id=?",arrayOf<Any>(if(follow||t.followed)1 else 0,System.currentTimeMillis(),id))
         true
     }
-    suspend fun saveEvidence(id:String,items:List<ResearchEvidence>)=repo.tx { db ->
+    suspend fun saveEvidence(id:String,items:List<ResearchEvidence>,current:()->Boolean={true})=repo.tx { db ->
+        val task=tasks(db,"id=?",id).singleOrNull() ?: return@tx false
+        if(!current() || !valid(db,task) || !enabled(db,task.backend))return@tx false
         require(items.size in 1..3)
         db.update("research_tasks",ContentValues().apply{put("evidence",JSONArray(items.map{it.json()}).toString())},
             "id=? AND state='working'",arrayOf(id))==1
     }
-    suspend fun finish(id:String,state:String,answer:String,evidence:List<ResearchEvidence> = emptyList())=repo.tx { db ->
+    suspend fun finish(id:String,state:String,answer:String,evidence:List<ResearchEvidence> = emptyList(),current:()->Boolean={true})=repo.tx { db ->
+        if(!current())return@tx false
         require(state in setOf("ready","failed","cancelled","tool_offline","offline") && evidence.size<=3)
         val predicate=if(state=="cancelled") "state IN ('queued','working','ready')" else "state='working'"
         db.update("research_tasks",ContentValues().apply {
