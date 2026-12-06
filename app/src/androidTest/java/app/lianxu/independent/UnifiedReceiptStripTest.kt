@@ -14,26 +14,39 @@ import org.junit.Test
 
 class UnifiedReceiptStripTest {
     @get:Rule val ui=createComposeRule()
-    @Test fun threeKindsWrapAndSwitchDetailsWithoutDuplicatingTheQuestion() {
+    @Test fun threeKindsStackWithDetailsUnderTheSelectedChip() {
         val evidence=listOf(ResearchEvidence("河边书店 · 营业时间","https://example.invalid/a","周日十点开门"),
             ResearchEvidence("周末公告","https://notice.invalid/b","周一休息"))
         val done=ResearchTask("r","role","turn",1,1,1,"public","几点开门","stamp","done",3,false,
             JSONArray(evidence.map{it.json()}).toString(),"十点",2,1)
         val read=ChatToolActivity("read",1,"回想","success",tool="agent_memory_read")
-        val write=ChatToolActivity("write",1,"记忆","unknown",tool="agent_memory_update")
-        ui.setContent { LianxuTheme(false){Box(Modifier.width(180.dp)){
-            ChatReceiptStrip(listOf(read,write),done,emptyList(),{listOf(RecallContentPart.Deleted)},{null},{MemoryPillDetails.Unavailable})
+        val writeActivity=ChatToolActivity("write",1,"记忆","unknown",tool="agent_memory_update")
+        ui.setContent { LianxuTheme(false){Box(Modifier.width(360.dp)){
+            ChatReceiptStrip(listOf(read,writeActivity),done,emptyList(),{listOf(RecallContentPart.Deleted)},{null},{MemoryPillDetails.Unavailable})
         }} }
         val recall=ui.onNodeWithTag("recall-toggle-read")
+        val write=ui.onNodeWithTag("tool-receipt-toggle-write")
         val web=ui.onNodeWithText("河边书店等 2 处来源")
-        assertTrue(web.fetchSemanticsNode().boundsInRoot.top>recall.fetchSemanticsNode().boundsInRoot.top)
-        ui.onNodeWithTag("tool-receipt-toggle-write").assertHasNoClickAction()
+        fun assertStack(vararg nodes: SemanticsNodeInteraction) {
+            val expectedGap=with(ui.density){6.dp.roundToPx().toFloat()}
+            nodes.map{it.fetchSemanticsNode().boundsInRoot}.zipWithNext { above, below ->
+                assertEquals("回执左缘",above.left,below.left,1f)
+                assertEquals("相邻回执间距",expectedGap,below.top-above.bottom,1f)
+            }
+        }
+        assertStack(recall,write,web)
+        write.assertHasNoClickAction()
         recall.performClick()
         ui.onNodeWithText("内容已删除").assertIsDisplayed()
+        assertStack(recall,ui.onNodeWithTag("receipt-detail-recall-toggle-read"),write,web)
         web.performClick()
         ui.onNodeWithTag("recall-results-read").assertDoesNotExist()
+        assertStack(recall,write,web,ui.onNodeWithTag("receipt-detail-research-receipt-done"))
         ui.onNodeWithText("example.invalid ↗").assertIsDisplayed()
         ui.onNodeWithText("notice.invalid ↗").assertIsDisplayed()
         ui.onNodeWithText("几点开门",substring=true).assertDoesNotExist()
+        web.performClick()
+        ui.onNodeWithTag("research-sources").assertDoesNotExist()
+        assertStack(recall,write,web)
     }
 }

@@ -5,8 +5,6 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.border
@@ -19,8 +17,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -92,12 +92,16 @@ private fun label(t:ResearchTask)=when(t.state){
     val failed=task.state=="failed"
     val question=task.question.trim().trimEnd('？','?','。')
     val topic=if(question.codePointCount(0,question.length)>18) question.take(question.offsetByCodePoints(0,18))+"…" else question
-    val ink=if(Paper.luminance()<.5f)Color(0xFFD4BDA6) else Color(0xFF6B5847)
     Row(Modifier.fillMaxWidth().testTag("research-notice-"+task.state),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
         Text(if(failed)"「"+topic+"」暂未查到"+if(retry!=null)" · " else "" else "已取消这次查询",
             Modifier.weight(1f,fill=false),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
-        if(failed && retry!=null) Text("重新查",Modifier.clickable(onClick=retry).testTag("research-retry").padding(vertical=14.dp),
-            color=ink,style=MaterialTheme.typography.bodySmall)
+        if(failed && retry!=null) Text(
+            "重新查",
+            Modifier.testTag("research-retry").clickable(role=Role.Button,onClick=retry).minimumInteractiveComponentSize(),
+            color=MaterialTheme.colorScheme.onPrimaryContainer,
+            fontWeight=FontWeight.SemiBold,
+            style=MaterialTheme.typography.bodySmall
+        )
     }
 }
 

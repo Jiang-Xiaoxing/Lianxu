@@ -2,8 +2,13 @@ package app.lianxu.independent
 
 import android.app.NotificationManager
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
@@ -173,6 +178,9 @@ class ResearchJourneyTest {
         val bubble=ui.onNodeWithTag("message-"+message).fetchSemanticsNode().boundsInRoot
         val chip=recall.fetchSemanticsNode().boundsInRoot
         assertEquals(bubble.left,chip.left,1.5f);assertTrue(chip.top>bubble.bottom)
+        val secondChip=write.fetchSemanticsNode().boundsInRoot
+        assertEquals(bubble.left,secondChip.left,1.5f)
+        assertEquals(with(ui.density){6.dp.roundToPx().toFloat()},secondChip.top-chip.bottom,1f)
         shot("08-memory-folded")
         recall.performClick()
         ui.onNodeWithTag("recall-results-old").performScrollTo()
@@ -218,10 +226,23 @@ class ResearchJourneyTest {
     @Test fun failedReceiptHasDurableRetry(){
         fail=true;send(question);gate.complete(Unit)
         ui.waitUntil(20000){vm.researchRows.any{it.state=="failed" && it.message>0}}
-        ui.onNodeWithTag("research-retry").performScrollTo().assertIsDisplayed();shot("06-retry")
+        val retry=ui.onNodeWithTag("research-retry").performScrollTo().assertIsDisplayed().assertHasClickAction()
+        retry.assertHeightIsAtLeast(48.dp)
+        fun labelStyle(text:String,substring:Boolean=false): androidx.compose.ui.text.TextStyle {
+            val layouts=mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(text,substring=substring,useUnmergedTree=true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult){it(layouts)}
+            return layouts.single().layoutInput.style
+        }
+        val action=labelStyle("重新查")
+        assertTrue((action.fontWeight ?: FontWeight.Normal)>=FontWeight.Medium)
+        val actionLuminance=action.color.luminance()+.05f
+        val messageLuminance=labelStyle("暂未查到",substring=true).color.luminance()+.05f
+        assertTrue("重查链接应与灰色提示清楚区分",maxOf(actionLuminance,messageLuminance)/minOf(actionLuminance,messageLuminance)>1.4f)
+        shot("06-retry")
         ui.onNodeWithTag("research-capsule").assertDoesNotExist()
         ui.onNodeWithText("重新查").assertIsDisplayed()
-        fail=false;ui.onNodeWithTag("research-retry").performClick()
+        fail=false;retry.performClick()
         ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
         assertEquals(1,vm.messages.count{it.text==finding})
         assertEquals(4,vm.researchRows.last().steps)

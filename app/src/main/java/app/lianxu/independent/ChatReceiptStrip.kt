@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import java.net.URI
 
@@ -103,72 +104,92 @@ internal fun ChatToolActivity.belowReply() = state !in setOf("running","staged",
     if(entries.isEmpty())return
     var selected by remember{mutableStateOf<String?>(null)}
     val reduced=rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor==0f
-    Column(modifier.padding(top=6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-            entries.forEach{r->key(r.tag){
-                val tag=when(r){is Receipt.Recall->"tool-result-"+r.group.id;is Receipt.Write->"tool-result-"+r.item.id;is Receipt.Batch->"memory-pill-"+r.pill.batchId;is Receipt.Sources->"research-source-chip"}
-                Box(Modifier.testTag(tag)){ReceiptChip(r,r.tag==selected,reduced){selected=if(selected==r.tag)null else r.tag}}
-            }}
-        }
-        val expanded=entries.firstOrNull{it.tag==selected}
-        val drawer=updateTransition(expanded,label="展开回执")
-        val anchor=remember{BringIntoViewRequester()}
-        LaunchedEffect(drawer.currentState?.tag,selected,drawer.isRunning){
-            if(selected!=null && drawer.currentState?.tag==selected && !drawer.isRunning){
-                withFrameNanos{}
-                anchor.bringIntoView()
+    Column(modifier.padding(top=6.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        entries.forEach { entry -> key(entry.tag) {
+            val open = selected == entry.tag
+            val tag = when(entry) {
+                is Receipt.Recall -> "tool-result-" + entry.group.id
+                is Receipt.Write -> "tool-result-" + entry.item.id
+                is Receipt.Batch -> "memory-pill-" + entry.pill.batchId
+                is Receipt.Sources -> "research-source-chip"
             }
-        }
-        drawer.AnimatedContent(contentKey={it?.tag},transitionSpec={
-            (fadeIn(if(reduced)snap() else tween(120)) togetherWith fadeOut(snap())) using
-                SizeTransform { _,_->if(reduced)snap() else spring(dampingRatio=.92f,stiffness=500f) }
-        }){ entry->
-            if(entry!=null)Column(Modifier.bringIntoViewRequester(anchor).widthIn(max=290.dp).clip(RoundedCornerShape(14.dp)).background(Paper)
-                .heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                when(entry){
-                    is Receipt.Sources->{
-                        val uri=LocalUriHandler.current
-                        Column(Modifier.testTag("research-sources"),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            entry.items.forEach { source ->
-                                Text(source.title,style=MaterialTheme.typography.titleSmall,color=Ink)
-                                Text(source.excerpt,style=MaterialTheme.typography.bodySmall,color=Ink)
-                                Text(URI(source.url).host+" ↗",Modifier.clip(RoundedCornerShape(50)).background(ChatBarBackground)
-                                    .clickable{runCatching{uri.openUri(source.url)}}.padding(horizontal=8.dp,vertical=3.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
-                            }
-                        }
+            Column {
+                Box(Modifier.testTag(tag)) {
+                    ReceiptChip(entry, open, reduced) { selected = if (open) null else entry.tag }
+                }
+                val drawer = updateTransition(open, label="展开回执")
+                val anchor = remember { BringIntoViewRequester() }
+                LaunchedEffect(open, drawer.currentState, drawer.isRunning) {
+                    if (open && drawer.currentState && !drawer.isRunning) {
+                        withFrameNanos { }
+                        anchor.bringIntoView()
                     }
-                    is Receipt.Recall->{
-                        val parts by produceState<List<RecallContentPart>?>(null,entry.group.items,loadRecall){
-                            value=try{loadRecall(entry.group.items)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){unavailableRecallContents(entry.group.items)}
-                        }
-                        Column(Modifier.testTag("recall-results-"+entry.group.id),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                            if(parts==null) DetailText("正在读取…")
-                            parts.orEmpty().forEach{part->when(part){
-                                is RecallContentPart.Text->DetailText(part.value)
-                                is RecallContentPart.Status->{DetailText(part.value);if(part.detail.isNotBlank())DetailText(part.detail)}
-                                RecallContentPart.Deleted->DetailText("内容已删除")
-                                RecallContentPart.Unavailable->DetailText("详情不可用")
-                            }}
-                        }
-                    }
-                    is Receipt.Write->{
-                        val item=entry.item
-                        if(!item.canOpenMemory) DetailText(item.detail)
-                        else {
-                            val value by produceState<ChatMemoryPeek>(ChatMemoryPeek.Loading,item.memoryId,loadMemory){
-                                value=try{memoryPeekOf(loadMemory(requireNotNull(item.memoryId)))}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){ChatMemoryPeek.Unreadable}
-                            }
-                            val text=when(val peek=value){ChatMemoryPeek.Loading->"正在读取…";ChatMemoryPeek.Deleted->"这条记忆已删除";ChatMemoryPeek.Unreadable->"暂时读不到这条记忆";is ChatMemoryPeek.Saved->peek.text}
-                            Text(text,Modifier.testTag("memory-peek-"+item.id),color=Ink,style=MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    is Receipt.Batch->{
-                        val details by produceState<MemoryPillDetails?>(null,entry.pill.batchId,loadBatch){value=loadBatch(entry.pill.batchId)}
-                        when(val result=details){null->DetailText("正在读取…");MemoryPillDetails.Unavailable->DetailText("详情不可用")
-                            is MemoryPillDetails.Available->if(result.items.isEmpty())DetailText("暂无可查看的记忆") else result.items.forEach{DetailText((it.text?:"已删除")+if(it.updated)"（已更新）" else "")}}
+                }
+                val resize = if (reduced) snap() else spring<IntSize>(dampingRatio=.92f, stiffness=500f)
+                drawer.AnimatedVisibility(
+                    visible={it},
+                    enter=expandVertically(resize, expandFrom=Alignment.Top) + fadeIn(if (reduced) snap() else tween(120)),
+                    exit=if (selected != null) ExitTransition.None else shrinkVertically(resize, shrinkTowards=Alignment.Top)
+                ) {
+                    Column(Modifier.padding(top=6.dp).bringIntoViewRequester(anchor).testTag("receipt-detail-" + entry.tag)
+                        .widthIn(max=290.dp).clip(RoundedCornerShape(14.dp)).background(Paper)
+                        .heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(12.dp),
+                        verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                        ReceiptDetails(entry, loadRecall, loadMemory, loadBatch)
                     }
                 }
             }
+        } }
+    }
+}
+
+@Composable private fun ReceiptDetails(
+    entry: Receipt,
+    loadRecall: suspend (List<ChatToolActivity>) -> List<RecallContentPart>,
+    loadMemory: suspend (String) -> StoredMemory?,
+    loadBatch: suspend (String) -> MemoryPillDetails
+) {
+    when(entry){
+        is Receipt.Sources->{
+            val uri=LocalUriHandler.current
+            Column(Modifier.testTag("research-sources"),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                entry.items.forEach { source ->
+                    Text(source.title,style=MaterialTheme.typography.titleSmall,color=Ink)
+                    Text(source.excerpt,style=MaterialTheme.typography.bodySmall,color=Ink)
+                    Text(URI(source.url).host+" ↗",Modifier.clip(RoundedCornerShape(50)).background(ChatBarBackground)
+                        .clickable{runCatching{uri.openUri(source.url)}}.padding(horizontal=8.dp,vertical=3.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
+                }
+            }
+        }
+        is Receipt.Recall->{
+            val parts by produceState<List<RecallContentPart>?>(null,entry.group.items,loadRecall){
+                value=try{loadRecall(entry.group.items)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){unavailableRecallContents(entry.group.items)}
+            }
+            Column(Modifier.testTag("recall-results-"+entry.group.id),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                if(parts==null) DetailText("正在读取…")
+                parts.orEmpty().forEach{part->when(part){
+                    is RecallContentPart.Text->DetailText(part.value)
+                    is RecallContentPart.Status->{DetailText(part.value);if(part.detail.isNotBlank())DetailText(part.detail)}
+                    RecallContentPart.Deleted->DetailText("内容已删除")
+                    RecallContentPart.Unavailable->DetailText("详情不可用")
+                }}
+            }
+        }
+        is Receipt.Write->{
+            val item=entry.item
+            if(!item.canOpenMemory) DetailText(item.detail)
+            else {
+                val value by produceState<ChatMemoryPeek>(ChatMemoryPeek.Loading,item.memoryId,loadMemory){
+                    value=try{memoryPeekOf(loadMemory(requireNotNull(item.memoryId)))}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){ChatMemoryPeek.Unreadable}
+                }
+                val text=when(val peek=value){ChatMemoryPeek.Loading->"正在读取…";ChatMemoryPeek.Deleted->"这条记忆已删除";ChatMemoryPeek.Unreadable->"暂时读不到这条记忆";is ChatMemoryPeek.Saved->peek.text}
+                Text(text,Modifier.testTag("memory-peek-"+item.id),color=Ink,style=MaterialTheme.typography.bodyMedium)
+            }
+        }
+        is Receipt.Batch->{
+            val details by produceState<MemoryPillDetails?>(null,entry.pill.batchId,loadBatch){value=loadBatch(entry.pill.batchId)}
+            when(val result=details){null->DetailText("正在读取…");MemoryPillDetails.Unavailable->DetailText("详情不可用")
+                is MemoryPillDetails.Available->if(result.items.isEmpty())DetailText("暂无可查看的记忆") else result.items.forEach{DetailText((it.text?:"已删除")+if(it.updated)"（已更新）" else "")}}
         }
     }
 }
