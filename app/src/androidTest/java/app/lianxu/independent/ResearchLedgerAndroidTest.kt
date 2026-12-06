@@ -53,19 +53,28 @@ class ResearchLedgerAndroidTest {
         assertEquals("cancelled",tasks.one(other)?.state)
     }
     @Test fun redispatchRespectsTheVersionOfTheOriginalQuestion()=runBlocking {
-        val turn=ledger.begin("a","查第一版问题","fixture")
+        val original="查第一版问题"+"甲".repeat(1300)+"请列出两项细节。"
+        val turn=ledger.begin("a",original,"fixture")
         val old=tasks.submit(turn,"第一版","public","stamp"){true}
         store.writableDatabase.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(turn.id))
         val next=tasks.submit(turn,"第二版","public","stamp"){true}
         assertNotEquals(old,next)
         assertEquals(next,tasks.submit(turn,"第二版","public","stamp"){true})
         tasks.claim(old,"old");assertFalse(tasks.step(old))
-        assertFalse(tasks.canSend(requireNotNull(tasks.one(old))))
+        val stale=requireNotNull(tasks.one(old))
+        assertFalse(tasks.canSend(stale))
+        assertNull(tasks.originalQuestion(stale))
         tasks.claim(next,"current");assertTrue(tasks.step(next))
         val current=requireNotNull(tasks.one(next))
         assertTrue(tasks.canSend(current))
+        assertEquals(original,tasks.originalQuestion(current))
+        val other=ledger.begin("b","角色乙的私人问题","fixture")
+        store.writableDatabase.execSQL("UPDATE research_tasks SET source_id=? WHERE id=?",arrayOf<Any>(other.userMessageId,next))
+        assertNull(tasks.originalQuestion(current))
+        store.writableDatabase.execSQL("UPDATE research_tasks SET source_id=? WHERE id=?",arrayOf<Any>(turn.userMessageId,next))
         CompanionRepository(store).forget("a",turn.userMessageId)
         assertFalse(tasks.canSend(current))
+        assertNull(tasks.originalQuestion(current))
     }
     @Test fun replacingOrDeletingRoleRevokesOnlyItsUnpublishedWork()=runBlocking {
         val repo=RoleArchiveRepository(store)

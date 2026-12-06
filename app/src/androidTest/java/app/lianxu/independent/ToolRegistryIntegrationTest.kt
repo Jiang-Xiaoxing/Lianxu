@@ -34,6 +34,7 @@ class ToolRegistryIntegrationTest {
     private val reviews=CopyOnWriteArrayList<Pair<String,String>>()
     private val answers=CopyOnWriteArrayList<String>()
     private val readUrls=CopyOnWriteArrayList<String>()
+    private val searchQueries=CopyOnWriteArrayList<String>()
     private val searched=CopyOnWriteArrayList<Pair<String,String>>()
     private val searchOnMain=CopyOnWriteArrayList<Boolean>()
     private lateinit var previous:ToolboxApi
@@ -87,6 +88,7 @@ class ToolRegistryIntegrationTest {
             override suspend fun search(provider:String,key:String,question:String):List<ResearchEvidence>{
                 searchOnMain+=(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
                 searched+=provider to key
+                searchQueries+=question
                 if(searchGate){started.complete(Unit);release.await()}
                 if(searchArticles)return listOf(
                     requireNotNull(publicEvidence("过往活动",otherArticle,"去年的目录。","搜索摘要（未读原文）")),
@@ -256,8 +258,9 @@ class ToolRegistryIntegrationTest {
             vault.setPurpose(ModelPurpose.RESEARCH,"helper-article")
         }
         ui.runOnIdle{vm.open("chat","seed-lin")}
+        fun original(n:Int)="请核对书展地点，第"+n+"次：只告诉我核对码和展览所在的楼层。"
         fun runTurn(n:Int):ResearchTask{
-            send("请核对书展地点，第"+n+"次")
+            send(original(n))
             ui.waitUntil(30000){vm.researchRows.count{it.backend=="search"&&it.state=="done"&&it.message>0}==n}
             return vm.researchRows.filter{it.backend=="search"&&it.state=="done"}.maxBy{it.message}
         }
@@ -269,6 +272,8 @@ class ToolRegistryIntegrationTest {
         assertEquals(listOf(article),readUrls.toList())
         assertTrue("读原文：" in reviews.single().first)
         assertTrue(article in reviews.single().second && otherArticle in reviews.single().second && bodyOnlyFact !in reviews.single().second)
+        assertTrue("公开书展地点" in reviews.single().second)
+        assertFalse("只告诉我核对码" in reviews.single().second)
         val full="网页正文："+bodyOnlyFact
         val summary="搜索摘要（未读原文）：原文里有楼层。"
         assertTrue(full in answers.single() && summary !in answers.single())
@@ -297,6 +302,11 @@ class ToolRegistryIntegrationTest {
         assertTrue(ResearchEvidence.decode(disabled.evidence).all{it.excerpt.startsWith("搜索摘要（未读原文）")})
         assertEquals(listOf(article),readUrls.toList())
         assertEquals(List(3){"bocha"},searched.map{it.first})
+        assertEquals(List(3){"公开书展地点"},searchQueries.toList())
+        answers.forEachIndexed { index, input ->
+            assertTrue(original(index+1) in input)
+            assertTrue((1..3).filter { it!=index+1 }.none { original(it) in input })
+        }
     }
     private fun send(text:String){
         ui.waitUntil(15000){vm.isReadingChat("seed-lin")&&vm.chatInputAvailable&&!vm.summaryGuard("seed-lin",false).sendBlocked}

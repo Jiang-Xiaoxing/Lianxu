@@ -53,11 +53,16 @@ internal class ResearchTasks(val store:Store) {
             }
         fun enabled(db:SQLiteDatabase, backend:String) = !exists(db,"SELECT 1 FROM research_disabled WHERE backend=?",backend)
         private fun exists(db:SQLiteDatabase, sql:String,vararg args:String) = db.rawQuery(sql,args).use { it.moveToFirst() }
-        private fun valid(db:SQLiteDatabase,t:ResearchTask) = exists(db,"""SELECT 1 FROM chat_turns t
+        private const val VALID_SOURCE = """FROM research_tasks r
+            JOIN chat_turns t ON t.id=r.turn_id AND t.friend_id=r.friend_id AND t.source_revision=r.revision
+            JOIN messages m ON m.id=t.user_message_id AND m.id=r.source_id AND m.friend_id=r.friend_id AND m.mine=1
             LEFT JOIN message_state u ON u.message_id=t.user_message_id LEFT JOIN message_state a ON a.message_id=t.assistant_message_id
-            WHERE t.friend_id=? AND t.id=? AND t.source_revision=? AND COALESCE(u.deleted,0)=0 AND COALESCE(a.deleted,0)=0
-            AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)""",
-            t.role,t.turn,t.revision.toString()) && CompanionRepository.aiAllowed(db,t.role,t.source)
+            WHERE r.id=? AND COALESCE(u.deleted,0)=0 AND COALESCE(a.deleted,0)=0
+            AND NOT EXISTS(SELECT 1 FROM memory_retired f WHERE f.friend_id=r.friend_id AND f.source_user_id=r.source_id AND f.source_version=r.revision)
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.friend_id AND b.source_id=r.source_id)"""
+        private const val ACTIVE_SOURCE = VALID_SOURCE + """ AND r.state='working'
+            AND NOT EXISTS(SELECT 1 FROM research_disabled d WHERE d.backend=r.backend)"""
+        private fun valid(db:SQLiteDatabase,t:ResearchTask) = exists(db,"SELECT 1 $VALID_SOURCE",t.id)
         fun history(db:SQLiteDatabase,role:String):List<Message> = db.rawQuery("""SELECT m.id,CASE WHEN r.state IN ('tool_offline','offline') THEN
             '上次查询「' || r.question || '」因工具或网络连不上而未完成。' || CASE WHEN r.state='tool_offline' THEN m.body ELSE '' END
             ELSE m.body END,m.created FROM research_tasks r
@@ -69,8 +74,12 @@ internal class ResearchTasks(val store:Store) {
         }
     }
     suspend fun canSend(task:ResearchTask) = repo.read { db ->
-        exists(db,"SELECT 1 FROM research_tasks WHERE id=? AND state='working'",task.id) &&
-            enabled(db,task.backend) && valid(db,task)
+        exists(db,"SELECT 1 $ACTIVE_SOURCE",task.id)
+    }
+    suspend fun originalQuestion(task:ResearchTask):String? = repo.read { db ->
+        db.rawQuery("SELECT substr(m.body,1,2000) $ACTIVE_SOURCE",arrayOf(task.id)).use {
+            if(it.moveToFirst()) it.getString(0).ifBlank { task.question } else null
+        }
     }
     suspend fun list()=repo.read { tasks(it,"1") }
     suspend fun one(id:String)=repo.read { tasks(it,"id=?",id).singleOrNull() }
