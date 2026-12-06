@@ -138,7 +138,7 @@ internal object ResearchRuntime {
         suspend fun model(credential:ModelCredential,guide:String,input:String,images:List<WireImage> = emptyList()):String {
             check(validStamp(store,access,task.backend,task.stamp) && tasks.canSend(task)){"模型配置已变化"}
             val request=TextChatRequest(listOf(WireMessage("system",guide),WireMessage("user",input.take(6000),images=images)),
-                outputLimit=minOf(400,credential.config.outputTokens),timeoutMillis=30_000)
+                outputLimit=ModelTokenPolicy.researchOutputLimit(credential.config),timeoutMillis=30_000)
             val result=client.complete(credential.config,credential.key,request)
             if(result !is TextChatResult.Success || result.text.isBlank() || result.text.length>2400)error("资料整理未完成")
             return result.text

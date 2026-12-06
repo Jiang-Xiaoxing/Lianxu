@@ -12,6 +12,12 @@ class ModelTokenPolicyTest {
         assertEquals(ModelTokenDefaults(1000000,65536,32768),ModelTokenPolicy.defaults("mimo","https://api.xiaomimimo.com/v1","mimo-v2.6-pro"))
         assertEquals(ModelTokenDefaults(400000,65536,32768),ModelTokenPolicy.defaults("openai","https://api.openai.com/v1","gpt-5-mini-2025-08-07"))
     }
+    @Test fun researchAllowsRoomForReasoningWithinItsOwnAndTheConfiguredLimit() {
+        val model = config("opendesign-go", "https://amr-link.open-design.ai/v1", "minimax-m4")
+        assertEquals(2048, ModelTokenPolicy.researchOutputLimit(model.copy(outputTokens = 4096)))
+        assertEquals(128, ModelTokenPolicy.researchOutputLimit(model.copy(outputTokens = 128)))
+    }
+
     @Test fun neverInferCapacityFromSimilarNameOrDifferentEndpoint(){
         for(c in listOf(config(model="mimo-v2.6-pro-unverified"),config(base="https://example.com/v1"),config(provider="custom"),config(base="https://api.xiaomimimo.com.attacker.example/v1"),config(base="https://api.xiaomimimo.com/v1/other"))){
             assertNull(ModelTokenPolicy.capability(c));assertEquals(ModelTokenDefaults(),ModelTokenPolicy.defaults(c.providerId,c.baseUrl,c.modelId))

@@ -58,6 +58,8 @@ object ModelTokenPolicy {
             else -> null
         }
     }
+    // 研究模型的推理与可见正文可能共用输出额度；后台每步仍独立封顶。
+    internal fun researchOutputLimit(config: ModelConfig): Int = minOf(config.outputTokens, 2048)
     fun acceptsRequest(config:ModelConfig,output:Int)=output in 1..(capability(config)?.maxOutput?:MAX_OUTPUT)&&output<config.contextTokens
 }
 
