@@ -228,7 +228,10 @@ private val toolboxCards=mapOf(
             }
         }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){if(error.isEmpty())CircularProgressIndicator()}
     }
-    if(adding) AddExternalToolSheet(registry){adding=false;registry.clearError()}
+    if(adding) AddExternalToolSheet(registry,openBuiltin={
+        adding=false
+        vm.open("toolbox-plugin",ToolRegistry.BILIBILI)
+    }){adding=false;registry.clearError()}
 }
 
 @Composable internal fun ToolboxImageScreen(vm:AppState,state:ModelConfigState=viewModel()){
