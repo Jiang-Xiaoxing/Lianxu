@@ -4,6 +4,12 @@ import org.junit.Test
 import java.time.ZoneId
 
 class ChatTimelineTest {
+    @Test fun standaloneDeliverySeparatesAdjacentMessagesAndKeepsStableKeys(){
+        val messages=(1L..5L).map{Message(it,"role","内容",false,60000L)}
+        val rows=chatTimeline(messages,standalone=setOf(3L)).filterIsInstance<ChatRow.Group>()
+        assertEquals(listOf(listOf(1L,2L),listOf(3L),listOf(4L,5L)),rows.map{g->g.value.messages.map{it.id}})
+        assertEquals(listOf("group-1","group-3","group-4"),rows.map{it.key})
+    }
     @Test fun groupsOnlySameRoleCharacterAndMinute(){
         fun m(id:Long,friend:String,mine:Boolean,time:Long)=Message(id,friend,"合成",mine,time)
         val groups=clusterMessages(listOf(m(1,"a",false,60000),m(2,"a",false,61000),m(3,"a",true,62000),m(4,"b",true,63000),m(5,"b",true,120000)),ZoneId.of("UTC"))
