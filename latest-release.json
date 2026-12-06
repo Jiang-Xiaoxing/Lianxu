@@ -1,0 +1,10 @@
+{
+  "versionCode": 85,
+  "versionName": "1.0.8",
+  "highlights": [
+    "聊天支持自定义表情包，也可以调节回复前的等待时间。",
+    "长按消息可以朗读原话，聊天界面会提示新消息和未读数量。",
+    "完整本地备份支持流式读写，聊天记录与记忆可以一起迁移。"
+  ],
+  "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest"
+}

@@ -87,7 +87,7 @@ class MainActivity:ComponentActivity(){
     LaunchedEffect(vm.page,vm.friends.isNotEmpty()){
         if(vm.page=="chat"&&vm.friends.isNotEmpty()&&encounter.destination==FirstEncounterDestination.CREATE){creationDraft=RoleCreationDraft();encounter=encounter.returned()}
     }
-    if(vm.ready&&vm.friends.isNotEmpty())LocalUpdateNotice(vm)
+    if(vm.ready) LocalUpdateNotice(vm)
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val chatState=rememberSaveableStateHolder()
     var rememberedChatIds by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}

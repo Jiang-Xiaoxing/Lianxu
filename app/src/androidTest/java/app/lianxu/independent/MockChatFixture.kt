@@ -91,10 +91,13 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
     private lateinit var previousDatabase:String
     private lateinit var previousNamespace:String
     private lateinit var previousClient:()->TextChatClient
+    private lateinit var previousFeed:suspend () -> ReleaseManifest
     override fun before(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         previousDatabase=AppServices.databaseName;previousNamespace=AppServices.vaultNamespace;previousClient=AppServices.createTextClient
         AppServices.databaseName=database;AppServices.vaultNamespace=namespace
+        previousFeed = AppServices.releaseFeed
+        AppServices.releaseFeed = { throw java.io.IOException("更新服务未接入此测试夹具") }
         seedLegacyTestRoles(context,database)
         runBlocking { val store=Store(context,database); try {
             val code=InstalledBuild.read(context).versionCode
@@ -116,6 +119,7 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
         }}
     }
     override fun after(){
+        AppServices.releaseFeed = previousFeed
         AppServices.createTextClient=previousClient;AppServices.databaseName=previousDatabase;AppServices.vaultNamespace=previousNamespace
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         ModelVault(context,namespace).let{v->v.list().forEach{v.delete(it.id)}}

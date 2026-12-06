@@ -36,6 +36,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     override fun onCleared(){chatBinding.detach(this);chatDrafts.values.forEach{it.image.value?.close()};super.onCleared()}
     internal var imagePickerRole:String?=null
     private val store = Store(application,AppServices.databaseName)
+    internal val releaseCheck by lazy { ReleaseCheck.forApp(application, store, viewModelScope) }
     private val ledger=ChatLedger(store)
     private val modelVault=ModelVault(application,vaultNamespace,store)
     private val diagnosticClient=LoggedTextChatClient(client)

@@ -27,6 +27,7 @@ private class BadgeArt(val paper:Color,val ink:Color,body:String,detail:String){
     val lines=detail.takeIf{it.isNotEmpty()}?.let{PathParser().parsePathString(it).toPath()}
 }
 private val badgeArt=mapOf(
+    "check-release" to BadgeArt(Color(0xFFE7F1EC),Color(0xFF357553),"M12 2.5a9.5 9.5 0 1 1 0 19a9.5 9.5 0 1 1 0-19Z","M12 17V7 M7.5 11.5 12 7l4.5 4.5"),
     "voice" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 11h2v2H4Z","M8 8v8 M12 4v16 M16 7v10 M20 10v4"),
     "play" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M8.5 6.4c0-1.15 1.26-1.85 2.25-1.24l8.35 5.1c.94.58.94 1.94 0 2.52l-8.35 5.1c-.99.61-2.25-.09-2.25-1.24V6.4Z",""),
     "design" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M10.5 4.2 Q11.5 9.5 16.5 11.5 Q11.5 13.5 10.5 19 Q9.5 13.5 4.5 11.5 Q9.5 9.5 10.5 4.2Z","M18 4v4.2 M15.9 6.1h4.2 M17.2 15.8v2.8 M15.8 17.2h2.8"),

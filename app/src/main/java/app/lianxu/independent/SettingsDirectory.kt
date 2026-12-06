@@ -66,6 +66,18 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
         }
         SectionLabel("应用")
         DirectoryGroup {
+            val check = vm.releaseCheck
+            val description = when (check.status) {
+                ReleaseStatus.Idle -> "当前 v" + check.installed.versionName
+                ReleaseStatus.Checking -> "正在检查…"
+                ReleaseStatus.Available -> "发现新版本"
+                ReleaseStatus.Latest -> "已是最新版本"
+                ReleaseStatus.Offline -> "暂时连不上，点此重试"
+            }
+            DirectoryRow("check-release", "检查更新", description, "settings-check-release",
+                enabled = check.status != ReleaseStatus.Checking, compactDescription = true,
+                versionBadge = check.available?.let { "v" + it.version }, onClick = check::manualCheck)
+            DirectoryDivider()
             DirectoryRow("updates","更新说明","随安装包保存，可随时回看","settings-updates"){vm.open("settings-updates")}
             DirectoryDivider()
             DirectoryRow("about","关于恋叙","作者、版本、许可与致谢","settings-info"){vm.open("settings-info")}
@@ -82,13 +94,17 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
     HorizontalDivider(Modifier.padding(start=64.dp,end=14.dp),thickness=.5.dp,color=Line)
 }
 
-@Composable internal fun DirectoryRow(icon:String,title:String,description:String,tag:String,descriptionTag:String="",value:String="",onClick:()->Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable(role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+@Composable internal fun DirectoryRow(icon:String,title:String,description:String,tag:String,descriptionTag:String="",value:String="",
+    enabled:Boolean=true, compactDescription:Boolean=false, versionBadge:String?=null, onClick:()->Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
         DirectoryBadge(icon);Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(title,color=SettingsInk,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium)
-            Text(description,Modifier.then(if(descriptionTag.isEmpty())Modifier else Modifier.testTag(descriptionTag)),style=MaterialTheme.typography.bodySmall,color=SettingsMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(description,Modifier.then(if(descriptionTag.isEmpty())Modifier else Modifier.testTag(descriptionTag)),style=MaterialTheme.typography.bodySmall,color=SettingsMuted,maxLines=if(compactDescription) 1 else 2,overflow=TextOverflow.Ellipsis)
         }
+        if (versionBadge != null) Text(versionBadge,
+            Modifier.background(ConfigSuccess.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=9.dp,vertical=3.dp),
+            color=ConfigSuccess,style=MaterialTheme.typography.labelMedium,maxLines=1)
         if(value.isNotEmpty()) Text(value,color=Muted,style=MaterialTheme.typography.bodySmall)
         Spacer(Modifier.width(10.dp));Text("›",color=Muted,fontSize=19.sp)
     }
@@ -110,6 +126,7 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
             horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("恋叙", style=BrandStyle, color=Ink)
             Text("安静陪伴，数据留在自己手里",style=MaterialTheme.typography.bodySmall,color=Muted)
+            Text("启动时会自动检查是否有新版本。",style=MaterialTheme.typography.bodySmall,color=Muted)
             Text(build?.versionLabel ?: "暂时无法读取", Modifier.testTag("settings-version")
                 .background(MaterialTheme.colorScheme.surfaceContainer,RoundedCornerShape(50)).padding(horizontal=12.dp,vertical=4.dp),
                 style=MaterialTheme.typography.labelMedium,color=Ink)
