@@ -108,8 +108,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             prefs(db).forEach{(k,v)->when{ k in globalKeys->settings.addProperty(k,v);k in represented||ignored(k)->Unit;else->error("存在尚未分类的持久设置，已停止以避免生成不完整备份") }}
         }
         settings[ToolboxPreferences.ORDER_KEY]?.let { stored ->
-            val order=ToolboxPreferences.order(stored.asString)
-            if(order.last()=="stickers")settings.addProperty(ToolboxPreferences.ORDER_KEY,ToolboxPreferences.encodeOrder(order.dropLast(1)))
+            settings.addProperty(ToolboxPreferences.ORDER_KEY,ToolboxPreferences.forBackup(stored.asString))
         }
         val models=JsonArray();val selections=JsonObject();if(id==null){val saved=vault.backup(includeKeys);saved.first.forEach{models.add(modelJson(it,includeKeys))};saved.second.forEach{(p,v)->if (p != ModelPurpose.RESEARCH || v.isNotEmpty()) selections.addProperty(p.key,v)}}
         val root=JsonObject().apply{addProperty("scope",if(id==null)"all" else "role");add("roles",roles);add("preferences",settings);add("models",models);add("selections",selections);addProperty("includesKeys",includeKeys)}

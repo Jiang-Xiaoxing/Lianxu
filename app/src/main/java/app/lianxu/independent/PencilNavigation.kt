@@ -120,6 +120,18 @@ private val badgeArt=mapOf(
     Canvas(Modifier.size(box)) {
         withTransform({scale(size.width/24f,size.height/24f,pivot=Offset.Zero)}) {
             when(kind) {
+                "globe"->{
+                    drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
+                    drawOval(iconColor,Offset(8f,3f),androidx.compose.ui.geometry.Size(8f,18f),style=IconStroke)
+                    drawLine(iconColor,Offset(3f,12f),Offset(21f,12f),IconStroke.width,cap=StrokeCap.Round)
+                }
+                "browser"->{
+                    drawPath(Path().apply{
+                        addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(3f,4f,21f,20f),2f,2f))
+                        moveTo(3f,9f);lineTo(21f,9f)
+                    },iconColor,style=IconStroke)
+                    drawCircle(iconColor,1f,Offset(6f,6.5f))
+                }
                 "film"->{
                     drawPath(Path().apply{addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(3f,5f,21f,19f),2f,2f))
                         for(x in listOf(7f,17f)){moveTo(x,5f);lineTo(x,19f)}

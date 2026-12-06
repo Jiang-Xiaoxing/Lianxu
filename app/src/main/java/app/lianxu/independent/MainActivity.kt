@@ -140,6 +140,8 @@ class MainActivity:ComponentActivity(){
             "toolbox"->ToolboxScreen(vm)
             "role-voice"->BreezeRoleSettings(vm)
             "toolbox-stickers"->StickerLibrary(vm)
+            "toolbox-network"->NetworkPage(vm)
+            "toolbox-plugin"->ExternalToolPage(vm,route.second)
             "toolbox-image"->ToolboxImageScreen(vm)
             "toolbox-video"->ToolboxVideoScreen(vm)
             "toolbox-memory"->ToolboxMemoryScreen(vm)

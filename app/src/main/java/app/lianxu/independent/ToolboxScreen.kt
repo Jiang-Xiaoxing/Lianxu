@@ -52,6 +52,13 @@ private val toolboxCards=mapOf(
 )
 
 @Composable internal fun ToolboxScreen(vm:AppState){
+    val registry=rememberToolSettings(vm.processing.store)
+    val plugins=registry.settings?.plugins.orEmpty()
+    var pluginOrder by remember{mutableStateOf(emptyList<String>())}
+    val pluginKeys=plugins.map{"external:"+it.id}
+    LaunchedEffect(pluginKeys){pluginOrder=pluginKeys}
+    LaunchedEffect(registry.busy,registry.error){if(!registry.busy && registry.error.isNotEmpty()) pluginOrder=pluginKeys}
+    var adding by rememberSaveable{mutableStateOf(false)}
     var order by remember{mutableStateOf(ToolboxPreferences.defaultOrder)}
     var saved by remember{mutableStateOf(order)}
     var ready by remember{mutableStateOf(false)}
@@ -89,12 +96,25 @@ private val toolboxCards=mapOf(
         if(from<0||target !in order.indices||from==target)return
         order=order.toMutableList().apply{removeAt(from);add(target,id)}
     }
+    fun restoreOrder(){
+        order=saved
+        pluginOrder=registry.settings?.plugins.orEmpty().map{"external:"+it.id}
+    }
+    fun movePlugin(id:String,target:String){
+        val from=pluginOrder.indexOf(id)
+        val to=pluginOrder.indexOf(target)
+        if(from>=0 && to>=0 && from!=to) pluginOrder=pluginOrder.toMutableList().apply{removeAt(from);add(to,id)}
+    }
+    fun savePlugins(){
+        val ids=pluginOrder.map{it.removePrefix("external:")}
+        registry.run("插件顺序未保存，请重试。",{reorderPlugins(ids)})
+    }
     fun reorder(){
         val id=dragged?:return
         val info=list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?:return
         val center=dragTop+info.size/2f
         val target=list.layoutInfo.visibleItemsInfo.firstOrNull{it.key!=id&&center>=it.offset&&center<=it.offset+it.size}?:return
-        move(id,order.indexOf(target.key))
+        if(id.startsWith("external:")) movePlugin(id,target.key.toString()) else move(id,order.indexOf(target.key))
     }
     LaunchedEffect(dragged){
         while(dragged!=null){
@@ -112,17 +132,19 @@ private val toolboxCards=mapOf(
             awaitEachGesture{
                 awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial);multiTouch=false
                 do{val event=awaitPointerEvent(PointerEventPass.Initial)
-                    if(event.changes.count{it.pressed}>1){multiTouch=true;if(dragged!=null){dragged=null;order=saved}}
+                    if(event.changes.count{it.pressed}>1){multiTouch=true;if(dragged!=null){dragged=null;restoreOrder()}}
                 }while(event.changes.any{it.pressed})
             }
         }.pointerInput(ready){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false)
-                if(!ready||busy||multiTouch||settling!=null)return@awaitEachGesture
+                if(!ready||busy||registry.busy||multiTouch||settling!=null)return@awaitEachGesture
                 val held=awaitLongPressOrCancellation(down.id)?:return@awaitEachGesture
                 if(multiTouch)return@awaitEachGesture
                 val item=list.layoutInfo.visibleItemsInfo.firstOrNull{held.position.y>=it.offset&&held.position.y<=it.offset+it.size}?:return@awaitEachGesture
-                dragged=item.key as String;dragTop=item.offset.toFloat();pointerY=held.position.y
+                val key=item.key as? String ?:return@awaitEachGesture
+                if(key !in order && key !in pluginOrder) return@awaitEachGesture
+                dragged=key;dragTop=item.offset.toFloat();pointerY=held.position.y
                 try{while(dragged!=null){
                     // Claim movement before LazyColumn's scroll handler; ordinary drags still scroll.
                     val event=awaitPointerEvent(PointerEventPass.Initial)
@@ -132,13 +154,35 @@ private val toolboxCards=mapOf(
                     if(!change.pressed){
                         val id=dragged?:break
                         val offset=dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?.offset?:dragTop.toInt())
-                        dragged=null;settling=id;save()
+                        dragged=null;settling=id;if(id.startsWith("external:"))savePlugins() else save()
                         scope.launch{try{settle.snapTo(offset);settle.animateTo(0f,spring(dampingRatio=1f,stiffness=500f))}finally{settling=null}}
                         break
                     }
-                }}finally{if(dragged!=null){dragged=null;order=saved}}
+                }}finally{if(dragged!=null){dragged=null;restoreOrder()}}
             }
         },state=list,contentPadding=PaddingValues(horizontal=UiSpace.page,vertical=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+            item("builtin-header"){ToolSection("恋叙自带","内置能力")}
+            item(ToolboxPreferences.NETWORK){
+                val settings=registry.settings
+                val badge=when {
+                    settings==null -> "…"
+                    settings.search && settings.provider !in settings.keyed -> "搜索待配密钥"
+                    settings.search && settings.read -> "2 项可用"
+                    settings.search || settings.read -> "1 项可用"
+                    settings.browser -> "浏览器待接入"
+                    else -> "未开启"
+                }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)
+                    .clickable(role=Role.Button){vm.open("toolbox-network")}.testTag("tool-card-network").padding(16.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                    ToolIcon("globe")
+                    Column(Modifier.weight(1f)){
+                        Text("联网",style=MaterialTheme.typography.titleSmall,color=Ink)
+                        Text("让她自己查公开资料、读网页",style=MaterialTheme.typography.bodySmall,color=Muted)
+                    }
+                    ToolBadge(badge)
+                }
+            }
             items(order,key={it}){id->
                 val card=toolboxCards.getValue(id);val lifted=id==dragged||id==settling
                 val elevation by animateDpAsState(if(lifted)7.dp else 1.dp,label="toolbox-lift")
@@ -148,7 +192,7 @@ private val toolboxCards=mapOf(
                     }.shadow(elevation,shape).clip(shape).background(Paper)
                     .clickable(enabled=ready&&!busy,role=Role.Button){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-$id")}
                     .testTag("tool-card-$id").semantics{
-                        stateDescription="第 ${order.indexOf(id)+1} 项，可长按拖动排序"
+                        stateDescription="内置工具第 ${order.indexOf(id)+2} 项，可长按拖动排序"
                         customActions=if(ready&&!busy&&dragged==null&&settling==null)buildList{
                             val index=order.indexOf(id)
                             if(index>0)add(CustomAccessibilityAction("向上移动"){move(id,index-1);save();true})
@@ -162,8 +206,29 @@ private val toolboxCards=mapOf(
                     }
                 }
             }
+            item("external-header"){ToolSection("外部插件","可添加 · 只读公开内容")}
+            items(pluginOrder,key={it}){key->
+                val plugin=plugins.firstOrNull{"external:"+it.id==key} ?:return@items
+                val lifted=key==dragged||key==settling
+                val modifier=Modifier.animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
+                    translationY=when(key){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==key}?.offset?:dragTop.toInt());settling->settle.value;else->0f}
+                }.semantics{
+                    val index=pluginOrder.indexOf(key)
+                    customActions=if(!registry.busy)buildList {
+                        if(index>0)add(CustomAccessibilityAction("向上移动"){movePlugin(key,pluginOrder[index-1]);savePlugins();true})
+                        if(index<pluginOrder.lastIndex)add(CustomAccessibilityAction("向下移动"){movePlugin(key,pluginOrder[index+1]);savePlugins();true})
+                    }else emptyList()
+                }
+                ExternalToolCard(plugin,modifier){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-plugin",plugin.id)}
+            }
+            item("external-add"){ AddExternalToolEntry(!registry.busy&&registry.settings!=null){adding=true} }
+            item("external-note"){ Text("关掉或移除插件，都不会删掉以前的聊天记录。",color=Muted,style=MaterialTheme.typography.bodySmall) }
+            if(registry.error.isNotBlank())item("external-load-error"){
+                TextButton({registry.run("暂时读不到工具设置，请重试。",{}){restoreOrder()}}){Text(registry.error+" 重新读取")}
+            }
         }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){if(error.isEmpty())CircularProgressIndicator()}
     }
+    if(adding) AddExternalToolSheet(registry){adding=false;registry.clearError()}
 }
 
 @Composable internal fun ToolboxImageScreen(vm:AppState,state:ModelConfigState=viewModel()){
