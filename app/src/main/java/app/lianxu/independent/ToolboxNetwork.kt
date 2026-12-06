@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import com.fleeksoft.ksoup.Ksoup
 import com.prof18.klead.Klead
 import com.prof18.klead.KleadOptions
 import com.prof18.klead.KleadOutput
@@ -101,20 +102,58 @@ internal class ToolboxNetwork(
 
         internal suspend fun extractPage(url: String, html: String): List<ResearchEvidence> {
             if (html.isBlank()) return emptyList()
-            val parsed = Klead.parseHtml(html,url,KleadOptions(setOf(KleadOutput.MARKDOWN)))
+            val parsed = Klead.parseHtml(html,url,KleadOptions(setOf(KleadOutput.MARKDOWN, KleadOutput.HTML)))
             val body = parsed.content.requireMarkdown().trim()
             if (body.isEmpty() || body == parsed.metadata.title ||
                 Regex("""^(please enable javascript|you need to enable javascript|请开启\s*javascript|请启用\s*javascript).{0,100}$""",RegexOption.IGNORE_CASE).matches(body))
                 return emptyList()
-            return listOfNotNull(publicEvidence(parsed.metadata.title.orEmpty().ifBlank { PublicWeb.url(url).host },url,body,"网页正文"))
+            val text = if (body.length >= EVIDENCE_LIMIT) body else
+                restoreArticleLists(html, parsed.content.requireHtml(), body)
+            return listOfNotNull(publicEvidence(parsed.metadata.title.orEmpty().ifBlank { PublicWeb.url(url).host },url,text,"网页正文"))
+        }
+
+        // A link-heavy reference list can be removed as “related links” even inside the article.
+        private fun restoreArticleLists(html: String, extractedHtml: String, markdown: String): String {
+            val document = Ksoup.parse(html)
+            document.select("nav, aside, header, footer, script, style, template, noscript, form, [hidden], [inert], [aria-hidden=true], [role=navigation], .breadcrumb, .breadcrumbs, .toc, .navigation, .menu").remove()
+            val invisible = Regex("""(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b""", RegexOption.IGNORE_CASE)
+            document.select("[style]").filter { invisible.containsMatchIn(it.attr("style")) }.forEach { it.remove() }
+            val lists = document.select("ul, ol")
+            if (lists.isEmpty()) return markdown
+            val retained = Ksoup.parse(extractedHtml).text()
+            val section = "article, main, [role=main]"
+            val articles = document.select("p").filter { p ->
+                val prefix = p.text().take(80)
+                prefix.isNotBlank() && prefix in retained
+            }.mapNotNull { it.closest(section) }.toSet()
+            return buildString {
+                append(markdown)
+                for (list in lists) {
+                    if (length >= EVIDENCE_LIMIT) break
+                    if (list.closest(section) !in articles) continue
+                    val heading = list.previousElementSibling() ?: continue
+                    if (heading.normalName() !in setOf("h2", "h3", "h4", "h5", "h6")) continue
+                    val label = heading.text()
+                    for (item in list.children()) {
+                        if (length >= EVIDENCE_LIMIT) break
+                        if (item.normalName() != "li") continue
+                        val text = item.text()
+                        if (text.isBlank() || text in retained || contains(text)) continue
+                        if (label.isNotBlank() && label !in retained && !contains(label)) append("\n\n").append(label)
+                        append("\n- ").append(text)
+                    }
+                }
+            }
         }
     }
 }
 
 internal fun JSONObject.text(key: String) = (opt(key) as? String)?.trim().orEmpty()
 
+private const val EVIDENCE_LIMIT = 1200
+
 internal fun publicEvidence(title: String, url: String, text: String, provenance: String): ResearchEvidence? {
     if (title.isBlank() || text.isBlank()) return null
     val href = try { PublicWeb.url(url).toString() } catch (_: IOException) { return null }
-    return ResearchEvidence(title.trim().take(160),href,(provenance+"："+text.trim()).take(1200))
+    return ResearchEvidence(title.trim().take(160),href,(provenance+"："+text.trim()).take(EVIDENCE_LIMIT))
 }

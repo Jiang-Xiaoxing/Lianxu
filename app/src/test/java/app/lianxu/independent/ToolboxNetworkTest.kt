@@ -103,6 +103,34 @@ class ToolboxNetworkTest {
         assertEquals(3,server.requestCount)
     }
 
+    @Test fun publicArticleRetainsItsReferenceListWithoutRepeatingItOrIncludingNavigation() = runBlocking {
+        val html = """
+            <html><head><title>Preserving newspaper archives</title></head><body>
+            <nav><h2>Navigation</h2><ul><li>Site-wide menu</li></ul></nav>
+            <main><article><h1>Preserving newspaper archives</h1>
+            <p>Our archive keeps the original paper records and provides public access to digitised copies. These are maintained for reference and educational purposes.</p>
+            <p>Appendix 19 and the following two specifications describe our indexing and preservation procedures. They can be consulted without an account.</p>
+            <h2>Further Reading</h2><ul>
+            <li>Appendix 19</li>
+            <li><a href="/guide/selection">Preservation Guide</a> (Series 71)</li>
+            <li><a href="/guide/index">Indexing Manual</a> (Series 83)</li>
+            <li hidden>Hidden item</li><li style="display: none">Hidden styled item</li></ul>
+            <nav><h2>Other sections</h2><ul><li>Article menu</li></ul></nav>
+            <script>privateScriptText()</script></article></main>
+            <footer><h2>Elsewhere</h2><ul><li>Footer menu</li></ul></footer></body></html>
+        """.trimIndent()
+        val text = ToolboxNetwork.extractPage(url(server, "/archive"), html).single().excerpt
+        assertTrue(text.startsWith("网页正文："))
+        assertTrue(text.contains("original paper records"))
+        for (label in listOf("Appendix 19", "Series 71", "Series 83")) {
+            assertTrue(label, text.contains(label))
+            assertEquals(text.indexOf(label), text.lastIndexOf(label))
+        }
+        for (noise in listOf("Site-wide menu", "Hidden item", "Hidden styled item", "Article menu", "privateScriptText", "Footer menu"))
+            assertFalse(noise, text.contains(noise))
+        assertTrue(text.length <= 1200)
+    }
+
     @Test fun rejectsLocalAndSpecialAddressesAndMissingRealCitations() {
         listOf("10.0.0.1","127.0.0.1","0.0.0.0","169.254.169.254","100.64.0.1","224.0.0.1","::ffff:127.0.0.1",
             "0:0:0:0:0:0:0:1","fc00::1","2002:0a00:0001::","64:ff9b::a00:1","2001:db8::1").forEach {

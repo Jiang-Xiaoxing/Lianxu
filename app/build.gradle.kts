@@ -31,6 +31,7 @@ tasks.withType<Test>().configureEach { maxHeapSize = "160m"; maxParallelForks = 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.prof18:klead:1.0.2")
+    implementation("com.fleeksoft.ksoup:ksoup:0.2.6")
     implementation("androidx.work:work-runtime:2.12.0")
     implementation("com.google.code.gson:gson:2.13.2")
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
