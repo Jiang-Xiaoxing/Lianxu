@@ -123,9 +123,6 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         return true
     }
     internal fun notificationShown(){notificationTarget=null}
-    internal fun showResearchQuestion(role:String,id:Long) {
-        if(page=="chat" && activeId==role && messages.any{it.friendId==role && it.id==id}) notificationTarget=id
-    }
     internal val roleArchive=RoleArchiveRepository(store)
     internal suspend fun importRoleArchive(preview:RoleArchiveRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease=ChatAttemptLease()):String {
         return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();id}

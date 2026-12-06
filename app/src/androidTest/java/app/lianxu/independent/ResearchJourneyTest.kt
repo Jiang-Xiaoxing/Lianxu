@@ -85,7 +85,7 @@ class ResearchJourneyTest {
             androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).hide(androidx.core.view.WindowInsetsCompat.Type.ime())
         }
         ui.waitForIdle();Thread.sleep(360)
-        val dir=File(inst.targetContext.getExternalFilesDir(null),"research-shots").apply{mkdirs()}
+        val dir=File(inst.targetContext.getExternalFilesDir(null),"receipt-polish-shots").apply{mkdirs()}
         val bitmap=inst.uiAutomation.takeScreenshot()
         try{File(dir,name+".png").outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}}finally{bitmap.recycle()}
     }
@@ -108,7 +108,11 @@ class ResearchJourneyTest {
         ui.onNodeWithTag("research-receipt-done").performScrollTo().assertIsDisplayed();shot("04-receipt")
         ui.onNodeWithTag("research-receipt-done").performClick()
         ui.onNodeWithTag("research-sources").performScrollTo().assertIsDisplayed();shot("05-sources")
-        ui.onNodeWithTag("research-origin").assertTextContains(question,substring=true)
+        ui.onNodeWithTag("research-origin").assertDoesNotExist()
+        val domain=ui.onNodeWithText("example.invalid ↗")
+        domain.assertIsDisplayed()
+        assertTrue(domain.fetchSemanticsNode().boundsInRoot.bottom<=ui.onNodeWithTag("message-input").fetchSemanticsNode().boundsInRoot.top)
+        ui.onNodeWithTag("research-capsule").assertDoesNotExist()
         val manager=inst.targetContext.getSystemService(NotificationManager::class.java)
         assertFalse(manager.activeNotifications.any{it.tag==ChatReplyNotifications.TAG && it.id==row.message.toInt()})
         send("刚才查到几点？")
@@ -123,6 +127,60 @@ class ResearchJourneyTest {
         finalFails=false;ui.onNodeWithTag("research-retry").performScrollTo().performClick()
         ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
         assertEquals(1,reads.get());assertEquals(4,vm.researchRows.last().steps)
+    }
+    @Test fun readingOldMessagesKeepsPositionUntilUserScrollsToReceipt(){
+        runBlocking {
+            val ledger=ChatLedger(vm.processing.store)
+            repeat(18){i->
+                val t=ledger.begin(role,"旧问题 "+i,"fixture")
+                ledger.finish(t.id,t.attempt,"旧回复 "+i)
+            }
+            withContext(Dispatchers.Main){vm.refreshChat()}
+        }
+        send(question);ui.waitUntil(12000){entered.isCompleted}
+        val history=ui.onNodeWithTag("chat-history")
+        val oldest=ui.onNodeWithTag("bubble-"+vm.messages.first{it.text=="旧问题 0"}.id+"-0",useUnmergedTree=true)
+        history.performScrollToIndex(0)
+        oldest.assertIsDisplayed()
+        gate.complete(Unit)
+        ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
+        oldest.assertIsDisplayed()
+        ui.onNodeWithText("查好了",substring=true).assertExists()
+        history.performScrollToNode(hasTestTag("research-receipt-done"))
+        ui.onNodeWithTag("research-capsule").assertDoesNotExist()
+    }
+    @Test fun memoriesShareTheBubbleEdgeAndOnlyOneDrawerOpens(){
+        val repo=vm.processing
+        val recalled="周末喜欢在旧书店看书。"
+        val written="这周想去河边书店。"
+        val message=runBlocking {
+            val old=repo.manualSave(role,null,recalled,MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER)
+            val saved=repo.manualSave(role,null,written,MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER)
+            val ledger=ChatLedger(repo.store)
+            val turn=ledger.begin(role,"还记得周末想去哪吗？","fixture")
+            val rows=listOf(mapOf<String,Any>("id" to old.id,"source_type" to "companion_memory","content" to MemoryForgetting.text(old,100.0){repo.describe(old)}.take(600)))
+            val refs=RecallContentCapture(repo,role).capture(rows,mapOf("status" to "found","results" to rows),listOf(RecallContentOrigin("memory",old.id,old.version,"full")))
+            ledger.recordActivity(turn.id,turn.attempt,ChatToolActivity("old",turn.attempt,"回想","success",kind=ChatToolActivity.READ,tool="agent_memory_read",recallRefs=refs))
+            ledger.recordActivity(turn.id,turn.attempt,ChatToolActivity("new",turn.attempt,"记下","success",kind=ChatToolActivity.WRITE,tool="agent_memory_update",memoryId=saved.id))
+            check(ledger.finish(turn.id,turn.attempt,"记得，我们这周去河边书店。"))
+            repo.store.messages().last{it.friendId==role}.id
+        }
+        ui.runOnUiThread { vm.open("chat",role) }
+        runBlocking { withContext(Dispatchers.Main){vm.refreshChat()} }
+        val recall=ui.onNodeWithTag("recall-toggle-old")
+        val write=ui.onNodeWithTag("tool-receipt-toggle-new")
+        recall.performScrollTo().assertIsDisplayed();write.assertIsDisplayed()
+        val bubble=ui.onNodeWithTag("message-"+message).fetchSemanticsNode().boundsInRoot
+        val chip=recall.fetchSemanticsNode().boundsInRoot
+        assertEquals(bubble.left,chip.left,1.5f);assertTrue(chip.top>bubble.bottom)
+        shot("08-memory-folded")
+        recall.performClick()
+        ui.onNodeWithTag("recall-results-old").performScrollTo()
+        ui.onNodeWithText(recalled,substring=true).assertExists();shot("09-memory-recalled")
+        write.performClick()
+        ui.onNodeWithTag("memory-peek-new").performScrollTo().assertTextContains(written)
+        ui.onNodeWithTag("recall-results-old").assertDoesNotExist()
+        shot("10-memory-written")
     }
     @Test fun queuedLookupFinishesThroughOrdinaryWorkManager() {
         val store=vm.processing.store
@@ -149,6 +207,9 @@ class ResearchJourneyTest {
         ui.onNodeWithTag("research-capsule").performClick()
         ui.onNodeWithText("取消这次查询").performClick()
         ui.waitUntil(20000){vm.researchRows.any{it.state=="cancelled" && it.message>0}}
+        ui.onNodeWithTag("research-notice-cancelled").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("已取消这次查询").assertExists()
+        shot("07-cancelled")
         gate.complete(Unit)
         send("就聊聊今天吧")
         assertTrue(vm.messages.none{it.text==finding})
@@ -158,6 +219,8 @@ class ResearchJourneyTest {
         fail=true;send(question);gate.complete(Unit)
         ui.waitUntil(20000){vm.researchRows.any{it.state=="failed" && it.message>0}}
         ui.onNodeWithTag("research-retry").performScrollTo().assertIsDisplayed();shot("06-retry")
+        ui.onNodeWithTag("research-capsule").assertDoesNotExist()
+        ui.onNodeWithText("重新查").assertIsDisplayed()
         fail=false;ui.onNodeWithTag("research-retry").performClick()
         ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
         assertEquals(1,vm.messages.count{it.text==finding})

@@ -78,10 +78,10 @@ class MemoryPillExpandUiTest {
         ui.onNodeWithTag("tool-receipt-toggle-${first.id}").performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${first.id}").fetchSemanticsNodes().isNotEmpty()}
         val firstRow=rows.single{it.id==first.memoryId}
-        ui.onNodeWithText("已保存").assertExists()
+        ui.onNodeWithText("已保存").assertDoesNotExist()
         ui.onNodeWithText(firstRow.text).assertExists()
         // 只展开了这一颗：另一颗的卡不存在，第二颗的「已保存」不出现。
-        assertEquals("一次只展开一颗",1,ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
+        assertEquals("只显示已保存的正文",0,ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
         val other=requireNotNull(saved.first{it.id!=first.id})
         ui.onNodeWithTag("memory-peek-${other.id}").assertDoesNotExist()
         // 再点一下收起。

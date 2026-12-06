@@ -81,14 +81,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
 
 /** Centered history state for a committed memory batch; one line, wraps instead of clipping at large font scales. */
 @Composable internal fun MemorySummaryPill(pill:MemoryPill,onClick:(()->Unit)?=null){
-    val shape=RoundedCornerShape(50)
-    val reveal=chatCapsuleReveal(memoryCapsuleKey(pill))
-    Row(Modifier.fillMaxWidth().padding(vertical=2.dp).testTag("memory-pill-${pill.batchId}"),horizontalArrangement=Arrangement.Center){
-        Row(Modifier.widthIn(max=280.dp).clip(shape).background(Paper).border(.5.dp,Line,shape).then(if(onClick==null)Modifier else Modifier.clickable(role=Role.Button,onClick=onClick)).padding(horizontal=12.dp,vertical=6.dp).testTag("memory-pill-box-${pill.batchId}"),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            ControlIcon("memory",androidx.compose.ui.graphics.lerp(Muted,GreenText,reveal),16.dp)
-            ChatCapsuleLabel(pill.text,reveal,MaterialTheme.typography.labelMedium,GreenText,loading="正在整理…",textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-        }
+    Row(Modifier.fillMaxWidth().testTag("memory-pill-"+pill.batchId),horizontalArrangement=Arrangement.Center){
+        HistoricalBatchChip(pill,onClick)
     }
 }
 
@@ -120,14 +114,26 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val pendingBody=remember(turns,previewTurn,previewAttempt){turns.firstOrNull{it.id==previewTurn&&it.attempt==previewAttempt&&it.state==TurnState.PENDING}?.assistantMessageId}
     val messages=remember(vm.messages,friend.id,pendingBody){vm.messages.filter{it.friendId==friend.id&&it.id!=pendingBody}}
     val entrance = remember(friend.id) { ChatBubbleEntranceTracker(messages.map { it.id }.toSet()) }
-    val latestRoleMessageId=messages.lastOrNull{!it.mine}?.id
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val latestSettled = vm.latestSettledMessage(friend.id)
     LaunchedEffect(friend.id, latestSettled, lifecycleState) {
         if (vm.isReadingChat(friend.id)) vm.markChatRead(friend.id)
     }
     val pills=remember(vm.memoryPills,friend.id){vm.memoryPills.filter{it.friendId==friend.id}}
-    val timeline=remember(messages,pills){chatTimeline(messages,pills)}
+    val researchMessages=remember(vm.researchRows,friend.id){vm.researchRows.filter{it.role==friend.id && it.message>0}.associateBy{it.message}}
+    val notices=remember(researchMessages){researchMessages.filterValues{it.state=="failed" || it.state=="cancelled"}}
+    val latestRoleMessageId=messages.lastOrNull{!it.mine && it.id !in notices}?.id
+    val attached=remember(messages,pills,notices,byUser){
+        val replies=messages.filterNot{it.mine}.mapTo(hashSetOf()){it.id}
+        pills.mapNotNull{pill->
+            val anchor=byUser[pill.afterMessageId]?.assistantMessageId ?: pill.afterMessageId
+            if(anchor in replies && anchor !in notices) anchor to pill else null
+        }.groupBy({it.first},{it.second})
+    }
+    val timeline=remember(messages,pills,notices,attached){
+        val placed=attached.values.flatten().toSet()
+        chatTimeline(messages,pills.filterNot{it in placed},notices.keys)
+    }
     val staticFrames=remember(turns,pills,preview?.turnId){buildMap{
         turns.forEach{turn->if(turn.id!=preview?.turnId && turn.toolActivities.isNotEmpty())putAll(chatCapsuleFrames(turn.toolActivities,emptyList(),turn.id))}
         putAll(chatCapsuleFrames(emptyList(),pills))
@@ -140,6 +146,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val capsuleUpdate=capsuleMotion.prepare(capsuleFrames,capsuleMotionNow(),durationScale)
     SideEffect{capsuleMotion.commit(capsuleUpdate)}
     val list=rememberLazyListState()
+    var readingOlder by remember(friend.id){mutableStateOf(false)}
+    val researching=vm.researchRows.any{it.role==friend.id && it.running}
+    LaunchedEffect(list,friend.id,researching){
+        snapshotFlow{list.isScrollInProgress to list.canScrollForward}.collect{(moving,more)->if(researching || moving || !more)readingOlder=more}
+    }
     val jump = remember(friend.id) { vm.memoryChatRequest.consume() }
     var highlighted by remember(friend.id) { mutableStateOf(false) }
     val highlightAlpha by androidx.compose.animation.core.animateFloatAsState(if(highlighted) .22f else 0f, label="memory-highlight")
@@ -278,9 +289,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
     }
     val colors=MaterialTheme.colorScheme
     // A receipt's opened card reads the stored row as it is now; it never replays tool arguments or the reply.
-    val memoryReader: suspend (String) -> StoredMemory? = remember(vm, friend.id) {
+    val memoryReader: suspend (String) -> StoredMemory? = remember(vm, friend.id,vm.processingRevision) {
         { id -> vm.processing.read { db -> vm.processing.memory(db, friend.id, id) } }
     }
+    val batchReader:suspend(String)->MemoryPillDetails=remember(vm,friend.id,vm.processingRevision){ {batch->vm.processing.memoryPillDetails(friend.id,batch)} }
     val recallReader:suspend(List<ChatToolActivity>)->List<RecallContentPart> = remember(vm,friend.id,vm.processingRevision){
         {items->vm.processing.recallContents(friend.id,items)}
     }
@@ -313,7 +325,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
         val id=messages.lastOrNull()?.id
         val target=vm.notificationTarget?:if(lastSeen==null)vm.companionReceipts.firstOrNull{r->r.readAt==null&&messages.any{it.id==r.messageId}}?.messageId else null
         if(target!=null){val index=timeline.indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==target}};if(index>=0){list.scrollToItem(index);vm.notificationShown();lastSeen=id}}
-        else if(id!=null&&id!=lastSeen&&timeline.isNotEmpty()){list.scrollToItem(timeline.lastIndex);lastSeen=id}
+        else if(id!=null&&id!=lastSeen&&timeline.isNotEmpty()){
+            if(id !in researchMessages || !readingOlder || lastSeen==null) list.showEndOf(timeline.lastIndex)
+            lastSeen=id
+        }
     }
     Box(Modifier.fillMaxSize()) {
     CompositionLocalProvider(LocalOpenBubble provides { menu=it }, LocalFocusedBubble provides menu?.anchor, LocalChatCapsuleMotion provides capsuleUpdate.events){
@@ -330,10 +345,16 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
             IconButton(onClick={vm.open("detail",friend.id)},modifier=Modifier.size(UiSpace.action).testTag("chat-role-detail").semantics{contentDescription="角色资料"}){ControlIcon("more")}
         }
-        val research=visibleResearch(vm.researchRows,friend.id)
+        val recentTask=visibleResearch(vm.researchRows,friend.id)
+        var visibleReceipt by remember(recentTask?.id,recentTask?.message){mutableStateOf(false)}
+        val research=recentTask?.takeIf{it.running || it.message==0L || (readingOlder && !visibleReceipt)}
+        fun receiptBounds(id:Long):Modifier = if(recentTask?.message!=id) Modifier else Modifier.onGloballyPositioned{
+            val pos=it.localToWindow(Offset.Zero)
+            if(!viewport.isEmpty && Rect(pos,it.size.toSize()).overlaps(viewport))visibleReceipt=true
+        }
         val capsuleTextHeight=with(androidx.compose.ui.platform.LocalDensity.current){MaterialTheme.typography.labelMedium.lineHeight.toDp()}
         val capsuleClearance=16.dp+maxOf(28.dp,capsuleTextHeight+8.dp)
-        val researchMessages=remember(vm.researchRows,friend.id){vm.researchRows.filter{it.role==friend.id&&it.message>0}.associateBy{it.message}}
+
         ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{val p=it.localToWindow(Offset.Zero);viewport=Rect(p,it.size.toSize())}){
             val width=minOf(320.dp,maxWidth*.78f-32.dp)
@@ -366,6 +387,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     is ChatRow.Date->{val date=LocalDate.ofEpochDay(row.day);Text(if(date==LocalDate.now())"今天" else date.format(DateTimeFormatter.ofPattern("M月d日")),Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.labelSmall,color=Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)}
                     is ChatRow.Pill->MemorySummaryPill(row.value){memoryBatch=row.value.batchId}
                     is ChatRow.Group->{val group=row.value
+                        val system=group.messages.singleOrNull()?.let{notices[it.id]}
+                        if(system!=null) {
+                            val retry=system.state=="failed" && system.steps<4 && vm.researchRows.none{it.turn==system.turn && it.attempt>system.attempt}
+                            Box(receiptBounds(system.message)){ResearchNotice(system,if(retry)({vm.retryResearch(system.id)}) else null)}
+                            return@items
+                        }
                         val roleSticker=!group.mine && group.messages.singleOrNull()?.sticker!=null
                         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=if(group.mine)Arrangement.End else Arrangement.Start,verticalAlignment=Alignment.Top){
@@ -375,14 +402,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     key(message.id) { CompositionLocalProvider(LocalBubbleMessage provides message) {
                                     var bounds by remember(message.id){mutableStateOf(Rect.Zero)}
                                     val shape=RoundedCornerShape(topStart=if(!group.mine)6.dp else 18.dp,topEnd=if(group.mine)6.dp else 18.dp,bottomStart=18.dp,bottomEnd=18.dp)
-                                    researchMessages[message.id]?.let { ResearchReceipt(it,vm) }
+
                                     if(!message.mine){
                                         val turn=byAssistant[message.id]
                                         val activities=turn?.toolActivities.orEmpty()
                                         // Receipts from the final attempt keep the thinking offset they were
                                         // first shown at; the stored reply carries the same accumulated text,
                                         // so the finished message shows thinking A, receipt, thinking B.
-                                        val placed=placedReceipts(activities,turn?.attempt)
+                                        val placed=placedReceipts(activities.filterNot{it.belowReply()},turn?.attempt)
                                         val reasoning=if(message.hasStoredReasoning) {
                                             val loaded by produceState(message.displayReasoning,message){
                                                 value=vm.processing.store.reasoning(friend.id,message.id)
@@ -392,7 +419,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                         val interleaved=placed.isNotEmpty()&&reasoning.isNotBlank()
                                         val outside=if(interleaved)activities.filterNot{it in placed} else activities
                                         CompositionLocalProvider(LocalChatCapsuleOwner provides turn?.id.orEmpty()){
-                                        ChatToolActivities(outside,Modifier.width(width),loadMemory=memoryReader,loadRecall=recallReader)
+                                        ChatToolActivities(outside.filter{!it.belowReply() || it.before.isNotBlank()},Modifier.width(width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                         if(interleaved)ChatThinkingStream("message-${message.id}",reasoning,false,
                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.width(width),loadMemory=memoryReader,loadRecall=recallReader)
                                         else ChatReasoningPanel("message-${message.id}",reasoning,false,Modifier.width(width))
@@ -407,6 +434,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     val reveal=remember(message.id) { BringIntoViewRequester() }
                                     LaunchedEffect(quoteHighlight) { if(message.id==quoteHighlight) reveal.bringIntoView() }
                                     val quoteFocus=Modifier.bringIntoViewRequester(reveal).then(if(message.id==quoteHighlight) Modifier.background(colors.primary.copy(alpha=.18f),shape) else Modifier)
+                                    Column {
                                     if(ordered!=null && voiceTurn!=null) {
                                         Column(Modifier.widthIn(max=if(roleSticker) width+40.dp else width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(if(roleSticker) 12.dp else 5.dp)){
                                             OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,speech,vm.processing.store,friend,message.sticker,
@@ -461,6 +489,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                             Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in highlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=if(group.mine)ChatUserText else ChatRoleText)
                                             BubbleSpeechPill(speech,"${message.id}:$index")
                                         }
+                                    }
+                                    if(!message.mine) ChatReceiptStrip(voiceTurn?.toolActivities.orEmpty(),researchMessages[message.id],attached[message.id].orEmpty(),
+                                        recallReader,memoryReader,batchReader,Modifier.padding(start=if(roleSticker && ordered!=null) 40.dp else 0.dp).widthIn(max=width).then(receiptBounds(message.id)))
                                     }
                                     if(message.mine)RelationshipParameterCard(vm,friend,message,parameterCards)
                                     if(!message.mine)CompanionReadMarker(vm,message,bounds,viewport,viewedImage==null&&menu==null,message.id==latestRoleMessageId)

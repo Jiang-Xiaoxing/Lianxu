@@ -5,6 +5,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.border
@@ -35,7 +37,7 @@ internal fun visibleResearch(rows:List<ResearchTask>,role:String):ResearchTask? 
     return latest?.takeIf{visible}
 }
 private fun label(t:ResearchTask)=when(t.state){
-    "done" -> "✓ 查好了 · "+ResearchEvidence.decode(t.evidence).size+" 条来源"
+    "done" -> "查好了 · "+ResearchEvidence.decode(t.evidence).size+" 条来源"
     "failed" -> "⚠ 没查到"
     "cancelled" -> "已取消"
     "ready" -> "查好了 · 正在整理"
@@ -43,11 +45,7 @@ private fun label(t:ResearchTask)=when(t.state){
 }
 
 @Composable internal fun ResearchOverlayHost(task:ResearchTask?, vm:AppState, modifier:Modifier) {
-    var last by remember(vm.activeId){mutableStateOf<ResearchTask?>(null)}
-    SideEffect { if(task!=null) last=task }
-    AnimatedVisibility(task!=null,modifier=modifier,enter=fadeIn(),exit=fadeOut(androidx.compose.animation.core.tween(150))) {
-        (task?:last)?.let { ResearchOverlay(it,vm) }
-    }
+    if(task!=null) ResearchOverlay(task,vm,modifier)
 }
 
 @Composable private fun ResearchOverlay(t:ResearchTask,vm:AppState,modifier:Modifier=Modifier) {
@@ -89,34 +87,17 @@ private fun label(t:ResearchTask)=when(t.state){
     }
 }
 
-@Composable internal fun ResearchReceipt(t:ResearchTask,vm:AppState){
-    var open by rememberSaveable(t.id){mutableStateOf(false)}
-    val shape=RoundedCornerShape(14.dp)
-    Column(Modifier.padding(bottom=4.dp)){
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text(label(t),Modifier.clickable{open=!open}.testTag("research-receipt-"+t.state)
-                .padding(vertical=6.dp,horizontal=8.dp),color=Ink,style=MaterialTheme.typography.labelLarge)
-            if(t.state=="failed" && t.steps<4 && vm.researchRows.none{it.turn==t.turn && it.attempt>t.attempt})
-                TextButton({vm.retryResearch(t.id)},Modifier.testTag("research-retry")){Text("重试")}
-        }
-        AnimatedVisibility(open,enter=fadeIn(),exit=fadeOut()){
-            Surface(Modifier.widthIn(max=284.dp).testTag("research-sources"),color=Paper,shape=shape){
-                Column(Modifier.border(.5.dp,Line,shape).padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    val origin=vm.messages.firstOrNull{it.id==t.source && it.friendId==t.role}
-                    if(origin!=null) {
-                        Text("最初的提问 · "+origin.text,Modifier.clickable{vm.showResearchQuestion(t.role,t.source)}
-                            .testTag("research-origin"),maxLines=2,overflow=TextOverflow.Ellipsis,color=Muted,style=MaterialTheme.typography.labelMedium)
-                    }
-                    ResearchEvidence.decode(t.evidence).forEach{ item ->
-                        Text(item.title,color=Ink,style=MaterialTheme.typography.titleSmall)
-                        Text(item.excerpt,color=Ink,style=MaterialTheme.typography.bodySmall)
-                        Text(item.url,color=Muted,style=MaterialTheme.typography.labelSmall)
-                    }
-                    if(t.state!="done") Text(t.answer,color=Ink,style=MaterialTheme.typography.bodySmall)
-                    if(t.state=="failed" && t.steps>=4) Text("这次已用完四步。重新发送问题可以发起新查询。",color=Muted,style=MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
+
+@Composable internal fun ResearchNotice(task:ResearchTask,retry:(()->Unit)?) {
+    val failed=task.state=="failed"
+    val question=task.question.trim().trimEnd('？','?','。')
+    val topic=if(question.codePointCount(0,question.length)>18) question.take(question.offsetByCodePoints(0,18))+"…" else question
+    val ink=if(Paper.luminance()<.5f)Color(0xFFD4BDA6) else Color(0xFF6B5847)
+    Row(Modifier.fillMaxWidth().testTag("research-notice-"+task.state),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
+        Text(if(failed)"「"+topic+"」暂未查到"+if(retry!=null)" · " else "" else "已取消这次查询",
+            Modifier.weight(1f,fill=false),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+        if(failed && retry!=null) Text("重新查",Modifier.clickable(onClick=retry).testTag("research-retry").padding(vertical=14.dp),
+            color=ink,style=MaterialTheme.typography.bodySmall)
     }
 }
 
