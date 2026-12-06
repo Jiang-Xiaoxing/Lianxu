@@ -52,7 +52,9 @@ class MainActivity:ComponentActivity(){
         LaunchedEffect(vm.ready,notificationIntent){if(vm.ready){notificationIntent?.let{i->val role=i.getStringExtra(CompanionNotifications.ROLE);val id=i.getLongExtra(CompanionNotifications.MESSAGE,0);if(role!=null&&id>0)vm.notificationOpen(role,id)};notificationIntent=null}}
         Lianxu(vm)
     }}}
-    override fun onDestroy(){DiagnosticEnvironment.detach(this);super.onDestroy()}
+    override fun onStart(){super.onStart();OnDemandBrowser.attach(this)}
+    override fun onStop(){OnDemandBrowser.detach(this);super.onStop()}
+    override fun onDestroy(){OnDemandBrowser.detach(this);DiagnosticEnvironment.detach(this);super.onDestroy()}
     override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);notificationIntent=consumeNotification(intent)}
 }
 @Composable fun Lianxu(vm:AppState=viewModel()){
