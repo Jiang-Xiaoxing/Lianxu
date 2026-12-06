@@ -53,23 +53,20 @@ class ReleaseManifestTest {
         return ReleaseFeed(PublicWebTransport(client))
     }
 
-    @Test fun eachMirrorIsTriedOnceAndStopsOnFirstValidManifest() = runBlocking {
+    @Test fun rawIsTriedAfterBothCdnMirrorsFail() = runBlocking {
         val sent = mutableListOf<String>()
         val client = feed(listOf(404 to "",200 to document.replace(page,"https://other.example/"),200 to document),sent)
         assertEquals("1.0.8",client.fetch().version)
-        assertEquals(listOf("raw.githubusercontent.com","cdn.jsdelivr.net","fastly.jsdelivr.net"),
+        assertEquals(listOf("cdn.jsdelivr.net","fastly.jsdelivr.net","raw.githubusercontent.com"),
             sent.map { java.net.URI(it).host })
-        sent.clear()
-        assertEquals(85L,feed(listOf(200 to document),sent).fetch().code)
-        assertEquals(1,sent.size)
     }
 
-    @Test fun currentGitHubManifestWinsOverAnOlderCdnCopy() = runBlocking {
+    @Test fun aValidCdnManifestStopsBeforeContactingGitHubRaw() = runBlocking {
         val sent = mutableListOf<String>()
         val client = feed(listOf(200 to document.replace(":85", ":87"), 200 to document), sent)
         assertEquals(87L, client.fetch().code)
         assertEquals(listOf(ReleaseFeed.mirrors.first()), sent)
-        assertEquals("raw.githubusercontent.com", java.net.URI(sent.single()).host)
+        assertEquals("cdn.jsdelivr.net", java.net.URI(sent.single()).host)
     }
 
     @Test fun redirectsOversizedBodiesAndMalformedResponsesDoNotBecomeReleases() {

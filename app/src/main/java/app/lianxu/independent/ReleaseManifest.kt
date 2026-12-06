@@ -61,9 +61,9 @@ internal class ReleaseFeed(private val wire: PublicWebTransport = defaultWire) {
     }
     companion object {
         internal val mirrors = listOf(
-            "https://raw.githubusercontent.com/Jiang-Xiaoxing/Lianxu/main/latest-release.json",
             "https://cdn.jsdelivr.net/gh/Jiang-Xiaoxing/Lianxu@main/latest-release.json",
-            "https://fastly.jsdelivr.net/gh/Jiang-Xiaoxing/Lianxu@main/latest-release.json"
+            "https://fastly.jsdelivr.net/gh/Jiang-Xiaoxing/Lianxu@main/latest-release.json",
+            "https://raw.githubusercontent.com/Jiang-Xiaoxing/Lianxu/main/latest-release.json"
         )
         private val defaultWire by lazy {
             // The three fixed HTTPS endpoints use the device's normal VPN/proxy route.
