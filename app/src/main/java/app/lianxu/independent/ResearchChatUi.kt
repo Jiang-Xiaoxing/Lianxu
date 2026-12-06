@@ -1,6 +1,10 @@
 package app.lianxu.independent
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.border
@@ -35,7 +39,7 @@ private fun label(t:ResearchTask)=when(t.state){
     "failed" -> "⚠ 没查到"
     "cancelled" -> "已取消"
     "ready" -> "查好了 · 正在整理"
-    else -> "⋯ 正在查资料…"
+    else -> "正在查资料…"
 }
 
 @Composable internal fun ResearchOverlayHost(task:ResearchTask?, vm:AppState, modifier:Modifier) {
@@ -52,9 +56,12 @@ private fun label(t:ResearchTask)=when(t.state){
         val shape=RoundedCornerShape(50)
         Surface(shape=shape,color=Paper,shadowElevation=3.dp,modifier=Modifier.border(.5.dp,Line,shape)){
             Row(Modifier.heightIn(min=28.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text(label(t),Modifier.clickable(enabled=t.running || (t.state=="failed" && t.steps<4)){
-                    if(t.state=="failed")vm.retryResearch(t.id) else open=!open
-                }.testTag("research-capsule").padding(horizontal=12.dp,vertical=4.dp),color=Ink,style=MaterialTheme.typography.labelMedium)
+                Row(Modifier.clickable(enabled=t.running){open=!open}.testTag("research-capsule").padding(horizontal=10.dp,vertical=4.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    if(t.running){
+                        ResearchBusyLabel(label(t))
+                    }else Text(label(t),color=Ink,style=MaterialTheme.typography.labelMedium)
+                }
                 if(t.running) Text("×",Modifier.clickable{vm.cancelResearch(t.id)}.semantics{contentDescription="取消查询"}
                     .padding(horizontal=10.dp,vertical=4.dp),color=Muted)
             }
@@ -110,5 +117,15 @@ private fun label(t:ResearchTask)=when(t.state){
                 }
             }
         }
+    }
+}
+
+@Composable internal fun ResearchBusyLabel(text:String){
+    val reduced=rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor==0f
+    val alpha=if(reduced) rememberUpdatedState(1f) else rememberInfiniteTransition(label="查资料").animateFloat(
+        .45f,1f,infiniteRepeatable(tween(900),RepeatMode.Reverse),label="呼吸光点")
+    Row(Modifier.testTag("research-busy-label"),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+        Spacer(Modifier.size(6.dp).graphicsLayer{this.alpha=alpha.value}.background(GreenText,RoundedCornerShape(50)))
+        TypingLabel(Modifier,MaterialTheme.typography.labelMedium,text)
     }
 }
