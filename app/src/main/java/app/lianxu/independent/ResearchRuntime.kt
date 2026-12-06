@@ -18,7 +18,7 @@ internal object ResearchRuntime {
     fun definition(sources:List<ResearchTarget>): Map<String,Any>? {
         if(sources.isEmpty())return null
         return mapOf("type" to "function","function" to mapOf("name" to TOOL,
-            "description" to "需要公开资料时选一个已启用的来源，在后台查询。结果稍后回到原对话。",
+            "description" to "需要公开资料时选一个已启用的来源。每轮只调用一次；网页搜索有多个相关问题时，把关键词合并成一个简短查询。结果稍后回到原对话。",
             "parameters" to mapOf("type" to "object","properties" to mapOf(
                 "source" to mapOf("type" to "string","enum" to sources.map{it.id},"description" to sources.joinToString("；"){it.id+"："+it.label}),
                 "question" to mapOf("type" to "string","description" to "简短查询，读取网页时填写完整 HTTPS URL","maxLength" to 480)),

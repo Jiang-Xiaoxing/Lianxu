@@ -248,12 +248,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             // Thinking is kept across tool rounds: the saved display must match what the user watched.
             if(result.toolCalls.isEmpty())return result.copy(displayReasoning=displayReasoning)
             if(result.toolCalls.any { it.name==ResearchRuntime.TOOL }) {
-                val call=result.toolCalls.singleOrNull() ?: return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-                val args=runCatching { JSONObject(call.arguments) }.getOrNull()
-                val question=args?.optString("question")?.trim()
-                val selected=if(args?.has("source")==true) sources.firstOrNull{it.id==args.optString("source")} else sources.singleOrNull()
-                if(question.isNullOrEmpty() || question.length>480 || offered.none{toolNameOf(it)==ResearchRuntime.TOOL} ||
-                    selected==null || selected !in researchTargets() || research?.invoke(question,selected)!=true)return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+                if(offered.none { toolNameOf(it)==ResearchRuntime.TOOL } || research==null ||
+                    !dispatchResearch(result.toolCalls,sources,researchTargets,research))return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
                 researchUsed=true
                 return result.copy(text=result.text.ifBlank{"我去查一下，查到后告诉你。"},toolCalls=emptyList())
             }
@@ -464,6 +460,31 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         // The receipt may only offer the row this transaction really wrote.
         ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked)
     }
+}
+
+/** Some models split one search into parallel tool calls. Validate the entire batch before dispatching once. */
+internal suspend fun dispatchResearch(
+    calls:List<ChatToolCall>, offered:List<ResearchTarget>, current:()->List<ResearchTarget>,
+    submit:suspend (String,ResearchTarget)->Boolean
+):Boolean {
+    if(calls.size !in 1..8)return false
+    var target:ResearchTarget?=null
+    val queries=linkedSetOf<String>()
+    for(call in calls){
+        if(call.name!=ResearchRuntime.TOOL)return false
+        val args=try { JSONObject(call.arguments) } catch (_:org.json.JSONException) { return false }
+        if(args.keys().asSequence().any { it!="source" && it!="question" })return false
+        val question=(args.opt("question") as? String)?.trim() ?: return false
+        if(question.isEmpty() || question.length>480)return false
+        val source=if(args.has("source")) offered.singleOrNull { it.id==args.opt("source") } else offered.singleOrNull()
+        if(source==null || (target!=null && source!=target))return false
+        target=source
+        queries+=question
+    }
+    val selected=target ?: return false
+    if(queries.size>1 && selected.id!="search")return false
+    val combined=queries.joinToString(" ")
+    return combined.length<=480 && selected in current() && submit(combined,selected)
 }
 
 internal fun voiceRejection(result: TextChatResult, request: TextChatRequest): VoiceReason? {
