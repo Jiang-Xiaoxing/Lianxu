@@ -13,6 +13,8 @@ internal object McpContract {
     private val arguments = mapOf("search" to "query", "search_public" to "query", "search_docs" to "query",
         "web_search" to "query", "read_public_page" to "url", "read_webpage" to "url")
 
+    fun acceptsQuery(name: String) = arguments[name] == "query"
+
     fun accepted(tool: JSONObject): String? {
         val name = tool.text("name")
         val arg = arguments[name] ?: return null

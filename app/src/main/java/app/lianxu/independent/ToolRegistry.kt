@@ -17,10 +17,28 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal data class ExternalTool(val id:String, val name:String, val endpoint:String, val status:String, val tools:List<String>)
+internal data class ExternalTool(val id:String, val name:String, val endpoint:String, val status:String, val tools:List<String>) {
+    val builtIn get() = id == ToolRegistry.BILIBILI
+
+    fun target(tool: String, revision: String): ResearchTarget {
+        val acceptsQuery = if (builtIn) tool == "bilibili_search_videos" else McpContract.acceptsQuery(tool)
+        val action = when {
+            !builtIn -> if (acceptsQuery) "搜索公开资料" else "读取指定公开网址"
+            tool == "bilibili_get_video_info" -> "仅查询标题、简介、作者或数据时使用，不检查字幕。question 只填 BV 号或视频链接"
+            tool == "bilibili_get_video_subtitles" -> "用户问字幕、视频内容或要求确认有无字幕时选此项，包含同一视频的标题与公开资料，并尝试读取公开字幕。question 只填 BV 号或视频链接"
+            else -> ToolRegistry.capabilityLabel(tool)
+        }
+        return ResearchTarget(id+"."+tool, name+"（"+action+"）", revision, acceptsQuery)
+    }
+}
 internal data class ToolSettings(val search:Boolean, val read:Boolean, val browser:Boolean, val provider:String,
     val keyed:Set<String>, val plugins:List<ExternalTool>)
-internal data class ResearchTarget(val id:String,val label:String,val revision:String)
+internal data class ResearchTarget(val id:String,val label:String,val revision:String,val acceptsQuery:Boolean=true) {
+    fun followUpQuestion(review: String): String? {
+        if (!acceptsQuery || !review.startsWith("追查：")) return null
+        return review.removePrefix("追查：").trim().takeIf { it.length in 1..480 }
+    }
+}
 
 internal class ToolRegistry(private val store:Store) {
     private val repo = ProcessingRepository(store)
@@ -28,7 +46,17 @@ internal class ToolRegistry(private val store:Store) {
     companion object {
         // Device-local. Full restore retains this row and neither kind of backup exports it.
         const val PREF = "tool-registry-local-v1"
+        const val BILIBILI = "bilibili"
+        const val BILIBILI_BACKUP = "builtin-bilibili-v1"
         @Volatile var network: ToolboxApi = ToolboxNetwork()
+        @Volatile var bilibili: BilibiliApi = BilibiliAdapter()
+        fun capabilityLabel(tool: String) = when (tool) {
+            "bilibili_search_videos" -> "按关键词搜索公开视频"
+            "bilibili_get_video_info" -> "按 BV 号或 B 站链接读视频资料"
+            "bilibili_get_video_subtitles" -> "按 BV 号或 B 站链接读公开字幕，仅限文字"
+            "bilibili_get_popular" -> "查看当前热门视频"
+            else -> tool
+        }
         private val providers = setOf("bocha","tavily")
         private val process = UUID.randomUUID().toString()
         private fun newRevision() = UUID.randomUUID().toString()
@@ -39,6 +67,29 @@ internal class ToolRegistry(private val store:Store) {
             val array = doc.optJSONArray("plugins") ?: return emptyList()
             return (0 until array.length()).map { array.getJSONObject(it) }
         }
+        private fun builtinRow(status: String) = JSONObject().put("id", BILIBILI)
+            .put("name", "哔哩哔哩").put("endpoint", "").put("status", status)
+            .put("tools", JSONArray(BilibiliAdapter.tools)).put("rev", newRevision())
+
+        // Only the installation and usage preference travel. A connection on another phone
+        // says nothing about reachability on this one, so restored tools wait for a fresh probe.
+        fun portableBuiltin(db: SQLiteDatabase): String? =
+            plugins(document(db)).find { it.getString("id") == BILIBILI }?.let {
+                if (it.getString("status") == "disabled") "disabled" else "enabled"
+            }
+
+        fun restoreBuiltin(db: SQLiteDatabase, setting: String?) {
+            require(setting == null || setting in setOf("disabled", "enabled"))
+            val doc = document(db)
+            val previous = plugins(doc)
+            val position = previous.indexOfFirst { it.getString("id") == BILIBILI }
+            if (position < 0 && setting == null) return
+            val rows = previous.filterNot { it.getString("id") == BILIBILI }.toMutableList()
+            if (setting != null) rows.add(if (position < 0) rows.size else position,
+                builtinRow(if (setting == "disabled") "disabled" else "unverified"))
+            doc.put("plugins", JSONArray(rows))
+            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)", arrayOf(PREF, doc.toString()))
+        }
         private fun plugin(row:JSONObject):ExternalTool {
             val names = row.getJSONArray("tools")
             val status = row.getString("status").let { if(it == "connecting" && row.optString("owner") != process) "failed" else it }
@@ -47,13 +98,10 @@ internal class ToolRegistry(private val store:Store) {
         private fun targets(doc:JSONObject):List<ResearchTarget> = buildList {
             val provider = doc.optString("provider","bocha")
             if (doc.optBoolean("search") && doc.has("key-"+provider)) add(ResearchTarget("search","搜索公开网页（只返回摘要）",doc.optString("rev-search")+":"+if(doc.optBoolean("read")) doc.getString("rev-read") else "off"))
-            if (doc.optBoolean("read")) add(ResearchTarget("read","读取指定 HTTPS 网页正文，问题栏填写网页地址",doc.getString("rev-read")))
+            if (doc.optBoolean("read")) add(ResearchTarget("read","读取指定 HTTPS 网页正文，问题栏填写网页地址",doc.getString("rev-read"), acceptsQuery=false))
             for (row in plugins(doc)) {
                 val plugin = plugin(row)
-                if (plugin.status == "connected") for(tool in plugin.tools){
-                    val action = if(tool.startsWith("read")) "读取指定公开网址" else "搜索公开资料"
-                    add(ResearchTarget(plugin.id+"."+tool,plugin.name+"（"+action+"）",row.getString("rev")))
-                }
+                if (plugin.status == "connected") for(tool in plugin.tools) add(plugin.target(tool, row.getString("rev")))
             }
         }
     }
@@ -141,7 +189,7 @@ internal class ToolRegistry(private val store:Store) {
         require(names.isNotEmpty()){"没有可安全使用的公开只读工具"}
         return mutate { doc ->
             val list=plugins(doc)
-            require(list.size<16 && list.none{it.getString("endpoint")==endpoint}){"地址已添加或插件数量已达上限"}
+            require(list.count{it.getString("id")!=BILIBILI}<16 && list.none{it.getString("endpoint")==endpoint}){"地址已添加或插件数量已达上限"}
             val row=JSONObject().put("id",newRevision()).put("name",display).put("endpoint",endpoint)
                 .put("tools",JSONArray(names)).put("status","connected").put("rev",newRevision())
             doc.put("plugins",JSONArray(list+row))
@@ -149,11 +197,23 @@ internal class ToolRegistry(private val store:Store) {
         }
     }
     private fun row(doc:JSONObject,id:String)=plugins(doc).firstOrNull{it.getString("id")==id} ?: error("工具已移除")
+    suspend fun addBilibili(): ExternalTool {
+        bilibili.probe()
+        return mutate { doc ->
+            val rows = plugins(doc)
+            val existing = rows.find { it.getString("id") == BILIBILI }
+            if (existing != null) plugin(existing) else {
+                val added = builtinRow("connected")
+                doc.put("plugins", JSONArray(rows + added))
+                plugin(added)
+            }
+        }
+    }
     suspend fun reconnect(id:String) {
         val rev=newRevision()
         val endpoint=mutate { doc->row(doc,id).run{put("status","connecting");put("rev",rev);put("owner",process); getString("endpoint")} }
         try {
-            val names=network.inspectMcp(endpoint)
+            val names=if(id==BILIBILI){bilibili.probe(); BilibiliAdapter.tools} else network.inspectMcp(endpoint)
             require(names.isNotEmpty()){"没有可用的公开只读能力"}
             mutate { doc->row(doc,id).run{check(getString("rev")==rev);put("status","connected");put("tools",JSONArray(names.distinct()))};Unit }
         } catch(e:Exception){
@@ -166,6 +226,15 @@ internal class ToolRegistry(private val store:Store) {
     }
     suspend fun enablePlugin(id:String,enabled:Boolean) {
         if(enabled)reconnect(id) else mutate { doc->row(doc,id).apply{put("status","disabled");put("rev",newRevision())};Unit }
+    }
+    suspend fun checkDisabledBilibili() {
+        fun revision(db: SQLiteDatabase) = row(document(db), BILIBILI).run {
+            check(getString("status") == "disabled")
+            getString("rev")
+        }
+        val expected = repo.read(::revision)
+        bilibili.probe()
+        check(expected == repo.read(::revision)) { "插件状态已变化" }
     }
     suspend fun removePlugin(id:String) { mutate{doc->doc.put("plugins",JSONArray(plugins(doc).filterNot{it.getString("id")==id}));Unit} }
     suspend fun reorderPlugins(ids:List<String>) {
@@ -181,7 +250,12 @@ internal class ToolRegistry(private val store:Store) {
                 network.search(provider,searchKey(doc,provider),question)
             }
             "read" -> network.read(question)
-            else -> { val plugin=row(doc,target.id.substringBefore('.'));network.queryMcp(plugin.getString("endpoint"),target.id.substringAfter('.'),question) }
+            else -> {
+                val id = target.id.substringBefore('.')
+                val tool = target.id.substringAfter('.')
+                if (id == BILIBILI) bilibili.query(tool,question)
+                else network.queryMcp(row(doc,id).getString("endpoint"),tool,question)
+            }
         }
         check(repo.read { target in targets(document(it)) }){"工具配置已变化"}
         return rows

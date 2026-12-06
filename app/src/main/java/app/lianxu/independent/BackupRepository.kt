@@ -106,6 +106,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val settings=JsonObject();if(id==null){
             val represented=roles.flatMap{it.asJsonObject["preferences"].asJsonObject.keySet()}.toSet()
             prefs(db).forEach{(k,v)->when{ k in globalKeys->settings.addProperty(k,v);k in represented||ignored(k)->Unit;else->error("存在尚未分类的持久设置，已停止以避免生成不完整备份") }}
+            ToolRegistry.portableBuiltin(db)?.let { settings.addProperty(ToolRegistry.BILIBILI_BACKUP, it) }
         }
         settings[ToolboxPreferences.ORDER_KEY]?.let { stored ->
             settings.addProperty(ToolboxPreferences.ORDER_KEY,ToolboxPreferences.forBackup(stored.asString))
@@ -127,7 +128,10 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val key=if(j.has("key"))j["key"].asString else null;require(key==null||key.length<=4096&&key.none{it.isWhitespace()||it.code<32}){"密钥字段格式无效"};BackupModel(config,key)
     }
     private fun validate(db:SQLiteDatabase,root:JsonObject,files:Map<String,ByteArray>,valid:()->Unit={}){
-        require(root["preferences"].asJsonObject.keySet().all{it in globalKeys})
+        val portable = root["preferences"].asJsonObject[ToolRegistry.BILIBILI_BACKUP]
+        if(portable != null) require(root["scope"].asString=="all" && portable.isJsonPrimitive &&
+            portable.asJsonPrimitive.isString && portable.asString in setOf("enabled","disabled"))
+        require(root["preferences"].asJsonObject.keySet().all{it in globalKeys || it==ToolRegistry.BILIBILI_BACKUP})
         root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){ReplyDelay.KEY->require(ReplyDelay.parse(v.asString)!=null);DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);LocalUpdateReceipt.KEY->LocalUpdateReceipt.decode(v.asString);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
         val configs=models(root);require(configs.map{it.config.id}.distinct().size==configs.size)
         backupPurposeSelections(root["selections"].asJsonObject).values.forEach{id->require(id.isEmpty() || configs.any{it.config.id==id})}
@@ -326,7 +330,15 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             if(plan.mode=="REPLACE"&&pack.all){staged=LocalStep.STAGE_MODELS.observe { vault.prepareRestore(models(keysRoot),backupPurposeSelections(pack.root["selections"].asJsonObject),pack.includesKeys) };clearAll(db);checkpoint()}
             StickerBackup.restore(store,db,pack.root,pack.files,plan.mode=="REPLACE"&&pack.all,newStickerFiles,valid)
             val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);if(plan.mode=="REPLACE"&&!pack.all)Store.replaceDraftGeneration(db,target);target} }
-            if(plan.mode=="REPLACE"&&pack.all){pack.root["preferences"].asJsonObject.entrySet().forEach{(k,v)->if(k==UserAvatarData.KEY){restoredAvatar?.let{pref(db,k,it)}}else pref(db,k,v.asString)};pref(db,vault.generationKey,staged!!.generation)
+            if(plan.mode=="REPLACE"&&pack.all){
+                val settings=pack.root["preferences"].asJsonObject
+                ToolRegistry.restoreBuiltin(db,settings[ToolRegistry.BILIBILI_BACKUP]?.asString)
+                settings.entrySet().forEach{(k,v)->when(k){
+                    UserAvatarData.KEY -> restoredAvatar?.let{pref(db,k,it)}
+                    ToolRegistry.BILIBILI_BACKUP -> Unit
+                    else -> pref(db,k,v.asString)
+                }}
+                pref(db,vault.generationKey,staged!!.generation)
                 // This database already has the current schema; an older backup without the marker must not reopen proactive recall later.
                 pref(db,MemoryForgetting.RECALL_DEFAULT_MIGRATED,"true")}
             checkpoint()
