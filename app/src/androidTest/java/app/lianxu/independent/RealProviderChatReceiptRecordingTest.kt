@@ -73,7 +73,6 @@ class RealProviderChatReceiptRecordingTest {
         ui.onNodeWithText("林间").performClick()
         waitFor("message-input")
     }
-    private fun card(id: Long, index: Int) = ui.onNodeWithTag("thinking-card-message-$id-$index").getUnclippedBoundsInRoot()
 
     private fun assertLayout(s: Snapshot) {
         val receipts = s.turn.toolActivities.filter { it.tool == "agent_memory_update" }
@@ -90,39 +89,12 @@ class RealProviderChatReceiptRecordingTest {
         assertTrue("回执位置必须在思考文本范围内", receipts.all { it.reasoningAt in 0..s.reasoning.length })
         Log.e("REALRECEIPT", "turn=${s.turn.id} attempt=${s.turn.attempt} reasoning_chars=${s.reasoning.length} real_calls=${s.calls} model_requests=${s.requests} receipts=${receipts.size} offsets=${receipts.map { it.reasoningAt }} reply=${s.reply}")
         val id = requireNotNull(s.turn.assistantMessageId)
-        val capsules = ui.onAllNodesWithText("我记住了").fetchSemanticsNodes()
-        assertTrue("每颗记忆回执都必须显示在界面里", receipts.all { ui.onAllNodesWithTag("tool-result-${it.id}").fetchSemanticsNodes().isNotEmpty() })
-        assertEquals("本次验收只应有记忆写入回执", receipts.size, s.turn.toolActivities.size)
-        assertEquals("界面胶囊数量必须等于真实写入数", receipts.size, capsules.size)
-        assertEquals("不能显示暂存文案", 0, ui.onAllNodesWithText("候选已暂存，尚未正式保存").fetchSemanticsNodes().size)
-        assertEquals("不能显示未保存文案", 0, ui.onAllNodesWithText("回话没完成，这条没存下").fetchSemanticsNodes().size)
-        // 修正版：按真实断点逐项核对“思考卡 → 卡外胶囊 → 接续思考卡 → 正文”，
-        // 允许开头或结尾没有文字卡，也覆盖三张以上卡和多颗同位置胶囊。
-        val parts = requireNotNull(chatThinkingParts(s.reasoning, receipts.map { ChatThinkingBreak(it.reasoningAt, it.id) }, receipts))
-        val sequence = mutableListOf<Triple<String, androidx.compose.ui.unit.Dp, androidx.compose.ui.unit.Dp>>()
-        var textIndex = 0
-        var toolIndex = 0
-        parts.forEach { part ->
-            when (part) {
-                is ChatThinkingPart.Text -> if (part.text.isNotBlank()) {
-                    val bounds = card(id, textIndex)
-                    sequence += Triple("思考卡${textIndex + 1}", bounds.top, bounds.bottom)
-                    textIndex++
-                }
-                is ChatThinkingPart.Tool -> {
-                    val bounds = ui.onNodeWithTag("tool-result-${part.item.id}").getUnclippedBoundsInRoot()
-                    sequence += Triple("胶囊${toolIndex + 1}", bounds.top, bounds.bottom)
-                    toolIndex++
-                }
-            }
-        }
-        assertTrue("至少应有一张思考卡或一颗胶囊", sequence.isNotEmpty())
-        for (i in 1 until sequence.size) {
-            assertTrue("${sequence[i - 1].first}必须在${sequence[i].first}上方：${sequence[i - 1].third} / ${sequence[i].second}",
-                sequence[i - 1].third <= sequence[i].second)
-        }
-        val body = ui.onNodeWithTag("message-$id").getUnclippedBoundsInRoot()
-        assertTrue("正文必须在最后一项下面：${sequence.last().third} / ${body.top}", body.top >= sequence.last().third)
+        assertEquals("本次验收只应有记忆写入回执",receipts.size,s.turn.toolActivities.size)
+        val chip=ui.onNodeWithTag("reply-receipt-$id").assertTextContains("记下了 "+receipts.size+" 件事")
+        val body=ui.onNodeWithTag("message-$id").getUnclippedBoundsInRoot()
+        assertTrue("记忆回执应在所属回复下方",chip.getUnclippedBoundsInRoot().top>=body.bottom)
+        ui.onNodeWithText("候选已暂存，尚未正式保存").assertDoesNotExist()
+        ui.onNodeWithText("回话没完成，这条没存下").assertDoesNotExist()
     }
 
     private fun receiptShape(turn: ChatTurn) = turn.toolActivities.filter { it.tool == "agent_memory_update" }
@@ -143,21 +115,14 @@ class RealProviderChatReceiptRecordingTest {
             assertNotNull("提交成功必须指向真实记录", r.memoryId)
             assertTrue("关联的记录必须还在库里", rows.containsKey(r.memoryId))
         }
-        receipts.forEachIndexed { index, r ->
-            val row = rows.getValue(requireNotNull(r.memoryId))
-            ui.onNodeWithTag("tool-receipt-toggle-${r.id}").performClick()
-            ui.waitUntil(20000) { ui.onAllNodesWithTag("memory-peek-${r.id}").fetchSemanticsNodes().isNotEmpty() }
-            ui.waitUntil(20000) { ui.onAllNodesWithText(row.text).fetchSemanticsNodes().isNotEmpty() }
-            android.os.SystemClock.sleep(1500)
-            assertEquals("一次只能展开一颗", 1, ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
-            receipts.filter { it.id != r.id }.forEach { other ->
-                assertEquals("另一颗必须保持收起", 0, ui.onAllNodesWithTag("memory-peek-${other.id}").fetchSemanticsNodes().size)
-            }
-            shot("04-peek-${index + 1}")
-            ui.onNodeWithTag("tool-receipt-toggle-${r.id}").performClick()
-            ui.waitUntil(20000) { ui.onAllNodesWithTag("memory-peek-${r.id}").fetchSemanticsNodes().isEmpty() }
-            android.os.SystemClock.sleep(800)
+        ui.onNodeWithTag("reply-receipt-"+s.turn.assistantMessageId).performClick()
+        receipts.forEach { r ->
+            val row=rows.getValue(requireNotNull(r.memoryId))
+            ui.waitUntil(20000){ui.onAllNodesWithText(row.text).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("memory-peek-"+r.id).performScrollTo().assertTextContains(row.text)
         }
+        shot("04-memory-sheet")
+        ui.onNodeWithTag("receipt-close").performClick()
         assertEquals("点开不能改库", rows.size, memoryRows().size)
         assertEquals("点开不能重新请求模型", s.requests, fixture.modelRequests.get())
     }

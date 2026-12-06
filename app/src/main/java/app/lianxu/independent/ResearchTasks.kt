@@ -26,6 +26,7 @@ internal data class ResearchEvidence(val title: String, val url: String, val exc
 internal data class ResearchTask(val id:String,val role:String,val turn:String,val source:Long,val revision:Long,
     val attempt:Int,val backend:String,val question:String,val stamp:String,val state:String,val steps:Int,
     val followed:Boolean,val evidence:String,val answer:String,val message:Long,val updated:Long) {
+    val failed get() = state in setOf("failed","tool_offline","offline")
     val running get() = state in setOf("queued","working","ready")
 }
 internal class ResearchTasks(val store:Store) {
@@ -57,9 +58,11 @@ internal class ResearchTasks(val store:Store) {
             WHERE t.friend_id=? AND t.id=? AND t.source_revision=? AND COALESCE(u.deleted,0)=0 AND COALESCE(a.deleted,0)=0
             AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)""",
             t.role,t.turn,t.revision.toString()) && CompanionRepository.aiAllowed(db,t.role,t.source)
-        fun history(db:SQLiteDatabase,role:String):List<Message> = db.rawQuery("""SELECT m.id,m.body,m.created FROM research_tasks r
+        fun history(db:SQLiteDatabase,role:String):List<Message> = db.rawQuery("""SELECT m.id,CASE WHEN r.state IN ('tool_offline','offline') THEN
+            '上次查询「' || r.question || '」因工具或网络连不上而未完成。' || CASE WHEN r.state='tool_offline' THEN m.body ELSE '' END
+            ELSE m.body END,m.created FROM research_tasks r
             JOIN messages m ON m.id=r.message_id JOIN chat_turns t ON t.id=r.turn_id AND t.source_revision=r.revision
-            WHERE r.friend_id=? AND r.state='done' AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.friend_id AND b.source_id IN (m.id,r.source_id))
+            WHERE r.friend_id=? AND r.state IN ('done','tool_offline','offline') AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.friend_id AND b.source_id IN (m.id,r.source_id))
             AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id IN(m.id,r.source_id,t.assistant_message_id) AND s.deleted=1)
             AND NOT EXISTS(SELECT 1 FROM memory_retired f WHERE f.friend_id=r.friend_id AND f.source_user_id=r.source_id AND f.source_version=r.revision)""",arrayOf(role)).use { c ->
             buildList { while(c.moveToNext()) add(Message(c.getLong(0),role,c.getString(1),false,c.getLong(2))) }
@@ -81,7 +84,7 @@ internal class ResearchTasks(val store:Store) {
     }
     suspend fun retry(id:String,stamp:String):String? = repo.tx { db ->
         val t=tasks(db,"id=?",id).singleOrNull() ?: return@tx null
-        if(t.state!="failed" || t.steps>=4 || !enabled(db,t.backend) || !valid(db,t) ||
+        if(!t.failed || t.steps>=4 || !enabled(db,t.backend) || !valid(db,t) ||
             exists(db,"SELECT 1 FROM research_tasks WHERE turn_id=? AND attempt>?",t.turn,t.attempt.toString()))return@tx null
         val next=UUID.randomUUID().toString()
         db.execSQL("""INSERT INTO research_tasks(id,friend_id,turn_id,source_id,revision,attempt,backend,question,stamp,state,steps,followed,evidence,updated)
@@ -106,7 +109,7 @@ internal class ResearchTasks(val store:Store) {
             "id=? AND state='working'",arrayOf(id))==1
     }
     suspend fun finish(id:String,state:String,answer:String,evidence:List<ResearchEvidence> = emptyList())=repo.tx { db ->
-        require(state in setOf("ready","failed","cancelled") && evidence.size<=3)
+        require(state in setOf("ready","failed","cancelled","tool_offline","offline") && evidence.size<=3)
         val predicate=if(state=="cancelled") "state IN ('queued','working','ready')" else "state='working'"
         db.update("research_tasks",ContentValues().apply {
             put("state",state);put("answer",answer.take(2000))
@@ -127,13 +130,13 @@ internal class ResearchTasks(val store:Store) {
     suspend fun deliver(id:String,current:(String)->Boolean)=repo.tx { db ->
         val t=tasks(db,"id=?",id).singleOrNull() ?: return@tx null
         if(t.message>0)return@tx t.message
-        if(t.state !in setOf("ready","failed","cancelled"))return@tx null
+        if(t.state !in setOf("ready","failed","cancelled","tool_offline","offline"))return@tx null
         if(!valid(db,t)){
             db.delete("research_tasks","id=?",arrayOf(id));return@tx null
         }
         // A new published message changes ChatLedger's prompt stamp. Wait for any ordinary turn.
         if(exists(db,"SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",t.role))return@tx null
-        val changed=(t.state=="ready" || (t.state=="failed" && t.evidence!="[]")) && (!enabled(db,t.backend)||!current(t.stamp))
+        val changed=(t.state in setOf("ready","tool_offline","offline") || (t.state=="failed" && t.evidence!="[]")) && (!enabled(db,t.backend)||!current(t.stamp))
         val state=when {changed->"failed";t.state=="ready"->"done";else->t.state}
         val body=if(changed)"查资料的配置已变化，请重试" else t.answer
         val message=db.insertOrThrow("messages",null,ContentValues().apply {

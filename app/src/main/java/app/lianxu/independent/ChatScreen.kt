@@ -80,9 +80,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
 }
 
 /** Centered history state for a committed memory batch; one line, wraps instead of clipping at large font scales. */
-@Composable internal fun MemorySummaryPill(pill:MemoryPill,onClick:(()->Unit)?=null){
+@Composable internal fun MemorySummaryPill(pill:MemoryPill,batches:List<MemoryPill> = listOf(pill),onClick:(()->Unit)?=null){
     Row(Modifier.fillMaxWidth().testTag("memory-pill-"+pill.batchId),horizontalArrangement=Arrangement.Center){
-        HistoricalBatchChip(pill,onClick)
+        ReceiptChip(rememberReplyReceipt(emptyList(),null,batches),"memory-pill-box-"+pill.batchId,onClick=onClick)
     }
 }
 
@@ -101,7 +101,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
 @Composable internal fun Chat(vm:AppState){
     val friend=vm.friends.find{it.id==vm.activeId}?:return
     var memoryBatch by remember(friend.id){mutableStateOf<String?>(null)}
-    memoryBatch?.let{batch->ChatMemoryPillDetails(vm,friend.id,batch){memoryBatch=null}}
+    var receiptMessage by remember(friend.id){mutableStateOf<Long?>(null)}
     val parameterCards=rememberParameterCards(vm,friend.id)
     // Pending prefixes are durable already, but the attempt preview owns their one visible copy.
     val turns=remember(vm.turns,friend.id){vm.turns.filter{it.friendId==friend.id}}
@@ -121,7 +121,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     }
     val pills=remember(vm.memoryPills,friend.id){vm.memoryPills.filter{it.friendId==friend.id}}
     val researchMessages=remember(vm.researchRows,friend.id){vm.researchRows.filter{it.role==friend.id && it.message>0}.associateBy{it.message}}
-    val notices=remember(researchMessages){researchMessages.filterValues{it.state=="failed" || it.state=="cancelled"}}
+    val notices=remember(researchMessages){researchMessages.filterValues{it.failed || it.state=="cancelled"}}
     val latestRoleMessageId=messages.lastOrNull{!it.mine && it.id !in notices}?.id
     val attached=remember(messages,pills,notices,byUser){
         val replies=messages.filterNot{it.mine}.mapTo(hashSetOf()){it.id}
@@ -130,9 +130,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
             if(anchor in replies && anchor !in notices) anchor to pill else null
         }.groupBy({it.first},{it.second})
     }
-    val timeline=remember(messages,pills,notices,attached){
+    val standaloneBatches=remember(pills,attached){
         val placed=attached.values.flatten().toSet()
-        chatTimeline(messages,pills.filterNot{it in placed},notices.keys)
+        pills.filterNot{it in placed}.groupBy{pill->
+            if(pill.afterMessageId>0) "anchor-"+pill.afterMessageId else "batch-"+pill.batchId
+        }.values.associateBy{it.first().batchId}
+    }
+    val timeline=remember(messages,notices,standaloneBatches){
+        chatTimeline(messages,standaloneBatches.values.map{it.first()},notices.keys)
     }
     val staticFrames=remember(turns,pills,preview?.turnId){buildMap{
         turns.forEach{turn->if(turn.id!=preview?.turnId && turn.toolActivities.isNotEmpty())putAll(chatCapsuleFrames(turn.toolActivities,emptyList(),turn.id))}
@@ -296,6 +301,13 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val recallReader:suspend(List<ChatToolActivity>)->List<RecallContentPart> = remember(vm,friend.id,vm.processingRevision){
         {items->vm.processing.recallContents(friend.id,items)}
     }
+    val selected=receiptMessage
+    val batches=standaloneBatches[memoryBatch]
+    if(selected!=null || memoryBatch!=null){
+        val details=rememberReplyReceipt(byAssistant[selected]?.toolActivities.orEmpty(),researchMessages[selected],batches ?: attached[selected].orEmpty())
+        if(details.hasDetails) ReplyReceiptSheet(details,recallReader,memoryReader,batchReader){receiptMessage=null;memoryBatch=null}
+        else LaunchedEffect(selected,batches){receiptMessage=null;memoryBatch=null}
+    }
     val time=remember{SimpleDateFormat("HH:mm",Locale.getDefault())}
     // The attempt owns delivered bubbles, so switching pages never releases an unseen tail.
     val pacedTurn=preview?.turnId
@@ -385,12 +397,13 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }.then(if(selectedImage==null)Modifier else Modifier.pointerInput(friend.id){detectTapGestures(onTap={focusManager.clearFocus();keyboardController?.hide()})}).testTag("chat-history"),state=list,contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,top=if(research!=null)capsuleClearance else 20.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 items(timeline,key={it.key}){row->when(row){
                     is ChatRow.Date->{val date=LocalDate.ofEpochDay(row.day);Text(if(date==LocalDate.now())"今天" else date.format(DateTimeFormatter.ofPattern("M月d日")),Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.labelSmall,color=Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)}
-                    is ChatRow.Pill->MemorySummaryPill(row.value){memoryBatch=row.value.batchId}
+                    is ChatRow.Pill->MemorySummaryPill(row.value,standaloneBatches.getValue(row.value.batchId)){memoryBatch=row.value.batchId}
                     is ChatRow.Group->{val group=row.value
                         val system=group.messages.singleOrNull()?.let{notices[it.id]}
-                        if(system!=null) {
-                            val retry=system.state=="failed" && system.steps<4 && vm.researchRows.none{it.turn==system.turn && it.attempt>system.attempt}
-                            Box(receiptBounds(system.message)){ResearchNotice(system,if(retry)({vm.retryResearch(system.id)}) else null)}
+                        val retry=system?.takeIf{task->task.failed && task.steps<4 && vm.researchRows.none{it.turn==task.turn && it.attempt>task.attempt}}
+                            ?.let{task->{vm.retryResearch(task.id);Unit}}
+                        if(system!=null && system.state!="tool_offline") {
+                            Box(receiptBounds(system.message)){ResearchNotice(system,retry)}
                             return@items
                         }
                         val roleSticker=!group.mine && group.messages.singleOrNull()?.sticker!=null
@@ -490,8 +503,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                             BubbleSpeechPill(speech,"${message.id}:$index")
                                         }
                                     }
-                                    if(!message.mine) ChatReceiptStrip(voiceTurn?.toolActivities.orEmpty(),researchMessages[message.id],attached[message.id].orEmpty(),
-                                        recallReader,memoryReader,batchReader,Modifier.padding(start=if(roleSticker && ordered!=null) 40.dp else 0.dp).widthIn(max=width).then(receiptBounds(message.id)))
+                                    if(!message.mine) {
+                                        val receipt=rememberReplyReceipt(voiceTurn?.toolActivities.orEmpty(),researchMessages[message.id],attached[message.id].orEmpty())
+                                        if(!receipt.isEmpty) ReceiptChip(receipt,"reply-receipt-"+message.id,
+                                            Modifier.padding(start=if(roleSticker && ordered!=null)40.dp else 0.dp,top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
+                                    }
                                     }
                                     if(message.mine)RelationshipParameterCard(vm,friend,message,parameterCards)
                                     if(!message.mine)CompanionReadMarker(vm,message,bounds,viewport,viewedImage==null&&menu==null,message.id==latestRoleMessageId)
@@ -501,6 +517,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             }
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
+                        if(system!=null) Box(receiptBounds(system.message)){ResearchNotice(system,retry)}
                         group.messages.mapNotNull{message->byUser[message.id]?.takeIf{it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED) &&
                                 (it.state!=TurnState.CANCELLED || it.assistantMessageId==null && it.toolActivities.isNotEmpty())}}.forEach{turn->
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){

@@ -344,39 +344,33 @@ class GoMemoryRealUiTest {
                     val owner="thinking-toggle-message-${turn.assistantMessageId}"
                     val toggles=ui.onAllNodes(hasContentDescription("收起思考过程"),useUnmergedTree=true).fetchSemanticsNodes().mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}.filter{it.startsWith(owner)}
                     toggles.forEach{tag->ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag(tag));ui.onNodeWithTag(tag).performClick()}
-                    turn.toolActivities.forEachIndexed{n,a->
-                        val tag="tool-result-${a.id}"
-                        ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag(tag));ui.onNodeWithTag(tag).assertIsDisplayed();shot("ui-${i+1}-capsule-${n+1}")
-                        if(a.tool=="agent_memory_update"&&a.state=="success"&&a.memoryId!=null){
-                            ui.onNodeWithTag("tool-receipt-toggle-${a.id}").performClick()
-                            val expected=stored{store->ProcessingRepository(store).memory(store.readableDatabase,friendId,a.memoryId!!)?.text.orEmpty()};check(expected.isNotBlank())
-                            val peekText=hasText(expected) and hasAnyAncestor(hasTestTag("memory-peek-${a.id}"))
-                            waitReal(5000){ui.onAllNodes(peekText).fetchSemanticsNodes().isNotEmpty()}
-                            ui.onNodeWithTag("chat-history").performScrollToNode(peekText)
-                            ui.onNode(peekText).assertIsDisplayed()
+                    val summaryTag="reply-receipt-"+turn.assistantMessageId
+                    for((n,a) in turn.toolActivities.withIndex()){
+                        val tag=if(a.belowReply())summaryTag else "tool-result-"+a.id
+                        ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag(tag))
+                        ui.onNodeWithTag(tag).assertIsDisplayed();shot("ui-${i+1}-capsule-${n+1}")
+                        if(a.tool=="agent_memory_update" && a.canOpenMemory){
+                            ui.onNodeWithTag(summaryTag).performClick()
+                            val expected=stored{store->ProcessingRepository(store).memory(store.readableDatabase,friendId,requireNotNull(a.memoryId))?.text.orEmpty()}
+                            check(expected.isNotBlank())
+                            waitReal(5000){ui.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()}
+                            ui.onNodeWithTag("memory-peek-"+a.id).performScrollTo().assertTextContains(expected)
                             synchronized(lock){row.put("expandedWriteText",expected).put("committedWriteCapsuleDisplayed",true);save()};shot("ui-${i+1}-memory")
-                            ui.onNodeWithTag("tool-receipt-toggle-${a.id}").performClick()
+                            ui.onNodeWithTag("receipt-close").performClick()
                         }
                     }
                 }
                 shot("ui-${i+1}")
                 if(supplement){
                     var expanded=false
-                    for(id in turn.toolActivities.map{it.id}.distinct()){
-                        val tag="recall-toggle-$id"
-                        if(ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()){
-                            ui.onNodeWithTag(tag).performScrollTo().performClick()
-                            var loaded=emptyList<String>()
-                            val expected=row.getJSONObject("stored").getJSONArray("memories").getJSONObject(0).getString("text")
-                            waitReal(5000){
-                                val content=ui.onAllNodes(hasAnyAncestor(hasTestTag("recall-results-$id")),useUnmergedTree=true).fetchSemanticsNodes().flatMap{it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{t->t.text}}
-                                val ready=content.any{it.isNotBlank()&&expected in it}&&"正在读取…" !in content
-                                if(ready)loaded=content
-                                ready
-                            }
-                            expanded=true;synchronized(lock){row.put("expandedRecallText",JSONArray(loaded));save()};shot("ui-${i+1}-recall-expanded")
-                            ui.onNodeWithTag(tag).performClick()
-                        }
+                    if(turn.toolActivities.any{it.tool in ChatToolActivity.RECALL_TOOLS}){
+                        ui.onNodeWithTag("reply-receipt-"+turn.assistantMessageId).performScrollTo().performClick()
+                        val expected=row.getJSONObject("stored").getJSONArray("memories").getJSONObject(0).getString("text")
+                        waitReal(5000){ui.onAllNodesWithText(expected,substring=true).fetchSemanticsNodes().isNotEmpty()}
+                        val lines=ui.onAllNodes(hasText(expected,substring=true),useUnmergedTree=true).fetchSemanticsNodes()
+                            .flatMap{it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{part->part.text}}
+                        expanded=true;synchronized(lock){row.put("expandedRecallText",JSONArray(lines));save()};shot("ui-${i+1}-recall-expanded")
+                        ui.onNodeWithTag("receipt-close").performClick()
                     }
                     if(i==1)check(expanded){"Recall expansion was not observed"}
                 }

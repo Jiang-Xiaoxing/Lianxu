@@ -62,10 +62,10 @@ class ChatTimelineUiTest {
         ui.activityRule.scenario.onActivity{it.setContent{LianxuTheme(large){CompositionLocalProvider(LocalDensity provides Density(density,font)){Box(Modifier.requiredWidth((if(large)320 else 393).dp).fillMaxHeight()){Lianxu(vm)}}}}}
         ui.runOnIdle{vm.open("chat","seed-lin")};ui.onNodeWithTag("chat-history").performScrollToKey("group-$reply")
         val owner="message-$reply"
-        listOf(0,1).forEach { ui.onNodeWithTag("thinking-toggle-$owner-$it")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已收起")) }
+        ui.onNodeWithTag("thinking-toggle-$owner-0")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"已收起"))
         ui.onNodeWithTag("thinking-text-$owner-0").assertDoesNotExist();ui.onNodeWithTag("thinking-text-$owner-1").assertDoesNotExist()
-        val ids=listOf("thinking-$owner-0","tool-timeline-hit","tool-timeline-error","thinking-$owner-1","tool-timeline-record-failed","tool-timeline-record-saved")
+        val ids=listOf("thinking-$owner-0","tool-timeline-record-failed","tool-timeline-record-saved")
         val nodes=ids.map{ui.onNodeWithTag("timeline-node-$it").fetchSemanticsNode().boundsInRoot}
         assertTrue(nodes.zipWithNext().all{(a,b)->a.bottom<=b.top+1});assertTrue(nodes.all{kotlin.math.abs(it.left-nodes.first().left)<1})
         ui.onNodeWithTag("tool-result-timeline-record-failed").assertExists();ui.onNodeWithTag("tool-result-timeline-record-saved").assertExists()
@@ -87,21 +87,20 @@ class ChatTimelineUiTest {
         }
         val fraction=line.toFloat()/samples
         assertTrue("节点间的轨道可见比例 $line/$samples", samples>0 && fraction>.90f)
-        for (index in listOf(1,2,4,5)) {
+        for (index in listOf(1,2)) {
             val pixel=bitmap.getPixel(x,centers[index])
             val green=android.graphics.Color.green(pixel)
             val red=android.graphics.Color.red(pixel)
-            if(index==1 || index==5) assertTrue("成功节点应为柔绿",green>red)
+            if(index==2) assertTrue("成功节点应为柔绿",green>red)
             else assertTrue("失败节点应为柔赭红",red>green)
         }
         assertEquals("折叠思考圆环中间留白",bitmap.getPixel(bgX,centers.first()),bitmap.getPixel(x,centers.first()))
         bitmap.recycle()
-        File(folder(),"$prefix-metrics.json").writeText(JSONObject().put("actualToolEvents",originalJournal.size).put("thinkingSegments",2).put("timelineNodes",nodes.size).put("railPaintFraction",fraction).put("fontScale",font).put("nodes",nodes.map{it.toString()}).toString(2));shot("$prefix-collapsed-chat")
-        ui.onNodeWithTag("recall-toggle-timeline-hit").performClick();ui.waitUntil(10000){ui.onAllNodesWithText(recalled).fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("recall-toggle-timeline-error").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"已收起"))
-        ui.onNodeWithTag("recall-toggle-timeline-error").performScrollTo().performClick();ui.onNodeWithText("合成错误详情：该次操作未完成。").assertExists()
-        ui.onNodeWithTag("recall-toggle-timeline-hit").performScrollTo().performClick();ui.onNodeWithTag("recall-results-timeline-error").assertExists();shot("$prefix-independent-tools")
-        ui.onNodeWithTag("recall-toggle-timeline-error").performScrollTo().performClick()
+        File(folder(),"$prefix-metrics.json").writeText(JSONObject().put("actualToolEvents",originalJournal.size).put("thinkingSegments",1).put("timelineNodes",nodes.size).put("railPaintFraction",fraction).put("fontScale",font).put("nodes",nodes.map{it.toString()}).toString(2));shot("$prefix-collapsed-chat")
+        ui.onNodeWithTag("reply-receipt-$reply").performScrollTo().performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithText(recalled).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("合成错误详情：该次操作未完成。").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("receipt-close").performClick()
         ui.onNodeWithTag("thinking-toggle-$owner-0").performScrollTo().performClick();ui.onNodeWithTag("thinking-text-$owner-0").assertExists();ui.onNodeWithTag("thinking-text-$owner-1").assertDoesNotExist()
         if(large){val text=ui.onNodeWithTag("thinking-text-$owner-0");text.performTouchInput{swipeUp()};val range=text.fetchSemanticsNode().config.getOrNull(SemanticsProperties.VerticalScrollAxisRange);assertTrue(range!=null&&range.maxValue()>0&&range.value()>0)}
         shot("$prefix-thinking-expanded");ui.onNodeWithTag("thinking-toggle-$owner-0").performScrollTo().performClick()

@@ -24,7 +24,9 @@ internal object ResearchBackup {
                 val result=messages[c.getLong(2)] ?: continue
                 val raw=JSONObject().put("origin",fingerprint(origin)).put("result",fingerprint(result))
                     .put("originIndex",ordinal.getValue(c.getLong(1))).put("resultIndex",ordinal.getValue(c.getLong(2)))
-                    .put("revision",c.getLong(3)).put("attempt",c.getInt(4)).put("state",c.getString(5))
+                    .put("revision",c.getLong(3)).put("attempt",c.getInt(4))
+                    .put("state",if(c.getString(5) in setOf("tool_offline","offline")) "failed" else c.getString(5))
+                    .apply { if(c.getString(5) in setOf("tool_offline","offline")) put("failureKind",c.getString(5)) }
                     .put("steps",c.getInt(6)).put("evidence",c.getString(7)).put("backend",c.getString(8))
                     .put("question",c.getString(9)).put("followed",c.getInt(10)!=0).toString().toByteArray()
                 val entry="assets/"+files.size+".bin"
@@ -53,8 +55,8 @@ internal object ResearchBackup {
             val result=message("result") ?: continue
             val turn=byOrigin[origin["id"].asLong] ?: continue
             require(origin["mine"].asInt==1 && result["mine"].asInt==0 && result["id"].asLong>origin["id"].asLong)
-            val state=p.getString("state");val question=p.getString("question");val backend=p.getString("backend")
-            require(state in setOf("done","failed","cancelled") && p.getInt("attempt")>0 && p.getInt("steps") in 0..4 && question.length in 1..480 && backend.length in 1..80)
+            val state=if(p.has("failureKind")) p.getString("failureKind").also { require(p.getString("state")=="failed" && it in setOf("tool_offline","offline")) } else p.getString("state");val question=p.getString("question");val backend=p.getString("backend")
+            require(state in setOf("done","failed","cancelled","tool_offline","offline") && p.getInt("attempt")>0 && p.getInt("steps") in 0..4 && question.length in 1..480 && backend.length in 1..80)
             ResearchEvidence.decode(p.getString("evidence"))
             db.execSQL("""INSERT INTO research_tasks(id,friend_id,turn_id,source_id,revision,attempt,backend,question,stamp,state,
                 steps,followed,evidence,answer,message_id,updated,notified) VALUES(?,?,?,?,?,?,?,?,'',?,?,?,?,?,?,?,1)""",

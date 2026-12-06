@@ -28,7 +28,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun visibleResearch(rows:List<ResearchTask>,role:String):ResearchTask? {
     val latest=rows.lastOrNull{it.role==role && it.running} ?: rows.lastOrNull{it.role==role}
-    val duration=when(latest?.state){"done"->1500L;"failed"->4000L;"cancelled"->1000L;else->0L}
+    val duration=when(latest?.state){"done"->1500L;"failed","tool_offline","offline"->4000L;"cancelled"->1000L;else->0L}
     val end=(latest?.updated ?: 0L)+duration
     var visible by remember(latest?.id,latest?.state,end){mutableStateOf(latest?.running==true || end>System.currentTimeMillis())}
     LaunchedEffect(latest?.id,end,latest?.state){
@@ -37,8 +37,8 @@ internal fun visibleResearch(rows:List<ResearchTask>,role:String):ResearchTask? 
     return latest?.takeIf{visible}
 }
 private fun label(t:ResearchTask)=when(t.state){
-    "done" -> "查好了 · "+ResearchEvidence.decode(t.evidence).size+" 条来源"
-    "failed" -> "⚠ 没查到"
+    "done" -> if(ResearchEvidence.decode(t.evidence).isEmpty()) "查完了" else "查好了 · "+ResearchEvidence.decode(t.evidence).size+" 条来源"
+    "failed","tool_offline","offline" -> "查询未完成"
     "cancelled" -> "已取消"
     "ready" -> "查好了 · 正在整理"
     else -> "正在查资料…"
@@ -89,11 +89,10 @@ private fun label(t:ResearchTask)=when(t.state){
 
 
 @Composable internal fun ResearchNotice(task:ResearchTask,retry:(()->Unit)?) {
-    val failed=task.state=="failed"
-    val question=task.question.trim().trimEnd('？','?','。')
-    val topic=if(question.codePointCount(0,question.length)>18) question.take(question.offsetByCodePoints(0,18))+"…" else question
+    val failed=task.failed
+    val reason = when(task.state) { "offline" -> ResearchRetry.OFFLINE; "tool_offline" -> "工具暂时连不上"; else -> task.answer.ifBlank { "查询未完成" } }
     Row(Modifier.fillMaxWidth().testTag("research-notice-"+task.state),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
-        Text(if(failed)"「"+topic+"」暂未查到"+if(retry!=null)" · " else "" else "已取消这次查询",
+        Text(if(failed)reason+if(retry!=null)" · " else "" else "已取消这次查询",
             Modifier.weight(1f,fill=false),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
         if(failed && retry!=null) Text(
             "重新查",

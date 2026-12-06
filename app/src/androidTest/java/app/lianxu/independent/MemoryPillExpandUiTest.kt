@@ -9,10 +9,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/**
- * 记忆胶囊点开：只有提交成功且真的写进库的那颗能点；点开在胶囊正下方显示库里那条的当前内容，
- * 每颗单独展开、单独收起；改过的显示新内容，记录没了就写「这条记忆已删除」，重建后默认收起。
- */
+/** 暂存写入不能冒充已保存；回复完成后，单一抽屉按当前数据库状态展示各条记忆。 */
 class MemoryPillExpandUiTest {
     private fun call(id:String,content:String)=ChatToolCall(id,"agent_memory_update",
         """{"op":"add","target":"","category":"PREFERENCE_BOUNDARY","about":"USER","content":"$content","evidence":["S1"]}""")
@@ -43,11 +40,11 @@ class MemoryPillExpandUiTest {
     private fun completedTurn():ChatTurn?=runBlocking{val s=store();try{ChatLedger(s).all().singleOrNull()?.takeIf{it.state==TurnState.COMPLETED}}finally{s.close()}}
     /** 事务提交、回执结算、页面刷新是三段；等收据真正结算并出现在界面上再点。 */
     private fun settled():Boolean=runBlocking{val s=store();try{val t=ChatLedger(s).all().singleOrNull();t!=null&&t.state==TurnState.COMPLETED&&t.toolActivities.filter{it.tool=="agent_memory_update"}.all{it.state=="success"&&it.canOpenMemory}}finally{s.close()}}
-    private fun waitToggle(id:String,timeout:Long=20000)=ui.waitUntil(timeout){ui.onAllNodesWithTag("tool-receipt-toggle-$id").fetchSemanticsNodes().isNotEmpty()}
+    private fun summary()=ui.onNodeWithTag("reply-receipt-"+requireNotNull(completedTurn()?.assistantMessageId))
     private fun receipts():List<ChatToolActivity> = runBlocking{val s=store();try{ChatLedger(s).all().flatMap{it.toolActivities}.filter{it.tool=="agent_memory_update"}}finally{s.close()}}
     private fun memories():List<StoredMemory> = runBlocking{val s=store();try{ProcessingRepository(s).memories("seed-lin")}finally{s.close()}}
 
-    @Test fun onlyCommittedPillsOpenAndEachShowsItsOwnStoredText(){
+    @Test fun oneSheetShowsEachCommittedMemoryFromItsStoredRow(){
         runBlocking{val s=store();try{ProcessingRepository(s).saveMemoryRules(MemoryRules(immediateWrite=true))}finally{s.close()}}
         openChat()
         ui.onNodeWithTag("message-input").performTextInput("记住两件事：我叫小周，喜欢吃意大利面。")
@@ -72,26 +69,14 @@ class MemoryPillExpandUiTest {
         assertEquals(2,rows.size)
         saved.forEach{r->assertEquals("success",r.state);assertNotNull("提交成功必须指向真实写入的记录",r.memoryId);assertTrue(r.canOpenMemory)}
         assertEquals(saved.map{it.memoryId}.toSet(),rows.map{it.id}.toSet())
-        // 两颗都能点，且点开的是各自那条。
-        saved.forEach{waitToggle(it.id)}
-        val first=requireNotNull(saved.minByOrNull{it.id})
-        ui.onNodeWithTag("tool-receipt-toggle-${first.id}").performClick()
-        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${first.id}").fetchSemanticsNodes().isNotEmpty()}
-        val firstRow=rows.single{it.id==first.memoryId}
-        ui.onNodeWithText("已保存").assertDoesNotExist()
-        ui.onNodeWithText(firstRow.text).assertExists()
-        // 只展开了这一颗：另一颗的卡不存在，第二颗的「已保存」不出现。
-        assertEquals("只显示已保存的正文",0,ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
-        val other=requireNotNull(saved.first{it.id!=first.id})
-        ui.onNodeWithTag("memory-peek-${other.id}").assertDoesNotExist()
-        // 再点一下收起。
-        ui.onNodeWithTag("tool-receipt-toggle-${first.id}").performClick()
-        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${first.id}").fetchSemanticsNodes().isEmpty()}
-        // 第二颗单独展开。
-        ui.onNodeWithTag("tool-receipt-toggle-${other.id}").performClick()
-        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${other.id}").fetchSemanticsNodes().isNotEmpty()}
-        val otherRow=rows.single{it.id==other.memoryId}
-        ui.onNodeWithText(otherRow.text).assertExists()
+        summary().performClick()
+        saved.forEach { item ->
+            val text=rows.single{it.id==item.memoryId}.text
+            ui.waitUntil(15000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("memory-peek-"+item.id).assertTextContains(text)
+        }
+        ui.onNodeWithTag("receipt-close").performClick()
+        ui.onNodeWithTag("receipt-sheet").assertDoesNotExist()
         // 点开不改库、不重复调用。
         assertEquals(2,receipts().size)
         assertEquals(2,memories().size)
@@ -108,24 +93,23 @@ class MemoryPillExpandUiTest {
         val rows=memories().associateBy{it.id}
         val first=saved.minByOrNull{it.id}!!.let{r->rows.getValue(requireNotNull(r.memoryId))}
         val receipt=saved.first{it.memoryId==first.id}
-        waitToggle(receipt.id)
         // 先展开、收起一遍，证明可反复开关。
-        ui.onNodeWithTag("tool-receipt-toggle-${receipt.id}").performClick()
+        summary().performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${receipt.id}").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText(first.text).assertExists()
-        ui.onNodeWithTag("tool-receipt-toggle-${receipt.id}").performClick()
+        ui.onNodeWithTag("receipt-close").performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${receipt.id}").fetchSemanticsNodes().isEmpty()}
         // 同一页里改记录、不重建：再次展开也要读到当前值，不能残留上次的内容。
         runBlocking{val s=store();try{val repo=ProcessingRepository(s);repo.tx{db->repo.saveMemory(db,first.copy(text="用户改名叫小周了。",version=first.version+1));Unit}}finally{s.close()}}
-        ui.onNodeWithTag("tool-receipt-toggle-${receipt.id}").performClick()
+        summary().performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${receipt.id}").fetchSemanticsNodes().isNotEmpty()}
         ui.waitUntil(15000){ui.onAllNodesWithText("用户改名叫小周了。").fetchSemanticsNodes().isNotEmpty()}
         assertTrue("不能显示旧内容",ui.onAllNodesWithText(first.text).fetchSemanticsNodes().isEmpty())
-        ui.onNodeWithTag("tool-receipt-toggle-${receipt.id}").performClick()
+        ui.onNodeWithTag("receipt-close").performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${receipt.id}").fetchSemanticsNodes().isEmpty()}
         // 同一页里删记录、不重建：再次展开必须如实说已删除。
         runBlocking{val s=store();try{ProcessingRepository(s).deleteMemory(first.friendId,first.id)}finally{s.close()}}
-        ui.onNodeWithTag("tool-receipt-toggle-${receipt.id}").performClick()
+        summary().performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${receipt.id}").fetchSemanticsNodes().isNotEmpty()}
         ui.waitUntil(15000){ui.onAllNodesWithText("这条记忆已删除").fetchSemanticsNodes().isNotEmpty()}
         assertTrue("删掉后不能显示旧内容",ui.onAllNodesWithText("用户改名叫小周了。").fetchSemanticsNodes().isEmpty())
@@ -141,8 +125,7 @@ class MemoryPillExpandUiTest {
         ui.waitForIdle()
         assertEquals("重建后必须默认收起",0,ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
         val afterDelete=requireNotNull(completedTurn()).toolActivities.first{it.memoryId==first.id}
-        waitToggle(afterDelete.id)
-        ui.onNodeWithTag("tool-receipt-toggle-${afterDelete.id}").performClick()
+        summary().performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-peek-${afterDelete.id}").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("这条记忆已删除").assertExists()
         assertTrue("重建后删掉的也不能写已保存",ui.onAllNodesWithText("已保存").fetchSemanticsNodes().isEmpty())

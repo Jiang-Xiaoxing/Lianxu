@@ -44,30 +44,38 @@ class MemoryBatchSheetUiTest {
             val config=Configuration(LocalConfiguration.current).apply{if(small){screenWidthDp=360;screenHeightDp=640}}
             CompositionLocalProvider(LocalDensity provides Density(if(small)3f else density.density,if(small)2f else 1f),LocalConfiguration provides config){
                 LianxuTheme(dark){Box(Modifier.fillMaxSize().background(ChatBackground)){
-                    if(shown)MemoryPillDetailsSheet(details){shown=false}
+                    if(shown) {
+                        val current=requireNotNull(details)
+                        val count=(current as? MemoryPillDetails.Available)?.items?.size ?: 0
+                        val batch=MemoryPill("batch","role",1,count,1)
+                        val read:suspend(String)->MemoryPillDetails = remember(current) { {current} }
+                        ReplyReceiptSheet(rememberReplyReceipt(emptyList(),null,listOf(batch)),
+                            {emptyList()},{null},read){shown=false}
+                    }
                 }}
             }
         }
-        ui.onNodeWithText("这次整理的记忆").assertIsDisplayed()
+        ui.onNodeWithText("这条回复的记忆记录").assertIsDisplayed()
     }
-    @Test fun numberedHistoricalItemsAndUpdateBadgeUseTheApprovedSheet(){
+    @Test fun allFiveHistoricalItemsKeepTheirOrderAndOnlyTheChangedItemIsMarked(){
         render(MemoryPillDetails.Available((1..5).map{BatchMemoryDetail("m$it",if(it==2)2 else 1,"这是第${it}条整理时保存的记忆。",it==2)}))
-        (1..5).forEach{ui.onNodeWithText("$it.").assertIsDisplayed()}
-        ui.onNodeWithTag("memory-batch-updated-m2").assertIsDisplayed()
-        assertEquals(1,ui.onAllNodesWithText("更新").fetchSemanticsNodes().size)
+        val rows=(1..5).map{index->
+            val text="这是第${index}条整理时保存的记忆。"+if(index==2)"（已更新）" else ""
+            ui.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(rows.zipWithNext().all{(first,second)->first.bottom<=second.top})
+        assertEquals(1,ui.onAllNodesWithText("已更新",substring=true).fetchSemanticsNodes().size)
         batchSheetShot("sheet-light-five.png")
     }
     @Test fun darkSmallScreenAtDoubleFontScrollsToTheLastItem(){
         render(MemoryPillDetails.Available((1..30).map{BatchMemoryDetail("m$it",1,"第${it}条合成记忆，内容较长时自然换行，保留完整文字。",it%3==0)}),dark=true,small=true)
         batchSheetShot("sheet-dark-small-2x-top.png")
-        ui.onNodeWithTag("memory-batch-detail-list").performScrollToNode(hasTestTag("memory-batch-item-m30"))
-        ui.onNodeWithText("30.").assertIsDisplayed()
-        ui.onNodeWithText("第30条合成记忆，内容较长时自然换行，保留完整文字。").assertIsDisplayed()
+        ui.onNodeWithText("第30条合成记忆，内容较长时自然换行，保留完整文字。（已更新）").performScrollTo().assertIsDisplayed()
         batchSheetShot("sheet-dark-small-2x-last.png")
     }
     @Test fun emptyUnavailableAndDeletedStatesContainNoHistoricalBody(){
         render(MemoryPillDetails.Available(emptyList()))
-        ui.onNodeWithTag("memory-batch-empty").assertIsDisplayed()
+        ui.onNodeWithText("本次没有新增或更新的记忆").assertIsDisplayed()
         ui.runOnIdle{details=MemoryPillDetails.Unavailable}
         ui.onNodeWithText("详情不可用").assertIsDisplayed()
         ui.runOnIdle{details=MemoryPillDetails.Available(listOf(BatchMemoryDetail("gone",1,null,false)))}
@@ -81,15 +89,15 @@ class MemoryBatchSheetUiTest {
         val tap=i.uiAutomation.executeShellCommand("input tap ${screen.widthPixels/2} ${screen.heightPixels/4}")
         android.os.ParcelFileDescriptor.AutoCloseInputStream(tap).use { it.readBytes() }
         ui.waitUntil(5000){!shown}
-        ui.onNodeWithTag("memory-batch-sheet").assertDoesNotExist()
+        ui.onNodeWithTag("receipt-sheet").assertDoesNotExist()
     }
     @Test fun draggingDownFromTheHandleDismissesTheSheet(){
         render(MemoryPillDetails.Available(listOf(BatchMemoryDetail("m",1,"合成记忆",false))))
-        ui.onNodeWithTag("memory-batch-sheet").performTouchInput{
+        ui.onNodeWithTag("receipt-sheet").performTouchInput{
             swipe(Offset(width/2f,12f),Offset(width/2f,height-4f),500)
         }
         ui.waitUntil(5000){!shown}
-        ui.onNodeWithTag("memory-batch-sheet").assertDoesNotExist()
+        ui.onNodeWithTag("receipt-sheet").assertDoesNotExist()
     }
 }
 
@@ -121,7 +129,8 @@ class MemoryBatchChatUiTest {
     @Test fun originalCapsuleOpensHistoryAndRefreshesAnOpenSheetAfterDeletion(){
         waitFor("tab-0");ui.onNodeWithTag("tab-0").performClick()
         ui.waitUntil(20000){ui.onAllNodesWithText("林间").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithText("林间").performClick();waitFor("memory-pill-box-sheet-batch")
+        ui.onNodeWithText("林间").performClick()
+        ui.waitUntil(20000){ui.onAllNodesWithText("已整理 1 条记忆").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("已整理 1 条记忆").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithText("批次当时保存的原文").fetchSemanticsNodes().isNotEmpty()}
         batchSheetShot("chat-open-history.png")

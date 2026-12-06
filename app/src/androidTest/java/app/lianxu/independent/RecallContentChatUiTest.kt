@@ -1,7 +1,6 @@
 package app.lianxu.independent
 
 import android.graphics.Bitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -40,16 +39,16 @@ class RecallContentChatUiTest {
         override fun after(){assertEquals(0,calls.get())}
     }
     @get:Rule(order=2) val ui=createAndroidComposeRule<MainActivity>()
-    private fun waitFor(tag:String)=ui.waitUntil(20000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
     private fun shot(name:String){
-        ui.waitForIdle();val image=ui.onRoot().captureToImage().asAndroidBitmap()
+        ui.waitForIdle();val image=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
         val dir=File(context.getExternalFilesDir(null),"evidence-recall-content").apply{mkdirs()}
         File(dir,name).outputStream().use{image.compress(Bitmap.CompressFormat.PNG,100,it)};image.recycle()
     }
     @Test fun actualChatShowsContentWithoutRepeatedStatusesAndRefreshesForMixedEditAndDelete(){
-        waitFor("tab-0");ui.onNodeWithTag("tab-0").performClick()
+        ui.waitUntil(20000){ui.onAllNodesWithTag("tab-0").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithTag("tab-0").performClick()
         ui.waitUntil(20000){ui.onAllNodesWithText("林间").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithText("林间").performClick()
-        waitFor("recall-toggle-${hit.id}");ui.onNodeWithTag("recall-toggle-${hit.id}").performClick()
+        ui.waitUntil(20000){ui.onAllNodesWithText("想起了 1 段回忆").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("想起了 1 段回忆").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithText(original).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("1. 想起来了").assertDoesNotExist();ui.onNodeWithText("agent_memory_read").assertDoesNotExist()
         shot("chat-recalled-content.png")
@@ -58,7 +57,6 @@ class RecallContentChatUiTest {
             app.processing.tx{ChatToolJournal.put(it,turnId,hit.copy(id="recall-error",state="failed",detail="合成读取失败",recallRefs=null))}
             app.refreshProcessing()
         }
-        ui.waitUntil(10000){ui.onAllNodesWithTag("tool-result-recall-error").fetchSemanticsNodes().isNotEmpty()}
         ui.waitUntil(5000){ui.onAllNodesWithText("回想出错").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText(original).assertExists();ui.onNodeWithText("回想出错").performScrollTo().assertIsDisplayed();shot("chat-recalled-mixed.png")
         runBlocking{app.processing.manualSave("seed-lin",MemoryEditTarget(memoryId,1),"后来修改成的新内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER);app.refreshProcessing()}
