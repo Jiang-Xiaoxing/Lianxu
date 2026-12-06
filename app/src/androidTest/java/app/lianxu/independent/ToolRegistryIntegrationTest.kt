@@ -51,6 +51,7 @@ class ToolRegistryIntegrationTest {
             }
             if(searchArticles && system.startsWith("[research.reply]")){
                 check(config.id=="fixture")
+                assertTrue(system.contains("后台工具取得") && system.contains("搜索摘要") && system.contains("网页正文"))
                 val input=request.messages.last().content
                 answers+=input
                 return TextChatResult.Success(if(bodyOnlyFact in input)bodyOnlyFact else "目前只有活动摘要。")
