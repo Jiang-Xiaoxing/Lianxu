@@ -65,7 +65,7 @@ class ToolboxStage2UiTest {
         ui.waitUntil(5000){registry.snapshot().read!=wasRead}
         shot("02-network")
         ui.onNodeWithText("她会怎么用").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("目前会说明读不到。按需浏览器将在阶段 4 接入。").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("静态正文读不到时，她可以临时打开公开网页，读取渲染后的文字。").performScrollTo().assertIsDisplayed()
         shot("03-examples")
         ui.onNodeWithTag("net-search-config").performScrollTo().performClick()
         for(provider in listOf("bocha","tavily")){

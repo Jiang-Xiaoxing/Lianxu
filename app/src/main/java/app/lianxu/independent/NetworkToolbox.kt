@@ -2,7 +2,10 @@ package app.lianxu.independent
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -11,10 +14,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -88,6 +93,10 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
     val state=rememberToolSettings(vm.processing.store)
     var configure by rememberSaveable{mutableStateOf(false)}
     val settings=state.settings
+    val pages by OnDemandBrowser.openPages.collectAsState()
+    val context=LocalContext.current
+    val browserEnabled=settings?.browser==true
+    val available=remember(context,browserEnabled) { browserEnabled && OnDemandBrowser.available(context) }
     ToolboxPage("联网",{vm.back()},"toolbox-network-page"){
         Text("她能自己用的三件事",color=Ink,style=MaterialTheme.typography.titleMedium)
         NetworkCard {
@@ -97,27 +106,93 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
             NetworkSwitch("读网页正文","优先读你发来的原链接；搜索摘要不算读过原文","document",settings?.read==true,
                 settings!=null&&!state.busy,"net-switch-read"){state.run("读网页设置未保存。",{setSwitch("read",it)})}
             HorizontalDivider(color=Line)
-            NetworkSwitch("按需浏览器","阶段 4 接入后生效，当前只保存你的选择","browser",settings?.browser==true,
+            NetworkSwitch("按需浏览器","静态正文读不到时，临时打开公开网页读取","browser",browserEnabled,
                 settings!=null&&!state.busy,"net-switch-browser"){state.run("浏览器设置未保存。",{setSwitch("browser",it)})}
+            SoftVisibility(browserEnabled) {
+                if(settings!=null) BrowserSettingsPanel(settings,state,available)
+            }
         }
         BackupActionRow("search","搜索服务商",if(settings==null)"读取中…" else {
             providerLabel(settings.provider)+" · "+if(settings.provider in settings.keyed)"密钥已保存" else "待填写密钥"
         },"net-search-config",settings!=null&&!state.busy){configure=true}
         if(state.error.isNotBlank()) Text(state.error,color=MaterialTheme.colorScheme.error)
         if(settings==null&&!state.busy)TextButton({state.run("暂时读不到工具设置，请重试。",{})}){Text("重新读取")}
-        Text("现在没有打开网页，浏览器不占用内存",color=Muted,style=MaterialTheme.typography.bodySmall)
+        BrowserPageStatus(pages,settings?.browserMaxPages)
         NetworkCard {Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-            for(line in listOf("她只在需要时自己决定用不用，不会每次都搜。","只读公开内容，不点赞、不发评论，也不把整段聊天交给外部服务。","登录、验证码和付费墙可能挡住正文。"))
+            for(line in listOf("她只在需要时自己决定用不用，不会每次都开浏览器。","只读公开内容，不保存登录态和 Cookie，不点赞、不填表。","遇到登录墙、验证码、付费墙或停更的旧内核，她会告诉你哪些正文没读到。"))
                 Text("·  "+line,color=Muted,style=MaterialTheme.typography.bodySmall)
         }}
         Text("她会怎么用",color=Ink,style=MaterialTheme.typography.titleMedium)
         NetworkCard {
             Example("你发了链接","先直接读取公开网页的正文。","document");HorizontalDivider(color=Line)
             Example("你只说了想查什么","先搜索，再挑值得读的页面。","search");HorizontalDivider(color=Line)
-            Example("页面要加载或点一下才出内容","目前会说明读不到。按需浏览器将在阶段 4 接入。","browser")
+            Example("页面要加载才出内容","静态正文读不到时，她可以临时打开公开网页，读取渲染后的文字。","browser")
         }
     }
     if(configure&&settings!=null) SearchProviderSheet(state,settings){configure=false;state.clearError()}
+}
+
+@Composable private fun BrowserSettingsPanel(settings:ToolSettings,state:ToolSettingsUi,available:Boolean) {
+    val action=remember { InkAction() }
+    Column(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,bottom=12.dp)
+        .background(Chrome,RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Text("同时最多打开网页",style=MaterialTheme.typography.titleSmall,color=Ink)
+        Text("同一时间只操作 1 页；上限越低越省手机内存",style=MaterialTheme.typography.bodySmall,color=Muted)
+        Row(Modifier.fillMaxWidth().selectableGroup()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh,RoundedCornerShape(12.dp)).padding(3.dp),
+            horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+            for(limit in 1..3) {
+                val selected=settings.browserMaxPages==limit
+                val shape=RoundedCornerShape(9.dp)
+                Box(Modifier.weight(1f).heightIn(min=48.dp).clip(shape)
+                    .then(if(selected) Modifier.background(Paper) else Modifier)
+                    .selectable(selected,enabled=!state.busy,role=Role.RadioButton) {
+                        if(!selected) state.run("网页上限未保存。",{setBrowserMaxPages(limit)})
+                    }.testTag("net-browser-limit-$limit").padding(horizontal=3.dp,vertical=4.dp),
+                    contentAlignment=Alignment.Center) {
+                    Text(if(limit==1) "1 页（推荐）" else "$limit 页",
+                        style=MaterialTheme.typography.labelMedium,color=if(selected) Ink else Muted,textAlign=TextAlign.Center)
+                }
+            }
+        }
+        HorizontalDivider(color=Line)
+        val checked=settings.browserAutoRepair
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).toggleable(checked,enabled=!state.busy,role=Role.Switch) { next ->
+            action.change(next) { state.run("自动重开设置未保存。",{setBrowserAutoRepair(it)}) }
+        }.testTag("net-browser-auto-repair").heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                Text("网页卡住时自动重开一次",style=MaterialTheme.typography.titleSmall,color=Ink)
+                Text("最多安全重试 1 次；你手动关掉的不会自己重开",style=MaterialTheme.typography.bodySmall,color=Muted)
+            }
+            LianxuInkSwitch(checked,null,enabled=!state.busy,action=action)
+        }
+        if(!available) Text("当前系统浏览器内核不支持安全加载动态网页。网页搜索和静态正文仍可使用。",
+            Modifier.testTag("net-browser-unavailable"),style=MaterialTheme.typography.bodySmall,color=Muted)
+    }
+}
+
+@Composable private fun BrowserPageStatus(pages:Int,limit:Int?) {
+    if(pages==0) {
+        Text("现在没有打开网页，浏览器不占用内存",Modifier.testTag("net-browser-idle"),
+            color=Muted,style=MaterialTheme.typography.bodySmall)
+        return
+    }
+    NetworkCard {
+        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp),
+            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+            Spacer(Modifier.size(8.dp).background(ConfigSuccess,CircleShape))
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Text("当前打开 $pages 个网页",style=MaterialTheme.typography.titleSmall,color=Ink)
+                Text(if(limit!=null) "上限 $limit 页 · 关掉后立即释放内存" else "关掉后立即释放内存",
+                    style=MaterialTheme.typography.bodySmall,color=Muted)
+            }
+            TextButton(onClick={OnDemandBrowser.closeAll()},modifier=Modifier.testTag("net-browser-close-all"),
+                colors=ButtonDefaults.textButtonColors(containerColor=MaterialTheme.colorScheme.error.copy(alpha=.08f),
+                    contentColor=MaterialTheme.colorScheme.error)) { Text("关闭全部网页",style=MaterialTheme.typography.labelMedium) }
+        }
+    }
 }
 
 private fun providerLabel(id:String)=if(id=="bocha") "博查" else "Tavily"

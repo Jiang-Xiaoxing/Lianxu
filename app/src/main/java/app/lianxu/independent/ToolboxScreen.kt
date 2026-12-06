@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +34,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,7 @@ private val toolboxCards=mapOf(
 
 @Composable internal fun ToolboxScreen(vm:AppState){
     val registry=rememberToolSettings(vm.processing.store)
+    val openPages by OnDemandBrowser.openPages.collectAsState()
     val plugins=registry.settings?.plugins.orEmpty()
     var pluginOrder by remember{mutableStateOf(emptyList<String>())}
     val pluginKeys=plugins.map{"external:"+it.id}
@@ -164,23 +167,35 @@ private val toolboxCards=mapOf(
             item("builtin-header"){ToolSection("恋叙自带","内置能力")}
             item(ToolboxPreferences.NETWORK){
                 val settings=registry.settings
+                val context=LocalContext.current
+                val browserEnabled=settings?.browser==true
+                val browserReady=remember(context,browserEnabled){browserEnabled && OnDemandBrowser.available(context)}
+                val lacksKey=settings!=null && settings.search && settings.provider !in settings.keyed
+                val available=listOf(settings?.search==true && !lacksKey,settings?.read==true,browserReady).count{it}
                 val badge=when {
+                    openPages>0 -> "已开 $openPages 页"
                     settings==null -> "…"
-                    settings.search && settings.provider !in settings.keyed -> "搜索待配密钥"
-                    settings.search && settings.read -> "2 项可用"
-                    settings.search || settings.read -> "1 项可用"
-                    settings.browser -> "浏览器待接入"
+                    available>0 -> "$available 项可用"
+                    lacksKey -> "搜索待配密钥"
+                    browserEnabled -> "内核不支持"
                     else -> "未开启"
                 }
+                val subtitle=buildList {
+                    add(if(openPages>0) "搜索、正文、按需浏览器" else "让她自己查公开资料、读网页")
+                    if(openPages>0) add("已开 $openPages 页")
+                    if(lacksKey && badge!="搜索待配密钥") add("搜索待配密钥")
+                }.joinToString(" · ")
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)
                     .clickable(role=Role.Button){vm.open("toolbox-network")}.testTag("tool-card-network").padding(16.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                     ToolIcon("globe")
                     Column(Modifier.weight(1f)){
                         Text("联网",style=MaterialTheme.typography.titleSmall,color=Ink)
-                        Text("让她自己查公开资料、读网页",style=MaterialTheme.typography.bodySmall,color=Muted)
+                        Text(subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)
                     }
-                    ToolBadge(badge)
+                    if(openPages>0) Text(badge,Modifier.background(ConfigSuccess.copy(alpha=.13f),CircleShape)
+                        .padding(horizontal=8.dp,vertical=4.dp),color=ConfigSuccess,style=MaterialTheme.typography.labelSmall)
+                    else ToolBadge(badge)
                 }
             }
             items(order,key={it}){id->

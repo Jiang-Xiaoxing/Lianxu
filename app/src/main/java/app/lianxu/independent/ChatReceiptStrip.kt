@@ -218,12 +218,17 @@ internal fun sourceDisplayExcerpt(raw: String): String {
 }
 
 @Composable private fun SourceDetailCard(source: ResearchEvidence, index: Int) {
-    val excerpt = remember(source.excerpt) { sourceDisplayExcerpt(source.excerpt) }
+    val browserLabel="浏览器读正文"
+    val browserSource=source.excerpt.startsWith("$browserLabel：")
+    val excerpt = remember(source.excerpt) { sourceDisplayExcerpt(source.excerpt.removePrefix("$browserLabel：")) }
     val domain = remember(source.url) { URI(source.url).host.removePrefix("www.") }
     val uri = LocalUriHandler.current
     var expanded by remember(excerpt) { mutableStateOf(false) }
     var overThreeLines by remember(excerpt) { mutableStateOf(false) }
     DetailCard {
+        if(browserSource) Text(browserLabel,Modifier.testTag("receipt-browser-source-$index")
+            .background(Accent,RoundedCornerShape(50)).padding(horizontal=8.dp,vertical=3.dp),
+            color=GreenText,style=MaterialTheme.typography.labelSmall)
         Text(source.title, style=MaterialTheme.typography.titleSmall, color=Ink)
         Text(excerpt, style=MaterialTheme.typography.bodySmall, color=Muted,
             maxLines=if (expanded) Int.MAX_VALUE else 3, overflow=TextOverflow.Ellipsis,
