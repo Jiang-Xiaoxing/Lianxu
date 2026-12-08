@@ -26,7 +26,8 @@ class ProcessingRepository(val store:Store) {
     }
     /** Separate settings pages update only the fields they own, in the same transaction. */
     internal suspend fun saveMemoryCounts(value:MemoryRules)=saveMemorySetting { db ->
-        memoryRules(db).first.copy(recentRounds=value.recentRounds,summaryRounds=value.summaryRounds,relatedCount=value.relatedCount,reviewRounds=value.reviewRounds)
+        memoryRules(db).first.copy(recentRounds=value.recentRounds,summaryRounds=value.summaryRounds,relatedCount=value.relatedCount,
+            reviewRounds=value.reviewRounds,adaptiveContext=value.adaptiveContext)
     }
     internal suspend fun saveMemoryTools(recall:Boolean,write:Boolean)=saveMemorySetting { db ->
         memoryRules(db).first.copy(proactiveRecall=recall,immediateWrite=write)
