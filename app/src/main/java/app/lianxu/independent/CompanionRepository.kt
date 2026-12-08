@@ -3,6 +3,7 @@ package app.lianxu.independent
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import com.google.gson.Gson
+import org.json.JSONArray
 import java.util.UUID
 
 internal data class CompanionSnapshot(val role:String,val epoch:Long,val policyVersion:Long,val characterStamp:String,
@@ -403,10 +404,23 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         if(o.source!=0L && !aiAllowed(db,o.role,o.source))return ContactPermission.Denied
         return ContactPermission.Allowed
     }
+    private fun stagedMemoryPending(db:SQLiteDatabase,role:String,id:String):Boolean {
+        val sql="""SELECT p.value FROM chat_turns t JOIN preferences p ON p.key='memory-tools:'||t.id||':'||t.attempt
+            WHERE t.friend_id=? AND t.state='PENDING'"""
+        return db.rawQuery(sql,arrayOf(role)).use{cursor->
+            while(cursor.moveToNext()){
+                val stages=JSONArray(cursor.getString(0))
+                if((0 until stages.length()).any{stages.getJSONObject(it).opt("staged_id")==id})return@use true
+            }
+            false
+        }
+    }
     private fun permission(db:SQLiteDatabase,o:CompanionOpportunity):ContactPermission {
         if(o.kind=="remind" && o.memoryId!=null){
             val m=repo.memory(db,o.role,o.memoryId)
-            if(m==null || !m.valid || m.life!=MemoryLife.ACTIVE)return ContactPermission.Denied
+            if(m==null){
+                if(!stagedMemoryPending(db,o.role,o.memoryId))return ContactPermission.Denied
+            }else if(!m.valid || m.life!=MemoryLife.ACTIVE)return ContactPermission.Denied
         }
         val s=state(db,o.role)
         if(s.third!="enabled"||s.second!=o.policyVersion||(o.source!=0L && !refCurrent(db,SourceRef(o.role,o.source,o.revision))))return ContactPermission.Denied

@@ -8,7 +8,7 @@ internal object AppointmentTool {
     const val NAME="contact_appointment"
     private fun field(vararg options:String)=mapOf("type" to "string","enum" to options.toList())
     val definition=mapOf("type" to "function","function" to mapOf("name" to NAME,
-        "description" to "remind 自然提醒，可每日重复或绑定本轮写记忆返回的 memory_id；say 单次必发原话，repeat 必须为 none，不可绑定记忆。"+ContactTime.GUIDE,
+        "description" to "remind 自然提醒，可每日重复。若同时要记住并提醒，先写记忆，收到 M 编号后用它作 memory_id 建 remind；改已有约定先 list，再按 R 编号 update。say 单次必发原话，repeat 必须为 none，不可绑定记忆。"+ContactTime.GUIDE,
         "parameters" to mapOf("type" to "object","additionalProperties" to false,"required" to listOf("action"),
             "properties" to mapOf("action" to field("set","list","update","cancel"),"mode" to field("say","remind"),"repeat" to field("none","daily"),
                 "when" to mapOf("type" to "string"),"content" to mapOf("type" to "string"),"id" to mapOf("type" to "string","pattern" to "^R[1-9][0-9]*$"),"memory_id" to mapOf("type" to "string","description" to "本轮可见的 M 编号")))))
@@ -68,7 +68,7 @@ internal object AppointmentTool {
             val id=ContactSchedule.add(db,role,kind,due,body,number,key=key)
             db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE id=?",arrayOf(id))
         }else{
-            kind=optional("mode")?:kind;if(args.has("content"))body=optional("content").orEmpty()
+            kind=optional("mode")?:kind;optional("content")?.let{body=it}
             optional("when")?.let{due=parseTime(it,time)}
             val frequency=optional("repeat")?:if(repeat)"daily" else "none"
             val alias=optional("memory_id")?.trim()

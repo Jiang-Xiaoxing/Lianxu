@@ -42,6 +42,39 @@ class MemoryRecallTest {
         }
     }
 
+    @Test fun pureGraphCoolingScalesBothHops(){
+        val rows=listOf(m("root","garden"),m("one","tea"),m("two","berries"),m("fresh","milk"))
+        val edges=listOf(edge("root","one"),edge("one","two"),edge("root","fresh"))
+        val now=400_000_000L
+        fun hits(age:Long)=MemoryRecall.select("a","garden",rows,edges,4,
+            lastRecalledAt=mapOf("one" to now-age,"two" to now-age),now=now)
+        val baseline=hits(259_200_000L).associateBy{it.memory.id}
+        assertEquals(3,baseline.getValue("two").path.size)
+        for((age,factor) in listOf(0L to .5,86_400_000L to .75,259_200_000L to 1.0)){
+            val result=hits(age)
+            MemoryRecall.diagnostics(result)
+            for(id in listOf("one","two")){
+                val hit=result.single{it.memory.id==id}
+                assertEquals(0.0,hit.direct,0.0)
+                assertEquals(baseline.getValue(id).score*factor,hit.score,1e-9)
+            }
+            if(factor<1)assertTrue(result.indexOfFirst{it.memory.id=="fresh"}<result.indexOfFirst{it.memory.id=="one"})
+        }
+    }
+
+    @Test fun fixedWindowSkipsOnlyAssociationsThatDoNotFit(){
+        val direct=PromptReference("关键词记忆","记得",memoryId="d",related=true)
+        val small=direct.copy(label="关联记忆",memoryId="s",associated=true)
+        val large=small.copy(memoryId="l",text="长".repeat(500))
+        fun build(refs:List<PromptReference>,capacity:Int)=CompanionPrompt.build(Friend("a","朋友",""),
+            RolePrompts(),emptyList(),"你好",refs,capacity=capacity,outputLimit=512,now=java.time.Instant.EPOCH)
+        val fit=(build(listOf(direct,small),16000) as PromptBuild.Ready).estimatedInputTokens+512
+        val ready=build(listOf(direct,large,small),fit) as PromptBuild.Ready
+        assertEquals(listOf(direct,small),ready.selectedReferences)
+        val base=(build(listOf(direct),16000) as PromptBuild.Ready).estimatedInputTokens+512
+        assertTrue(build(listOf(direct,large),base-1) is PromptBuild.Blocked)
+    }
+
     @Test fun graphSeatsSurviveBothPromptBudgets(){
         val rows=listOf(m("root","garden"),m("direct","garden"),m("b","tea"),m("c","coffee"),m("d","milk"))
         val edges=listOf("b","c","d").map{edge("root",it)}

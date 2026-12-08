@@ -67,7 +67,11 @@ class ContactScheduleAndroidTest {
         assertTrue(core.queued().isEmpty())
         val other=memory.copy(id="delete-me")
         repo.tx{repo.saveMemory(it,other)}
-        add("remind",now+60000,true,other.id);repo.deleteMemory("a",other.id)
+        val deleted=add("remind",now+60000,true,other.id);repo.deleteMemory("a",other.id)
+        val orphan=add("remind",now+60000,false,other.id)
+        core.checkContinuity("test")
+        repo.read{db->assertEquals(2,android.database.DatabaseUtils.longForQuery(db,
+            "SELECT count(*) FROM companion_opportunities WHERE id IN (?,?) AND state='cancelled'",arrayOf(deleted,orphan)).toInt())}
         assertTrue(core.queued().isEmpty())
     }
     @Test fun missedDailySkipsPastDatesAndFailedOccurrenceLeavesOneActiveRNumber():Unit=runBlocking{
@@ -115,6 +119,24 @@ class ContactScheduleAndroidTest {
         assertEquals(last+900_000,core.queued().single{it.id==wake}.notBefore)
         now=last+900_000
         assertNotNull(core.claim(wake,"test"))
+    }
+    @Test fun changingOnlyTimeKeepsContentAndNumber():Unit=runBlocking {
+        val turn=ChatLedger(store).begin("a","稍后提醒","test")
+        suspend fun run(args:JSONObject)=AppointmentTool.run(repo,turn,args,now,{null}){true}
+        val set=JSONObject().put("action","set").put("when","10分钟后")
+        for(value in listOf("",JSONObject.NULL)){
+            try { run(set.put("content",value));fail("空正文不能新建") }
+            catch(e:ProcessingRejected){assertEquals("INVALID_APPOINTMENT",e.code)}
+        }
+        val id=run(set.put("content","提醒买书"))["id"]
+        for((i,value) in listOf("",JSONObject.NULL).withIndex()){
+            val minutes=20+i
+            assertEquals(id,run(JSONObject().put("action","update").put("id",id)
+                .put("when","${minutes}分钟后").put("content",value))["id"])
+            val row=core.queued().single()
+            assertEquals("R"+row.number,id);assertEquals("提醒买书",row.reason)
+            assertEquals(now+minutes*60_000L,row.notBefore)
+        }
     }
     @Test fun optionalMemoryCanBeBlankOrJsonNull():Unit=runBlocking {
         val turn=ChatLedger(store).begin("a","稍后提醒","test")

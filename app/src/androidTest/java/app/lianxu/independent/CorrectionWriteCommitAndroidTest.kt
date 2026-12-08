@@ -69,6 +69,8 @@ class CorrectionWriteCommitAndroidTest {
                 else -> {
                     assertTrue(result(request,AppointmentTool.NAME).getBoolean("success"))
                     provisional=requireNotNull(core.queued().single{it.kind=="remind"}.memoryId)
+                    core.checkContinuity(CompanionRuntime.owner)
+                    assertEquals(provisional,core.queued().single{it.kind=="remind"}.memoryId)
                     if(fail)TextChatResult.Failure(ChatFailure.NETWORK) else TextChatResult.Success("安排好了")
                 }
             }

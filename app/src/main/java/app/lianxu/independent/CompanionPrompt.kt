@@ -194,16 +194,22 @@ $historyHint"""
         val direct=related.filterNot{it.associated}.take(relatedLimit)
         val associated=related.filter{it.associated}.take(MemoryRecall.ASSOCIATION_SLOTS)
         val inputLimit=if(adaptive)AdaptiveContext.inputLimit(capacity,outputLimit,toolReserve)else capacity-outputLimit-toolReserve
-        val minimum=compose(mandatory,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
+        fun inputCost(refs:List<PromptReference>)=compose(refs,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
+        val minimum=inputCost(mandatory)
         if(adaptive){
             val historyCost=prefix.drop(1).sumOf{ConservativeTokens.tokens(it.content)}
             val available=inputLimit-(minimum-historyCost)
             if(available<0)return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
             if(AdaptiveContext.needsSummary(historyCost,available,rounds))return PromptBuild.Blocked(ChatFailure.CONTEXT_NEEDS_MEMORY)
         }
-        val selected=if(adaptive)AdaptiveContext.references(input,references,inputLimit-compose(emptyList(),emptyList()).sumOf{ConservativeTokens.tokens(it.content)}-32) else mandatory+optional+direct+associated
-        val base=compose(selected,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
+        var selected=if(adaptive)AdaptiveContext.references(input,references,inputLimit-inputCost(emptyList())-32) else mandatory+optional+direct
+        var base=inputCost(selected)
         if(base>inputLimit)return PromptBuild.Blocked(overflow)
+        if(!adaptive)for(ref in associated){
+            val withRef=selected+ref
+            val cost=inputCost(withRef)
+            if(cost<=inputLimit){selected=withRef;base=cost}
+        }
         val room=inputLimit-base
         var candidateBudget=minOf(500,room)
         val candidates=pending.take(3).filter{val n=ConservativeTokens.tokens(it)+16;if(n<=candidateBudget){candidateBudget-=n;true}else false}

@@ -104,12 +104,12 @@ internal object MemoryRecall {
             val v=vectors["${m.id}@${m.version}"]?.takeIf{it.isFinite()&&it in 0.0..1.0}?:0.0
             return maxOf((lexical-dateBonus).coerceAtLeast(0.0),v)+dateBonus
         }
-        fun penalty(id:String):Double {
-            val last=lastRecalledAt[id]?:return 0.0
-            if(last<=0 || now<last)return 0.0
-            return when(now-last){in 0 until 86_400_000L -> 0.12; in 86_400_000L until 259_200_000L -> 0.06; else -> 0.0}
+        fun cooldownLevel(id:String):Int {
+            val last=lastRecalledAt[id]?:return 0
+            if(last<=0 || now<last)return 0
+            return when(now-last){in 0 until 86_400_000L -> 2; in 86_400_000L until 259_200_000L -> 1; else -> 0}
         }
-        val scores=valid.values.associate{it.id to (hybrid(it)-penalty(it.id)).coerceAtLeast(0.0)}
+        val scores=valid.values.associate{it.id to (hybrid(it)-0.06*cooldownLevel(it.id)).coerceAtLeast(0.0)}
         val ranked=valid.values.map{m->val s=scores.getValue(m.id);Hit(m,s,s)}
             .filter{it.direct>0 && it.direct>=minDirect}.sortedWith(compareByDescending<Hit>{it.direct}.thenBy{it.memory.id})
         if(ranked.isEmpty())return emptyList()
@@ -139,7 +139,7 @@ internal object MemoryRecall {
                     val reliability=walk.reliability*edge.reliability
                     val decay=if(depth==1)1.0 else SECOND_HOP_DECAY
                     val rawBonus=decay*(ENTRY_WEIGHT*entry.direct.coerceAtMost(1.0)+RELIABILITY_WEIGHT*reliability*reasonMatch).coerceAtMost(MAX_ASSOCIATION_BONUS)
-                    val bonus=if(own==0.0)(rawBonus-penalty(neighbour.id)).coerceAtLeast(0.0) else rawBonus
+                    val bonus=if(own==0.0)rawBonus*(1.0-0.25*cooldownLevel(neighbour.id)) else rawBonus
                     val path=walk.ids+neighbour.id;val reasons=walk.reasons+edge.reason
                     val candidate=Hit(neighbour,own+bonus,own,entry.memory.id,reasons.joinToString("；"),path)
                     val previous=hits[neighbour.id]
