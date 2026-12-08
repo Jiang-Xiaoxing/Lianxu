@@ -30,21 +30,18 @@ class ReconsiderJsonPromptTest {
         assertEquals(65536,request.outputLimit);assertEquals(120000,request.timeoutMillis)
         assertTrue(request.jsonObject);assertFalse(StructuredResponsePolicy.jsonMode(config,request))
         val examples=Regex("(?m)^\\s*(\\{[^\\r\\n]+\\})\\s*$").findAll(request.messages.first().content).map{it.groupValues[1]}.toList()
-        assertEquals(4,examples.size)
-        assertEquals(setOf("send","defer","cancel","silent"),examples.map{JsonParser.parseString(it).asJsonObject.get("action").asString}.toSet())
+        assertEquals(2,examples.size)
+        assertEquals(setOf("send","silent"),examples.map{JsonParser.parseString(it).asJsonObject.get("action").asString}.toSet())
         for(raw in examples){
             val strict=CompanionContracts.decision(raw,now,Long.MAX_VALUE,emptyList(),zone)
             assertEquals(strict,CompanionContracts.decisionForReply(raw,now,Long.MAX_VALUE,emptyList(),zone))
             val client=Client(raw);assertEquals(strict,call(client));assertEquals(1,client.requests.size)
         }
     }
-    @Test fun analysisBeforeJsonIsStillRejectedWithoutExtractionAndRecoveryStopsAfterThree()=runBlocking {
+    @Test fun analysisBeforeJsonIsStillRejectedWithoutAnotherModelRequest()=runBlocking {
         val client=Client("这是分析，不是JSON。 </think>\n$silent")
         try{call(client);fail("Non-JSON prose must not be extracted or accepted")}
         catch(e:CompanionModelFailure){assertEquals(ChatFailure.REPLY_TEXT_INVALID,e.failure)}
-        assertEquals(3,client.requests.size)
-        val original=client.requests.first().messages
-        assertTrue(client.requests.drop(1).all{it.messages.take(original.size)==original})
-        assertTrue(client.requests.last().messages.last().content.contains("JSON_SYNTAX"))
+        assertEquals(1,client.requests.size)
     }
 }

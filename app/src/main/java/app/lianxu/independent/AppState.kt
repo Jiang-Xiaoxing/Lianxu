@@ -45,6 +45,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val modelAccess=ModelAccess(modelVault)
     internal val creationPolisher=RoleCreationPolish(viewModelScope,diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
     internal val processing=ProcessingRepository(store)
+    internal val theater=TheaterRepository(processing)
+    internal val theaterModel=TheaterModel(theater,modelAccess,diagnosticClient)
     private val roleAssets=RoleAssets(processing)
     internal var roleAvatars by mutableStateOf(emptyMap<String,ByteArray>());private set
     internal var userAvatar by mutableStateOf<ByteArray?>(null);private set
@@ -53,20 +55,19 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal var companionReceipts by mutableStateOf(emptyList<CompanionReceipt>());private set
     internal var companionPolicy by mutableStateOf("disabled")
     var notificationTarget by mutableStateOf<Long?>(null);private set
-    internal suspend fun dailyPlanSettings()=processing.read{DailyPlanSettings.read(it)}
-    internal suspend fun saveDailyPlanSettings(value:DailyPlanSettings){
-        processing.saveDailyPlanSettings(value)
+    internal suspend fun contactSettings()=processing.read{db->listOf(ContactSchedule.WAKE,ContactSchedule.FOLLOW,ContactSchedule.CAP).associateWith{ContactSchedule.setting(db,it,if(it==ContactSchedule.CAP)0 else 1)}}
+    internal suspend fun saveContactSetting(key:String,value:Int){
+        processing.tx{db->
+            require(if(key==ContactSchedule.CAP)value in setOf(0,1,2,3,5) else key in setOf(ContactSchedule.WAKE,ContactSchedule.FOLLOW)&&value in 0..1)
+            db.execSQL("INSERT OR REPLACE INTO preferences VALUES(?,?)",arrayOf(key,value.toString()))
+            if(value==0 && key!=ContactSchedule.CAP)db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE kind=? AND state IN ('queued','running')",arrayOf(if(key==ContactSchedule.WAKE)"wake" else "followup"))
+            if(key==ContactSchedule.WAKE && value==1)db.rawQuery("SELECT role FROM companion_state WHERE policy='enabled' AND next_due=0 AND EXISTS(SELECT 1 FROM messages WHERE friend_id=role AND mine=1)",null).use{while(it.moveToNext())ContactSchedule.anchor(db,it.getString(0),AppServices.companionClock())}
+        }
         settleCompanion()
     }
+    internal suspend fun wakeDue(role:String)=processing.read{db->db.rawQuery("SELECT next_due FROM companion_state WHERE role=?",arrayOf(role)).use{if(it.moveToFirst())it.getLong(0) else 0L}}
     internal suspend fun queuedContacts(role:String)=companion.queuedForRole(role)
-    internal suspend fun contactPlanStatus(role:String)=companion.planStatus(role)
-    internal suspend fun addManualContactTime(role:String,targetAt:Long){companion.addManualOpportunity(role,targetAt);settleCompanion()}
     internal suspend fun cancelQueuedContact(role:String,id:String)=companion.cancelOpportunity(role,id).also{settleCompanion()}
-    internal suspend fun replanDailyContacts(role:String):Int {
-        val count=withContext(Dispatchers.IO) { CompanionRuntime.mutex(role).withLock { DailyPlanner(companion).run(role,modelAccess,diagnosticClient,forceNow=true) } }
-        settleCompanion()
-        return count
-    }
     internal suspend fun quietHours()=QuietHours.decode(store.preference(QuietHours.KEY,QuietHours().encode()))
     internal suspend fun saveQuietHours(value:QuietHours){
         processing.saveQuietHours(value)
@@ -95,6 +96,20 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         try{ToolboxPreferences.saveOrder(processing.store,order);done(true)}
         catch(e:CancellationException){throw e}catch(_:Exception){done(false)}
     }}
+    internal fun saveTheaterEnabled(enabled: Boolean, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val saved = try {
+                processing.store.savePreference(ToolboxPreferences.THEATER_KEY, if (enabled) "1" else "0") != -1L
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { false }
+            if (saved) {
+                try { refreshProcessing() }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error = "开关已保存，页面刷新失败，请重新进入。" }
+            }
+            done(saved)
+        }
+    }
     internal fun saveVideoMode(mode:ToolboxPreferences.VideoMode,done:(Boolean)->Unit){viewModelScope.launch{
         try{ToolboxPreferences.saveVideoMode(processing.store,mode);done(true)}
         catch(e:CancellationException){throw e}catch(_:Exception){error="保存视频方式失败，请重试。";done(false)}
@@ -126,7 +141,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun notificationShown(){notificationTarget=null}
     internal val roleArchive=RoleArchiveRepository(store)
     internal suspend fun importRoleArchive(preview:RoleArchiveRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease=ChatAttemptLease()):String {
-        return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();id}
+        return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();settleCompanion();id}
     }
     internal suspend fun exportBackup(id:String?,includeKeys:Boolean,password:CharArray?=null)=Diagnostics.span("backup.export",mapOf("scope" to if(id==null)"all" else "role","include_keys" to includeKeys)) {backup.export(id,includeKeys,password)}
     internal suspend fun importBackup(plan:BackupRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease,password:CharArray?=null):List<String> = withContext(NonCancellable){Diagnostics.span("backup.import",mapOf("mode" to plan.mode,"scope" to if(plan.pack.all)"all" else "role")) {
@@ -302,7 +317,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val avatarCache=RoleAvatarCache()
     private var messagePrints=emptyMap<String,MessageFingerprint>()
     init {viewModelScope.launch{CompanionRuntime.revision.collect{if(ready)reload()}}}
-    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val generations=store.draftGenerations();val research=ResearchTasks(store).list();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val avatars=loadAvatars(f)
+    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val generations=store.draftGenerations();val research=ResearchTasks(store).list();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};loadAvatars(f)
         val rules = processing.memoryRules().first
         val batches = MemoryBatchRepository(processing)
         val turnCounts = t.groupingBy { it.friendId }.eachCount()
@@ -342,7 +357,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             watermarks = saved.mapValues { (role, value) -> maxOf(value,readingAdvances[role] ?: 0L) }
             unreadCounts = watermarks.mapValues { (role, value) -> ChatUnread.count(settled[role].orEmpty(), value) }
             if (isReadingChat(activeId)) markChatRead(activeId)
-            researchRows=research;draftGenerations=generations;summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
+            researchRows=research;draftGenerations=generations;summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatarCache.snapshot();processingRevision++}}
     private suspend fun loadMessages():Pair<List<Message>,Map<String,MessageFingerprint>>{
         // A discarded reload must not publish fingerprints for rows the UI never received.
         // Capture the accepted pair before suspension; publish the new pair together in reload.
@@ -353,13 +368,13 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val reloaded=stale.associateWith{store.messagesFor(it,includeReasoning=false)}
         return MessageReload.merge(currentMessages,reloaded,prints) to prints
     }
-    private suspend fun loadAvatars(f:List<Friend>):Map<String,ByteArray> = withContext(Dispatchers.IO){
+    private suspend fun loadAvatars(f:List<Friend>) {
         avatarCache.retain(f.map{it.id}.toSet())
         for(friend in f){
             if(avatarCache.cached(friend.id)!=null||avatarCache.knownMissing(friend.id))continue
-            avatarCache.put(friend.id,roleAssets.avatar(friend.id)?.bytes)
+            val bytes = roleAssets.avatar(friend.id)?.bytes
+            if (avatarCache.cached(friend.id) == null && !avatarCache.knownMissing(friend.id)) avatarCache.put(friend.id,bytes)
         }
-        avatarCache.snapshot()
     }
     internal suspend fun refreshProcessing(){reload()}
     private suspend fun recoverProcessing(){memory.recover();ReplyAccountingScheduler.recover(store)}
@@ -404,6 +419,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     fun back() {
         if(page=="chat")leaveChat(activeId)
         goingBack=true
+        if(page=="theater"){page="chat";return}
         if(page=="role-voice" && voiceGuideNotice!=null){open("chat",activeId);goingBack=true;return}
         if(page=="models" && !modelsReturnChatId.isNullOrBlank()){
             val returnChat=modelsReturnChatId!!
@@ -522,24 +538,32 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     fun setRoleAvatar(id:String,mime:String,bytes:ByteArray){
         if(friends.none{it.id==id})return
         save{
-            val prepared=prepareRoleAvatar(bytes)
+            val prepared=withContext(Dispatchers.IO){prepareRoleAvatar(bytes)}
             roleAssets.put(id,RoleAssets.Asset("avatar.jpg","avatar",prepared.first,prepared.second))
             avatarCache.put(id,prepared.second)
             roleAvatars=roleAvatars+(id to prepared.second)
         }
     }
+    fun clearRoleAvatar(id: String) = save {
+        roleAssets.clearAvatar(id)
+        avatarCache.put(id, null)
+        roleAvatars = roleAvatars - id
+    }
     private suspend fun refreshUserAvatar(){
         userAvatar=withContext(Dispatchers.IO){runCatching{UserAvatarData.checked(store.preference(UserAvatarData.KEY,""))}.getOrNull()}
     }
     fun setUserAvatar(uri:android.net.Uri){
-        save{
-            val raw=withContext(Dispatchers.IO){
-                val resolver=getApplication<Application>().contentResolver
-                requireNotNull(resolver.openInputStream(uri)).use{UserAvatarData.prepare(BackupArchive.bounded(it,AVATAR_INPUT_LIMIT))}
-            }
-            LocalStep.AVATAR.observe(result = LocalResult::insert) { store.savePreference(UserAvatarData.KEY,raw) }
-            refreshUserAvatar()
+        saveUserAvatar {
+            val resolver=getApplication<Application>().contentResolver
+            requireNotNull(resolver.openInputStream(uri)).use{UserAvatarData.prepare(BackupArchive.bounded(it,AVATAR_INPUT_LIMIT))}
         }
+    }
+    fun setUserAvatarBytes(bytes: ByteArray) = saveUserAvatar { UserAvatarData.prepare(bytes) }
+    fun clearUserAvatar() = saveUserAvatar { "" }
+    private fun saveUserAvatar(prepare: () -> String) = save {
+        val raw = withContext(Dispatchers.IO) { prepare() }
+        LocalStep.AVATAR.observe(result = LocalResult::insert) { store.savePreference(UserAvatarData.KEY,raw) }
+        refreshUserAvatar()
     }
     private fun save(block: suspend () -> Unit) { saving=true; error=""; viewModelScope.launch { try { block() } catch(e: Exception) {error="保存未完成，请重试。"} finally {saving=false} } }
 }

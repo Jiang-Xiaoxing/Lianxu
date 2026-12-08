@@ -26,7 +26,13 @@ import androidx.compose.ui.unit.dp
     val avatarPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri!=null) vm.setUserAvatar(uri)
     }
-    val pickAvatar = { avatarPicker.launch(arrayOf("image/*")) }
+    var showAvatarPicker by rememberSaveable { mutableStateOf(false) }
+    val pickAvatar = { showAvatarPicker = true }
+    if (showAvatarPicker) AvatarPickerSheet(
+        hasAvatar = vm.userAvatar != null, onDismiss = { showAvatarPicker = false },
+        onPreset = vm::setUserAvatarBytes, onAlbum = { avatarPicker.launch(arrayOf("image/*")) },
+        onReset = vm::clearUserAvatar
+    )
     val focus = LocalFocusManager.current
     val window = androidx.compose.ui.platform.LocalWindowInfo.current
     val compact = with(androidx.compose.ui.platform.LocalDensity.current) { window.containerSize.height.toDp() < 780.dp }
@@ -44,13 +50,7 @@ import androidx.compose.ui.unit.dp
                     ControlIcon("photo-camera",GreenText,14.dp)
                 }
             }
-            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Text(vm.persona.name.ifBlank { "你的名字" },style=MaterialTheme.typography.titleLarge)
-                Text("${vm.friends.size} 位角色 · ${vm.messages.count{it.mine}} 条已发送消息",
-                    style=MaterialTheme.typography.bodySmall,color=Muted)
-                Text("点击更换头像",Modifier.clickable(enabled=!vm.busy,onClick=pickAvatar),
-                    style=MaterialTheme.typography.labelSmall,color=Muted)
-            }
+            Text(vm.persona.name.ifBlank { "你的名字" },Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
         }
         Spacer(Modifier.height(if(compact) 16.dp else 26.dp))
         Text("聊天中的你",style=MaterialTheme.typography.labelLarge)
@@ -59,13 +59,12 @@ import androidx.compose.ui.unit.dp
         ProfileInput("自我介绍","写一点关于你的事，让角色更了解你。","persona-introduction",intro,
             {intro=it.take(4000)}, compact, multiline=true)
         Spacer(Modifier.height(18.dp))
-        Text("这些资料会用于聊天，发送给你所选的模型服务。\n只填写你愿意分享的内容。",
-            style=MaterialTheme.typography.bodySmall,color=Muted)
-        Spacer(Modifier.height(20.dp))
         PrimaryAction("保存资料",modifier=Modifier.fillMaxWidth(),enabled=!vm.busy) {
             focus.clearFocus()
             vm.savePersona(UserPersona(name,address,intro))
         }
+        Spacer(Modifier.height(12.dp))
+        KeepsakeEntry(vm.friends.size){vm.open("keepsake")}
         Spacer(Modifier.height(12.dp))
     }
 }

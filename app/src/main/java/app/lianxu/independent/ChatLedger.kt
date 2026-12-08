@@ -22,7 +22,7 @@ internal fun Message.resendAction(latest:ChatTurn?):MessageResend? {
     return MessageResend.SEND_TEXT.takeIf{text.isNotBlank()}
 }
 
-data class ChatTurn(val id:String,val friendId:String,val userMessageId:Long,val assistantMessageId:Long?,val state:TurnState,val attempt:Int,val configId:String,val failure:ChatFailure?,val toolActivities:List<ChatToolActivity> = emptyList(),val failureDetail:String="",val replyLayout:String?=null,val failureMeta:ChatFailureMeta?=null,val replyQuote:ChatReplyQuote?=null)
+data class ChatTurn(val id:String,val friendId:String,val userMessageId:Long,val assistantMessageId:Long?,val state:TurnState,val attempt:Int,val configId:String,val failure:ChatFailure?,val toolActivities:List<ChatToolActivity> = emptyList(),val failureDetail:String="",val replyLayout:String?=null,val failureMeta:ChatFailureMeta?=null,val replyQuote:ChatReplyQuote?=null,val partialReasoning:String="")
 
 /** Local exactly-once persistence, not a promise of remote provider billing idempotency. */
 class ChatLedger(private val store:Store,private val session:String=processSession) {
@@ -35,7 +35,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
                 FROM retired r JOIN chat_turns t ON t.friend_id=?1
                     AND t.user_message_id=r.source_user_id AND t.source_revision=r.source_version
             )
-            SELECT m.id,m.friend_id,m.body,m.mine,m.created,o.source_id,o.revision,o.id
+            SELECT m.id,m.friend_id,m.body,m.mine,m.created,o.source_id,o.revision,o.kind
             FROM messages m JOIN companion_receipts r ON r.message_id=m.id
             JOIN companion_opportunities o ON o.id=r.opportunity_id
             WHERE m.friend_id=?1 AND m.id>COALESCE((SELECT last_id FROM cutoff),0)
@@ -48,6 +48,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         const val ERROR_PREFIX="chat-error:"
         /** Structured failure stage/model metadata kept separate from raw HTTP provider bodies. Local only. */
         const val ERROR_META_PREFIX="chat-error:meta:"
+        const val PARTIAL_REASONING_PREFIX="chat-partial-reasoning:"
         fun errorKey(turn:String)=ERROR_PREFIX+turn
         fun errorMetaKey(turn:String)=ERROR_META_PREFIX+turn
         fun createSchema(db:SQLiteDatabase){
@@ -79,7 +80,19 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             if(key.startsWith(ERROR_META_PREFIX))ChatFailureMeta.decode(value)?.let{metas[key.removePrefix(ERROR_META_PREFIX)]=it}
             else details[key.removePrefix(ERROR_PREFIX)]=value
         }}
-        return store.readableDatabase.rawQuery("SELECT id,friend_id,user_message_id,assistant_message_id,state,attempt,config_id,error_code,p.value AS reply_layout,q.value AS reply_quote,CASE WHEN length(CAST(j.value AS BLOB))<262144 THEN j.value END AS tool_journal,j.key FROM chat_turns LEFT JOIN preferences p ON p.key='${OrderedChatReply.PREFIX}'||chat_turns.id LEFT JOIN preferences q ON q.key='${ChatReplyQuote.PREFIX}'||chat_turns.id LEFT JOIN preferences j ON j.key='${ChatToolJournal.PREFIX}'||chat_turns.id ORDER BY user_message_id",null).use{c->buildList{while(c.moveToNext()){val t=read(c);add(t.copy(replyQuote=ChatReplyQuote.decode(c.getString(9)),replyLayout=c.getString(c.getColumnIndexOrThrow("reply_layout")),toolActivities=(c.getString(10)?:c.getString(11)?.let{preferenceText(store.readableDatabase,it)})?.let(ChatToolJournal::rows).orEmpty().map{if(t.state!=TurnState.PENDING&&it.state=="running")it.copy(state="unknown")else it},failureDetail=if(t.state==TurnState.FAILED)details[t.id].orEmpty() else "",failureMeta=if(t.state==TurnState.FAILED)metas[t.id] else null))}}}
+        return store.readableDatabase.rawQuery("SELECT id,friend_id,user_message_id,assistant_message_id,state,attempt,config_id,error_code,p.value AS reply_layout,q.value AS reply_quote,CASE WHEN length(CAST(j.value AS BLOB))<262144 THEN j.value END AS tool_journal,j.key,r.value FROM chat_turns LEFT JOIN preferences r ON r.key='${PARTIAL_REASONING_PREFIX}'||chat_turns.id AND state!='PENDING' AND assistant_message_id IS NULL LEFT JOIN preferences p ON p.key='${OrderedChatReply.PREFIX}'||chat_turns.id LEFT JOIN preferences q ON q.key='${ChatReplyQuote.PREFIX}'||chat_turns.id LEFT JOIN preferences j ON j.key='${ChatToolJournal.PREFIX}'||chat_turns.id ORDER BY user_message_id",null).use{c->buildList{while(c.moveToNext()){val t=read(c);add(t.copy(partialReasoning=c.getString(12).orEmpty(),replyQuote=ChatReplyQuote.decode(c.getString(9)),replyLayout=c.getString(c.getColumnIndexOrThrow("reply_layout")),toolActivities=(c.getString(10)?:c.getString(11)?.let{preferenceText(store.readableDatabase,it)})?.let(ChatToolJournal::rows).orEmpty().map{if(t.state!=TurnState.PENDING&&it.state=="running")it.copy(state="unknown")else it},failureDetail=if(t.state==TurnState.FAILED)details[t.id].orEmpty() else "",failureMeta=if(t.state==TurnState.FAILED)metas[t.id] else null))}}}
+    }
+    /** A checkpoint can only replace the snapshot of its own live attempt. */
+    internal suspend fun checkpointReasoning(turn:ChatTurn,text:String)=withContext(Dispatchers.IO){
+        val key=PARTIAL_REASONING_PREFIX+turn.id
+        store.writableDatabase.execSQL("""
+            INSERT OR REPLACE INTO preferences(key,value)
+            SELECT ?,?
+            FROM chat_turns WHERE id=? AND attempt=? AND owner_session=? AND state='PENDING'
+        """,arrayOf<Any>(key,text,turn.id,turn.attempt,session))
+    }
+    private fun savePartialReasoning(db:SQLiteDatabase,id:String,text:String){
+        if(text.isNotEmpty())db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(PARTIAL_REASONING_PREFIX+id,text))
     }
     internal suspend fun activities(id:String)=withContext(Dispatchers.IO){ChatToolJournal.read(store.readableDatabase,id)}
     internal suspend fun recordActivity(id:String,attempt:Int,item:ChatToolActivity)=withContext(Dispatchers.IO){atomic{db->
@@ -165,8 +178,10 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         // Once a new input follows, the old failed/recovered turn is immutable history, not retryable.
         // Its real user text and optional spoken prefix must then be eligible for memory compaction.
         db.execSQL("DELETE FROM preferences WHERE key=(SELECT ?||id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1)",arrayOf(ReplyDelay.BATCH_PREFIX,friendId))
+        db.execSQL("DELETE FROM preferences WHERE key=(SELECT ?||id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1)",arrayOf(PARTIAL_REASONING_PREFIX,friendId))
         db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE friend_id=? AND user_message_id=(SELECT MAX(user_message_id) FROM chat_turns WHERE friend_id=?) AND state IN ('FAILED','CANCELLED','INTERRUPTED')",arrayOf(friendId,friendId))
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",input);put("mine",1);put("created",System.currentTimeMillis())})
+        ContactSchedule.newInput(db,friendId,AppServices.companionClock())
         sticker?.let{Stickers.attach(db,friendId,message,it)}
         image?.let{ChatImages.put(db,friendId,message,it)}
         db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",java.time.ZoneId.systemDefault().id)})
@@ -210,6 +225,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             if(updated!=1)return@atomic null
         }
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.PENDING.name);put("attempt",old.attempt+1);put("config_id",configId);putNull("error_code");put("owner_session",session)},"id=?",arrayOf(id))
+        db.delete("preferences","key=?",arrayOf(PARTIAL_REASONING_PREFIX+id))
         deleteError(db,id)
         ReplyAccountingQueue.enqueue(db,id)
         turn(db,id)?.copy(replyQuote=readQuote(db,id))
@@ -233,13 +249,14 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(displayReasoning.isNotEmpty())db.insertOrThrow("message_reasoning",null,ContentValues().apply{put("message_id",message);put("display_reasoning",displayReasoning)})
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.COMPLETED.name);put("assistant_message_id",message);putNull("error_code")},"id=?",arrayOf(id))
         db.delete("preferences","key=?",arrayOf(ReplyDelay.BATCH_PREFIX+id))
+        db.delete("preferences","key=?",arrayOf(PARTIAL_REASONING_PREFIX+id))
         deleteError(db,id);onCompleted(db);true
     }}
         // Repository/tool writes already own the mutation gate before checking the attempt.
         AppMutationGate.read{if(lease==null)write() else lease.commit(write)}
     }
-    suspend fun fail(id:String,attempt:Int,error:ChatFailure,detail:String="",meta:ChatFailureMeta?=null)=transition(id,attempt,TurnState.FAILED,error,detail,meta)
-    suspend fun cancel(id:String,attempt:Int)=transition(id,attempt,TurnState.CANCELLED,null)
+    suspend fun fail(id:String,attempt:Int,error:ChatFailure,detail:String="",meta:ChatFailureMeta?=null,partialReasoning:String="")=transition(id,attempt,TurnState.FAILED,error,detail,meta,partialReasoning)
+    suspend fun cancel(id:String,attempt:Int,partialReasoning:String="")=transition(id,attempt,TurnState.CANCELLED,null,partialReasoning=partialReasoning)
     internal suspend fun completedMessageId(expected:ChatTurn):Long? = withContext(Dispatchers.IO) {
         turn(store.readableDatabase, expected.id)?.takeIf {
             it.state == TurnState.COMPLETED && it.attempt == expected.attempt && it.friendId == expected.friendId
@@ -275,7 +292,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         return message
     }
     /** End a user-stopped reply without inventing an assistant message for its unseen tail. */
-    internal suspend fun interrupt(id:String,attempt:Int,spoken:String,preserveWait:Boolean=false)=withContext(Dispatchers.IO){atomic{db->
+    internal suspend fun interrupt(id:String,attempt:Int,spoken:String,preserveWait:Boolean=false,partialReasoning:String="")=withContext(Dispatchers.IO){atomic{db->
         val t=turn(db,id)?:return@atomic false
         if(t.attempt!=attempt||t.state !in setOf(TurnState.PENDING,TurnState.CANCELLED,TurnState.FAILED))return@atomic false
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
@@ -285,15 +302,18 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             put("state",TurnState.SUPERSEDED.name);putNull("error_code")
             if(message==null)putNull("assistant_message_id")else put("assistant_message_id",message)
         },"id=?",arrayOf(id))
+        if(message!=null)db.delete("preferences","key=?",arrayOf(PARTIAL_REASONING_PREFIX+id))
+        else if(t.state==TurnState.PENDING)savePartialReasoning(db,id,partialReasoning)
         deleteError(db,id);true
     }}
-    private suspend fun transition(id:String,attempt:Int,state:TurnState,error:ChatFailure?,detail:String="",meta:ChatFailureMeta?=null)=withContext(Dispatchers.IO){
+    private suspend fun transition(id:String,attempt:Int,state:TurnState,error:ChatFailure?,detail:String="",meta:ChatFailureMeta?=null,partialReasoning:String="")=withContext(Dispatchers.IO){
         // Plain transaction, as before outside the mutation gate: status and its detail land together.
         val db=store.writableDatabase
         db.beginTransaction()
         val changed=try{
             val moved=db.update("chat_turns",ContentValues().apply{put("state",state.name);if(error==null)putNull("error_code") else put("error_code",error.name)},"id=? AND attempt=? AND state='PENDING' AND owner_session=?",arrayOf(id,attempt.toString(),session))==1
             if(moved){
+                savePartialReasoning(db,id,partialReasoning)
                 db.delete("preferences","key=(SELECT ?||friend_id FROM chat_turns WHERE id=?) AND value LIKE ?",arrayOf(ReplyDelay.WAIT_PREFIX,id,"$id:%"))
                 deleteError(db,id)
                 if(detail.isNotBlank())db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",errorKey(id));put("value",detail.take(HttpsTextChatClient.DETAIL_LIMIT))},SQLiteDatabase.CONFLICT_REPLACE)
@@ -345,7 +365,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     private fun completed(db:SQLiteDatabase,friendId:String):List<Message> {
         val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,${Stickers.snapshotColumns("st")} FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id LEFT JOIN message_stickers st ON st.message_id=m.id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=Stickers.readSnapshot(c,6)))}}
         val proactive=db.rawQuery(RECENT_PROACTIVE,arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
-            val allowed=if(c.isNull(5)) c.getString(7).startsWith("daily:") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
+            val allowed=if(c.isNull(5)) c.getString(7) in setOf("history","say","remind","wake","followup") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
         }}}
         return (dialogue+proactive+ResearchTasks.history(db,friendId)).sortedBy{it.id}

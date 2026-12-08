@@ -97,7 +97,7 @@ internal val timelinePaper: Color @Composable get() = Paper.copy(alpha = if (Pap
         when (tool) {
             in ChatToolActivity.RECALL_TOOLS -> ControlIcon("search", color, 12.dp)
             "agent_memory_update", CompanionRecord.NAME -> ControlIcon("edit", color, 12.dp)
-            ImmediateContact.NAME -> Canvas(Modifier.size(12.dp)) {
+            AppointmentTool.NAME -> Canvas(Modifier.size(12.dp)) {
                 drawCircle(color, 4.4.dp.toPx(), style = Stroke(1.dp.toPx()))
                 drawLine(color, center.copy(y = 3.dp.toPx()), center, 1.dp.toPx(), StrokeCap.Round)
                 drawLine(color, center, center + Offset(2.dp.toPx(), 1.dp.toPx()), 1.dp.toPx(), StrokeCap.Round)

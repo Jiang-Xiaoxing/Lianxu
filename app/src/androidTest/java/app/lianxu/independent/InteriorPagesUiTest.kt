@@ -95,12 +95,12 @@ class InteriorPagesUiTest {
     }
     private fun open(page:String,id:String=first.id){ui.runOnIdle{vm.open(page,id)};ui.waitForIdle()}
 
-    @Test fun contactsShowOneCreateActionBelowRoleList() {
+    @Test fun contactsShowCreateActionInHeader() {
         ui.onNodeWithTag("tab-1").performClick()
         ui.onNodeWithTag("add-menu").assertDoesNotExist()
         ui.onNodeWithText("全部角色 · ${vm.friends.size} 位").assertIsDisplayed()
-        val create=ui.onNodeWithText("创建新角色")
-        create.performScrollTo().assertIsDisplayed()
+        val create=ui.onNodeWithTag("contacts-create")
+        create.assertIsDisplayed()
         shot("polish-contacts")
         create.performClick()
         ui.onNodeWithTag("friend-name").performScrollTo().assertIsDisplayed()

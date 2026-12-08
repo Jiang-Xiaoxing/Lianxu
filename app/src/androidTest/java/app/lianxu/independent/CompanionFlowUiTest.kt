@@ -40,11 +40,11 @@ class CompanionFlowUiTest {
                 }
                 return TextChatResult.Success(org.json.JSONObject().put("records",records).toString())
             }
-            if(!malformedRecord&&ImmediateContact.NAME in request.tools.toString()&&request.messages.none{it.role=="tool"&&it.name==ImmediateContact.NAME}){
+            if(!malformedRecord&&AppointmentTool.NAME in request.tools.toString()&&request.messages.none{it.role=="tool"&&it.name==AppointmentTool.NAME}){
                 val source=request.currentSourceTurn()
                 val future=org.json.JSONObject().put("kind","follow_up").put("reason","合成事件结束后的关心").put("notBefore",clock+900_000L)
                     .put("evidence",org.json.JSONArray().put(org.json.JSONObject().put("source",source).put("layer","fact")))
-                return TextChatResult.Success("",listOf(ChatToolCall("contact-${System.nanoTime()}",ImmediateContact.NAME,org.json.JSONObject().put("future",future).toString())))
+                return TextChatResult.Success("",listOf(ChatToolCall("contact-${System.nanoTime()}",AppointmentTool.NAME,org.json.JSONObject().put("action","set").put("content",future.getString("reason")).put("when","15分钟后").toString())))
             }
             return TextChatResult.Success("【合成回复】我记下了，愿你今天顺利。")
         }
@@ -66,7 +66,7 @@ class CompanionFlowUiTest {
             android.os.Build.VERSION.SDK_INT<33||context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)
     }
     private fun shot(name:String){ui.waitForIdle();val automation=InstrumentationRegistry.getInstrumentation().uiAutomation;automation.waitForIdle(100,3000);Thread.sleep(350);val folder=File(context.getExternalFilesDir(null),"companion-phase1-evidence").apply{mkdirs()};automation.takeScreenshot().let{b->File(folder,"$name.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}}
-    private fun open(){ui.runOnIdle{vm().open("chat","seed-lin")}}
+    private fun open(){ui.runOnIdle{vm().open("chat","seed-lin")};ui.waitUntil(10000){vm().page=="chat" && ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().size==1};ui.mainClock.advanceTimeBy(350);ui.waitForIdle()}
     /** Toolbox chooses the role before opening that role's contact settings. */
     private fun openCompanionPage(){ui.runOnIdle{vm().open("toolbox-contact")};ui.onNodeWithTag("toolbox-contact-seed-lin").performScrollTo().performClick();ui.onNodeWithTag("companion-page").assertExists()}
     private fun waitForEnabledCompanionSwitch(){
@@ -117,7 +117,7 @@ class CompanionFlowUiTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("companion-background-close").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("companion-background-close").performClick()
         open();ui.onNodeWithTag("message-input").performTextInput("【合成测试】今天做一个练习面试")
-        ui.onNodeWithTag("send-message").performClick()
+        ui.onNodeWithTag("send-message").assertIsEnabled().performClick()
         ui.waitUntil(20000){vm().turns.any{it.state==TurnState.COMPLETED}}
         val store=Store(context,fixture.database);val repo=CompanionRepository(store){clock}
         val opportunity=runBlocking{repo.queued()}.single{it.reason=="合成事件结束后的关心"}
@@ -201,7 +201,7 @@ class CompanionFlowUiTest {
         assertFalse(runBlocking{vm().companion.snapshot("seed-lin").overview}.contains("disabled"))
         open()
         ui.onNodeWithTag("message-input").performTextInput("【合成测试】今天做一个练习面试")
-        ui.onNodeWithTag("send-message").performClick()
+        ui.onNodeWithTag("send-message").assertIsEnabled().performClick()
         try{ui.waitUntil(20000){vm().turns.any{it.state==TurnState.COMPLETED}}}
         catch(e:Throwable){
             val folder=File(context.getExternalFilesDir(null),"companion-phase1-evidence").apply{mkdirs()}
@@ -250,7 +250,7 @@ class CompanionFlowUiTest {
         ui.onNodeWithText("这条消息的使用方式").assertDoesNotExist()
         shot("04-message-menu")
         ui.onNodeWithTag("chat-menu-dismiss").performClick()
-        runBlocking { repo.forget("seed-lin",opportunity.source) }
+        runBlocking { repo.forget("seed-lin",store.messages().last{it.friendId=="seed-lin" && it.mine && it.text.contains("今天做一个练习面试")}.id) }
         ui.waitUntil(10000){runBlocking{!repo.snapshot("seed-lin").prompt.contains("今天做一个练习面试")}}
         assertTrue(runBlocking{store.messages().any{it.text.contains("今天做一个练习面试")}})
         ui.onNodeWithTag("companion-forget").assertDoesNotExist()

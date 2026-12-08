@@ -21,6 +21,13 @@ class OrderedChatReplyTest {
         parts.forEach { put(JSONObject().put("type",if(it.voice)"voice" else "text").put("text",it.text)) }
     }).toString()
 
+    @Test fun protocolTailNeverEntersSpokenTextOrMixedReplyLayout() {
+        val incoming=listOf(voice("你好\n[[lx-followup:25]]"),text("下一句\n[[lx-followup:5]]"))
+        val visible=listOf(voice("你好"),text("下一句"))
+        val parts=requireNotNull(OrderedChatReply.parse(arguments(incoming)))
+        assertEquals(visible,parts)
+        assertEquals(visible,OrderedChatReply.decode(OrderedChatReply.body(parts),OrderedChatReply.encode(parts)))
+    }
     @Test fun exactOrderAndOriginalsSurviveStorage() {
         val cases=listOf(listOf(text("一句")),listOf(voice("一句")),listOf(text("甲"),text("乙")),
             listOf(voice("重复"),voice("重复")),listOf(text("一\n\n仍在同一段"),voice("二"),text("三"),voice("四"),voice("五")))

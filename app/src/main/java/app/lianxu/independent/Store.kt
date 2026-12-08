@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 25) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 27) {
     companion object {
         internal const val DRAFT_GENERATION = "chat-draft-generation:"
         internal fun replaceDraftGeneration(db:SQLiteDatabase,role:String){
@@ -49,10 +49,12 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         db.execSQL("CREATE TABLE preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         ChatLedger.createSchema(db)
         ResearchTasks.schema(db)
+        TheaterRepository.create(db)
         ProcessingSchema.create(db)
         CompanionRepository.create(db)
         ContactFailures.migrate(db)
         dailyColumns(db)
+        ContactSchedule.schema(db)
         createReasoningSchema(db)
         DatabaseRelationSnapshots.create(db)
         ChatMemoryPills.createSchema(db)
@@ -90,10 +92,12 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         }
         if(oldVersion<24) Stickers.create(db)
         if(oldVersion<25) ResearchTasks.schema(db)
+        if(oldVersion<26) TheaterRepository.create(db)
         if(oldVersion<23){
             MemoryVectorStore.create(db)
             db.execSQL("DELETE FROM preferences WHERE key GLOB 'memory-vectors-v1:*'")
         }
+        if(oldVersion<27)ContactSchedule.migrate(db,AppServices.companionClock())
     }
     private fun dailyColumns(db:SQLiteDatabase){
         for(column in listOf("plan_due","plan_user","plan_retry","plan_ran_at"))if(!hasColumn(db,"companion_state",column))db.execSQL("ALTER TABLE companion_state ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")

@@ -55,7 +55,6 @@ class JointReplyAndroidTest {
     private fun protocolC(request:TextChatRequest)=contract(request)!=null
     private fun source(request:TextChatRequest)=request.currentSourceTurn()
     private fun recorded(request:TextChatRequest)=request.recordTaken()
-    private fun controlSucceeded(request:TextChatRequest)=request.messages.any{it.role=="tool"&&it.name==JointControl.NAME&&runCatching{JSONObject(it.content).optBoolean("success")}.getOrDefault(false)}
     /** Synthetic accounting payload for the record round; [mutate] edits the same sections the parsers read. */
     private fun accounting(request:TextChatRequest,mutate:(JSONObject)->Unit):JSONObject {
         val s=source(request)
@@ -93,7 +92,7 @@ class JointReplyAndroidTest {
         assertFalse("the dropped record guide carries usedLearningIds","usedLearningIds" in joined)
         assertFalse("[companion.interpret.v2]" in joined)
         assertFalse("Protocol C reply must not force a JSON envelope",request.jsonObject)
-        val tools=request.tools.toString();assertTrue(JointControl.NAME in tools);assertTrue("relation_event_search" in tools)
+        val tools=request.tools.toString();assertFalse("companion_memory_control" in tools);assertTrue("relation_event_search" in tools)
         assertFalse("no record tool is offered when its guide does not fit",CompanionRecord.NAME in tools)
         assertEquals("容量验证回复",store.messages().single{!it.mine}.text)
     }
@@ -152,32 +151,6 @@ class JointReplyAndroidTest {
         assertEquals(2,requests.size);assertTrue(repo.memories("a").isEmpty())
         assertTrue(store.messages().none{it.text=="失败候选不应保存"})
     }
-    @Test fun stagedMemoryReceiptFailsWhenAControlDiscardsIt()=runBlocking {
-        repo.saveMemoryRules(MemoryRules(immediateWrite=true))
-        var target=0L;var mode=false;var stageDone=false;var controlDone=false
-        val r=runner{request->
-            when{
-                !mode->combined(request,"先前的合成事情"){json->json.getJSONObject("experience").put("memory","先前的合成事情")}
-                !stageDone->{stageDone=true;TextChatResult.Success("",listOf(ChatToolCall("stage","agent_memory_update","""{"op":"add","target":"","category":"STATE_FACT","about":"USER","content":"会被丢掉的事实","evidence":["S1"]}""")))}
-                !controlDone->{controlDone=true;TextChatResult.Success("",listOf(ChatToolCall("forget",JointControl.NAME,"""{"action":"forget","quote":"忘记先前那件事","targets":[$target],"authorization":"current_direct_request"}""")))}
-                else->TextChatResult.Success("嗯，我把它放下了。")
-            }
-        }
-        assertTrue(r.send("a","先前的合成事情"){});assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)}
-        target=store.messages().first{it.mine}.id
-        mode=true
-        assertTrue(r.send("a","忘记先前那件事"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)}
-        // Wait for the runner's own finally so settleActivities cannot race the database close.
-        withTimeout(10000){while("a" in r.sending)delay(10)}
-        val turn=done()
-        assertEquals(TurnState.COMPLETED,turn.state)
-        // The control withdrew the source the staged candidate cited; the turn then committed.
-        val stage=turn.toolActivities.single{it.tool=="agent_memory_update"}
-        assertEquals("failed",stage.state);assertEquals("没记住",stage.label())
-        assertEquals("根据后续操作，这条没有保存",stage.detail)
-        assertTrue(repo.memories("a").none{it.text=="会被丢掉的事实"})
-    }
     @Test fun badAccountingSectionIsIgnoredAndThePlainReplyStillSaves()=runBlocking {
         val r=runner{combined(it,"最终合成回复"){json->json.getJSONObject("appraisal").remove("meaning")}}
         assertTrue(r.send("a","合成轻松交流"){});assertEquals(TurnState.COMPLETED,done().state)
@@ -186,28 +159,6 @@ class JointReplyAndroidTest {
         assertEquals("最终合成回复",messages.single{!it.mine}.text)
         val state=CompanionRepository(store).roleContext("a",SourceRef("a",0,0))
         assertEquals(1,state.entries.size);assertNull(state.entries.single().flow.appraisal);assertEquals(1,state.actions.size)
-    }
-    @Test fun controlCandidateCannotLeakTextAndForgettingStopsTheOldSource()=runBlocking {
-        var target=0L;var mode=false
-        val r=runner{request->
-            if(mode&&!controlSucceeded(request)){
-                TextChatResult.Success("",listOf(ChatToolCall("control",JointControl.NAME,"""{"action":"forget","quote":"忘记先前那件事","targets":[$target],"authorization":"current_direct_request"}""")))
-            }else{
-                combined(request,if(mode)"嗯，这件事我放下了，我们聊点别的。" else "不该显示的旧信息"){json->
-                    val e=json.getJSONObject("experience")
-                    if(mode)e.put("controlIntent","forget").put("requestQuote","忘记先前那件事")
-                    else e.put("memory","先前的合成事情")
-                }
-            }
-        }
-        assertTrue(r.send("a","先前的合成事情"){});assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)}
-        target=store.messages().first{it.mine}.id;mode=true
-        assertTrue(r.send("a","忘记先前那件事"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)};assertEquals(TurnState.COMPLETED,done().state)
-        assertEquals(4,requests.size)
-        assertEquals(1,store.messages().count{it.text=="不该显示的旧信息"})
-        assertEquals("嗯，这件事我放下了，我们聊点别的。",store.messages().last().text)
-        assertTrue(CompanionRepository(store).experiences("a").isEmpty())
     }
     @Test fun unofferedAccountingToolIsRejectedWithoutSavingAnAnswer()=runBlocking {
         val r=runner{TextChatResult.Success("",listOf(ChatToolCall("record",CompanionRecord.NAME,"{}")))}
@@ -250,137 +201,22 @@ class JointReplyAndroidTest {
         assertEquals(TurnState.COMPLETED,done().state)
         assertEquals("完整校验后显示",store.messages().single{!it.mine}.text)
     }
-    @Test fun correctionCandidateStopsOldSourceBeforeConfirmation()=runBlocking {
-        var target=0L;var mode=false
-        val r=runner{request->
-            if(mode&&!controlSucceeded(request)){
-                TextChatResult.Success("",listOf(ChatToolCall("control",JointControl.NAME,"""{"action":"correct","quote":"更正先前那件事，我改周五去","targets":[$target],"authorization":"current_direct_request"}""")))
-            }else{
-                combined(request,if(mode)"嗯，这件事我放下了，我们聊点别的。" else "不该显示的旧信息"){json->
-                    val e=json.getJSONObject("experience")
-                    if(mode)e.put("controlIntent","correct").put("requestQuote","更正先前那件事，我改周五去").put("memory","我改周五去").put("quote","我改周五去")
-                    else e.put("memory","先前的合成事情")
-                }
-            }
-        }
-        assertTrue(r.send("a","先前的合成事情"){});assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)}
-        target=store.messages().first{it.mine}.id;mode=true
-        assertTrue(r.send("a","更正先前那件事，我改周五去"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)};assertEquals(TurnState.COMPLETED,done().state)
-        assertEquals(3,requests.count(::protocolC)) // First reply, control call, post-control reply; reviews are separate.
-        assertEquals(1,store.messages().count{it.text=="不该显示的旧信息"})
-        assertEquals("嗯，这件事我放下了，我们聊点别的。",store.messages().last().text)
-        assertEquals("我改周五去",CompanionRepository(store).experiences("a").single().text)
-    }
-    @Test fun failedControlCanCorrectArgumentsThenReplyNaturally()=runBlocking {
-        var target=0L;var mode=false;var attempts=0
-        val r=runner{request->
-            if(mode&&!controlSucceeded(request)){
-                attempts++;val id=if(attempts==1)999999L else target
-                TextChatResult.Success("",listOf(ChatToolCall("control-$attempts",JointControl.NAME,"""{"action":"forget","quote":"别再记着那件事","targets":[$id],"authorization":"current_direct_request"}""")))
-            }else{
-                if(mode)assertFalse(request.messages.any{"独特的旧资料XYZ" in it.content})
-                combined(request,if(mode)"好，我听你的。" else "听见啦"){json->
-                    val e=json.getJSONObject("experience")
-                    if(mode)e.put("controlIntent","forget").put("requestQuote","别再记着那件事")
-                    else e.put("memory","独特的旧资料XYZ")
-                }
-            }
-        }
-        assertTrue(r.send("a","独特的旧资料XYZ"){});assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)};target=store.messages().first{it.mine}.id;mode=true
-        assertTrue(r.send("a","别再记着那件事"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)}
-        assertEquals(TurnState.COMPLETED,done().state);assertEquals(2,attempts);assertEquals(5,requests.size)
-        assertEquals("好，我听你的。",store.messages().last().text)
-    }
-    @Test fun unknownControlTargetProducesModelClarificationWithoutMutation()=runBlocking {
-        val r=runner{combined(it,"你指的是哪一件事呀？"){json->json.getJSONObject("experience").put("controlIntent","uncertain").put("requestQuote","那件事别记了")}}
-        assertTrue(r.send("a","那件事别记了"){});assertEquals(TurnState.COMPLETED,done().state)
-        assertEquals(2,requests.size);assertEquals("你指的是哪一件事呀？",store.messages().last().text)
-        assertEquals("none",CompanionRepository(store).cached(ChatLedger(store).all().single())?.control?:"none")
-    }
-    @Test fun appliedControlSurvivesReplyFailureAndManualRetry()=runBlocking {
-        var mode=false;var target=0L;var fail=true;var controls=0
-        val r=runner{request->
-            if(mode&&!protocolC(request))return@runner TextChatResult.Success("我记得你的要求，已经放下了。")
-            // A retried attempt already carries the applied-control receipt; asking for the control
-            // again there would be a second request for something the program has already executed.
-            val applied=request.messages.any{(it.role=="tool"&&it.name==JointControl.NAME)||(it.role=="system"&&it.content.contains("这项操作已经完成，不要重复执行"))}
-            if(mode&&!applied){
-                controls++;TextChatResult.Success("",listOf(ChatToolCall("control",JointControl.NAME,"""{"action":"forget","quote":"忘记那件事","targets":[$target],"authorization":"current_direct_request"}""")))
-            }else if(mode&&fail)TextChatResult.Failure(ChatFailure.NETWORK)
-            else combined(request,if(mode)"我记得你的要求，已经放下了。" else "合成回复"){json->
-                val e=json.getJSONObject("experience")
-                if(mode)e.put("controlIntent","forget").put("requestQuote","忘记那件事")
-                else e.put("memory","先前事情")
-            }
-        }
-        assertTrue(r.send("a","先前事情"){});assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)};target=store.messages().first{it.mine}.id;mode=true
-        assertTrue(r.send("a","忘记那件事"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)}
-        val failed=done();assertEquals(TurnState.FAILED,failed.state)
-        withTimeout(10000){while("a" in r.sending)delay(10)};fail=false;r.retry(failed)
-        withTimeout(10000){while(ChatLedger(store).all().last().attempt==1)delay(10)}
-        assertEquals(TurnState.COMPLETED,done().state);assertEquals(1,controls)
-        assertEquals(2,store.messages().count{!it.mine});assertTrue(CompanionRepository(store).experiences("a").isEmpty())
-    }
-    @Test fun withdrawnSourceNeverReturnsAfterForget()=runBlocking {
-        var target=0L;var phase=0
+    @Test fun historicallyBlockedSourceDoesNotEnterNewReplies():Unit=runBlocking {
         val secret="WITHDRAWN_SYNTHETIC_7788"
+        var withdrawn=false
         val r=runner{request->
-            when(phase){
-                0->combined(request,secret)
-                1->{phase=2;TextChatResult.Success("",listOf(ChatToolCall("forget",JointControl.NAME,"""{"action":"forget","quote":"忘记之前那件事","targets":[$target],"authorization":"current_direct_request"}""")))}
-                else->{
-                    assertFalse(request.messages.any{secret in it.content})
-                    combined(request,"嗯，我们换个话题。"){json->json.getJSONObject("experience").put("controlIntent","forget").put("requestQuote","忘记之前那件事")}
-                }
-            }
+            if(withdrawn)assertFalse(request.messages.any{secret in it.content})
+            combined(request,if(withdrawn)"好，换个话题。" else "听到了。")
         }
         assertTrue(r.send("a",secret){});assertEquals(TurnState.COMPLETED,done().state)
         withTimeout(10000){while("a" in r.sending)delay(10)}
-        target=store.messages().first{it.mine}.id;phase=1
-        assertTrue(r.send("a","忘记之前那件事"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)}
-        assertEquals(TurnState.COMPLETED,done().state);assertEquals(4,requests.size)
-    }
-    @Test fun stopRemindingKeepsIndependentFeelingAndRelationshipAcrossReopen()=runBlocking {
-        var target=0L;var control=false
-        val input="别再提醒那件事了，谢谢你一直关心我"
-        val r=runner{request->
-            if(control&&!controlSucceeded(request)){
-                TextChatResult.Success("",listOf(ChatToolCall("stop",JointControl.NAME,"""{"action":"stop_reminding","quote":"别再提醒那件事了","targets":[$target],"authorization":"current_direct_request"}""")))
-            }else{
-                combined(request,"嗯，听你这么说我也很开心。"){json->
-                    if(control){
-                        val s=source(request)
-                        json.getJSONObject("experience").put("controlIntent","stop_reminding").put("requestQuote","别再提醒那件事了").put("relationship","appreciation")
-                        json.put("feelings",JSONArray("""[{"kind":"joy","degree":"mild","object":"这次感谢","reason":"对方感谢我的关心","evidence":[{"source":$s,"layer":"fact"}]}]"""))
-                        json.put("关系输入",JSONObject("""{"消息":"$s","信息类别":"关于关系","P":"轻","C":"无","V":"无","B":"无"}"""))
-                    }
-                }
-            }
-        }
-        assertTrue(r.send("a","先前的合成事情"){});assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)}
-        target=store.messages().first{it.mine}.id;control=true
-        assertTrue(r.send("a",input){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)}
+        CompanionRepository(store).forget("a",store.messages().first{it.mine}.id);withdrawn=true
+        assertTrue(r.send("a","去散步吧"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)}
         assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)}
-        val current=store.messages().last{it.mine}.id
-        suspend fun verify(){
-            val c=CompanionRepository(store).roleContext("a",SourceRef("a",0,0))
-            assertEquals("joy",c.entries.single{it.source.turnId==current}.flow.feelings.single().kind)
-            assertEquals(.3,c.relationInputs.single{it.source.turnId==current}.p!!,0.0)
-        }
-        verify()
-        // A real restart stops background work before the database goes away; closing it from under a
-        // live writer would hold the file lock and make the reopen look like a data loss.
-        scope.cancel();withContext(Dispatchers.IO){Thread.sleep(300)}
-        store.close();store=Store(context,"$name.db");verify()
     }
-
     @Test fun livePreambleFailureRetryAndSuccessStayInOrderAndSurviveReopen()=runBlocking {
-        var mode=false;var phase=0;var target=0L
+        CompanionRepository(store).setPolicy("a",true,"test")
+        var mode=false;var phase=0
         val shown=List(4){CompletableDeferred<Unit>()};val proceed=List(4){CompletableDeferred<Unit>()}
         val client=object:TextChatClient {
             override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=error("stream only")
@@ -388,11 +224,11 @@ class JointReplyAndroidTest {
                 if(!mode)return combined(request,"先前回复")
                 val index=phase++
                 if(index<2){
-                    val body=if(index==0)"删好了。"else"刚才没删掉，我再试一次。"
+                    val body=if(index==0)"安排好了。"else"刚才没安排好，我再试一次。"
                     onEvent(TextStreamEvent.Reasoning("合成实时思考"));onEvent(TextStreamEvent.Content(body))
                     shown[index].complete(Unit);proceed[index].await()
-                    val id=if(index==0)999999L else target
-                    return TextChatResult.Success(body,listOf(ChatToolCall("control-$index",JointControl.NAME,"""{"action":"forget","quote":"忘记之前那件事","targets":[$id],"authorization":"current_direct_request"}""")))
+                    val args=if(index==0)"""{"action":"cancel","id":"R999"}""" else """{"action":"set","when":"25分钟后","content":"聊聊结果"}"""
+                    return TextChatResult.Success(body,listOf(ChatToolCall("schedule-$index",AppointmentTool.NAME,args)))
                 }
                 val result=combined(request,"这次处理好了。")
                 if(result is TextChatResult.Success&&result.toolCalls.isNotEmpty())return result
@@ -403,20 +239,20 @@ class JointReplyAndroidTest {
         }
         val r=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{},{})
         assertTrue(r.send("a","先前事情"){});assertEquals(TurnState.COMPLETED,done().state)
-        withTimeout(10000){while("a" in r.sending)delay(10)};target=store.messages().first{it.mine}.id;mode=true
-        assertTrue(r.send("a","忘记之前那件事"){})
+        withTimeout(10000){while("a" in r.sending)delay(10)};mode=true
+        assertTrue(r.send("a","过会儿找我"){})
         try {
-            withTimeout(10000){shown[0].await()};assertEquals("删好了。",r.previews["a"]!!.text)
+            withTimeout(10000){shown[0].await()};assertEquals("安排好了。",r.previews["a"]!!.text)
             assertEquals("合成实时思考",r.previews["a"]!!.reasoning);assertTrue(r.previews["a"]!!.tools.isEmpty())
             proceed[0].complete(Unit);withTimeout(10000){shown[1].await()}
             assertEquals(listOf("failed"),r.previews["a"]!!.tools.map{it.state})
-            assertEquals("删好了。",r.previews["a"]!!.tools.single().before)
-            assertEquals("刚才没删掉，我再试一次。",r.previews["a"]!!.text)
+            assertEquals("安排好了。",r.previews["a"]!!.tools.single().before)
+            assertEquals("刚才没安排好，我再试一次。",r.previews["a"]!!.text)
             proceed[1].complete(Unit);withTimeout(10000){shown[2].await()}
             // Only the control receipts are asserted here; the record round adds its own write receipt.
             val controls=r.previews["a"]!!.tools.filter{it.kind==ChatToolActivity.OTHER}
             assertEquals(listOf("failed","success"),controls.map{it.state})
-            assertEquals(listOf("删好了。","刚才没删掉，我再试一次。"),controls.map{it.before})
+            assertEquals(listOf("安排好了。","刚才没安排好，我再试一次。"),controls.map{it.before})
             // The record receipt stays staged until the turn commits; only then does it turn green.
             assertTrue(r.previews["a"]!!.tools.none{it.tool==CompanionRecord.NAME})
             assertEquals("这次处理好了。",r.previews["a"]!!.text)
@@ -424,9 +260,9 @@ class JointReplyAndroidTest {
         assertEquals(TurnState.COMPLETED,done().state);withTimeout(10000){while("a" in r.sending)delay(10)}
         val t=ChatLedger(store).all().last();val controls=t.toolActivities.filter{it.kind==ChatToolActivity.OTHER}
         assertEquals(listOf("failed","success"),controls.map{it.state})
-        assertEquals(listOf("删好了。","刚才没删掉，我再试一次。"),controls.map{it.before})
+        assertEquals(listOf("安排好了。","刚才没安排好，我再试一次。"),controls.map{it.before})
         assertEquals(0,t.toolActivities.count{it.tool==CompanionRecord.NAME})
-        assertTrue(store.messages().none{it.text=="删好了。"});assertTrue(CompanionRepository(store).experiences("a").isEmpty())
+        assertTrue(store.messages().none{it.text=="安排好了。"});assertTrue(CompanionRepository(store).experiences("a").isEmpty())
         // Same restart rule as above: stop background work before the database is closed.
         scope.cancel();withContext(Dispatchers.IO){Thread.sleep(300)}
         store.close();store=Store(context,"$name.db")

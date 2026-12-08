@@ -25,12 +25,9 @@ class ReplyAccountingAndroidTest {
         val now=java.time.Instant.parse("2026-11-13T10:00:00Z").toEpochMilli()
         val zone=java.time.ZoneId.of("Asia/Shanghai")
         val turn=ChatLedger(store).begin("a","明天 18:00 再聊","fake")
-        val source=core.sourceFor(turn)
-        assertTrue(ImmediateContact.definition(source.turnId,now,zone).toString().contains(ContactTime.GUIDE))
-        val wire="""{"future":{"kind":"follow_up","reason":"回头聊","when":"明天 18:00","evidence":[{"source":${source.turnId},"layer":"fact"}]}}"""
-        val action=ImmediateContact.parse(wire,"明天 18:00 再聊",core.roleContext("a",source),now,zone)
-        assertEquals(true,core.contact(turn,action,core.snapshot("a"),now){true}["success"])
-        assertEquals(now+86_400_000,core.queued().single().notBefore)
+        val args=org.json.JSONObject("""{"action":"set","when":"1天后","content":"见面"}""")
+        assertEquals("R1",AppointmentTool.run(repo,turn,args,now,{null}){true}["id"])
+        assertEquals(now+86400000,core.queued().single().notBefore)
     }
     private suspend fun closed(role:String="a",text:String="合成用户原话",spoken:String="确实显示的正文"):ChatTurn {
         val ledger=ChatLedger(store);val t=ledger.begin(role,text,"fake")
@@ -318,7 +315,7 @@ class ReplyAccountingAndroidTest {
         val input="忘记合成旧事紫色风筝，接着聊别的"
         val ledger=ChatLedger(store);val turn=ledger.begin("a",input,"fake")
         val args=org.json.JSONObject().put("action","forget").put("quote",input).put("authorization","current_direct_request").put("targets",org.json.JSONArray().put(old.userMessageId))
-        val p=JointControl.parse(args,input,System.currentTimeMillis(),setOf(old.userMessageId),null)
+        val p=ExperienceProposal(control="forget",controlChecked=true,controlAuthorized=true,controlIntent="forget",requestQuote=input,controlQuote=input,targets=listOf(old.userMessageId))
         assertTrue(core.accept(turn,p,core.snapshot("a")){true});val after=core.snapshot("a")
         assertTrue(ledger.finishWithMemory(turn.id,turn.attempt,"好，聊别的",onCompleted={core.finishReply(it,turn,after)}))
         repeat(5){closed()};var calls=0
@@ -391,24 +388,20 @@ class ReplyAccountingAndroidTest {
     @Test fun successfulContactSurvivesReplyRetryAndIsNotRunAgainByReview()=runBlocking {
         core.setPolicy("a",true,CompanionRuntime.owner)
         val ledger=ChatLedger(store);val t=ledger.begin("a","过会儿再聊聊进展","fake");val source=core.sourceFor(t);val now=System.currentTimeMillis()
-        val raw="""{"future":{"kind":"follow_up","reason":"回头聊进展","notBefore":${now+1000},"evidence":[{"source":${source.turnId},"layer":"fact"}]}}"""
-        val action=ImmediateContact.parse(raw,"过会儿再聊聊进展",core.roleContext("a",source),now)
-        assertEquals(true,core.contact(t,action,core.snapshot("a"),now){true}["success"])
-        assertEquals(now+1000,core.queued().single().notBefore);assertEquals(Long.MAX_VALUE,core.queued().single().expiresAt)
+        val args=org.json.JSONObject("""{"action":"set","when":"1秒后","content":"回头聊进展"}""")
+        assertEquals("R1",AppointmentTool.run(repo,t,args,now,{null}){true}["id"])
+        assertEquals(now+1000,core.queued().single().notBefore)
         ledger.fail(t.id,t.attempt,ChatFailure.TIMEOUT);val retry=requireNotNull(ledger.retry(t.id,"fake"))
-        core.contact(retry,action,core.snapshot("a"),now){true};assertEquals(1,core.queued().size)
+        assertEquals("R1",AppointmentTool.run(repo,retry,args,now,{null}){true}["id"]);assertEquals(1,core.queued().size)
         assertTrue(ledger.finish(retry.id,retry.attempt,"已安排再考虑"));repeat(4){closed()}
-        assertTrue(core.queued().isEmpty());assertTrue(processor{TextChatResult.Success(output(it))}.drain("a"))
-        assertTrue(core.queued().isEmpty());assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
+        assertEquals(1,core.queued().size);assertTrue(processor{TextChatResult.Success(output(it))}.drain("a"))
+        assertEquals(1,core.queued().size);assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
     }
-    @Test fun invalidContactEvidenceCannotCreateAnOpportunityAfterSanitization()=runBlocking {
-        core.setPolicy("a",true,CompanionRuntime.owner)
-        val t=ChatLedger(store).begin("a","过会儿聊进展","fake");val source=core.sourceFor(t);val now=System.currentTimeMillis()
-        val raw="""{"future":{"kind":"follow_up","reason":"回头聊进展","notBefore":${now+900000},"expiresAt":${now+3600000},"evidence":[{"source":${source.turnId},"layer":"fact"}]}}"""
-        val good=ImmediateContact.parse(raw,"过会儿聊进展",core.roleContext("a",source),now)
-        val invalid=listOf(RoleEvidence(SourceRef("a",999999,1)))
-        val bad=good.copy(flow=good.flow!!.copy(future=good.flow.future!!.copy(evidence=invalid),dependencies=invalid))
-        assertTrue(runCatching{core.contact(t,bad,core.snapshot("a"),now){true}}.isFailure)
-        assertTrue(core.queued().isEmpty());assertNull(core.cached(t))
+    @Test fun invalidMemoryAliasCannotCreateAnAppointment()=runBlocking {
+        core.setPolicy("a",true,"test")
+        val turn=ChatLedger(store).begin("a","明天提醒我","fake")
+        val args=org.json.JSONObject("""{"action":"set","when":"1小时后","content":"提醒我","memory_id":"M99"}""")
+        assertTrue(runCatching{AppointmentTool.run(repo,turn,args,System.currentTimeMillis(),{null}){true}}.isFailure)
+        assertTrue(core.queued().isEmpty())
     }
 }

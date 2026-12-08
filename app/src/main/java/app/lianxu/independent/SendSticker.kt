@@ -32,7 +32,7 @@ internal object SendSticker {
             require(item.size()==2)
             when(item.stringField("type")) {
                 "text" -> {
-                    val text=item.stringField("text")
+                    val text=FollowupTail.parse(item.stringField("text")).first
                     require(text.isNotBlank() && Charsets.UTF_8.newEncoder().canEncode(text) &&
                         text.none { it.isISOControl() && it!='\n' && it!='\t' })
                     ReplyPart(text,false)

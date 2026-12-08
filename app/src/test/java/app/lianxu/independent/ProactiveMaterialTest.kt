@@ -41,7 +41,7 @@ class ProactiveMaterialTest {
         val p=prompt(relation,null)
         assertFalse(p.contains("想你"));assertFalse(p.contains("疙瘩"))
         assertTrue(p.contains("没有约好的回访，只是一次可以主动联系的机会。"))
-        assertTrue(p.contains("要不要联系、为什么联系、说什么，都由你看下面的原始材料自己决定"))
+        assertTrue(p.contains("依据上方实际提供的材料，决定本次发送或静默"))
         val legacy=prompt(relation.copy(reason=ProactiveMaterial.LEGACY_RELATION_REASON+"语气轻松"),null)
         assertFalse("旧库里程序写的理由也不再给她",legacy.contains("想你"))
         assertTrue(prompt(relation.copy(reason="明早再问"),null).contains("[你上次推迟时留下的话]\n明早再问"))

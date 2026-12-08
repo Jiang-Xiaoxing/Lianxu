@@ -60,18 +60,12 @@ class CompanionPageUiTest {
         assertTrue(ui.onAllNodesWithText("网络连不上",substring=true).fetchSemanticsNodes().isEmpty())
         assertTrue(ui.onAllNodesWithText("不保证准时",substring=true).fetchSemanticsNodes().isEmpty())
         shot("3-companion")
-        ui.onNodeWithTag("companion-enabled-info").performClick()
-        ui.onNodeWithTag("companion-enabled-hint",useUnmergedTree=true).assertTextEquals(CompanionHints.CONTACT)
-        shot("4-hint")
-        Espresso_back()
-        ui.onNodeWithTag("companion-last-failure").performClick()
+        ui.onNodeWithText("今日陪伴节律").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("contact-pending").assertHasClickAction()
+        ui.onNodeWithTag("companion-last-failure").performScrollTo().performClick()
         ui.onNodeWithTag("turn-failure-detail-toggle").performClick()
         ui.onNodeWithTag("turn-failure-detail").assertExists()
         ui.onNodeWithText("服务返回的原文：",substring=true).assertExists()
         shot("5-dialog")
-    }
-    private fun Espresso_back(){
-        // 点 ⓘ 外面让解释气泡收起。
-        ui.onNodeWithTag("companion-enabled-hint").assertExists();InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent 4").close();ui.waitUntil(5000){ui.onAllNodesWithTag("companion-enabled-hint").fetchSemanticsNodes().isEmpty()}
     }
 }

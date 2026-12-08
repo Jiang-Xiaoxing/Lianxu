@@ -46,7 +46,7 @@ internal class RoleArchiveRepository(private val store:Store) {
             val counts=old["records"].asJsonObject
             Preview(archive,target,BackupJson.measure(old).second,if(archive.scope=="role")
                 "覆盖「${f["name"].asString}」的名字、介绍、角色提示和表达设置。保留聊天和记忆记录；关系性格和起点保持不变；取消该角色旧处理任务。"
-                else "覆盖「${f["name"].asString}」全部角色资料及记录：本地聊天 ${counts["messages"].asJsonArray.size()} 条、记忆 ${counts["memory_current"].asJsonArray.size()} 条将由包内资料替换。旧任务与派生缓存会清理，无法在此撤销，请先导出备份。\n${archive.summary}")
+                else "覆盖「${f["name"].asString}」全部角色资料及记录：本地聊天 ${counts["messages"].asJsonArray.size()} 条、记忆 ${counts["memory_current"].asJsonArray.size()} 条将由包内资料替换。未散场的小剧场、旧任务与派生缓存会清理，无法在此撤销，请先导出备份。\n${archive.summary}")
         }
     }
     suspend fun commit(preview:Preview,confirmOverwrite:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={}):String=atomic(mutation=true){db->
@@ -97,6 +97,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         db.delete("memory_batches",filter,arrayOf(id))
     }
     private fun clearRecords(db:SQLiteDatabase,id:String){
+        TheaterRepository.clear(db,id)
         db.delete("message_stickers","friend_id=?",arrayOf(id))
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
         db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,ReplyDelay.WAIT_PREFIX+id))
@@ -152,6 +153,18 @@ internal class RoleArchiveRepository(private val store:Store) {
             }
             db.insertOrThrow(table,null,values(row))
         }}
+        val progress=data["memory_progress"].asJsonArray
+        if(progress.size()==1 && data["memory_retired"].asJsonArray.size()==0){
+            val cursor=msg(progress[0].asJsonObject["cursor"].asLong)
+            if(cursor>0)db.execSQL("""
+                INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
+                SELECT ?,user_message_id,source_revision,'archive-cursor' FROM (
+                    SELECT t.user_message_id,t.source_revision FROM chat_turns t ${ProcessingRepository.SOURCE_JOINS}
+                    WHERE ${ProcessingRepository.VALID_SOURCE}
+                    ORDER BY t.user_message_id DESC LIMIT -1 OFFSET ?
+                ) WHERE user_message_id<=?
+            """,arrayOf<Any>(id,id,MemoryRules().recentRounds,cursor))
+        }
     }
     private fun validate(db:SQLiteDatabase,p:RoleArchive.Package,imageRows:JsonArray=JsonArray(),completeBackup:Boolean=false){
         val root=p.readOnlyRoot();RolePromptStore.decode(root["prompts"].toString())

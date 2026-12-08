@@ -63,11 +63,11 @@ class MemoryPortTest {
         val refs=repo.references("a","哎",turn.userMessageId)
         val ready=CompanionPrompt.build(Friend("a","A","Synthetic"),RolePrompts(),ctx.recent,"哎",
             listOf(PromptReference("参考","示例",mandatory=true)),currentMessageId=turn.userMessageId,now=java.time.Instant.ofEpochMilli(ctx.recent.last().created),zone=java.time.ZoneId.of("Asia/Shanghai")) as PromptBuild.Ready
-        val tools=MemoryTools(repo,turn,"哎",refs,relationEnabled=true,contactTool={emptyMap()},controlTool={emptyMap()}){true}
+        val tools=MemoryTools(repo,turn,"哎",refs,relationEnabled=true,contactChanged={}){true}
         val result=tools.run(config,"synthetic-only",ready.request,client{r->
             val user=r.messages.indexOfLast{it.role=="user"}
             val before=r.messages.take(user).takeLastWhile{it.role=="system"}
-            assertEquals(7,r.tools.size)
+            assertEquals(6,r.tools.size)
             assertFalse(r.tools.any{toolNameOf(it)=="agent_memory_read"})
             assertEquals(1,before.size)
             assertFalse(r.messages.any{"S1 ->" in it.content})
@@ -201,13 +201,14 @@ class MemoryPortTest {
         repeat(41){completed("下周三去花园散步 $it")};val first=repo.sources("a").first();var calls=0
         val e=MemoryEngine(scope,repo,ModelAccess(vault),client{r->
             calls++;val d=JSONObject(r.messages.last().content)
+            assertNotSame(android.os.Looper.getMainLooper().thread,Thread.currentThread())
             assertEquals(30,d.getJSONArray("target_dialogue").length());assertEquals(60,d.getJSONArray("target_sources").length())
             assertTrue(d.getJSONArray("auxiliary_dialogue").length() in 1..6)
             val existing=d.getJSONArray("existing_memories");assertTrue((0 until existing.length()).any{existing.getJSONObject(it).getString("id")==old.id&&existing.getJSONObject(it).getString("ref").startsWith("M")})
             assertTrue(r.messages.first().content.contains("第一人称"))
             receipt(d,JSONArray().put(summaryOp().put("model_date","1900-01-01")))
         },{})
-        assertTrue(e.ensureRoom("a").success);assertEquals(1,calls);assertEquals(11,repo.recentSources("a").size)
+        assertTrue(withContext(Dispatchers.Main){e.ensureRoom("a")}.success);assertEquals(1,calls);assertEquals(11,repo.recentSources("a").size)
         val m=repo.memories("a").first{!it.manual};assertEquals(MemoryDates.resolve("下周三",first.user.created,first.zone),m.eventDate)
         assertEquals(first.user.text,m.evidence.single().snapshot);assertEquals(first.source,m.evidence.single().source)
     }
@@ -238,6 +239,38 @@ class MemoryPortTest {
         assertTrue(commit(t,tools));val m=repo.memories("a").single();assertFalse(m.manual);assertEquals(t.userMessageId,m.evidence.single().source.turnId)
         assertEquals("我喜欢花园",m.evidence.single().snapshot);assertTrue(repo.references("a","花园",999).valid.any{it.memoryId==m.id})
     }
+    @Test fun weekdayPlansSaveWithoutAnInventedDate()=runBlocking{
+        for(time in listOf("周日","周日上午十点")){
+            val input="${time}去木棉书店"
+            val turn=ChatLedger(store).begin("a",input,config.id)
+            val tools=runtime(turn)
+            write(tools,turn,args(text=input).put("time_text",time).put("date_type","day"))
+            assertTrue(commit(turn,tools))
+            val saved=repo.memories("a").single{it.text==input}
+            assertNull(saved.eventDate);assertNull(saved.annualMonthDay)
+        }
+    }
+    @Test fun retractPhysicallyDeletesAndProtectedRetractNeedsApproval()=runBlocking{
+        val original=automatic()
+        suspend fun retract(doubt:String=""){
+            val turn=ChatLedger(store).begin("a","忘掉 garden preference",config.id)
+            val tools=runtime(turn)
+            write(tools,turn,JSONObject().put("op","retract").put("target","M1").put("doubt",doubt))
+            assertTrue(commit(turn,tools))
+        }
+        retract()
+        assertNull(repo.read{repo.memory(it,"a",original.id)})
+        for(protected in listOf(original.copy(locked=true),original.copy(manual=true),original)){
+            repo.tx{repo.saveMemory(it,protected)}
+            retract(if(protected==original)"需要本人确认" else "")
+            assertEquals(protected,repo.read{repo.memory(it,"a",protected.id)})
+            val proposal=repo.candidates("a").single()
+            assertEquals(MemoryLife.RETRACTED,proposal.proposed.life)
+            repo.resolveCandidate("a",proposal.id,true)
+            assertNull(repo.read{repo.memory(it,"a",protected.id)})
+        }
+    }
+
     @Test fun failedOrCancelledToolReplyCannotChangeExistingMemory()=runBlocking{
         val old=automatic();val l=ChatLedger(store);val t=l.begin("a","garden changed",config.id);val tools=runtime(t)
         assertTrue(write(tools,t,args("update","M1"),true) is TextChatResult.Failure);l.fail(t.id,1,ChatFailure.NETWORK)

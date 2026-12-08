@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolRetryExhaustedTest {
-    private val names=listOf(CompanionRecord.NAME,JointControl.NAME)
+    private val names=listOf(CompanionRecord.NAME)
     @Test fun firstTwoFailuresAreIdentical(){
         for(name in names)for(attempt in 1..2){
             val base=mapOf<String,Any>("success" to false,"error" to "invalid_arguments","detail" to "原说明")
@@ -31,13 +31,6 @@ class ToolRetryExhaustedTest {
             val base=mapOf<String,Any>("success" to true,"detail" to "已完成")
             assertSame(base,ToolArgumentDiagnosis.retryExhausted(name,attempt,base))
         }
-    }
-    @Test fun separateBatchFailureCreatesDetailOnlyAtLimit(){
-        val base=mapOf<String,Any>("success" to false,"error" to "control_requires_separate_batch")
-        for(attempt in 1..2)assertSame(base,ToolArgumentDiagnosis.retryExhausted(JointControl.NAME,attempt,base))
-        val result=ToolArgumentDiagnosis.retryExhausted(JointControl.NAME,3,base)
-        assertEquals(base,result-"detail")
-        assertTrue(result["detail"].toString().contains("不要声称已执行"))
     }
     @Test fun missingDetailAndLaterAttempts(){
         for(name in names)for(detail in listOf(null,"")){

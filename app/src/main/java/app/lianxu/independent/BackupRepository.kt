@@ -21,7 +21,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private val companionTables=listOf("companion_state","companion_sources","companion_blocks","companion_uses","companion_opportunities","companion_receipts","companion_action_learning")
     private val order=base+extra+companionTables
     // One-off migration markers travel as global settings, so a full backup never stops on them and a restore never reruns the migration.
-    private val globalKeys=setOf(ReplyDelay.KEY,DailyPlanSettings.KEY,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
+    private val globalKeys=setOf(ToolboxPreferences.THEATER_KEY,ReplyDelay.KEY,DailyPlanSettings.KEY,ContactSchedule.WAKE,ContactSchedule.FOLLOW,ContactSchedule.CAP,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
     private val legacy=RoleArchiveRepository(store)
     private val repo=ProcessingRepository(store)
     private fun ownerFilter(table:String)=when(table){
@@ -56,9 +56,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      * recomputed, so they travel with their role; only receipts whose turn belongs to no role are skipped.
      */
     private val derivedPrefixes=listOf(Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:")
-    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
     private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
-    private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
+    private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
         val tables=JsonObject();order.forEach{table->tables.add(table,if(table=="companion_uses")JsonArray() else rows(db,table,id))}
         // A pill whose anchor message is not in this export could never be placed after restore.
@@ -78,10 +78,18 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         for(table in companionTables)tables[table]?.asJsonArray?.forEach{v->v.asJsonObject.apply{
             if(has("owner"))addProperty("owner","")
             if(has("claim_owner"))addProperty("claim_owner","")
-            if(table=="companion_state"){addProperty("policy","awaiting_user_resume");remove("plan_user");remove("plan_ran_at");remove("plan_due");remove("plan_retry");remove("plan_error");remove("plan_failed_at");addProperty("epoch",get("epoch").asLong+1);addProperty("policy_version",get("policy_version").asLong+1)}
-            if(table=="companion_opportunities"&&get("state").asString in setOf("queued","running"))addProperty("state","cancelled")
-            if(table=="companion_receipts"&&get("delivery").asString in setOf("ready","claimed"))addProperty("delivery","unknown")
+            if(table=="companion_state"){remove("next_due");if(get("policy").asString=="enabled")addProperty("policy","awaiting_user_resume");remove("plan_user");remove("plan_ran_at");remove("plan_due");remove("plan_retry");remove("plan_error");remove("plan_failed_at");addProperty("epoch",get("epoch").asLong+1);addProperty("policy_version",get("policy_version").asLong+1)}
+            if(table=="companion_opportunities"){
+                remove("request_key")
+                val active=get("state").asString in setOf("queued","running","failed","paused")
+                if(full && active && get("kind").asString in setOf("say","remind"))addProperty("state","paused")
+                else if(active)addProperty("state","cancelled")
+            }
+            if(table=="companion_receipts"&&get("delivery").asString in setOf("ready","claimed")){remove("claimed_at");addProperty("delivery","unknown")}
         }}
+        val opportunities=tables["companion_opportunities"]?.asJsonArray
+        val delivered=(tables["companion_receipts"]?.asJsonArray?:JsonArray()).mapNotNull{it.asJsonObject["opportunity_id"]?.takeUnless{key->key.isJsonNull}?.asString}.toSet()
+        opportunities?.asList()?.removeAll{row->row.asJsonObject.let{it["kind"]?.asString in setOf("wake","followup") && it["id"].asString !in delivered}}
         val turns=tables["chat_turns"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet();val batches=tables["memory_batches"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
         val memoryIds=tables["memory_current"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
         val preferences=JsonObject();prefs(db).filterKeys{roleKey(it,id,turns,batches)}.forEach{(k,raw)->
@@ -102,7 +110,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         require(!includeKeys||password!=null&&password.size>=BackupKeySeal.MIN_PASSWORD){"包含密钥时需要设置至少 ${BackupKeySeal.MIN_PASSWORD} 位的备份密码"}
         val ids=if(id!=null)listOf(id)else db.rawQuery("SELECT id FROM friends ORDER BY rowid",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
         require(ids.size<=100){"一次最多备份100个角色"}
-        val sources=linkedMapOf<String,BackupAssetSource>();val roles=JsonArray();ids.forEach{valid();roles.add(snapshot(db,it,sources,valid))}
+        val sources=linkedMapOf<String,BackupAssetSource>();val roles=JsonArray();ids.forEach{valid();roles.add(snapshot(db,it,id==null,sources,valid))}
         val settings=JsonObject();if(id==null){
             val represented=roles.flatMap{it.asJsonObject["preferences"].asJsonObject.keySet()}.toSet()
             prefs(db).forEach{(k,v)->when{ k in globalKeys->settings.addProperty(k,v);k in represented||ignored(k)->Unit;else->error("存在尚未分类的持久设置，已停止以避免生成不完整备份") }}
@@ -132,7 +140,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         if(portable != null) require(root["scope"].asString=="all" && portable.isJsonPrimitive &&
             portable.asJsonPrimitive.isString && portable.asString in setOf("enabled","disabled"))
         require(root["preferences"].asJsonObject.keySet().all{it in globalKeys || it==ToolRegistry.BILIBILI_BACKUP})
-        root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){ReplyDelay.KEY->require(ReplyDelay.parse(v.asString)!=null);DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);LocalUpdateReceipt.KEY->LocalUpdateReceipt.decode(v.asString);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
+        root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){ReplyDelay.KEY->require(ReplyDelay.parse(v.asString)!=null);DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);ContactSchedule.WAKE,ContactSchedule.FOLLOW->require(v.asString in setOf("0","1"));ContactSchedule.CAP->require(v.asString in setOf("0","1","2","3","5"));QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ToolboxPreferences.THEATER_KEY,ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);LocalUpdateReceipt.KEY->LocalUpdateReceipt.decode(v.asString);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
         val configs=models(root);require(configs.map{it.config.id}.distinct().size==configs.size)
         backupPurposeSelections(root["selections"].asJsonObject).values.forEach{id->require(id.isEmpty() || configs.any{it.config.id==id})}
         val ids=hashSetOf<String>();val used=hashSetOf<String>()
@@ -161,8 +169,15 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 rows.forEach{r->val j=r.asJsonObject;require(j.keySet().all{it in schema.keys});j.entrySet().forEach{(k,x)->if(!x.isJsonNull){if(schema[k]=="INTEGER")RoleArchive.integer(x)else if(schema[k]=="REAL")require(x.isJsonPrimitive&&x.asJsonPrimitive.isNumber&&x.asDouble.isFinite())else require(x.isJsonPrimitive&&x.asJsonPrimitive.isString)}};if(j.has("friend_id"))require(j["friend_id"].asString==id)
                     if(table in companionTables){
                         require(j["role"].asString==id)
-                        for(field in listOf("source_id","turn_source","message_id"))if(j.has(field) && !(table=="companion_opportunities" && field=="source_id" && j[field].isJsonNull && j["id"].asString.startsWith("daily:")))require(j[field].asLong in messageIds)
+                        for(field in listOf("source_id","turn_source","message_id"))if(j.has(field) && !(table=="companion_opportunities" && field=="source_id" && j[field].isJsonNull && (j["id"].asString.startsWith("daily:") || j["kind"]?.asString in setOf("remind","say","history","wake","followup"))))require(j[field].asLong in messageIds)
                         if(table=="companion_state")require(j["policy"].asString in setOf("disabled","paused_by_user","awaiting_user_resume")&&j["owner"].asString.isEmpty())
+                        if(table=="companion_opportunities" && j["state"]?.asString=="paused"){
+                            val memory=j["memory_id"]?.takeUnless{it.isJsonNull}?.asString
+                            require(j["kind"].asString in setOf("remind","say") && j["r_number"].asInt>0 && j["not_before"].asLong>0)
+                            require(memory==null || memory in memoryIds)
+                            if(j["kind"].asString=="say")require(memory==null && j["repeats"].asInt==0)
+                            if(j["repeats"].asInt==1)require(j["local_minute"].asInt in 0..1439)
+                        }
                         if(table=="companion_opportunities")require(j["state"].asString !in setOf("queued","running")&&j["owner"].asString.isEmpty())
                         if(table=="companion_action_learning"){val use=ProactiveLearningUse.decode(j["considered"].asString,j["used"].asString);require(JsonParser.parseString(j["considered"].asString).asJsonArray.size()==use.first.size&&JsonParser.parseString(j["used"].asString).asJsonArray.size()==use.second.size){"主动交流学习引用无效"}}
                         if(table=="companion_sources"){val proposal=Gson().fromJson(j["proposal"].asString,ExperienceProposal::class.java);require(proposal.targets.all{it in messageIds})
@@ -287,7 +302,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val safe=pack.copy(root=RelationshipBackup.previewRoot(pack.root));val relationReport=RelationshipBackup.sanitize(safe.root)
         LocalStep.PREVIEW_VALIDATE.observe { validate(db,safe.root,safe.files,valid) }
         if(mode=="REPLACE"&&target!=null)require(db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(target)).use{it.moveToFirst()})
-        val impact=if(mode=="ADD")"新增 ${pack.roles.size()} 个独立角色及全部包内角色资料；保留当前角色、设置、模型服务和密钥，不启用包内凭据。"else if(pack.all)"替换软件全部角色、聊天、记忆、关系、资源、设置和模型配置。${if(pack.includesKeys&&BackupKeySeal.sealed(pack.root))"备份里的 API 密钥用备份密码加了密，覆盖时需要输入导出时设的密码。"else if(pack.includesKeys)"备份含可直接使用的 API 密钥，请勿分享。"else "备份没有密钥：仅按原服务身份和原端点匹配保留，不能匹配的原安全配置会另行保留，不自动选择。"}不会恢复在途任务或自动请求模型。"else "替换明确选中的角色全部资料和资源，其他角色及全局模型配置保留。"
+        val impact=if(mode=="ADD")"新增 ${pack.roles.size()} 个独立角色及全部包内角色资料；保留当前角色、设置、模型服务和密钥，不启用包内凭据。"else if(pack.all)"替换软件全部角色、聊天、记忆、关系、资源、设置和模型配置。${if(pack.includesKeys&&BackupKeySeal.sealed(pack.root))"备份里的 API 密钥用备份密码加了密，覆盖时需要输入导出时设的密码。"else if(pack.includesKeys)"备份含可直接使用的 API 密钥，请勿分享。"else "备份没有密钥：仅按原服务身份和原端点匹配保留，不能匹配的原安全配置会另行保留，不自动选择。"}覆盖时清理未散场的小剧场。不会恢复在途任务或自动请求模型。"else "替换选中角色的全部资料和资源，清理其未散场的小剧场。其他角色及全局模型配置保留。"
         val wallSize=safe.root["stickers"]?.asJsonObject?.get("library")?.asJsonArray?.size()?:0
         val wallImpact=when {
             !pack.all && safe.root.has("stickers")->" 历史表情随聊天恢复。"
@@ -336,6 +351,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 settings.entrySet().forEach{(k,v)->when(k){
                     UserAvatarData.KEY -> restoredAvatar?.let{pref(db,k,it)}
                     ToolRegistry.BILIBILI_BACKUP -> Unit
+                    DailyPlanSettings.KEY -> DailyPlanSettings.decode(v.asString).let{old->pref(db,ContactSchedule.WAKE,if(old.enabled)"1" else "0");pref(db,ContactSchedule.CAP,old.maxPerDay.toString())}
                     else -> pref(db,k,v.asString)
                 }}
                 pref(db,vault.generationKey,staged!!.generation)
@@ -392,6 +408,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         }
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
+        TheaterRepository.clear(db,id)
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
         db.delete("preferences","key IN (?,?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id,ReplyDelay.WAIT_PREFIX+id))
         db.delete("preferences","key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
@@ -408,6 +425,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         db.delete("friends","id=?",arrayOf(id))
     }
     private fun clearAll(db:SQLiteDatabase){
+        TheaterRepository.clear(db)
         ImageDisk.clearReadCache()
         // Foreign key order also removes in-flight rows; none are imported or restarted.
         (companionTables.reversed()+listOf("memory_vectors","image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends")).forEach{db.delete(it,null,null)}
@@ -484,7 +502,7 @@ private val turnPreferencePrefixes = listOf("memory-recall-usage:", ChatToolJour
 internal fun storedTurnKey(key:String,turns:Set<String>)=turnPreferencePrefixes.any{prefix->key.startsWith(prefix) && key.removePrefix(prefix) in turns}
 
 internal fun transientTurnKey(key:String, turns:Set<String>):Boolean {
-    for (prefix in listOf(ChatLedger.ERROR_META_PREFIX, ChatLedger.ERROR_PREFIX, ReplyDelay.BATCH_PREFIX))
+    for (prefix in listOf(ChatLedger.ERROR_META_PREFIX, ChatLedger.ERROR_PREFIX, ChatLedger.PARTIAL_REASONING_PREFIX, ReplyDelay.BATCH_PREFIX))
         if (key.startsWith(prefix) && key.removePrefix(prefix) in turns) return true
     if (!key.startsWith("memory-tools:")) return false
     val suffix=key.removePrefix("memory-tools:")

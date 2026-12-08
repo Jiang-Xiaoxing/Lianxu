@@ -21,12 +21,6 @@ internal object ContactWake {
         if(next==null)manager.cancel(intent)
         else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,next,intent)
     }
-    fun plan(context:Context,w:PlanWake,delay:Long,alarm:Boolean){
-        val request=OneTimeWorkRequestBuilder<DailyAgendaWorker>().setInputData(workDataOf("role" to w.role))
-            .setInitialDelay(delay,TimeUnit.MILLISECONDS).addTag("companion:"+w.role)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(context).enqueueUniqueWork("agenda:${w.role}:${w.version}:${w.due}:${w.lastUser}:${alarm}",ExistingWorkPolicy.KEEP,request)
-    }
 }
 class ContactWakeReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
@@ -42,25 +36,5 @@ class ContactWakeWorker(context:Context,params:WorkerParameters):CoroutineWorker
     override suspend fun doWork():Result=Store(applicationContext,AppServices.databaseName).use{store->
         CompanionScheduler.enqueue(applicationContext,CompanionRepository(store,AppServices.companionClock),true)
         Result.success()
-    }
-}
-class DailyAgendaWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
-    override suspend fun doWork():Result=Store(applicationContext,AppServices.databaseName).use{store->
-        val role=inputData.getString("role")?:return Result.failure()
-        val core=CompanionRepository(store,AppServices.companionClock)
-        if(core.contactPolicies()[role]!="enabled")return Result.success()
-        ChatLedger(store).recoverInterrupted()
-        if(CompanionRuntime.busy(role)||core.inputPending(role))return Result.retry()
-        val planner=DailyPlanner(core)
-        try{coroutineScope {
-            val job=currentCoroutineContext().job
-            CompanionRuntime.register(role,job)
-            try{CompanionRuntime.mutex(role).withLock{
-                currentCoroutineContext().ensureActive()
-                planner.run(role,ModelAccess(ModelVault(applicationContext,AppServices.vaultNamespace,store)),AppServices.createTextClient())
-            }}finally{CompanionRuntime.unregister(role,job)}
-        }}catch(e:CancellationException){currentCoroutineContext().ensureActive();return Result.retry()}
-        CompanionScheduler.enqueue(applicationContext,core)
-        if(planner.wakes().any{it.role==role && it.due<=core.clock()})Result.retry() else Result.success()
     }
 }

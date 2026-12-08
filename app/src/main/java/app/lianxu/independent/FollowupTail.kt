@@ -1,0 +1,76 @@
+package app.lianxu.independent
+
+/** Only an unquoted, standalone protocol line outside a Markdown fence is reserved. */
+internal class FollowupTail {
+    companion object {
+        private const val STEM="[[lx-followup"
+        private const val PREFIX=STEM+":"
+        const val INSTRUCTION="在最后一行单独写 [[lx-followup:N]]，N 为 5 到 180 的整数，表示多少分钟后回来接话。对方明确说去忙、晚安或别打扰时填 0。不要读出或解释这个内部标记。"
+        fun parse(text:String):Pair<String,Int> {
+            val tail=FollowupTail()
+            val body=tail.append(text)+tail.finish()
+            return body to if(body.isBlank())0 else tail.minutes
+        }
+    }
+    private val prefix=StringBuilder()
+    private var separator=""
+    private var ordinary=false
+    private var control=false
+    private var seen=false
+    private var fence:Char?=null
+    private var start=true
+    private var fenceRun=0
+    private var fenceChar=' '
+    private var fenceWidth=0
+    private var fenceInfo=false
+    private var cr=false
+    var minutes=0
+        private set
+    private fun newline(out:StringBuilder,sep:String){
+        if(control){
+            val tag=prefix.toString().trimEnd()
+            val n=tag.removePrefix(PREFIX).removeSuffix("]]").trim()
+            minutes=if(!seen && tag.startsWith(PREFIX) && tag.endsWith("]]") && n.length in 1..3 && n.all(Char::isDigit))n.toInt().takeIf{it in 5..180}?:0 else 0
+            seen=true
+        }else{
+            if(!ordinary){
+                out.append(separator).append(prefix)
+                if(prefix.isEmpty() && separator.isNotEmpty()){out.append(sep);separator=""}else separator=sep
+            }else separator=sep
+        }
+        if(fenceRun>=3 && (fence==null || fenceChar==fence && fenceRun>=fenceWidth && !fenceInfo)){
+            if(fence==null){fence=fenceChar;fenceWidth=fenceRun}else fence=null
+        }
+        prefix.clear();control=false;ordinary=false;start=true;fenceRun=0;fenceInfo=false
+    }
+    fun append(chunk:String):String=buildString {
+        for(c in chunk){
+            if(cr){cr=false;newline(this,if(c=='\n')"\r\n" else "\r");if(c=='\n')continue}
+            if(c=='\r'){cr=true;continue}
+            if(c=='\n'){newline(this,"\n");continue}
+            if(start){
+                if(c==' ' && fenceRun==0)Unit
+                else if((c=='`'||c=='~') && (fenceRun==0 || c==fenceChar)){fenceChar=c;fenceRun++}
+                else start=false
+            }
+            if(!start && fenceRun>=3 && !c.isWhitespace())fenceInfo=true
+            if(control){if(prefix.length<40)prefix.append(c);continue}
+            if(ordinary){append(c);continue}
+            prefix.append(c)
+            if(fence==null && STEM.startsWith(prefix)){
+                if(prefix.length==STEM.length)control=true
+            }else{
+                if(seen)minutes=0
+                append(separator).append(prefix);separator="";prefix.clear();ordinary=true
+            }
+        }
+    }
+    fun finish():String=buildString {
+        if(cr){cr=false;newline(this,"\r")}
+        if(control){newline(this,"");separator=""}
+        else if(!ordinary){
+            if(!(seen && prefix.isEmpty()) && (prefix.length<3 || !STEM.startsWith(prefix)))append(separator).append(prefix)
+            if(prefix.isNotEmpty())minutes=0
+        }
+    }
+}

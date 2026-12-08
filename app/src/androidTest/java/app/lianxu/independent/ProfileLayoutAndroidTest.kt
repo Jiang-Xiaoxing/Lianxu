@@ -33,7 +33,7 @@ class ProfileLayoutAndroidTest {
         ui.activityRule.scenario.onActivity { vm=ViewModelProvider(it)[AppState::class.java] }
         ui.waitUntil(15000){vm.ready}
         ui.onNodeWithTag("tab-3").performClick()
-        ui.onNodeWithText("点击更换头像").assertIsDisplayed()
+        ui.onNodeWithText("点击更换头像").assertDoesNotExist()
         ui.onNodeWithText("资料保存在本机 · 无需注册").assertDoesNotExist()
         val avatar=ui.onNodeWithTag("profile-avatar").fetchSemanticsNode().boundsInRoot
         val section=ui.onNodeWithText("聊天中的你").fetchSemanticsNode().boundsInRoot

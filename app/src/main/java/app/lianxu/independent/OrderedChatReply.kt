@@ -31,9 +31,9 @@ internal object OrderedChatReply {
                 val item = array.getJSONObject(index)
                 val type = item.get("type")
                 require(type == "text" || type == "voice")
-                ReplyPart(item.get("text") as String, type == "voice")
+                ReplyPart(FollowupTail.parse(item.get("text") as String).first, type == "voice")
             }
-        } else listOf(ReplyPart(obj.get("text") as String, true))
+        } else listOf(ReplyPart(FollowupTail.parse(obj.get("text") as String).first, true))
         require(parts.sumOf { it.text.length } + 2*(parts.size-1) <= 16000)
         require(parts.filter { it.voice }.sumOf { it.text.codePointCount(0,it.text.length) } <= 2400)
         require(parts.all { part ->

@@ -355,6 +355,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     Text(friend.name,titleModifier,style=MaterialTheme.typography.titleLarge,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
+            if(vm.page=="chat") TheaterEntry(vm,friend)
             IconButton(onClick={vm.open("detail",friend.id)},modifier=Modifier.size(UiSpace.action).testTag("chat-role-detail").semantics{contentDescription="角色资料"}){ControlIcon("more")}
         }
         val recentTask=visibleResearch(vm.researchRows,friend.id)
@@ -518,13 +519,21 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
                         if(system!=null) Box(receiptBounds(system.message)){ResearchNotice(system,retry)}
-                        group.messages.mapNotNull{message->byUser[message.id]?.takeIf{it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED) &&
-                                (it.state!=TurnState.CANCELLED || it.assistantMessageId==null && it.toolActivities.isNotEmpty())}}.forEach{turn->
+                        group.messages.mapNotNull{message->byUser[message.id]?.takeIf{when(it.state){
+                            TurnState.COMPLETED -> false
+                            TurnState.SUPERSEDED -> it.partialReasoning.isNotEmpty()
+                            TurnState.CANCELLED -> it.assistantMessageId==null && (it.partialReasoning.isNotEmpty() || it.toolActivities.isNotEmpty())
+                            else -> true
+                        }}}.forEach{turn->
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
                                 if(turn.state==TurnState.PENDING && vm.chatReplyStarted)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
-                                else Column(Modifier.width(width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null)ChatToolActivities(turn.toolActivities,loadRecall=recallReader);ChatTurnControls(vm,turn)}
+                                else Column(Modifier.width(width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null){
+                                    ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
+                                    ChatToolActivities(turn.toolActivities,loadRecall=recallReader)
+                                }
+                                ChatTurnControls(vm,turn)}
                                 }
                             }
                         }

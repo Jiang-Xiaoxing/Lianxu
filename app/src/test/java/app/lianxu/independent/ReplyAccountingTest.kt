@@ -270,14 +270,6 @@ class ReplyAccountingTest {
         val e=runCatching{ReviewBatchModel(client).review(config,"fake",items(),context,"甲",200000){active}}.exceptionOrNull()
         assertEquals(ChatFailure.SOURCE_CHANGED,(e as CompanionModelFailure).failure)
     }
-    @Test fun contactAllowsShortWaitAndRejectsPastTimeOrUnknownEvidence(){
-        val now=200000L
-        fun payload(delay:Long,src:Long=9)="""{"future":{"kind":"follow_up","reason":"回头聊聊进展","notBefore":${now+delay},"expiresAt":${now+delay+60000},"evidence":[{"source":$src,"layer":"fact"}]}}"""
-        assertNotNull(ImmediateContact.parse(payload(1000),"过会儿聊",context,now).flow!!.future)
-        assertTrue(runCatching{ImmediateContact.parse(payload(-1),"过会儿聊",context,now)}.isFailure)
-        assertTrue(runCatching{ImmediateContact.parse(payload(900000,99),"过会儿聊",context,now)}.isFailure)
-        assertEquals("安排联系",ChatToolJournal.start(ChatToolCall("c",ImmediateContact.NAME,"{}"),1,"").title)
-    }
     @Test fun backupKeepsTheMarkerBoundToTheRemappedTurn(){
         val mapped=BackupRemapper("a","b",mapOf("old-turn" to "new-turn"),emptyMap()).preferenceKey(ReplyAccountingQueue.key("old-turn"))
         assertEquals(ReplyAccountingQueue.key("new-turn"),mapped)

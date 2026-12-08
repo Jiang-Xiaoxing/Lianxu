@@ -89,7 +89,8 @@ private val toolboxCards=mapOf(
                 mapOf("image" to if(ChatImages.enabled(db))"辅助看图 · 开" else "直连聊天",
                     "video" to if(ToolboxPreferences.videoMode(db)==ToolboxPreferences.VideoMode.FRAMES)"智能抽帧" else "直传原件",
                     "memory" to ("回查"+(if(rules.proactiveRecall)"开" else "关")+" · 写"+(if(rules.immediateWrite)"开" else "关")),
-                    "contact" to "${enabled} 位开启","stickers" to "已藏 ${count} 张")
+                    "contact" to "${enabled} 位开启","stickers" to "已藏 ${count} 张",
+                    "theater" to if (ToolboxPreferences.theaterEnabled(store)) "已开启" else "未开启")
             }
         } catch(e:CancellationException){throw e} catch(_:android.database.SQLException){badges=emptyMap()}
     }
@@ -201,24 +202,25 @@ private val toolboxCards=mapOf(
             items(order,key={it}){id->
                 val card=toolboxCards.getValue(id);val lifted=id==dragged||id==settling
                 val elevation by animateDpAsState(if(lifted)7.dp else 1.dp,label="toolbox-lift")
-                val shape=RoundedCornerShape(UiSpace.radius)
-                Box(Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
-                        translationY=when(id){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?.offset?:dragTop.toInt());settling->settle.value;else->0f}
-                    }.shadow(elevation,shape).clip(shape).background(Paper)
-                    .clickable(enabled=ready&&!busy,role=Role.Button){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-$id")}
-                    .testTag("tool-card-$id").semantics{
+                BuiltinToolCard(card, badges[id] ?: "…", "tool-card-$id",
+                    modifier = Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
+                        translationY=when(id){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?.offset?:dragTop.toInt());settling->settle.value;else->0f}},
+                    elevation = elevation, enabled = ready && !busy,
+                    semantics = Modifier.semantics{
                         stateDescription="内置工具第 ${order.indexOf(id)+2} 项，可长按拖动排序"
                         customActions=if(ready&&!busy&&dragged==null&&settling==null)buildList{
                             val index=order.indexOf(id)
                             if(index>0)add(CustomAccessibilityAction("向上移动"){move(id,index-1);save();true})
                             if(index<order.lastIndex)add(CustomAccessibilityAction("向下移动"){move(id,index+1);save();true})
                         }else emptyList()
-                    }){
-                    Row(Modifier.heightIn(min=84.dp).padding(horizontal=18.dp,vertical=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                        Surface(color=MaterialTheme.colorScheme.surfaceContainerHigh,shape=RoundedCornerShape(13.dp)){Box(Modifier.size(40.dp),contentAlignment=Alignment.Center){ControlIcon(card.icon,GreenText,23.dp)}}
-                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){Text(card.title,style=MaterialTheme.typography.titleSmall,color=Ink);Text(card.subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)}
-                        ToolBadge(badges[id]?:"…")
-                    }
+                    },
+                    onClick = { if(!lifted && dragged==null && settling==null) vm.open("toolbox-$id") }
+                )
+            }
+            item("theater") {
+                val label = badges["theater"] ?: "…"
+                BuiltinToolCard(theaterCard, label, "tool-card-theater", active = label == "已开启") {
+                    vm.open("toolbox-theater")
                 }
             }
             item("external-header"){ToolSection("外部插件","可添加 · 只读公开内容")}
@@ -247,6 +249,68 @@ private val toolboxCards=mapOf(
         adding=false
         vm.open("toolbox-plugin",ToolRegistry.BILIBILI)
     }){adding=false;registry.clearError()}
+}
+
+private val theaterCard = ToolboxCard("小剧场", "独立戏台，不影响日常记忆", "film")
+
+@Composable private fun BuiltinToolCard(
+    card: ToolboxCard, badge: String, tag: String, modifier: Modifier = Modifier,
+    elevation: androidx.compose.ui.unit.Dp = 1.dp, enabled: Boolean = true,
+    semantics: Modifier = Modifier, active: Boolean = false, onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(UiSpace.radius)
+    Row(modifier.fillMaxWidth().shadow(elevation, shape).clip(shape).background(Paper)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag).then(semantics)
+        .heightIn(min = 84.dp).padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(13.dp)) {
+            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { ControlIcon(card.icon, GreenText, 23.dp) }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(card.title, style = MaterialTheme.typography.titleSmall, color = Ink)
+            Text(card.subtitle, style = MaterialTheme.typography.bodySmall, color = Muted)
+        }
+        if (active) Text(badge, Modifier.background(ConfigSuccess.copy(alpha = .13f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 4.dp), color = ConfigSuccess, style = MaterialTheme.typography.labelSmall)
+        else ToolBadge(badge)
+    }
+}
+
+@Composable internal fun ToolboxTheaterScreen(vm: AppState) {
+    var enabled by remember { mutableStateOf<Boolean?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val action = remember { InkAction() }
+    LaunchedEffect(vm) {
+        try { enabled = ToolboxPreferences.theaterEnabled(vm.processing.store) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = "暂时读不到小剧场设置，请返回重试。" }
+    }
+    ToolboxPage("小剧场", { vm.back() }, "toolbox-theater-page") {
+        val interactive = enabled != null && !saving
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Paper)
+            .toggleable(enabled == true, enabled = interactive, role = Role.Switch) { next ->
+                if (saving) return@toggleable
+                saving = true
+                action.change(next) { value ->
+                    vm.saveTheaterEnabled(value) { saved ->
+                        if (saved) enabled = value
+                        error = if (saved) "" else "小剧场开关未能保存，请重试。"
+                        saving = false
+                    }
+                }
+            }.testTag("theater-enabled").padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ToolIcon("film")
+            Column(Modifier.weight(1f)) {
+                Text("开启小剧场", style = MaterialTheme.typography.titleSmall, color = Ink)
+                Text("在聊天页右上角显示「剧场」入口", style = MaterialTheme.typography.bodySmall, color = Muted)
+            }
+            LianxuInkSwitch(enabled == true, null, enabled = interactive, action = action)
+        }
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        ToolNotes("开戏走独立戏台，不会打乱平时的聊天与日常记忆。", "关掉入口后，没演完的戏台草稿仍保留在本机，不会丢失。")
+    }
 }
 
 @Composable internal fun ToolboxImageScreen(vm:AppState,state:ModelConfigState=viewModel()){

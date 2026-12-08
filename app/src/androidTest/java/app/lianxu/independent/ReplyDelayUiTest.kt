@@ -85,7 +85,7 @@ class ReplyDelayUiTest {
         ui.onNodeWithTag("delay-preset-0").performClick().assertIsSelected()
         ui.onNodeWithText("保存").performClick()
         ui.waitUntil(5000){runBlocking { ReplyDelay.seconds(vm.processing.store)==0 }}
-        row.assertTextContains("发送后立刻开始回复")
+        row.assertTextContains("立刻回复")
     }
 
     @Test fun typingAndTrayPauseThenBlankRestartsFullCountdown() {

@@ -126,6 +126,7 @@ class ProcessingRepository(val store:Store) {
         val recall=MemoryForgetting.ensure(db,old?:m,now)
         if(old!=null&&MemoryForgetting.importance(old)!=MemoryForgetting.importance(m))
             MemoryForgetting.put(db,m,MemoryForgetting.reclassify(recall,MemoryForgetting.importance(m),now))
+        if(old?.life!=m.life && m.life in setOf(MemoryLife.COMPLETED,MemoryLife.CANCELLED))ContactSchedule.cancelMemory(db,m.friendId,m.id)
         db.insertWithOnConflict("memory_current",null,ContentValues().apply{put("id",m.id);put("friend_id",m.friendId);put("json",m.json().toString());put("version",m.version);put("valid",if(m.valid)1 else 0)},SQLiteDatabase.CONFLICT_REPLACE)
         Diagnostics.event("memory.write.staged",mapOf("character" to m.friendId,"memory" to m.id,"version" to m.version,"text" to Diagnostics.raw(m.text),"valid" to m.valid,"manual" to m.manual,"locked" to m.locked))
     }
@@ -181,7 +182,9 @@ class ProcessingRepository(val store:Store) {
             val old=value.targetId?.let{memory(db,friendId,it)}
             rejectUnless(value.targetId==null||old!=null&&old.version==(expectedTargetVersion?:value.targetVersion),"SOURCE_CHANGED")
             val accepted=value.proposed.copy(id=old?.id?:"manual-${UUID.randomUUID()}",version=(old?.version?:0)+1,manual=true,locked=old?.locked?:true,valid=true)
-            saveMemory(db,accepted)
+            if(accepted.life==MemoryLife.RETRACTED){
+                if(old!=null)deleteMemory(db,old)
+            }else saveMemory(db,accepted)
         }
         db.update("memory_candidates",ContentValues().apply{put("resolved",1)},"id=? AND friend_id=?",arrayOf(id,friendId))
     }

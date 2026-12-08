@@ -20,6 +20,29 @@ class CompleteBackupAndroidTest {
     }
     @Before fun setup()=runBlocking{f=fixture();f.store.add(listOf(Friend("a","合成甲","成年角色甲","原人设"),Friend("b","合成乙","另一角色")),false);seed()}
     @After fun cleanup(){fixtures.forEach{x->x.vault.list().forEach{x.vault.delete(it.id)};x.store.close();context.deleteDatabase("${x.name}.db");java.io.File(context.noBackupFilesDir,x.name).deleteRecursively()}}
+    @Test fun theaterSwitchAndMemoryRoundTripWithoutOpenScenes():Unit=runBlocking{
+        val theater=TheaterRepository(f.repo)
+        theater.finish(theater.save("a",TheaterSettings()),"我们合写了灯塔番外")
+        theater.save("a",TheaterSettings("只在本机的戏台"))
+        f.store.setPreference(ToolboxPreferences.THEATER_KEY,"1")
+        val target=fixture()
+        roundTrip(target,all=true)
+        assertTrue(ToolboxPreferences.theaterEnabled(target.store))
+        val restored=target.store.friends().single{it.name=="合成甲"}.id
+        assertNull(TheaterRepository(target.repo).session(restored))
+        val memory=target.repo.memories(restored).single{it.tags==listOf("番外故事")}
+        assertTrue(memory.manual && !memory.core && memory.evidence.isEmpty())
+        assertEquals(MemoryAbout.BOTH,memory.about)
+        assertEquals(MemoryCategory.EXPERIENCE_MEMORY,memory.category)
+        assertTrue(memory.text.startsWith("【合写虚构番外】"))
+        val localScene=TheaterRepository(target.repo).save(restored,TheaterSettings())
+        TheaterRepository(target.repo).begin(localScene.id,"待清场",null)
+        f.repo.tx{db->db.delete("preferences","key=?",arrayOf(ToolboxPreferences.THEATER_KEY))}
+        roundTrip(target,all=true)
+        assertFalse(ToolboxPreferences.theaterEnabled(target.store))
+        assertNull(TheaterRepository(target.repo).session(restored))
+        assertTrue(TheaterRepository(target.repo).turns(localScene.id).isEmpty())
+    }
     private fun config(id:String="service",endpoint:String="https://example.invalid/v1")=ModelConfig(id,"合成服务","custom",endpoint,"fake-model",32000,1024)
     private suspend fun turn(id:String="a",body:String="合成原话"):SourceDialogue {val l=ChatLedger(f.store);val t=l.begin(id,body,"service");check(l.finish(t.id,1,"合成回复，这是完整测试回答。"));return f.repo.sources(id).last()}
     private suspend fun seed(){
@@ -158,7 +181,7 @@ class CompleteBackupAndroidTest {
             for(key in listOf("daily:$prefix","daily:failed:$prefix","daily:manual:$prefix",prefix)){
                 val cited=key==prefix
                 db.insertOrThrow("companion_opportunities",null,ContentValues().apply{
-                    put("id",key);put("role","a");if(cited)put("source_id",unrelated.turnId)
+                    put("id",key);put("kind",if(cited||key.startsWith("daily:manual:"))"remind" else "wake");put("role","a");if(cited)put("source_id",unrelated.turnId)
                     put("revision",if(cited)unrelated.version else 0L);put("epoch",0);put("policy_version",1);put("not_before",10);put("expires_at",20);put("reason","测试");put("state",when(key){"daily:$prefix"->"running";"daily:failed:$prefix"->"failed";else->"queued"})
                 })
             }
@@ -222,24 +245,57 @@ class CompleteBackupAndroidTest {
         var clock=at
         val core=CompanionRepository(f.store){clock}
         core.setPolicy("a",true,"test")
-        f.store.savePreference(DailyPlanSettings.KEY,DailyPlanSettings(false,480,1).encode())
-        core.addManualOpportunity("a",at+60000)
-        val manual=core.queuedForRole("a").single()
+        f.store.savePreference(ContactSchedule.WAKE,"0")
+        f.repo.tx{db->ContactSchedule.add(db,"a","remind",at+60000,"联系",ContactSchedule.allocate(db,"a"))}
         f.repo.tx{db->CompanionRepository.bump(db,"a")}
-        val planner=DailyPlanner(core)
-        assertTrue(planner.wakes().isEmpty())
-        val client=object:TextChatClient{
-            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
-                assertTrue(request.messages.last().content.contains("用户留下的联系时间"))
-                return TextChatResult.Success("""{"points":[{"when":"明天 10:00","reason":"散步"}]}""")
+        assertEquals(1,core.queuedForRole("a").single().number)
+        assertNull(core.reconcileWake())
+    }
+    @Test fun v26FullBackupWithoutContactColumnsRestoresOldLimitAndQuietHours():Unit=runBlocking{
+        val target=fixture()
+        val core=CompanionRepository(f.store)
+        core.setPolicy("a",true,"test")
+        val oldQuiet=QuietHours(true,1335,405)
+        f.backup.export(null).use{export->
+            val prefs=export.root["preferences"].asJsonObject
+            listOf(ContactSchedule.CAP,ContactSchedule.WAKE,ContactSchedule.FOLLOW).forEach{prefs.remove(it)}
+            prefs.addProperty(DailyPlanSettings.KEY,"0,600,5")
+            prefs.addProperty(QuietHours.KEY,oldQuiet.encode())
+            export.root["roles"].asJsonArray.forEach{v->
+                val tables=v.asJsonObject["tables"].asJsonObject
+                tables["companion_state"].asJsonArray.forEach{it.asJsonObject.remove("next_r")}
+                tables["companion_opportunities"].asJsonArray.forEach{row->
+                    for(name in listOf("kind","r_number","memory_id","local_minute","request_key","repeats"))row.asJsonObject.remove(name)
+                }
             }
+            val pack=pack(export)
+            target.backup.commit(target.backup.preview(pack,"REPLACE"),true)
         }
-        repeat(2){assertEquals(1,planner.run("a",ModelAccess(f.vault),client,forceNow=true))}
-        assertEquals(2,core.queuedForRole("a").size)
-        clock=manual.notBefore
-        assertNotNull(core.claim(manual.id,"test"))
-        core.setPolicy("a",false,"test")
-        assertTrue(core.queuedForRole("a").isEmpty())
+        assertEquals("5",target.store.preference(ContactSchedule.CAP,""))
+        assertEquals("0",target.store.preference(ContactSchedule.WAKE,""))
+        assertEquals(oldQuiet.encode(),target.store.preference(QuietHours.KEY,""))
+        assertTrue(CompanionRepository(target.store).queued().isEmpty())
+    }
+    @Test fun fullRestoreResumesOnlyFutureDefinitionsAndPreservesRSequence():Unit=runBlocking{
+        val now=System.currentTimeMillis()
+        val core=CompanionRepository(f.store){now}
+        core.setPolicy("a",true,"test")
+        f.repo.tx{db->
+            ContactSchedule.add(db,"a","say",now-1000,"已经错过",ContactSchedule.allocate(db,"a"))
+            ContactSchedule.add(db,"a","say",now+3600000,"准时见",ContactSchedule.allocate(db,"a"))
+            ContactSchedule.add(db,"a","followup",now+600000,"临时追问")
+        }
+        val target=fixture()
+        roundTrip(target,all=true)
+        val role=target.store.friends().single{it.name=="合成甲"}.id
+        val restored=CompanionRepository(target.store){now}
+        assertEquals("awaiting_user_resume",restored.policy(role))
+        assertTrue(restored.queuedForRole(role).isEmpty())
+        restored.setPolicy(role,true,"test")
+        val saved=restored.queuedForRole(role).single()
+        assertEquals("准时见",saved.reason)
+        assertEquals(2,saved.number)
+        assertEquals(3,target.repo.tx{ContactSchedule.allocate(it,role)})
     }
     @Test fun dailyAgendaSurvivesBackupAsInactiveHistory()=runBlocking {
         val zone = java.time.ZoneId.systemDefault()
@@ -249,27 +305,14 @@ class CompleteBackupAndroidTest {
         core.setPolicy("a",true,"test")
         val q=QuietHours(false,1310,430)
         f.store.savePreference(QuietHours.KEY,q.encode())
-        val settings=DailyPlanSettings(true,534,3)
-        f.store.savePreference(DailyPlanSettings.KEY,settings.encode())
-        val planner=DailyPlanner(core)
-        var calls = 0
-        val client = object : TextChatClient {
-            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
-                assertTrue(request.messages.first().content.contains(ContactTime.GUIDE))
-                calls++
-                val json = if (calls == 1) """{"points":[{"when":"30分钟后","reason":"想到昨天的聊天"}]}""" else """{"points":[]}"""
-                return TextChatResult.Success(json)
-            }
-        }
-        planner.run("a",ModelAccess(f.vault),client)
-        val point=core.queued().single{it.id.startsWith("daily:")}
-        assertEquals(0L,point.source);assertTrue(planner.wakes().single{it.role=="a"}.due>core.clock())
-        planner.run("a",ModelAccess(f.vault),client);assertEquals(1,core.queued().count{it.id.startsWith("daily:")})
+        f.store.savePreference(ContactSchedule.CAP,"3")
+        f.repo.tx{db->ContactSchedule.add(db,"a","remind",now+1800000,"昨天的话题",ContactSchedule.allocate(db,"a"))}
+        val point=core.queued().single()
         for(all in listOf(false,true)){
             val target=fixture();roundTrip(target,all)
             val restored=CompanionRepository(target.store)
-            assertTrue(restored.queued().isEmpty());assertTrue(DailyPlanner(restored).wakes().isEmpty())
-            if(all)assertEquals(settings,DailyPlanSettings.decode(target.store.preference(DailyPlanSettings.KEY,"")))
+            assertTrue(restored.queued().isEmpty());assertNull(restored.reconcileWake())
+            if(all)assertEquals("3",target.store.preference(ContactSchedule.CAP,""))
             if(all)assertEquals(q,QuietHours.decode(target.store.preference(QuietHours.KEY,"")))
         }
         now=point.notBefore
@@ -278,7 +321,7 @@ class CompleteBackupAndroidTest {
         val sent = requireNotNull(core.conclude(due,"test",OpportunityDecision("send","接着昨天的话题",text),core.snapshot("a")){true})
         assertEquals(2,ChatBubbleSegments.forMessage(text,false).size)
         assertEquals(1,core.contactPace("a",now).streak)
-        assertTrue(planner.wakes().single{it.role=="a"}.due>now)
+        assertEquals(1,point.number)
         suspend fun reply(): Long {
             val id = turn("a", "嗯嗯好").user.id
             f.repo.tx { db -> db.execSQL("UPDATE messages SET created=? WHERE id=?", arrayOf(now, id)) }
@@ -302,27 +345,8 @@ class CompleteBackupAndroidTest {
         assertEquals(0, core.contactPace("a", now).today)
         assertEquals(0, core.contactPace("a", now).streak)
 
-        reply()
-        assertEquals(started + 4 * 3_600_000L, planner.wakes().single().due)
-        now = started + 4 * 3_600_000L - 60_000L
-        reply()
-        val idleAt = now + 30 * 60_000L
-        assertEquals(idleAt, planner.wakes().single().due)
-        now = idleAt - 1
-        planner.run("a", ModelAccess(f.vault), client)
-        assertEquals(1, calls)
-        now = idleAt
-        planner.run("a", ModelAccess(f.vault), client)
-        assertEquals(2, calls)
-        assertTrue(core.queued().isEmpty())
-        repeat(3) {
-            now += 60_000L
-            reply()
-            assertEquals(idleAt + 4 * 3_600_000L, planner.wakes().single().due)
-            planner.run("a", ModelAccess(f.vault), client)
-        }
-        assertEquals(2, calls)
     }
+
     @Test fun learningControlsAndDisputedNoteTravelWithRoleAndFullBackup()=runBlocking{
         val seed=LearningRecordsFixture(f.store)
         seed.now=System.currentTimeMillis()

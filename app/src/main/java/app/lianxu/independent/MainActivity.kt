@@ -135,6 +135,8 @@ class MainActivity:ComponentActivity(){
             when(route.first){
             "home"->Home(vm)
             "chat"->chatState.SaveableStateProvider("chat-${vm.chatSlot(vm.activeId)}"){Chat(vm)}
+            "theater"->if(vm.page=="theater")key(route.second){TheaterScreen(vm)}
+            "keepsake"->KeepsakeBookScreen(vm)
             "detail"->Detail(vm)
             "role-prompts"->RolePromptsScreen(vm)
             "role-learning","role-relationship","processing-role"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
@@ -146,6 +148,7 @@ class MainActivity:ComponentActivity(){
             "toolbox-plugin"->ExternalToolPage(vm,route.second)
             "toolbox-image"->ToolboxImageScreen(vm)
             "toolbox-video"->ToolboxVideoScreen(vm)
+            "toolbox-theater"->ToolboxTheaterScreen(vm)
             "toolbox-memory"->ToolboxMemoryScreen(vm)
             "toolbox-contact"->ToolboxContactScreen(vm)
             "create"->if(guidedCreate)RoleCreationGuide(creationDraft,{updateCreation(it)},vm.busy,saved=vm.savedCreationId==creationDraft.creationId,
@@ -193,11 +196,51 @@ class MainActivity:ComponentActivity(){
                 Text(labels[vm.tab].let{if(vm.tab==0)"恋叙" else it},Modifier.testTag("home-title"),style=BrandStyle)
                 if(vm.tab==0){Spacer(Modifier.width(2.dp));CompanionBirds(Modifier.weight(1f,fill=false).widthIn(max=104.dp))}
             }
+            if(vm.tab==1) {
+                val shape=androidx.compose.foundation.shape.CircleShape
+                Box(Modifier.heightIn(min=48.dp).clip(shape).clickable(role=Role.Button){vm.open("create")}
+                    .testTag("contacts-create").semantics{contentDescription="创建新角色"},contentAlignment=Alignment.Center) {
+                    Row(Modifier.background(SelectedBackground,shape).padding(horizontal=14.dp,vertical=8.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                        ControlIcon("plus",GreenText,16.dp)
+                        Text("新建",style=MaterialTheme.typography.labelLarge,color=Ink)
+                    }
+                }
+            }
             if(vm.tab==0)Box{
-                IconButton(onClick={menu=true},modifier=Modifier.size(UiSpace.action).testTag("add-menu").semantics{contentDescription="添加角色"}){ControlIcon("plus",GreenText,20.dp)}
-                DropdownMenu(menu,{menu=false}){
-                    DropdownMenuItem(text={Text("寻找角色")},leadingIcon={ControlIcon("search")},onClick={menu=false;vm.startSearch()})
-                    DropdownMenuItem(text={Text("创建角色")},leadingIcon={ControlIcon("add")},onClick={menu=false;vm.open("create")})
+                val darkMenu=Paper.luminance()<.4f
+                val iconTint=if(darkMenu) Ink else Color(0xFF4A3E33)
+                val menuBg=if(darkMenu) Color(0xFF2B2521) else Color(0xFFFFFDF9)
+                val menuBorder=if(darkMenu) Color(0xFF433933) else Color(0xFFE5DCD0)
+                val menuIcon=if(darkMenu) Muted else Color(0xFF6E5D4E)
+                val menuDivider=if(darkMenu) Color(0xFF3A322D) else Color(0xFFF0E9DF)
+                IconButton(onClick={menu=true},modifier=Modifier.size(UiSpace.action).testTag("add-menu").semantics{contentDescription="添加角色"}){
+                    Box(Modifier.size(36.dp).clip(androidx.compose.foundation.shape.CircleShape).background(SelectedBackground),contentAlignment=Alignment.Center){
+                        ControlIcon("plus",iconTint,17.dp)
+                    }
+                }
+                DropdownMenu(
+                    expanded=menu,
+                    onDismissRequest={menu=false},
+                    offset=androidx.compose.ui.unit.DpOffset(0.dp,6.dp),
+                    shape=RoundedCornerShape(14.dp),
+                    containerColor=menuBg,
+                    tonalElevation=0.dp,
+                    shadowElevation=if(darkMenu) 8.dp else 10.dp,
+                    border=BorderStroke(1.dp,menuBorder),
+                    modifier=Modifier.widthIn(min=136.dp)
+                ){
+                    Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clickable(role=Role.Button){menu=false;vm.startSearch()}.padding(horizontal=14.dp,vertical=10.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        ControlIcon("search",menuIcon,16.dp)
+                        Text("寻找角色",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,color=Ink,maxLines=1)
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal=12.dp),thickness=0.7.dp,color=menuDivider)
+                    Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clickable(role=Role.Button){menu=false;vm.open("create")}.padding(horizontal=14.dp,vertical=10.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        ControlIcon("plus",menuIcon,16.dp)
+                        Text("创建角色",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,color=Ink,maxLines=1)
+                    }
                 }
             }
         }
@@ -218,16 +261,7 @@ class MainActivity:ComponentActivity(){
                         FriendRow(friend,friend.bio,"",!removing,{askDelete(friend)}){vm.open("detail",friend.id)}
                     }
                 }
-                item {
-                    val shape=RoundedCornerShape(18.dp)
-                    Row(Modifier.fillMaxWidth().padding(top=12.dp).clip(shape).background(Paper).border(1.dp,Line,shape)
-                        .clickable(role=Role.Button){vm.open("create")}.testTag(if(vm.friends.isEmpty())"roles-empty-contacts" else "contacts-create")
-                        .heightIn(min=60.dp).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,
-                        horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        ControlIcon("plus",GreenText,20.dp)
-                        Text("创建新角色",style=MaterialTheme.typography.titleSmall,color=Ink)
-                    }
-                }
+                if(vm.friends.isEmpty()) item { EmptyRoles("roles-empty-contacts"){ vm.open("create") } }
             }
             2->SettingsDirectory(vm)
             3->Profile(vm)
@@ -303,6 +337,7 @@ class MainActivity:ComponentActivity(){
     Column(Modifier.fillMaxSize().background(Chrome)){
         Header("角色资料",{vm.back()})
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(20.dp)){
+            var showAvatarPicker by rememberSaveable(friend.id) { mutableStateOf(false) }
             val hasAvatar=vm.roleAvatars[friend.id]!=null
             val context=androidx.compose.ui.platform.LocalContext.current
             val pickAvatar=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
@@ -312,9 +347,14 @@ class MainActivity:ComponentActivity(){
                 val mime=context.contentResolver.getType(uri)?:"image/jpeg"
                 vm.setRoleAvatar(friend.id,mime,bytes)
             }
+            if (showAvatarPicker) AvatarPickerSheet(
+                hasAvatar = hasAvatar, onDismiss = { showAvatarPicker = false },
+                onPreset = { vm.setRoleAvatar(friend.id, "image/webp", it) },
+                onAlbum = { pickAvatar.launch("image/*") }, onReset = { vm.clearRoleAvatar(friend.id) }
+            )
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(20.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){
                 // 点头像本身就能换头像，旁边不再放绿色文字链接。
-                Box(Modifier.clickable(role=androidx.compose.ui.semantics.Role.Button){pickAvatar.launch("image/*")}.testTag("role-avatar").semantics{contentDescription=if(hasAvatar)"更换头像"else"给她选张头像"}){Avatar(friend,64)}
+                Box(Modifier.clickable(role=androidx.compose.ui.semantics.Role.Button,enabled=!vm.busy){showAvatarPicker=true}.testTag("role-avatar").semantics{contentDescription=if(hasAvatar)"更换头像"else"给她选张头像"}){Avatar(friend,64)}
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
                     Text(friend.name,style=MaterialTheme.typography.titleLarge)
                     Text("AI 角色 · 本地创建",style=MaterialTheme.typography.bodySmall,color=Muted)

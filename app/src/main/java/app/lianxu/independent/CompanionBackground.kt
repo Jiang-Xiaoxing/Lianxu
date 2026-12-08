@@ -20,19 +20,18 @@ import java.util.concurrent.TimeUnit
 internal object CompanionScheduler {
     private val scheduling=kotlinx.coroutines.sync.Mutex()
     suspend fun enqueue(context:Context,repo:CompanionRepository,fromAlarm:Boolean=false)=scheduling.withLock {
-        val now=AppServices.companionClock()
+        val now=repo.clock()
         var next:Long?=null
         fun alarmAt(t:Long){ if(t>now)next=minOf(next?:t,t) }
-        val planWakes=DailyPlanner(repo).wakes()
-        if(planWakes.isNotEmpty()){
-            alarmAt(ProcessingRepository(repo.store).read{DailyPlanSettings.read(it).nextPlanAt(now,QuietHours.read(it),java.time.ZoneId.systemDefault())})
-        }
-        planWakes.forEach{w->
-            val delay=(w.due-now).coerceAtLeast(0)
-            ContactWake.plan(context,w,delay,fromAlarm && delay==0L);alarmAt(w.due)
-        }
+        repo.reconcileWake()?.let(::alarmAt)
+        WorkManager.getInstance(context).cancelAllWorkByTag("app.lianxu.independent.DailyAgendaWorker")
         repo.refreshRelationshipContacts()
         repo.queued().forEach{o->
+            if(o.kind=="say"){
+                if(o.notBefore>now)alarmAt(o.notBefore)
+                else repo.deliverSay(o.id)?.let{message->CompanionRuntime.changed();CompanionNotifications(context,repo.store,repo).post(message)}
+                return@forEach
+            }
             val backoff=(o.attempt>0 && o.notBefore<=now)||CompanionRuntime.busy(o.role)||repo.inputPending(o.role)
             alarmAt(o.notBefore)
             val immediate=fromAlarm && o.notBefore<=now
@@ -77,16 +76,16 @@ class CompanionWorker(context:Context,params:WorkerParameters):CoroutineWorker(c
                     val access=ModelAccess(ModelVault(applicationContext,AppServices.vaultNamespace,store))
                     val credential=access.credential(ModelPurpose.CHAT)?:throw CompanionModelFailure(ChatFailure.MISSING_CONFIG)
                     secret=credential.key
-                    val history=repo.contactHistory(o.role);val recent=ProactiveMaterial.recent(history)
+                    val recent=repo.recentContactRounds(o.role)
                     val query=ProactiveMaterial.ownReason(o).ifBlank{recent.takeLast(4).joinToString("\n"){it.text}}
-                    val snapshot=repo.snapshot(o.role,query,tokenBudget=(credential.config.contextTokens-credential.config.outputTokens).coerceAtLeast(0))
+                    val snapshot=repo.contactSnapshot(o,query,budget=(credential.config.contextTokens-credential.config.outputTokens).coerceAtLeast(0))
                     if(!access.current(ModelPurpose.CHAT,credential.stamp))return@withLock
                     if(!repo.current(o,CompanionRuntime.owner)){recover=true;return@withLock}
                     val factsNow=AppServices.companionClock()
-                    val facts=repo.contactPace(o.role,factsNow).facts(factsNow)+"\n"+repo.contactFacts(o.role,factsNow)
+                    val facts=repo.contactPaceDescription(o.role,factsNow)+"\n"+"最近已发话题："+repo.recentTopics(o.role)
                     val sourceAt=store.readableDatabase.rawQuery("SELECT created FROM companion_sources WHERE role=? AND source_id=? ORDER BY revision DESC LIMIT 1",arrayOf(o.role,o.source.toString())).use{if(it.moveToFirst())it.getLong(0)else null}
                     val decisionAt=AppServices.companionClock()
-                    val decision=CompanionModel(AppServices.createTextClient()).reconsider(credential.config,credential.key,o,snapshot,snapshot.roleProfile,decisionAt,facts,sourceAt,recent,history.firstOrNull{it.id==o.source}){access.current(ModelPurpose.CHAT,credential.stamp)&&repo.current(store.readableDatabase,snapshot)&&!isStopped&&!CompanionRuntime.busy(o.role)}
+                    val decision=CompanionModel(AppServices.createTextClient()).reconsider(credential.config,credential.key,o,snapshot,snapshot.roleProfile,decisionAt,facts,sourceAt,recent,recent.firstOrNull{it.id==o.source}){access.current(ModelPurpose.CHAT,credential.stamp)&&repo.current(store.readableDatabase,snapshot)&&!isStopped&&!CompanionRuntime.busy(o.role)}
                     currentCoroutineContext().ensureActive()
                     if(isStopped||CompanionRuntime.busy(o.role)){recover=true;return@withLock}
                     val message=repo.conclude(o,CompanionRuntime.owner,decision,snapshot,executionCurrent={job.isActive&&!isStopped&&!CompanionRuntime.busy(o.role)},decisionAt=decisionAt){access.current(ModelPurpose.CHAT,credential.stamp)}

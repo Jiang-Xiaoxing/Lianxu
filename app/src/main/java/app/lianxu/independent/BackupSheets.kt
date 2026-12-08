@@ -129,7 +129,7 @@ internal enum class BackupConfirmTone { NORMAL, OVERWRITE, PRIVACY }
 }
 
 @Composable internal fun BackupKeysSheet(close:()->Unit,without:()->Unit,withKeys:()->Unit) {
-    BackupSheet("是否包含 API 密钥？","两种方式都会完整备份所有角色、聊天、记忆与模型地址",close,footer={BackupCancel(close)}) {
+    BackupSheet("是否包含 API 密钥？","两种方式都会备份角色、日常聊天、记忆与模型地址。未散场的小剧场仅保存在本机。",close,footer={BackupCancel(close)}) {
         BackupOption("不包含密钥","更安全，不用设密码；换手机恢复后重填一次密钥即可","backup-without-keys","推荐",click=without)
         BackupOption("包含密钥（设密码加密）","密钥用备份密码加密锁好，换机覆盖恢复后免重填；忘密无法找回","backup-with-keys",click=withKeys)
     }
