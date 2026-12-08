@@ -27,7 +27,9 @@ class ModelConfigState @JvmOverloads constructor(
     /** 连接测试走真发一句话；测试可注入脚本化实现，不打开网络。 */
     internal var testClient:TextChatClient=HttpsTextChatClient()
     var configs by mutableStateOf(emptyList<ModelConfig>());private set
-    internal var loaded by mutableStateOf(false);private set
+    private var loadedVersion by mutableStateOf<Long?>(null)
+    internal val loaded get()=loadedVersion!=null
+    internal var readError by mutableStateOf(false);private set
     internal var configRevisions by mutableStateOf(emptyMap<String,String>());private set
     var defaultId by mutableStateOf("");private set
     var auxiliaryVision by mutableStateOf(false);private set
@@ -48,17 +50,28 @@ class ModelConfigState @JvmOverloads constructor(
     private var requestVersion=0L
     private var requestJob:Job?=null
     private var probeStamp:String?=null
-    init {viewModelScope.launch {try {reload()}catch(_:Exception){message("无法读取加密配置，请重试。",true)}}}
+    // viewModel() may construct us during composition. Queue the first load after that snapshot is applied.
+    init {viewModelScope.launch(Dispatchers.Main){loadDirectory()}}
     private fun message(text:String,error:Boolean=false){status=text;statusError=error}
     fun refresh(){viewModelScope.launch{runCatching{reload()}.onFailure{message("无法读取恢复后的配置，请重试。",true)}}}
-    private suspend fun reload()=withContext(Dispatchers.IO){AppMutationGate.read{
-        val rows=vault.list();val selected=vault.defaultId()
-        val selections=ModelPurpose.entries.associateWith{vault.purposeId(it)}
-        val revisions=rows.associate{it.id to vault.recordStamp(it.id)}
-        val readTests=rows.mapNotNull{c->statusStore.testNow(c.id)?.takeIf{it.baseUrl==c.baseUrl && it.model==c.modelId}?.let{c.id to it}}.toMap()
-        val readCalls=rows.mapNotNull{c->statusStore.lastCallNow(c.id)?.let{c.id to it}}.toMap()
-        // Publish the whole local snapshot before releasing the mutation gate; an older refresh cannot restore cleared tests.
-        auxiliaryVision=ChatImages.enabled(storage.readableDatabase);configs=rows;defaultId=selected;purposes=selections;configRevisions=revisions;tests=readTests;calls=readCalls;loaded=true
+    internal suspend fun loadDirectory(){
+        try {reload(onlyIfChanged=true)}
+        catch(e:CancellationException){throw e}
+        catch(_:Exception){message("无法读取加密配置，请重试。",true)}
+    }
+    private suspend fun reload(onlyIfChanged:Boolean=false)=withContext(Dispatchers.IO){AppMutationGate.read{
+        if(onlyIfChanged && loadedVersion==vaultVersion && !readError)return@read
+        try {
+            val rows=vault.list()
+            val selections=ModelPurpose.entries.associateWith{vault.purposeId(it)}
+            val revisions=rows.associate{it.id to vault.recordStamp(it.id)}
+            val readTests=rows.mapNotNull{c->statusStore.testNow(c.id)?.takeIf{it.baseUrl==c.baseUrl && it.model==c.modelId}?.let{c.id to it}}.toMap()
+            val readCalls=rows.mapNotNull{c->statusStore.lastCallNow(c.id)?.let{c.id to it}}.toMap()
+            // Publish the whole local snapshot before releasing the mutation gate; an older refresh cannot restore cleared tests.
+            auxiliaryVision=ChatImages.enabled(storage.readableDatabase);configs=rows;defaultId=selections.getValue(ModelPurpose.CHAT);purposes=selections;configRevisions=revisions;tests=readTests;calls=readCalls
+            readError=vault.hasReadError()
+            loadedVersion=vaultVersion
+        }catch(e:Exception){readError=true;throw e}
     }}
     fun changeAuxiliaryVision(enabled:Boolean){
         if(busy)return
