@@ -79,6 +79,7 @@ class HttpsTextChatClient(
                 detailSource=detailSource,
             )
             var sawVoiceCall=false
+            var latestUsage: Map<String, Long>? = null
             val result=try {
                 if(!continuation.isActive)return@submit
                 requestDiagnostics?.phase("prepare_body",mapOf("dns_tls_timing" to "not_exposed_by_urlconnection","server_received_bytes" to "unobservable","timeout_ms" to budget))
@@ -158,6 +159,7 @@ class HttpsTextChatClient(
                                 val remaining=((deadline-System.nanoTime())/1_000_000L).toInt();if(remaining<=0)throw SocketTimeoutException();active.readTimeout=minOf(budget,remaining)
                             },
                             onProgress={seen->Diagnostics.event("http.stream_progress",seen.snapshot(),trace=diagnosticTrace,secrets=listOf(key))},
+                            onUsage={latestUsage=it},
                             outputLimit=request.outputLimit)
                         // The final content check rejects after a readable stream; name it instead of leaving a bare FORMAT.
                         if(streamed is TextChatResult.Failure)Diagnostics.event("http.stream_rejected",mapOf("reason" to streamed.reason.name,"check" to "content_check","detail" to "")+guard.snapshot(),trace=diagnosticTrace,secrets=listOf(key))
@@ -178,10 +180,7 @@ class HttpsTextChatClient(
                     if(response.size>2*1024*1024)TextChatResult.Failure(ChatFailure.FORMAT,status,
                         "HTTP $status\n响应正文超过本机读取上限（2 MiB）。",meta=failureMeta("read_response_body",sawBackground)) else {
                         val raw=String(response,Charsets.UTF_8)
-                        JSONObject(raw).optJSONObject("usage")?.let{usage->
-                            val counts=listOf("prompt_tokens","completion_tokens","total_tokens").map{usage.optLong(it,-1)}
-                            if(counts.all{it>=0})Diagnostics.event("http.usage",mapOf("input_count" to counts[0],"output_count" to counts[1],"total_count" to counts[2]),trace=diagnosticTrace)
-                        }
+                        latestUsage = usageCounts(JSONObject(raw))
                         parse(raw,key,request.tools.map(::toolNameOf).toSet(),StructuredResponsePolicy.supportsReasoningContinuation(config),outputLimit=request.outputLimit){sawVoiceCall=true}.let{parsed->
                             if(parsed is TextChatResult.Failure&&parsed.meta==null)parsed.copy(httpStatus=status,meta=failureMeta("read_response_body",sawBackground||requestDiagnostics?.experiencedBackground==true)) else parsed
                         }.also{result->
@@ -238,7 +237,10 @@ class HttpsTextChatClient(
                         else->TextChatResult.Failure(ChatFailure.UNKNOWN,detail=shown(raw),meta=meta)
                     }
                 } else TextChatResult.Failure(ChatFailure.RESPONSE_BROKEN,status,shown("HTTP $status\n阶段：已收到响应，读取回复中途连接中断$bgHint\n$raw"),meta=meta)}
-            finally{requestDiagnostics?.transferEnd(responded);diagnosticDisconnect(connection.getAndSet(null));diagnosticDisconnect(c)}
+            finally{
+                latestUsage?.let { runCatching { Diagnostics.event("http.usage", it, trace=diagnosticTrace) } }
+                requestDiagnostics?.transferEnd(responded);diagnosticDisconnect(connection.getAndSet(null));diagnosticDisconnect(c)
+            }
             if(result is TextChatResult.Failure && sawVoiceCall) result.rejectedVoiceCall=true
             if(continuation.isActive)continuation.resume(result)
           }
@@ -269,8 +271,26 @@ class HttpsTextChatClient(
         return ErrorBody(String(bytes,Charsets.UTF_8).also{Diagnostics.event("http.error_body",mapOf("body" to if(!complete)"[错误响应未完整读取或达到限额，正文已省略]" else Diagnostics.raw(it),"limited" to !complete),trace=trace,secrets=listOf(key))},complete)
     }
     private class StreamRejected(val check:String,val detail:String="",val reason:ChatFailure=streamCheckFailure(check)):Exception()
+    private fun usageCounts(response: JSONObject): Map<String, Long>? {
+        val usage = response.optJSONObject("usage") ?: return null
+        fun JSONObject.count(key: String): Long? {
+            val value = opt(key) as? Number ?: return null
+            return runCatching { value.toString().toBigDecimal().longValueExact() }.getOrNull()?.takeIf { it >= 0 }
+        }
+        val details = usage.optJSONObject("prompt_tokens_details")
+        return buildMap {
+            (usage.count("prompt_tokens") ?: usage.count("input_tokens"))?.let { put("input_count", it) }
+            (usage.count("completion_tokens") ?: usage.count("output_tokens"))?.let { put("output_count", it) }
+            usage.count("total_tokens")?.let { put("total_count", it) }
+            (details?.count("cached_tokens") ?: usage.count("prompt_cache_hit_tokens") ?: usage.count("cache_read_input_tokens"))
+                ?.let { put("cache_read_count", it) }
+            (usage.count("cache_creation_input_tokens") ?: details?.count("cache_creation_tokens"))?.let { put("cache_write_count", it) }
+            usage.count("prompt_cache_miss_tokens")?.let { put("cache_miss_count", it) }
+        }.takeIf { it.isNotEmpty() }
+    }
+
     /** Choice zero only. Native reasoning has its own event and is never promoted to dialogue. */
-    private fun readSse(reader:BufferedReader,onEvent:(TextStreamEvent)->Unit,key:String,allowedTools:Set<String>,retainContinuation:Boolean,legacyContentResult:Boolean,guard:SseStreamGuard,observeVoice:()->Unit,beforeRead:()->Unit,onProgress:(SseStreamGuard)->Unit,outputLimit:Int?=null):TextChatResult {
+    private fun readSse(reader:BufferedReader,onEvent:(TextStreamEvent)->Unit,key:String,allowedTools:Set<String>,retainContinuation:Boolean,legacyContentResult:Boolean,guard:SseStreamGuard,observeVoice:()->Unit,beforeRead:()->Unit,onProgress:(SseStreamGuard)->Unit,onUsage:(Map<String,Long>)->Unit,outputLimit:Int?=null):TextChatResult {
         data class Partial(val id:StringBuilder=StringBuilder(),val name:StringBuilder=StringBuilder(),val args:StringBuilder=StringBuilder())
         val data=StringBuilder();val text=StringBuilder();val reasoning=StringBuilder();val protocolReasoning=StringBuilder();val calls=sortedMapOf<Int,Partial>()
         val visibility=StreamVisibleText();val events=TextStreamEventCoalescer(onEvent);var reasoningField:String?=null
@@ -284,6 +304,11 @@ class HttpsTextChatClient(
             if(raw=="[DONE]"){if(!finished)throw StreamRejected("done_before_finish",reason=ChatFailure.TRUNCATED);done=true;return}
             val obj=runCatching{JSONObject(raw)}.getOrElse{reject("bad_json")}
             if(obj.has("error"))reject("service_error")
+            val usage = usageCounts(obj)
+            if (usage != null) {
+                onUsage(usage)
+                if (finished && obj.isNull("choices")) return
+            }
             val choices=obj.optJSONArray("choices")?:reject("no_choices");if(choices.length()==0)return
             val choice=runCatching{choices.getJSONObject(0)}.getOrElse{reject("choice_shape")}
             if(choice.optInt("index",0)!=0)reject("choice_index")
