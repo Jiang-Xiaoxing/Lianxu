@@ -9,6 +9,14 @@ class AdaptiveContextTest {
     private fun rounds(n:Int,length:Int=4)=(1..n).flatMap{listOf(Message(it*2L,"a","甲".repeat(length),true,0),Message(it*2L+1,"a","乙".repeat(length),false,1))}
     private fun source(n:Long)=SourceRef("a",n,1)
 
+    @Test fun summaryShrinkFindsTheLongestPrefixWithLogarithmicCostChecks(){
+        for(limit in listOf(0,1,326,4095,4096)){
+            var checks=0
+            assertEquals(limit.coerceAtLeast(1),fittingPrefix(4096){size->checks++;size<=limit})
+            assertTrue("cost checks=$checks",checks<=13)
+        }
+    }
+
     @Test fun shortHistoryCanExceedFortyWithoutDroppingAnyMessage(){
         val history=rounds(70)
         val result=CompanionPrompt.build(friend,RolePrompts(),history,"今天好吗",adaptive=true) as PromptBuild.Ready
