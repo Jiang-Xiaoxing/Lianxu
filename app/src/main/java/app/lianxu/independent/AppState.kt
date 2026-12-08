@@ -377,6 +377,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }
     }
     internal suspend fun refreshProcessing(){reload()}
+    private val replyAccounting=ReplyAccounting(store,modelAccess,diagnosticClient)
+    internal suspend fun reviewStatus(role:String)=replyAccounting.status(role)
+    internal suspend fun reviewNow(role:String)=replyAccounting.reviewNow(role)
     private suspend fun recoverProcessing(){memory.recover();ReplyAccountingScheduler.recover(store)}
     fun foreground(){if(ready)viewModelScope.launch{runCatching{companion.checkContinuity(CompanionRuntime.owner);settleCompanion();reload();recoverProcessing()}}}
     internal var modelsReturnChatId by mutableStateOf<String?>(null); private set

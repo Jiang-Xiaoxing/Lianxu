@@ -16,6 +16,7 @@ internal class FollowupTail {
     private var separator=""
     private var ordinary=false
     private var control=false
+    private var closeAt=0
     private var seen=false
     private var fence:Char?=null
     private var start=true
@@ -41,7 +42,7 @@ internal class FollowupTail {
         if(fenceRun>=3 && (fence==null || fenceChar==fence && fenceRun>=fenceWidth && !fenceInfo)){
             if(fence==null){fence=fenceChar;fenceWidth=fenceRun}else fence=null
         }
-        prefix.clear();control=false;ordinary=false;start=true;fenceRun=0;fenceInfo=false
+        prefix.clear();closeAt=0;control=false;ordinary=false;start=true;fenceRun=0;fenceInfo=false
     }
     fun append(chunk:String):String=buildString {
         for(c in chunk){
@@ -54,7 +55,15 @@ internal class FollowupTail {
                 else start=false
             }
             if(!start && fenceRun>=3 && !c.isWhitespace())fenceInfo=true
-            if(control){if(prefix.length<40)prefix.append(c);continue}
+            if(control){
+                prefix.append(c)
+                if(closeAt==0 && c==']' && prefix[prefix.length-2]==']')closeAt=prefix.length
+                else if(closeAt>0 && !c.isWhitespace()){
+                    append(separator).append(prefix,closeAt,prefix.length)
+                    prefix.clear();separator="";control=false;ordinary=true;seen=true;minutes=0
+                }
+                continue
+            }
             if(ordinary){append(c);continue}
             prefix.append(c)
             if(fence==null && STEM.startsWith(prefix)){

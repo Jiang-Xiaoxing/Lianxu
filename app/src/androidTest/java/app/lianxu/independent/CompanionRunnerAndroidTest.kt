@@ -81,7 +81,7 @@ class CompanionRunnerAndroidTest {
             }
             return TextChatResult.Success(JSONObject().put("records",records).toString())
         }
-    }).drain("a")
+    }).reviewNow("a")
     private suspend fun pending()=repo.read{ReplyAccountingQueue.pending(it,"a").map{row->row.source.turnId}}
     private suspend fun send():ChatTurn {
         withContext(Dispatchers.Main){assertTrue(runner.send("a","合成当前原话"){})}

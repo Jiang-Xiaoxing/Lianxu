@@ -298,7 +298,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
             ReplyAccountingQueue.done(db,item)
         }
         if(relationship(db,s.role).attributionIncomplete)throw ReviewAttributionUnavailable()
-        ReplyAccountingQueue.finish(db,s.role,batch)
+        ReplyAccountingQueue.finish(db,s.role,batch,if(records.isNotEmpty())now() else null)
         true
     }}catch(_:ReviewAttributionUnavailable){
         // Roll back every proposal and done marker first; preserve only the explicit pause flag.

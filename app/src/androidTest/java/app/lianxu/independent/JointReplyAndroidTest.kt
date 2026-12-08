@@ -42,7 +42,7 @@ class JointReplyAndroidTest {
             for(i in 0 until rows.length()){val id=rows.getJSONObject(i).getLong("source");records.put(JSONObject().put("source",id).put("record",reviewRecords[id]?:JSONObject.NULL))}
             return TextChatResult.Success(JSONObject().put("records",records).toString())
         }}
-        ReplyAccounting(store,ModelAccess(vault),client).drain("a")
+        ReplyAccounting(store,ModelAccess(vault),client).reviewNow("a")
     }
     private suspend fun done():ChatTurn {
         val turn=withTimeout(10000){while(true){val t=ChatLedger(store).all().lastOrNull();if(t!=null&&(t.id to t.attempt)!=lastAwaited&&t.state!=TurnState.PENDING)return@withTimeout t;delay(10)};error("unreachable")}
@@ -50,6 +50,11 @@ class JointReplyAndroidTest {
         // The test waits explicitly so existing score/source assertions still exercise publication.
         // ConversationRunner itself never awaits this review.
         review();return turn
+    }
+    @Test fun markerOnlyReplyFailsWithInvalidText()=runBlocking{
+        val r=runner{TextChatResult.Success("[[lx-followup:30]]")}
+        assertTrue(r.send("a","你好"){})
+        assertEquals(ChatFailure.REPLY_TEXT_INVALID,done().failure)
     }
     private fun contract(request:TextChatRequest)=request.messages.firstOrNull{"[companion.reply.v1]" in it.content}
     private fun protocolC(request:TextChatRequest)=contract(request)!=null

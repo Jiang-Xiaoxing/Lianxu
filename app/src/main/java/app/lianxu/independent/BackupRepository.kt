@@ -55,7 +55,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      * are recomputed from the restored data. Per-turn tool receipts (the pills shown on old rounds) cannot be
      * recomputed, so they travel with their role; only receipts whose turn belongs to no role are skipped.
      */
-    private val derivedPrefixes=listOf(Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:")
+    private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:")
     private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
     private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
@@ -416,7 +416,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
-        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key=="memory-batch-failure:$id"||key=="memory-core-set:$id"||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key=="memory-batch-failure:$id"||key=="memory-core-set:$id"||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
         companionTables.reversed().forEach{db.delete(it,ownerFilter(it),arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             db.delete(table,ownerFilter(table),arrayOf(id))

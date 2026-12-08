@@ -63,6 +63,20 @@ class CompleteBackupAndroidTest {
         f.vault.save(config(),"synthetic-key-original");f.vault.setPurpose(ModelPurpose.CHAT,"service")
     }
     /** 带密钥的备份必须用备份密码封存（至少 BackupKeySeal.MIN_PASSWORD 位）；这里用一条 16 位以上的合成密码。 */
+    @Test fun fullBackupRestoresIdleAndLegacyRoundSettings()=runBlocking {
+        val key=ReplyAccountingQueue.LOCAL_PREFIX+"a"
+        val target=fixture()
+        f.store.setPreference(key,"1000")
+        for(minutes in listOf<Int?>(null,0,30)){
+            val saved=MemoryRules(reviewRounds=7,reviewIdleMinutes=minutes?:15)
+            val json=saved.json().put("version",3)
+            if(minutes==null)json.remove("reviewIdleMinutes")
+            f.store.setPreference(MemoryRules.KEY,json.toString())
+            roundTrip(target,all=true)
+            assertEquals(saved,target.repo.memoryRules().first)
+            assertEquals("",target.store.preference(key,""))
+        }
+    }
     @Test fun researchSelectionAndLegacyBackups() = runBlocking {
         val access = ModelAccess(f.vault)
         val inherited = requireNotNull(access.researchCredential())

@@ -24,6 +24,31 @@ class ReplyAccountingTest {
         assertEquals(2,MemoryRules.from(value.copy(reviewRounds=2).json()).reviewRounds)
         assertFalse(value.copy(reviewRounds=0).valid())
     }
+    @Test fun idleSettingsUpgradeAndRoundTrip(){
+        val rules=MemoryRules.from(MemoryRules(reviewRounds=9).json().apply{remove("reviewIdleMinutes")})
+        assertEquals(15,rules.reviewIdleMinutes);assertEquals(9,rules.reviewRounds)
+        for(minutes in listOf(0,5,15,120)){
+            val updated=rules.copy(reviewIdleMinutes=minutes)
+            assertTrue(updated.editedCountsValid(rules));assertEquals(updated,MemoryRules.from(updated.json()))
+        }
+        for(minutes in listOf(-1,4,121))assertFalse(rules.copy(reviewIdleMinutes=minutes).valid())
+    }
+    @Test fun idleWaitUsesCompletedRoundsAndTrimmedUnicodeInput(){
+        fun decide(n:Int,text:String,elapsed:Long,active:Boolean=false,minutes:Int=15)=
+            ReplyAccountingQueue.timing(items(n).map{it.copy(input=text)},active,0,minutes,elapsed)
+        val quarter=900000L
+        val fallback=4*3600000L
+        assertEquals(ReplyAccountingQueue.Idle.Waiting(fallback-quarter,true),decide(1,"早上好",quarter))
+        assertEquals(ReplyAccountingQueue.Idle.Waiting(1,true),decide(1," "+"🙂".repeat(39)+" ",fallback-1))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(1,"早上好",fallback))
+        assertEquals(ReplyAccountingQueue.Idle.Waiting(1,false),decide(3,"好",quarter-1))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(3,"好",quarter))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(2,"🙂".repeat(20),quarter))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(1,"字".repeat(50),quarter))
+        assertEquals(ReplyAccountingQueue.Idle.ManualOnly,decide(3,"好",fallback,minutes=0))
+        assertEquals(ReplyAccountingQueue.Idle.Active,decide(3,"好",fallback,active=true))
+        assertEquals(ReplyAccountingQueue.Idle.Empty,decide(0,"好",fallback))
+    }
     @Test fun triggerCountsSpokenTurnsAndLeavesLaterRowsForNextBatch(){
         assertNull(ReviewBatchTrigger.prefix(listOf(true,true,false,true,true),5))
         assertEquals(6,ReviewBatchTrigger.prefix(listOf(true,true,false,true,true,true,true),5))
@@ -200,9 +225,10 @@ class ReplyAccountingTest {
     }
     @Test fun reviewModelFallsBackOnlyWhenUnset(){
         val old=backupPurposeSelections(JsonParser.parseString("""{"chat":"original"}""").asJsonObject)
-        assertEquals("original",old[ModelPurpose.CHAT]);assertEquals(ModelPurpose.CHAT,reviewPurposeFor(old[ModelPurpose.REVIEW]))
-        assertEquals(ModelPurpose.CHAT,reviewPurposeFor(""))
-        assertEquals(ModelPurpose.REVIEW,reviewPurposeFor("explicit"))
+        assertEquals("original",old[ModelPurpose.CHAT]);assertEquals(ModelPurpose.CHAT,reviewPurposeFor(old[ModelPurpose.REVIEW],null))
+        assertEquals(ModelPurpose.CHAT,reviewPurposeFor("",null))
+        assertEquals(ModelPurpose.MEMORY,reviewPurposeFor(null,"memory"))
+        assertEquals(ModelPurpose.REVIEW,reviewPurposeFor("explicit","memory"))
     }
     private fun lightBatch(vararg records:com.google.gson.JsonObject,allowNotes:Boolean=true):List<com.google.gson.JsonObject?> {
         val rows=items(records.size)

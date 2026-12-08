@@ -111,7 +111,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         listOf("companion_action_learning","companion_receipts","companion_opportunities","companion_uses","companion_blocks","companion_sources","companion_vectors","companion_state").forEach{db.delete(it,"role=?",arrayOf(id))}
         db.delete("relationship_snapshots","role=?",arrayOf(id))
         db.delete("memory_recall_state","friend_id=?",arrayOf(id))
-        listOf(LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
+        listOf(ReplyAccountingQueue.LOCAL_PREFIX+id,LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
         // No old message IDs: a baseline at epoch zero preserves the effective personality for all imported records.
         RelationStorage.write(db,id,RelationHistory(changes=listOf(RelationChange(0,view.parameters,view.parameters,view.label))))
         clearJobs(db,id)

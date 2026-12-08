@@ -6,19 +6,50 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** A wake-up only; unfinished work is in the database, not in the chat coroutine. */
 internal object ReplyAccountingScheduler {
-    fun enqueue(store:Store,role:String){
-        // Isolated test/import stores must never enqueue work against the live database.
+    private val scheduling=Mutex()
+    suspend fun enqueue(store:Store,role:String){
         if(store.databaseName!=AppServices.databaseName)return
+        scheduling.withLock {
+            val repo=ProcessingRepository(store)
+            val state=repo.tx{db->
+                val rules=repo.memoryRules(db).first
+                ReplyAccountingQueue.activity(db,role,rules.reviewIdleMinutes,AppServices.companionClock(),settle=true).state
+            }
+            val delay=when(state){
+                ReplyAccountingQueue.Idle.Ready->0L
+                is ReplyAccountingQueue.Idle.Waiting->state.remainingMs
+                else->null
+            }
+            val work=WorkManager.getInstance(store.applicationContext)
+            val timer="reply-review-timer:$role"
+            if(delay==null){work.cancelUniqueWork(timer).await();return@withLock}
+            // The replaceable timer never owns an in-flight review.
+            val request=OneTimeWorkRequestBuilder<ReviewWakeWorker>().setInitialDelay(delay,TimeUnit.MILLISECONDS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setInputData(workDataOf("role" to role)).build()
+            work.enqueueUniqueWork(timer,ExistingWorkPolicy.REPLACE,request).await()
+        }
+    }
+    suspend fun recover(store:Store){
+        if(store.databaseName!=AppServices.databaseName)return
+        ProcessingRepository(store).read{ReplyAccountingQueue.roles(it)}.forEach{enqueue(store,it)}
+    }
+}
+
+class ReviewWakeWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
+    override suspend fun doWork():Result {
+        val role=inputData.getString("role")?:return Result.failure()
         val request=OneTimeWorkRequestBuilder<ReplyAccountingWorker>().setInputData(workDataOf("role" to role))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).addTag("reply-accounting:$role").build()
-        // APPEND_OR_REPLACE closes the enqueue/worker-exit gap without replacing active accounting.
-        WorkManager.getInstance(store.applicationContext).enqueueUniqueWork("reply-accounting:$role",ExistingWorkPolicy.APPEND_OR_REPLACE,request)
+        WorkManager.getInstance(applicationContext).enqueueUniqueWork("reply-accounting:$role",ExistingWorkPolicy.APPEND_OR_REPLACE,request).await()
+        return Result.success()
     }
-    suspend fun recover(store:Store){ProcessingRepository(store).read{ReplyAccountingQueue.roles(it)}.forEach{enqueue(store,it)}}
 }
 
 class ReplyAccountingWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
@@ -28,7 +59,7 @@ class ReplyAccountingWorker(context:Context,params:WorkerParameters):CoroutineWo
             ChatLedger(store).recoverInterrupted()
             val role=inputData.getString("role")?:return Result.failure()
             val processor=ReplyAccounting(store,ModelAccess(ModelVault(applicationContext,AppServices.vaultNamespace,store)),LoggedTextChatClient(AppServices.createTextClient()))
-            val complete=processor.drain(role)
+            val complete=processor.drainIdle(role)
             if(complete)CompanionScheduler.enqueue(applicationContext,CompanionRepository(store,AppServices.companionClock))
             // One delayed retry per wake-up. Persistent failure stays queued for next chat/reopen.
             return if(!complete&&runAttemptCount<1)Result.retry()else Result.success()
@@ -39,9 +70,39 @@ class ReplyAccountingWorker(context:Context,params:WorkerParameters):CoroutineWo
 internal class ReplyAccounting(private val store:Store,private val access:ModelAccess,private val client:TextChatClient){
     private val repo=ProcessingRepository(store)
     private val companion=CompanionRepository(store,AppServices.companionClock)
-    suspend fun drain(role:String):Boolean=AccountingDrain.run(role,
-        next={repo.tx{db->ReplyAccountingQueue.claim(db,role,repo.memoryRules(db).first.reviewRounds)?.id}},
-        record={id->try{record(role,id)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("reply.accounting.failed",e,mapOf("batch" to id));false}})
+    data class Status(val pendingRounds:Int,val lastReviewedAt:Long?,val idleMinutes:Int,val shortFragmentWaiting:Boolean,val effectiveModelLabel:String)
+    suspend fun status(role:String,now:Long=AppServices.companionClock()):Status{
+        val label=access.effectiveReviewTarget()
+        return repo.read{db->
+            val rules=repo.memoryRules(db).first
+            val activity=ReplyAccountingQueue.activity(db,role,rules.reviewIdleMinutes,now)
+            Status(activity.pendingRounds,ReplyAccountingQueue.lastReviewedAt(db,role),rules.reviewIdleMinutes,
+                (activity.state as? ReplyAccountingQueue.Idle.Waiting)?.shortFragment==true,label)
+        }
+    }
+
+    suspend fun reviewNow(role:String)=drain(role,true)
+    suspend fun drainIdle(role:String)=drain(role,false)
+    private suspend fun drain(role:String,manual:Boolean):Boolean {
+        var first=true
+        var replan=false
+        val ok=AccountingDrain.run(role,next={
+            val batch=repo.tx{db->
+                if(manual){
+                    if(first)ReplyAccountingQueue.claimManual(db,role) else ReplyAccountingQueue.batch(db,role)
+                }else{
+                    val rules=repo.memoryRules(db).first
+                    val claim=ReplyAccountingQueue.claimIdle(db,role,rules.reviewIdleMinutes,AppServices.companionClock())
+                    replan=claim.state is ReplyAccountingQueue.Idle.Waiting
+                    claim.batch
+                }
+            }
+            first=false
+            batch?.id
+        },record={id->try{record(role,id)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("reply.accounting.failed",e,mapOf("batch" to id));false}})
+        if(replan)ReplyAccountingScheduler.enqueue(store,role)
+        return ok
+    }
 
     private suspend fun record(role:String,id:String):Boolean {
         val epoch=AppMutationGate.epoch()

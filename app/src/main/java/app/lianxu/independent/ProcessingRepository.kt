@@ -18,7 +18,7 @@ internal data class MemoryEditTarget(val id: String, val version: Int) {
 class ProcessingRepository(val store:Store) {
     internal fun memoryRules(db:SQLiteDatabase):Pair<MemoryRules,Int> = db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(MemoryRules.KEY)).use{c->if(c.moveToFirst()){val j=JSONObject(c.getString(0));MemoryRules.from(j) to j.getInt("version")}else MemoryRules() to 0}
     suspend fun memoryRules()=read{memoryRules(it)}
-    suspend fun saveMemoryRules(value:MemoryRules){saveMemorySetting { value }}
+    suspend fun saveMemoryRules(value:MemoryRules){saveMemorySetting { value };ReplyAccountingScheduler.recover(store)}
     private fun saveRules(db:SQLiteDatabase,value:MemoryRules):LocalResult {
         val old=memoryRules(db)
         require(value.valid() && value.editedCountsValid(old.first))
@@ -27,8 +27,9 @@ class ProcessingRepository(val store:Store) {
     /** Separate settings pages update only the fields they own, in the same transaction. */
     internal suspend fun saveMemoryCounts(value:MemoryRules)=saveMemorySetting { db ->
         memoryRules(db).first.copy(recentRounds=value.recentRounds,summaryRounds=value.summaryRounds,relatedCount=value.relatedCount,
-            reviewRounds=value.reviewRounds,adaptiveContext=value.adaptiveContext)
-    }
+            reviewRounds=value.reviewRounds,adaptiveContext=value.adaptiveContext,
+            reviewIdleMinutes=value.reviewIdleMinutes)
+    }.also{ReplyAccountingScheduler.recover(store)}
     internal suspend fun saveMemoryTools(recall:Boolean,write:Boolean)=saveMemorySetting { db ->
         memoryRules(db).first.copy(proactiveRecall=recall,immediateWrite=write)
     }
@@ -237,4 +238,3 @@ class ProcessingRepository(val store:Store) {
         }
     }
 }
-

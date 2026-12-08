@@ -47,6 +47,22 @@ class ContactProtocolTest {
         assertEquals("" to 0,FollowupTail.parse("[[lx-followup:25]]"))
         assertEquals("你好\n继续" to 0,FollowupTail.parse("你好\n[[lx-followup:25]]\n继续"))
     }
+    @Test fun inlineTextAndTrailingDialogueSurviveEveryChunkBoundary(){
+        val long="还有件事".repeat(40)
+        for((wire,body) in listOf(
+            "[lx-followup:30]" to "[lx-followup:30]",
+            "早点睡 [[lx-followup:30]]" to "早点睡 [[lx-followup:30]]",
+            "之前\n[[lx-followup:0]] 还有一件事" to "之前\n 还有一件事",
+            "[[lx-followup:30]]"+" ".repeat(50)+long to " ".repeat(50)+long,
+            "[[lx-followup:30" to "", "[[lx-followup:30]]" to ""
+        )){
+            for(i in 0..wire.length){
+                val tail=FollowupTail()
+                assertEquals(body,tail.append(wire.take(i))+tail.append(wire.drop(i))+tail.finish())
+            }
+            assertEquals(body to 0,FollowupTail.parse(wire))
+        }
+    }
     @Test fun toolSchemaIsIdenticalAcrossZonesAndOffersOnlyAppointmentActions(){
         val original=TimeZone.getDefault()
         try{
