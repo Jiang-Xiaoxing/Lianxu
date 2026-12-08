@@ -14,7 +14,7 @@ class JointReplyAndroidTest {
     private lateinit var store:Store;private lateinit var repo:ProcessingRepository;private lateinit var vault:ModelVault
     private lateinit var name:String;private lateinit var scope:CoroutineScope
     private val requests=mutableListOf<TextChatRequest>()
-    private val reviewRecords=mutableMapOf<Long,JSONObject>()
+    private val reviewEvents=mutableMapOf<String,JSONObject>()
     private var lastAwaited:Pair<String,Int>?=null
     @Before fun prepare()=runBlocking {
         name="joint-reply-${System.nanoTime()}";store=Store(context,"$name.db");repo=ProcessingRepository(store);vault=ModelVault(context,name)
@@ -39,8 +39,17 @@ class JointReplyAndroidTest {
             requests+=request
             val rows=JSONArray(request.messages.last{it.role=="user"}.content)
             val records=JSONArray()
-            for(i in 0 until rows.length()){val id=rows.getJSONObject(i).getLong("source");records.put(JSONObject().put("source",id).put("record",reviewRecords[id]?:JSONObject.NULL))}
-            return TextChatResult.Success(JSONObject().put("records",records).toString())
+            val events=JSONArray()
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i)
+                val id=row.getInt("source")
+                records.put(JSONObject().put("source",id).put("record",JSONObject.NULL))
+                reviewEvents[row.getString("用户原话")]?.let{event->
+                    event.optJSONArray("evidence")?.optJSONObject(0)?.put("source",id)
+                    events.put(event)
+                }
+            }
+            return TextChatResult.Success(JSONObject().put("records",records).put("events",events).toString())
         }}
         ReplyAccounting(store,ModelAccess(vault),client).reviewNow("a")
     }
@@ -60,23 +69,12 @@ class JointReplyAndroidTest {
     private fun protocolC(request:TextChatRequest)=contract(request)!=null
     private fun source(request:TextChatRequest)=request.currentSourceTurn()
     private fun recorded(request:TextChatRequest)=request.recordTaken()
-    /** Synthetic accounting payload for the record round; [mutate] edits the same sections the parsers read. */
-    private fun accounting(request:TextChatRequest,mutate:(JSONObject)->Unit):JSONObject {
-        val s=source(request)
-        val payload=request.withRelationInput(JSONObject(RoleModelPayload.json(s)),s)
-        // The field guide is now on the later review request, not the visible reply request.
-        if(!payload.has("关系输入"))payload.put("关系输入",JSONObject(RelationInputContract.example(s)))
-        // The experience guide now travels with the record tool, not the reply prompt.
-        run{
-            payload.put("experience",JSONObject().put("quote",request.latestUserText()).put("memory","")
-                .put("emotion","unknown").put("valence",0).put("relationship","none").put("control","none").put("targets",JSONArray())
-                .put("reconsider",JSONObject.NULL).put("claimKind","interaction").put("controlIntent","none").put("requestQuote",""))
-        }
-        mutate(payload);return payload
-    }
-    /** Capture synthetic review output while returning the visible answer immediately. */
     private fun combined(request:TextChatRequest,text:String,mutate:(JSONObject)->Unit={}):TextChatResult {
-        reviewRecords[source(request)]=accounting(request,mutate)
+        val input=request.latestUserText()
+        val event=JSONObject().put("kind","moment").put("op","set").put("line",input.take(50))
+            .put("evidence",JSONArray().put(JSONObject().put("quote",input)))
+        mutate(event)
+        reviewEvents[input]=event
         return TextChatResult.Success(text)
     }
     @Test fun fullDefaultToolsAt16kKeepPersonaAndDropOptionalRecord()=runBlocking {
@@ -122,7 +120,7 @@ class JointReplyAndroidTest {
         assertFalse("人设与成长共同规则" in joined)
         assertFalse("viewpoint" in joined)
         assertEquals(1,store.messages().count{it.text=="合成自然回复"})
-        assertEquals(1,CompanionRepository(store).roleContext("a",SourceRef("a",0,0)).entries.size)
+        assertEquals("你好",CompanionRepository(store).innerWorld("a").traces.single().line)
     }
     @Test fun failedRequestRetriesWithoutExtractingTheSameInputAgain()=runBlocking {
         var fail=true;val r=runner{if(fail)TextChatResult.Failure(ChatFailure.TIMEOUT)else combined(it,"重试成功")}
@@ -157,13 +155,12 @@ class JointReplyAndroidTest {
         assertTrue(store.messages().none{it.text=="失败候选不应保存"})
     }
     @Test fun badAccountingSectionIsIgnoredAndThePlainReplyStillSaves()=runBlocking {
-        val r=runner{combined(it,"最终合成回复"){json->json.getJSONObject("appraisal").remove("meaning")}}
+        val r=runner{combined(it,"最终合成回复"){json->json.remove("evidence")}}
         assertTrue(r.send("a","合成轻松交流"){});assertEquals(TurnState.COMPLETED,done().state)
         assertEquals(2,requests.size);assertEquals(0,requests.count{it.messages.any{m->"[companion.interpret.v2]" in m.content}})
         val messages=store.messages();assertEquals(2,messages.size)
         assertEquals("最终合成回复",messages.single{!it.mine}.text)
-        val state=CompanionRepository(store).roleContext("a",SourceRef("a",0,0))
-        assertEquals(1,state.entries.size);assertNull(state.entries.single().flow.appraisal);assertEquals(1,state.actions.size)
+        assertTrue(CompanionRepository(store).innerWorld("a").traces.isEmpty())
     }
     @Test fun unofferedAccountingToolIsRejectedWithoutSavingAnAnswer()=runBlocking {
         val r=runner{TextChatResult.Success("",listOf(ChatToolCall("record",CompanionRecord.NAME,"{}")))}
@@ -171,19 +168,17 @@ class JointReplyAndroidTest {
         assertEquals(TurnState.FAILED,turn.state);assertEquals(ChatFailure.TOOLS_UNAVAILABLE,turn.failure)
         assertEquals(1,requests.size);assertTrue(store.messages().none{!it.mine})
     }
-    @Test fun hypothesisCannotBecomePositiveRelationshipExperience()=runBlocking {
-        var hypothetical=true
+    @Test fun reviewIgnoresLegacyScoresForBothHypotheticalAndReportedDialogue()=runBlocking {
         val r=runner{request->
             combined(request,"合成回复"){json->
-                json.getJSONObject("experience").put("claimKind",if(hypothetical)"hypothesis"else"reported_event")
-                json.put("关系输入",JSONObject().put("消息",source(request).toString()).put("信息类别","关于关系").put("P","中").put("C","无").put("V","无").put("B","无"))
+                json.put("关系输入",JSONObject().put("P","中"))
             }
         }
         assertTrue(r.send("a","假如我为你准备了礼物"){});val first=done();assertEquals(TurnState.COMPLETED,first.state)
-        val core=CompanionRepository(store);assertNull(core.cached(first)!!.relationInput!!.p)
+        val core=CompanionRepository(store);assertNull(core.cached(first)?.relationInput);assertEquals("假如我为你准备了礼物",core.innerWorld("a").traces.single().line)
         withTimeout(10000){while("a" in r.sending)delay(10)}
-        hypothetical=false;assertTrue(r.send("a","我为你准备了礼物"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)};val second=done()
-        assertEquals(TurnState.COMPLETED,second.state);assertEquals(0.6,core.cached(second)!!.relationInput!!.p!!,0.0)
+        assertTrue(r.send("a","我为你准备了礼物"){});withTimeout(10000){while(ChatLedger(store).all().size<2)delay(10)};val second=done()
+        assertEquals(TurnState.COMPLETED,second.state);assertNull(core.cached(second)?.relationInput);assertEquals(second.userMessageId,core.innerWorld("a").traces.first().evidence.single().ref.turnId)
     }
     @Test fun ordinaryStreamAndNativeReasoningAppearBeforeCompletion()=runBlocking {
         val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
@@ -280,20 +275,20 @@ class JointReplyAndroidTest {
         val joined=requests.flatMap{req->req.messages.map{it.content}}.joinToString("\n")
         assertFalse("a reply must not be steered by the template tone","主动交流语气" in joined)
         assertFalse("the steady template line is tone too","不催促、不施压" in joined)
-        assertTrue(RelationshipPrompt.LABEL in joined);assertFalse("当前关系小结" in joined)
-        assertFalse("按模板语气" in joined);assertTrue("结合原话自主理解，不必逐项表达" in joined)
+        assertFalse(RelationshipPrompt.LABEL in joined);assertFalse("当前关系小结" in joined)
+        assertFalse("按模板语气" in joined);assertFalse("结合原话自主理解，不必逐项表达" in joined)
         // Both paths carry independent values and evidence, without prescribing expression.
         val snapshot=CompanionRepository(store).snapshot("a")
         assertFalse("主动交流语气" in snapshot.proactivePrompt);assertFalse("当前关系小结" in snapshot.proactivePrompt);assertFalse("按模板语气" in snapshot.proactivePrompt)
         assertFalse("主动交流语气" in snapshot.replyPrompt)
-        assertTrue(RelationshipPrompt.LABEL in snapshot.proactivePrompt)
+        assertFalse(RelationshipPrompt.LABEL in snapshot.proactivePrompt)
         assertTrue(snapshot.references.any{it.label==CompanionPrompt.TONE_LABEL})
     }
 
     @Test fun unrelatedRoundUsesTheEmptyWordingEvenThoughExperiencesExist()=runBlocking {
-        val r=runner{req->combined(req,"合成回复"){p->p.getJSONObject("experience").put("memory","旅人明天上班还得加班")}}
+        val r=runner{req->combined(req,"合成回复"){p->p.put("line","旅人明天上班还得加班")}}
         assertTrue(r.send("a","明天还要上班啊啊啊"){});assertEquals(TurnState.COMPLETED,done().state)
-        assertEquals(1,CompanionRepository(store).experiences("a").size)
+        assertEquals(1,CompanionRepository(store).innerWorld("a").traces.size)
         withTimeout(10000){while("a" in r.sending)delay(10)}
         requests.clear()
         val before=ChatLedger(store).all().map{it.id}.toSet()
@@ -324,10 +319,10 @@ class JointReplyAndroidTest {
         assertFalse("主动交流语气" in joined)
         assertFalse("不催促、不施压" in joined)
         assertTrue("other adaptive references stay","当前权限与交流边界" in joined)
-        assertTrue(RelationshipPrompt.LABEL in joined);assertFalse("当前关系小结" in joined);assertFalse("按模板语气" in joined)
+        assertFalse(RelationshipPrompt.LABEL in joined);assertFalse("当前关系小结" in joined);assertFalse("按模板语气" in joined)
     }
 
-    @Test fun explanationFoundBySearchIsCommittedToTheLedger()=runBlocking {
+    @Test fun readingLegacyHistoryLeavesItsLedgerReadOnly()=runBlocking {
         // Seed an old broken promise. The reply board no longer carries its evaluation, so the only
         // way back to it is relation_event_search plus the record payload that cites what was found.
         val ledger=ChatLedger(store);val core=CompanionRepository(store);val at=AppServices.companionClock()
@@ -343,12 +338,7 @@ class JointReplyAndroidTest {
                 0->TextChatResult.Success("",listOf(ChatToolCall("search","relation_event_search","{\"query\":\"放你鸽子\"}")))
                 1->{
                     assertTrue("查到的旧事要出现在工具回执里",request.messages.any{it.role=="tool"&&it.name=="relation_event_search"})
-                    val payload=accounting(request){it.put("关系输入",JSONObject()
-                        .put("消息",source(request).toString()).put("信息类别","关于关系")
-                        .put("P","无").put("C","无").put("V","无").put("B","无")
-                        .put("解释",JSONObject().put("事件",oldRef.turnId).put("判断","真误会").put("类别","工作忙")))}
-                    reviewRecords[source(request)]=payload
-                    TextChatResult.Success("那天是我不好")
+                    combined(request,"那天是我不好")
                 }
                 else->TextChatResult.Success("那天是我不好")
             }
@@ -357,9 +347,8 @@ class JointReplyAndroidTest {
         val turn=withTimeout(10000){while(true){val t=ChatLedger(store).all().lastOrNull{it.id !in before};if(t!=null&&t.state!=TurnState.PENDING)return@withTimeout t;delay(10)};error("unreachable")}
         assertEquals("turn ended as ${turn.failure}",TurnState.COMPLETED,turn.state)
         review()
-        val committed=CompanionRepository(store).relationship("a").inputs.lastOrNull{it.source.turnId!=oldRef.turnId}
-        assertNotNull("这次解释要真的记进账本",committed)
-        assertEquals("解释要指向查到的那个旧来源",oldRef,committed!!.explains)
+        assertEquals(listOf(oldRef),core.relationship("a").inputs.map{it.source})
+        assertEquals(turn.userMessageId,core.innerWorld("a").traces.single().evidence.single().ref.turnId)
     }
 
 }

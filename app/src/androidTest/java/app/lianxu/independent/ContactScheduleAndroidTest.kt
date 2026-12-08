@@ -175,8 +175,36 @@ class ContactScheduleAndroidTest {
             db.version=26
         }
         store=Store(context,name);core=CompanionRepository(store){now}
-        assertEquals(27,store.readableDatabase.version);assertEquals("0",store.preference(ContactSchedule.WAKE,""))
+        assertEquals(28,store.readableDatabase.version);assertEquals("0",store.preference(ContactSchedule.WAKE,""))
         assertEquals("3",store.preference(ContactSchedule.CAP,""));assertEquals("remind",core.queued().single().kind)
         assertEquals(1,core.queued().single().number);assertTrue(ChatLedger(store).completedMessages("a").any{it.text=="已经发过"})
     }
+
+    @Test fun wakeChecksConsumedCareAtSendAndWithdrawalAtNotification():Unit=runBlocking {
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val ledger=ChatLedger(store)
+        val turn=ledger.begin("a","明天带猫去复诊","test")
+        val ref=core.sourceFor(turn)
+        assertTrue(ledger.finish(turn.id,1,"好"))
+        now=store.messages().maxOf{it.created}+1800000L
+        fun care(id:String)=InnerEvent(id,"segment-$id",1,"thought","care","create",null,null,"model",null,
+            "挂念猫咪复诊",now-1800000,now,listOf(InnerEvidence(ref,RelationshipBackup.hash("明天带猫去复诊"))))
+        suspend fun claim():CompanionOpportunity=requireNotNull(core.claim(add("wake",now),"test"))
+        repo.tx{InnerEvents.insert(it,"a",care("care1"))}
+        val o=claim()
+        val snap=core.contactSnapshot(o,"复诊",4000)
+        assertEquals("care1",snap.wakeCare)
+        val d=OpportunityDecision("send","顺着上次的话","今天天气好吗？")
+        val id=requireNotNull(core.conclude(o,"test",d,snap){true})
+        assertTrue(core.notificationCurrent(id));assertNull(core.contactSnapshot(o,"复诊",4000).wakeCare)
+        assertTrue(core.editInner("a","care1","correct"))
+        assertFalse(core.notificationCurrent(id))
+        now+=1800000
+        repo.tx{InnerEvents.insert(it,"a",care("care2"))}
+        val next=claim();val second=core.contactSnapshot(next,"复诊",4000)
+        assertEquals("care2",second.wakeCare);assertTrue(core.editInner("a","care2","settle"))
+        assertNull(core.conclude(next,"test",d,second){true})
+        assertEquals(1,store.messages().count{it.text==d.text})
+    }
+
 }

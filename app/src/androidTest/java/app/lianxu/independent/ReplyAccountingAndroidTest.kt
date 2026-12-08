@@ -165,8 +165,9 @@ class ReplyAccountingAndroidTest {
     @Test fun factOnlyReviewHeatFollowsTheValidMessageAcrossEditsWithdrawalAndForgetting()=runBlocking {
         repo.saveMemoryRules(MemoryRules(reviewRounds=1))
         suspend fun review(turn:ChatTurn,phase:String,id:String,content:String){
-            val source=turn.userMessageId
-            val response="""{"records":[{"source":$source,"record":{"备注":"附注","learning":{"phase":"$phase","id":"$id","kind":"interest","scope":"读书","content":"$content","evidence":[{"source":$source,"layer":"fact"}]}}}]}"""
+            val source=1
+            val quote=store.message(turn.userMessageId)!!.text
+            val response="""{"records":[{"source":$source,"record":{"备注":"附注","learning":{"phase":"$phase","id":"$id","kind":"interest","scope":"读书","content":"$content","basis":"confirm","quote":"$quote","evidence":[{"source":$source,"layer":"fact"}]}}}]}"""
             assertTrue(processor{TextChatResult.Success(response)}.reviewNow("a"))
         }
         review(closed(text="想看这本书"),"propose","","偶尔一起读")
@@ -185,6 +186,29 @@ class ReplyAccountingAndroidTest {
         }
     }
 
+    @Test fun wakeIncludesConfirmedLearningAndRejectsRevokedEvidence():Unit=runBlocking {
+        suspend fun learn(input:String,instant:String,phase:String,id:String,basis:String) {
+            val turn=closed(text=input)
+            repo.tx{db->
+                db.execSQL("UPDATE messages SET created=? WHERE id=?",arrayOf<Any>(java.time.Instant.parse(instant).toEpochMilli(),turn.userMessageId))
+                db.execSQL("UPDATE chat_turns SET source_zone='Asia/Shanghai' WHERE id=?",arrayOf(turn.id))
+            }
+            val json="""{"records":[{"source":1,"record":{"learning":{"phase":"$phase","id":"$id","kind":"interest","scope":"读书","content":"喜欢科幻小说","basis":"$basis","quote":"科幻"}}}],"events":[]}"""
+            assertTrue(processor{TextChatResult.Success(json)}.reviewNow("a"))
+        }
+        val o=CompanionOpportunity("wake","a",0,1,0,0,0,Long.MAX_VALUE,"","queued",0,"wake")
+        val zone=java.time.ZoneId.of("Asia/Shanghai")
+        val midnight=java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant()
+        learn("喜欢科幻",midnight.minusSeconds(300).toString(),"propose","","observe")
+        val first=core.learningRecords("a").single().state
+        assertEquals("观察中",first.evidenceLabel);assertTrue(core.contactSnapshot(o,"读书",4000).learning.isEmpty())
+        learn("还是喜欢科幻",midnight.plusSeconds(300).toString(),"revise",first.id,"confirm")
+        val ready=core.contactSnapshot(o,"读书",4000)
+        assertEquals(first.id,ready.learning.single().id);assertTrue(first.id in ready.proactivePrompt)
+        assertTrue(core.current(ready));assertTrue(core.contactSnapshot(o.copy(kind="remind"),"读书",4000).learning.isEmpty())
+        core.forget("a",ready.learning.single().source.turnId)
+        assertFalse(core.current(ready));assertTrue(core.contactSnapshot(o,"读书",4000).learning.isEmpty())
+    }
     @Test fun noteOnlyReviewKeepsTheRelationshipEventAcceptedDuringChat()=runBlocking {
         repo.saveMemoryRules(MemoryRules(reviewRounds=1))
         val ledger=ChatLedger(store)
@@ -194,101 +218,55 @@ class ReplyAccountingAndroidTest {
         val accepted=requireNotNull(RelationInputContract.parse(event,source,System.currentTimeMillis(),0,emptyList()))
         assertTrue(core.accept(turn,ExperienceProposal(relationInput=accepted),core.snapshot("a")){true})
         assertTrue(ledger.finish(turn.id,turn.attempt,"我也很开心"))
-        val response="""{"records":[{"source":${source.turnId},"record":{"关系输入":null,"innerNote":"下次也想一起看"}}]}"""
+        val response=atmosphere("谢谢你陪我看电影","下次也想一起看")
         assertTrue(processor{TextChatResult.Success(response)}.reviewNow("a"))
-        val view=core.relationship("a")
-        assertEquals(.3,view.inputs.single{it.source==source}.p!!,0.0)
-        assertTrue(view.modelMaterial.contains("下次也想一起看"))
+        assertEquals(.3,core.relationship("a").inputs.single{it.source==source}.p!!,0.0)
+        assertEquals("下次也想一起看",core.innerWorld("a").atmosphere!!.line)
     }
-    @Test fun damagedNewerProposalDoesNotHideTheValidNote()=runBlocking {
-        repo.saveMemoryRules(MemoryRules(reviewRounds=1))
-        val turn=closed()
-        val response="""{"records":[{"source":${turn.userMessageId},"record":{"关系输入":null,"innerNote":"想他了"}}]}"""
-        assertTrue(processor{TextChatResult.Success(response)}.reviewNow("a"))
-        repo.tx{db->db.execSQL("""INSERT INTO companion_sources(role,source_id,revision,created,proposal,committed)
-            SELECT role,source_id,revision+1,created,?,1 FROM companion_sources WHERE role=? AND source_id=?""",
-            arrayOf<Any>("""{"innerNote":""","a",turn.userMessageId))}
-        assertTrue(core.relationship("a").modelMaterial.contains("想他了"))
-    }
-
-    @Test fun committedNoteFollowsSourceEditsWithdrawalAndPermission()=runBlocking {
-        repo.saveMemoryRules(MemoryRules(reviewRounds=1))
+    private fun atmosphere(quote:String,line:String)="""{"records":[{"source":1,"record":null}],"events":[{"kind":"atmosphere","op":"set","tone":"CALM","line":"$line","evidence":[{"source":1,"quote":"$quote"}]}]}"""
+    @Test fun committedAtmosphereFollowsSourceEditsWithdrawalAndPermission()=runBlocking {
         for(mode in listOf("edit","retract","forget","dispute")){
             val turn=closed(text="我们明天去看电影")
             val note="我还期待这场电影$mode"
-            val response="""{"records":[{"source":${turn.userMessageId},"record":{"关系输入":{"P":"轻"},"innerNote":"$note"}}]}"""
-            assertTrue(processor{TextChatResult.Success(response)}.reviewNow("a"))
-            assertTrue(core.relationship("a").modelMaterial.contains(note))
-            assertFalse(core.relationship("b").modelMaterial.contains(note))
-            val source=core.relationship("a").inputs.single{it.source.turnId==turn.userMessageId}.source
+            assertTrue(processor{TextChatResult.Success(atmosphere("去看电影",note))}.reviewNow("a"))
+            val event=requireNotNull(core.innerWorld("a").atmosphere)
+            assertEquals(note,event.line);assertNull(core.innerWorld("b").atmosphere)
             when(mode){
-                "forget"->core.forget("a",source.turnId)
-                "dispute"->assertTrue(core.correctRelationshipRecord(source))
-                else->SourceChanges(repo).run{confirm(preview("a",source.turnId,"user","计划变了",mode=="retract"))}
+                "forget"->core.forget("a",turn.userMessageId)
+                "dispute"->assertTrue(core.editInner("a",event.id,"correct"))
+                else->SourceChanges(repo).run{confirm(preview("a",turn.userMessageId,"user","计划变了",mode=="retract"))}
             }
-            assertFalse(core.relationship("a").modelMaterial.contains(note))
+            assertNull(core.innerWorld("a").atmosphere)
         }
     }
-    @Test fun unverifiedLegacyFeelingKeepsNewRoundsPendingWithoutCallingTheModel()=runBlocking {
-        repo.saveMemoryRules(MemoryRules(reviewRounds=1))
-        val before=core.relationship("a").state
+    @Test fun unverifiedLegacyFeelingStaysIsolatedDuringReview()=runBlocking {
+        core.relationship("a")
         repo.tx{db->val saved=requireNotNull(RelationFeeling.read(db,"a"));RelationFeeling.write(db,"a",saved.copy(attributionIncomplete=true))}
-        val turn=closed(text="旧状态待核对时的新原话",spoken="已经显示的新回复")
+        val original=repo.read{RelationFeeling.read(it,"a")}
+        failedPrefix()
         var calls=0
-        assertFalse(processor{calls++;TextChatResult.Success(output(it))}.reviewNow("a"));assertEquals(0,calls)
-        val view=core.relationship("a");assertTrue(view.attributionIncomplete);assertEquals(before,view.state)
-        assertEquals(RelationshipPrompt.UNVERIFIED,view.modelMaterial);assertFalse(view.modelMaterial.contains("信任="))
-        val pending=repo.read{ReplyAccountingQueue.pending(it,"a")};assertEquals(listOf(turn.userMessageId),pending.map{it.source.turnId})
-        val batch=repo.read{requireNotNull(ReplyAccountingQueue.batch(it,"a"))}
-        val frozen=repo.read{ReplyAccountingQueue.frozen(it,"a",batch)}
-        assertFalse(core.finishReviewBatch(batch,frozen,frozen.associate{it.source.turnId to null},core.snapshot("a"),System.currentTimeMillis()){true})
-        assertEquals(pending,repo.read{ReplyAccountingQueue.pending(it,"a")})
-        assertEquals(TurnState.COMPLETED,ChatLedger(store).all().single().state)
-        assertTrue(store.messages().any{it.mine&&it.text=="旧状态待核对时的新原话"})
-        assertTrue(store.messages().any{!it.mine&&it.text=="已经显示的新回复"})
-        store.close();store=Store(context,"$name.db");repo=ProcessingRepository(store);core=CompanionRepository(store)
-        assertTrue(core.relationship("a").attributionIncomplete)
-        assertEquals(pending,repo.read{ReplyAccountingQueue.pending(it,"a")})
-        assertEquals(batch,repo.read{ReplyAccountingQueue.batch(it,"a")})
-    }
-    @Test fun attributionFailureDuringCommitRollsBackRecordsAndKeepsTheRetryPending()=runBlocking {
-        repo.saveMemoryRules(MemoryRules(reviewRounds=1))
-        val first=failedPrefix()
-        assertTrue(processor{TextChatResult.Success(positiveOutput(it))}.reviewNow("a"))
-        val view=core.relationship("a")
-        repo.tx{db->
-            val saved=requireNotNull(RelationFeeling.read(db,"a"))
-            val cursor=requireNotNull(RelationSnapshotCodec.decode(saved.cursor,view.start,view.parameters))
-            cursor.advance(System.currentTimeMillis()+40*RelationshipProjector.DAY);cursor.compact()
-            assertTrue(cursor.impacts.keys.any{it.turnId<0})
-            RelationFeeling.write(db,"a",saved.copy(cursor=RelationSnapshotCodec.encode(cursor),merged=null,
-                fulfillmentSources=null,archivedUndo=null,unverifiableSources=null,unattributedMerged=null))
-        }
-        finishRetry(first)
-        assertFalse(core.relationship("a").attributionIncomplete)
-        fun proposal()=store.readableDatabase.rawQuery("SELECT proposal FROM companion_sources WHERE role='a' AND source_id=?",arrayOf(first.userMessageId.toString())).use{assertTrue(it.moveToFirst());it.getString(0)}
-        val originalProposal=proposal();val originalFeeling=repo.read{requireNotNull(RelationFeeling.read(it,"a"))}
-        var calls=0
-        val processor=processor{calls++;TextChatResult.Success(output(it))}
-        assertFalse(processor.reviewNow("a"));assertEquals(1,calls)
-        assertEquals(originalProposal,proposal())
-        val saved=repo.read{requireNotNull(RelationFeeling.read(it,"a"))}
-        assertTrue(saved.attributionIncomplete);assertEquals(originalFeeling.cursor,saved.cursor);assertEquals(originalFeeling.ledger,saved.ledger)
-        assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").any{row->row.turn.id==first.id&&row.turn.attempt==2}})
-        assertNotNull(repo.read{ReplyAccountingQueue.batch(it,"a")})
-        assertFalse(processor.reviewNow("a"));assertEquals(1,calls)
-        assertTrue(store.messages().any{it.text.contains("重试补充的正文")})
+        assertTrue(processor{calls++;TextChatResult.Success(atmosphere("用户原话","我听进去了"))}.reviewNow("a"))
+        assertEquals(1,calls);assertEquals(original,repo.read{RelationFeeling.read(it,"a")})
+        assertEquals("我听进去了",core.innerWorld("a").atmosphere!!.line)
+        assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
     }
     @Test fun oversizedBatchPreservesOrderAndFrozenTailAcrossFailureAndRestart()=runBlocking {
         val spoken="实际显示".repeat(5000)
-        val turns=(1..5).map{closed(spoken=spoken)}
+        val turns=(1..5).map{closed(text="来源$it",spoken=spoken)}
         val committed=mutableListOf<Long>();var calls=0
         fun ids(request:TextChatRequest):List<Long>{
             val data=JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray
             data.forEach{assertEquals(spoken,it.asJsonObject["已实际说过的正文"].asString)}
-            return data.map{it.asJsonObject["source"].asLong}
+            return data.map{turns[it.asJsonObject["用户原话"].asString.removePrefix("来源").toInt()-1].userMessageId}
         }
-        fun records(chunk:List<Long>)="""{"records":[${chunk.joinToString{ """{"source":$it,"record":${recorded(it)}}""" }}]}"""
+        fun records(chunk:List<Long>):String{
+            val proof="""[{"source":1,"quote":"来源"}]"""
+            val events=listOf("""{"kind":"atmosphere","op":"set","tone":"CALM","line":"我记下了","evidence":$proof}""",
+                """{"kind":"thought","topic":"care","op":"create","line":"挂念","evidence":$proof}""",
+                """{"kind":"thought","topic":"spark","op":"create","line":"闪念","evidence":$proof}""",
+                """{"kind":"moment","op":"set","line":"留下的一句","evidence":$proof}""")
+            return """{"records":[${chunk.indices.joinToString{ """{"source":${it+1},"record":null}""" }}],"events":[${events.joinToString()}]}"""
+        }
         assertFalse(processor{request->
             val chunk=ids(request);assertTrue(chunk.size<5);calls++
             if(calls==1){committed.addAll(chunk);TextChatResult.Success(records(chunk))}else TextChatResult.Failure(ChatFailure.NETWORK)
@@ -304,9 +282,11 @@ class ReplyAccountingAndroidTest {
         assertEquals(turns.map{it.userMessageId},committed);assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
         assertNull(repo.read{ReplyAccountingQueue.batch(it,"a")})
         assertEquals(9,repo.memoryRules().first.reviewRounds)
-        assertEquals(5,repo.read{db->db.rawQuery("SELECT count(*) FROM companion_sources WHERE role='a' AND committed=1",null).use{it.moveToFirst();it.getInt(0)}})
-        val inputs=core.relationship("a").inputs;assertEquals(turns.map{it.userMessageId},inputs.map{it.source.turnId})
-        assertTrue(inputs.all{(it.p?:0.0)>0});assertTrue(resume.reviewNow("a"));assertEquals(inputs,core.relationship("a").inputs)
+        assertEquals(0,repo.read{db->db.rawQuery("SELECT count(*) FROM companion_sources WHERE role='a' AND committed=1",null).use{it.moveToFirst();it.getInt(0)}})
+        val inputs=core.relationship("a").inputs;assertTrue(inputs.isEmpty())
+        val events=repo.read{InnerEvents.validRows(it,"a")}
+        assertEquals(listOf(0,1,2,3),events.map{it.slot}.sorted());assertEquals(1,events.map{it.segment}.distinct().size)
+        assertTrue(resume.reviewNow("a"));assertEquals(inputs,core.relationship("a").inputs)
         assertEquals(turns.map{it.userMessageId},committed)
     }
     @Test fun singleOversizedRoundStaysPendingWithoutCallingOrDroppingContent()=runBlocking {
@@ -322,43 +302,15 @@ class ReplyAccountingAndroidTest {
     @Test fun withdrawnFrozenTailIsExcludedAfterAPartialCapacityCommit()=runBlocking {
         val turns=(1..5).map{closed(spoken="实际显示".repeat(5000))};var calls=0
         assertFalse(processor{request->calls++;if(calls==1)TextChatResult.Success(positiveOutput(request))else TextChatResult.Failure(ChatFailure.NETWORK)}.reviewNow("a"))
-        val firstInputs=core.relationship("a").inputs;assertTrue(firstInputs.isNotEmpty());assertTrue(firstInputs.size<5)
+        val before=repo.read{ReplyAccountingQueue.pending(it,"a")};assertTrue(before.size in 1..4)
         val withdrawn=turns.last().userMessageId;core.forget("a",withdrawn)
-        val resumed=mutableListOf<Long>()
-        assertTrue(processor{request->
-            val ids=JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray.map{it.asJsonObject["source"].asLong}
-            assertFalse(withdrawn in ids);resumed.addAll(ids);TextChatResult.Success(positiveOutput(request))
-        }.reviewNow("a"))
-        assertEquals(turns.dropLast(1).map{it.userMessageId},core.relationship("a").inputs.map{it.source.turnId})
-        assertTrue(firstInputs.none{it.source.turnId in resumed});assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
-        assertEquals("合成用户原话",store.messages().single{it.id==withdrawn}.text)
-    }
-    @Test fun retryAppendedSpeechCannotEnterFrozenSplitTailOrDoubleCountItsRelation()=runBlocking {
-        val spoken="实际显示".repeat(5000);repeat(4){closed(spoken=spoken)}
-        val ledger=ChatLedger(store);val fifth=ledger.begin("a","合成用户原话","fake")
-        assertTrue(ledger.recordSpoken(fifth.id,1,spoken,AppMutationGate.epoch()));ledger.fail(fifth.id,1,ChatFailure.NETWORK)
-        var calls=0
-        assertFalse(processor{request->calls++;if(calls==1)TextChatResult.Success(positiveOutput(request))else TextChatResult.Failure(ChatFailure.NETWORK)}.reviewNow("a"))
-        val firstSources=core.relationship("a").inputs.map{it.source.turnId};assertTrue(firstSources.isNotEmpty());assertFalse(fifth.userMessageId in firstSources)
-        val retry=requireNotNull(ledger.retry(fifth.id,"fake"));val extended=spoken+"\n\n重试后来才说的正文"
-        assertTrue(ledger.finish(retry.id,retry.attempt,extended))
-        var oldSeen=false
+        var sent=0
         assertTrue(processor{request->
             val rows=JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray
-            rows.forEach{row->val id=row.asJsonObject["source"].asLong;assertFalse(id in firstSources)
-                if(id==fifth.userMessageId){oldSeen=true;assertEquals(spoken,row.asJsonObject["已实际说过的正文"].asString)}}
-            TextChatResult.Success(positiveOutput(request))
+            sent+=rows.size();TextChatResult.Success(output(request))
         }.reviewNow("a"))
-        assertTrue(oldSeen);assertEquals(listOf(fifth.userMessageId),repo.read{ReplyAccountingQueue.pending(it,"a").map{row->row.source.turnId}})
-        val before=core.relationship("a");assertEquals(5,before.inputs.size)
-        repo.saveMemoryRules(MemoryRules(reviewRounds=1));var newSeen=false
-        assertTrue(processor{request->
-            val row=JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray.single().asJsonObject
-            assertEquals(fifth.userMessageId,row["source"].asLong);assertEquals(extended,row["已实际说过的正文"].asString);newSeen=true
-            TextChatResult.Success(positiveOutput(request))
-        }.reviewNow("a"))
-        assertTrue(newSeen);val after=core.relationship("a");assertEquals(before.inputs,after.inputs)
-        assertEquals(before.state.trust,after.state.trust,1e-5);assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
+        assertEquals(before.size-1,sent);assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
+        assertEquals("合成用户原话",store.messages().single{it.id==withdrawn}.text)
     }
     @Test fun manualBatchFreezesMembershipAndNextMessageStaysOut()=runBlocking {
         repeat(4){closed()};val fifth=closed();val batch=requireNotNull(claim())
@@ -395,7 +347,7 @@ class ReplyAccountingAndroidTest {
         assertFalse(processor{if(!withdrawn){core.forget("a",turns[0].userMessageId);withdrawn=true};TextChatResult.Success(output(it))}.reviewNow("a"))
         assertNotNull(claim());assertEquals(5,repo.read{ReplyAccountingQueue.pending(it,"a").size})
         assertTrue(processor{request->
-            assertFalse(request.messages.last{it.role=="user"}.content.contains("\"source\":${turns[0].userMessageId},"))
+            assertEquals(4,JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray.size())
             TextChatResult.Success(output(request))
         }.reviewNow("a"))
         assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
@@ -430,16 +382,12 @@ class ReplyAccountingAndroidTest {
         assertEquals(batch,claim());assertEquals(5,repo.read{ReplyAccountingQueue.pending(it,"a").size})
         assertTrue(core.experiences("a").isEmpty());assertTrue(core.relationship("a").inputs.isEmpty())
     }
-    @Test fun repeatedWakeupCannotPublishTheSameRelationshipInputTwice()=runBlocking {
-        repeat(5){closed()};var requests=0
-        val p=processor{request->
-            requests++
-            val rows=JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray
-            TextChatResult.Success("""{"records":[${rows.joinToString{val id=it.asJsonObject["source"].asLong;"""{"source":$id,"record":${recorded(id)}}"""}}]}""")
-        }
-        assertTrue(p.reviewNow("a"));assertEquals(5,core.relationship("a").inputs.size)
-        val before=core.relationship("a").inputs
-        assertTrue(p.reviewNow("a"));assertEquals(before,core.relationship("a").inputs);assertEquals(1,requests)
+    @Test fun repeatedWakeupCannotPublishTheSameEventTwice()=runBlocking {
+        closed()
+        var requests=0
+        val p=processor{requests++;TextChatResult.Success(atmosphere("用户原话","我听进去了"))}
+        assertTrue(p.reviewNow("a"));val event=core.innerWorld("a").atmosphere!!
+        assertTrue(p.reviewNow("a"));assertEquals(event,core.innerWorld("a").atmosphere);assertEquals(1,requests)
     }
     @Test fun retryDuringReviewPreservesTheFrozenPrefixAndLeavesNewSpeechPending()=runBlocking {
         repeat(4){closed()};val fifth=failedPrefix();val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
@@ -454,17 +402,13 @@ class ReplyAccountingAndroidTest {
         assertTrue(processor{request->assertTrue(request.messages.last{it.role=="user"}.content.contains("重试补充的正文"));TextChatResult.Success(output(request))}.reviewNow("a"))
         assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
     }
-    @Test fun retryAfterPublishedReviewUpdatesTheSameSourceInsteadOfAddingAnotherScore()=runBlocking {
-        repeat(4){closed()};val fifth=failedPrefix();var calls=0
-        val p=processor{request->
-            calls++;val rows=JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray
-            TextChatResult.Success("""{"records":[${rows.joinToString{val id=it.asJsonObject["source"].asLong;"""{"source":$id,"record":${recorded(id)}}"""}}]}""")
-        }
-        assertTrue(p.reviewNow("a"));assertEquals(5,core.relationship("a").inputs.size)
-        finishRetry(fifth);repeat(4){closed()};assertTrue(p.reviewNow("a"))
-        val rows=core.relationship("a").inputs
-        assertEquals(9,rows.size);assertEquals(1,rows.count{it.source.turnId==fifth.userMessageId});assertEquals(2,calls)
-        assertTrue(p.reviewNow("a"));assertEquals(rows,core.relationship("a").inputs);assertEquals(2,calls)
+    @Test fun retryOfPublishedPrefixReviewsOnlyNewCompletedSegment()=runBlocking {
+        val first=failedPrefix()
+        var calls=0
+        val p=processor{calls++;TextChatResult.Success(output(it))}
+        assertTrue(p.reviewNow("a"));finishRetry(first)
+        assertTrue(p.reviewNow("a"));assertTrue(p.reviewNow("a"));assertEquals(2,calls)
+        assertTrue(core.relationship("a").inputs.isEmpty())
     }
     @Test fun retryWithoutNewDisplayedTextSkipsAnotherReviewRequest()=runBlocking {
         repeat(4){closed()};val fifth=failedPrefix()
@@ -491,5 +435,32 @@ class ReplyAccountingAndroidTest {
         val args=org.json.JSONObject("""{"action":"set","when":"1小时后","content":"提醒我","memory_id":"M99"}""")
         assertTrue(runCatching{AppointmentTool.run(repo,turn,args,System.currentTimeMillis(),{null}){true}}.isFailure)
         assertTrue(core.queued().isEmpty())
+    }
+
+    @Test fun migratedFrozenPrefixAcceptsNewReviewAndIndependentEvidenceRetracts():Unit=runBlocking {
+        val first=closed(text="我打算去旅行");val second=failedPrefix()
+        val frozen=requireNotNull(claim())
+        val oldDb=store.writableDatabase
+        val old=com.google.gson.Gson().toJsonTree(frozen).asJsonObject.apply{remove("segmentId");remove("usedSlots")}
+        oldDb.execSQL("UPDATE preferences SET value=? WHERE key=?",arrayOf(old.toString(),ReplyAccountingQueue.batchKey("a")))
+        // Materialize the v27 shape before reopening via SQLiteOpenHelper.
+        oldDb.execSQL("DROP TABLE inner_evidence");oldDb.execSQL("DROP TABLE inner_events");oldDb.execSQL("DROP TABLE inner_legacy")
+        oldDb.execSQL("DROP INDEX inner_use");oldDb.execSQL("ALTER TABLE companion_receipts DROP COLUMN inner_care_event_id")
+        oldDb.version=27;store.close()
+        store=Store(context,"$name.db");repo=ProcessingRepository(store);core=CompanionRepository(store)
+        assertEquals(28,store.readableDatabase.version)
+        assertNull(core.legacyInner("b"));assertEquals(frozen.id,requireNotNull(claim()).segment)
+        assertTrue(processor{request->
+            assertTrue(request.messages.last().content.contains("已说出的第一段"))
+            TextChatResult.Success("""{"records":[{"source":1,"record":null},{"source":2,"record":null}],"events":[{"kind":"thought","topic":"care","op":"create","line":"挂念这次旅行","evidence":[{"source":1,"quote":"旅行"},{"source":2,"quote":"用户原话"}]}]}""")
+        }.reviewNow("a"))
+        val state=core.innerWorld("a");assertEquals(setOf(first.userMessageId,second.userMessageId),state.thoughts.single().evidence.map{it.ref.turnId}.toSet())
+        val db=store.writableDatabase
+        db.execSQL("WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<10000) INSERT INTO messages(friend_id,body,mine,created) SELECT 'a','无关历史',1,n FROM i")
+        val began=android.os.SystemClock.elapsedRealtime()
+        repeat(10){assertEquals(state,core.innerWorld("a"))}
+        android.util.Log.i("phase2a-baseline","10000 unrelated messages, 10 projections ms="+(android.os.SystemClock.elapsedRealtime()-began))
+        db.execSQL("UPDATE messages SET body='换了去向' WHERE id=?",arrayOf(first.userMessageId))
+        assertTrue(core.innerWorld("a").thoughts.isEmpty())
     }
 }

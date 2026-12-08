@@ -51,6 +51,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         const val PARTIAL_REASONING_PREFIX="chat-partial-reasoning:"
         fun errorKey(turn:String)=ERROR_PREFIX+turn
         fun errorMetaKey(turn:String)=ERROR_META_PREFIX+turn
+        // Older migrations used the literal UTC even when the original timezone was unknown.
+        fun capturedZone(zone:java.time.ZoneId)=if(zone.id=="UTC")"Etc/UTC" else zone.id
         fun createSchema(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE chat_turns(id TEXT PRIMARY KEY,friend_id TEXT NOT NULL REFERENCES friends(id),user_message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),assistant_message_id INTEGER UNIQUE REFERENCES messages(id),state TEXT NOT NULL,attempt INTEGER NOT NULL,config_id TEXT NOT NULL,error_code TEXT,owner_session TEXT NOT NULL)")
             db.execSQL("CREATE UNIQUE INDEX one_pending_chat_per_friend ON chat_turns(friend_id) WHERE state='PENDING'")
@@ -190,7 +192,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         ContactSchedule.newInput(db,friendId,AppServices.companionClock())
         sticker?.let{Stickers.attach(db,friendId,message,it)}
         image?.let{ChatImages.put(db,friendId,message,it)}
-        db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",java.time.ZoneId.systemDefault().id)})
+        db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",capturedZone(java.time.ZoneId.systemDefault()))})
         quote?.let {
             require(db.rawQuery("SELECT 1 FROM messages WHERE friend_id=? AND id=? AND mine=?",arrayOf(friendId,it.messageId.toString(),if(it.mine)"1" else "0")).use { c -> c.moveToFirst() })
             db.execSQL("INSERT INTO preferences(key,value) VALUES(?,?)",arrayOf(ChatReplyQuote.PREFIX+id,it.encode()))

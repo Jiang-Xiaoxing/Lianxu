@@ -3,7 +3,7 @@ package app.lianxu.independent
 import android.database.sqlite.SQLiteDatabase
 import com.google.gson.Gson
 
-internal data class RoleReplayRow(val source:SourceRef,val proposal:ExperienceProposal,val committed:Boolean,val replyId:Long?,val reply:String?,val readAt:Long?,val requestedAt:Long?,val input:String,val at:Long)
+internal data class RoleReplayRow(val source:SourceRef,val proposal:ExperienceProposal,val committed:Boolean,val replyId:Long?,val reply:String?,val readAt:Long?,val requestedAt:Long?,val input:String,val at:Long,val zone:String?=null)
 internal class RoleReplay(val entries:List<RoleEntry>,val actions:List<RoleActualAction>){
     private var usedActions:List<RoleActualAction>?=null
     private var usedControls:Map<String,LearningControl>?=null
@@ -64,7 +64,7 @@ internal fun replayRoleHistory(role:String,rows:List<RoleReplayRow>,raw:List<Rol
             RoleUnderstandingContract.validateAccepted(flow,context,row.input,stored=true)
         }.isSuccess
         if(valid){
-            val entry=RoleEntry(row.source,flow,byReply[row.replyId],row.proposal.claimKind,row.at)
+            val entry=RoleEntry(row.source,flow,byReply[row.replyId],row.proposal.claimKind,row.at,row.zone)
             accepted[row.source]=entry
             learning.append(entry)
             flow.learning?.takeIf{it.phase=="propose"}?.let{learningOrigins.putIfAbsent(it.id,row.source.turnId)}
@@ -73,8 +73,8 @@ internal fun replayRoleHistory(role:String,rows:List<RoleReplayRow>,raw:List<Rol
     return RoleReplay(accepted.values.toList(),raw.filter(::allowed))
 }
 
-internal suspend fun CompanionRepository.roleContext(role:String,current:SourceRef,cache:RoleReplayCache?=null):RoleContext=ProcessingRepository(store).read{db->roleContext(db,role,current,cache)}
-internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,current:SourceRef=SourceRef(role,0,0),cache:RoleReplayCache?=null,relationView:RelationshipView?=null):RoleContext {
+internal suspend fun CompanionRepository.roleContext(role:String,current:SourceRef,cache:RoleReplayCache?=null,learningOnly:Boolean=false):RoleContext=ProcessingRepository(store).read{db->roleContext(db,role,current,cache,innerReview=learningOnly)}
+internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,current:SourceRef=SourceRef(role,0,0),cache:RoleReplayCache?=null,relationView:RelationshipView?=null,innerReview:Boolean=false):RoleContext {
     val revisions=mutableMapOf<Long,SourceRef>()
     val completed=mutableMapOf<Long,SourceRef>()
     db.rawQuery("""SELECT t.user_message_id,t.source_revision,t.state FROM chat_turns t
@@ -88,12 +88,12 @@ internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,curre
         }
     }
     val blocked=db.rawQuery("SELECT source_id FROM companion_blocks WHERE role=?",arrayOf(role)).use{c->buildSet{while(c.moveToNext())add(c.getLong(0))}}
-    val rows=db.rawQuery("SELECT s.source_id,s.revision,s.proposal,s.committed,t.assistant_message_id,m.body,r.read_at,r.requested_at,u.body,u.created FROM companion_sources s JOIN chat_turns t ON t.friend_id=s.role AND t.user_message_id=s.source_id AND t.source_revision=s.revision JOIN messages u ON u.id=t.user_message_id AND u.friend_id=s.role LEFT JOIN messages m ON m.id=t.assistant_message_id LEFT JOIN companion_receipts r ON r.message_id=t.assistant_message_id WHERE s.role=? ORDER BY s.source_id",arrayOf(role)).use{c->buildList{
+    val rows=db.rawQuery("SELECT s.source_id,s.revision,s.proposal,s.committed,t.assistant_message_id,m.body,r.read_at,r.requested_at,u.body,u.created,t.source_zone FROM companion_sources s JOIN chat_turns t ON t.friend_id=s.role AND t.user_message_id=s.source_id AND t.source_revision=s.revision JOIN messages u ON u.id=t.user_message_id AND u.friend_id=s.role LEFT JOIN messages m ON m.id=t.assistant_message_id LEFT JOIN companion_receipts r ON r.message_id=t.assistant_message_id WHERE s.role=? ORDER BY s.source_id",arrayOf(role)).use{c->buildList{
         while(c.moveToNext()){
             val ref=SourceRef(role,c.getLong(0),c.getLong(1));if(revisions[ref.turnId]!=ref)continue
             val raw=c.getString(2)
             val p=runCatching{cache?.proposal(gson,ref,raw)?:gson.fromJson(raw,ExperienceProposal::class.java)}.getOrNull()?:continue
-            add(RoleReplayRow(ref,p,c.getInt(3)==1,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getString(5),if(c.isNull(6))null else c.getLong(6),if(c.isNull(7))null else c.getLong(7),c.getString(8),c.getLong(9)))
+            add(RoleReplayRow(ref,p,c.getInt(3)==1,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getString(5),if(c.isNull(6))null else c.getLong(6),if(c.isNull(7))null else c.getLong(7),c.getString(8),c.getLong(9),c.getString(10)))
         }
     }}
     val historyKnown=completed.apply { rows.forEach{put(it.source.turnId,it.source)} }
@@ -121,6 +121,10 @@ internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,curre
     val entries=replay.entries
     val facts=rows.filter{it.proposal.memory.isNotBlank()}.map{CompanionExperience(it.source,it.proposal.memory,it.proposal.quote)}
     val actions=if(current.turnId==0L)replay.actions else replay.actions.filter{it.replyId<current.turnId}
+    if(innerReview){
+        val controls=LearningControls.read(db,role);val at=clock()
+        return RoleContext(role,current,known,entries,actions,LearningControls.apply(replay.learningFor(actions,controls),controls,at),facts,learningControls=controls,projectionAt=at)
+    }
     val view=relationView?:relationship(db,role)
     val relation=view.state
     val relationRows=view.inputs.filter{current.turnId==0L||it.source.turnId<current.turnId}
@@ -130,7 +134,7 @@ internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,curre
 
 /** Model-facing history omits inactive learning while the local evidence ledger stays complete. */
 internal fun RoleContext.visibleLearning():RoleContext {
-    val hidden=learning.filter{it.state=="faded" || learningControls[it.id]?.paused==true}.mapTo(mutableSetOf()){it.id}
+    val hidden=learning.filter{it.state=="faded" || it.evidenceDays!=null && !it.eligible || learningControls[it.id]?.paused==true}.mapTo(mutableSetOf()){it.id}
     learningControls.filterValues{it.deleted}.keys.let(hidden::addAll)
     if(hidden.isEmpty())return this
     fun RoleActualAction.visible()=copy(usedLearningIds=usedLearningIds-hidden,consideredLearningIds=consideredLearningIds-hidden)
@@ -144,7 +148,7 @@ internal fun RoleContext.visibleLearning():RoleContext {
 internal fun RoleContext.prompt(now:Long=System.currentTimeMillis(),zone:java.time.ZoneId=java.time.ZoneId.systemDefault()):String=buildString{
     val refs=mutableListOf<String>()
     append("[相处中留下的看法、习惯与主动交流]\n")
-    learning.filter{it.state!="paused" && it.state!="faded"}.forEachIndexed{i,item->val label="看法和习惯${i+1}"
+    learning.filter{it.eligible}.forEachIndexed{i,item->val label="看法和习惯${i+1}"
         append("$label（${when(item.kind){"interest"->"兴趣";"habit"->"习惯";"viewpoint"->"看法";else->"其他学习"}}）：${item.content}；${item.familiarity}，适用于${item.scope}；${when(item.state){"candidate"->"只是刚形成的想法";"developing"->"还在尝试，可以修正";"active"->"目前已经确定";else->"还不确定能否沿用"}}；${item.reason}。当前明确请求优先，不需要对方批准才能形成看法。\n")
         refs+="$label：变化 ${item.id}，版本 ${item.version}；${ExperiencePresentation.reference(item.source)}"
     }

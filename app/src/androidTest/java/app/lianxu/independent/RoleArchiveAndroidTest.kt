@@ -31,6 +31,27 @@ class RoleArchiveAndroidTest {
         assertTrue(memory.manual && memory.evidence.isEmpty())
         assertEquals("【合写虚构番外】合写虚构学院",memory.text)
     }
+    @Test fun legacyRecordsOverwriteClearsOnlyReplacedInnerHistory()=runBlocking {
+        seed()
+        val old=pack(transfer.export("a",true))
+        val core=CompanionRepository(store)
+        for(role in listOf("a","b")){
+            val ledger=ChatLedger(store)
+            val t=ledger.begin(role,"旧库外的新原话","test")
+            val ref=core.sourceFor(t);assertTrue(ledger.finish(t.id,1,"收到"))
+            val now=System.currentTimeMillis()
+            repo.tx{db->InnerEvents.insert(db,role,InnerEvent("moment","seg",3,"moment",null,"set",null,null,"model",null,
+                "新点滴",now,now,listOf(InnerEvidence(ref,RelationshipBackup.hash("旧库外的新原话")))))}
+        }
+        assertEquals(1,core.innerWorld("a").traces.size)
+        val preview=transfer.preview(old,"a")
+        assertTrue(core.editInner("a","moment","correct"))
+        assertTrue(runCatching{transfer.commit(preview,true)}.isFailure)
+        transfer.commit(transfer.preview(old,"a"),true)
+        repo.read{db->assertEquals(0,android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM inner_events WHERE role=?",arrayOf("a")).toInt())}
+        assertTrue(core.innerWorld("a").traces.isEmpty());assertEquals(1,core.innerWorld("b").traces.size)
+        assertNull(core.legacyInner("a"))
+    }
     private suspend fun seed(){val ledger=ChatLedger(store);val t=ledger.begin("a","Synthetic preference: low sugar","unused-config");check(ledger.finish(t.id,1,"Synthetic reply"));val source=repo.sources("a").single()
         val m=StoredMemory("m1","a",MemoryCategory.PREFERENCE_BOUNDARY,"Synthetic low sugar",core=true,locked=true,about=MemoryAbout.USER,evidence=listOf(MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)))
         repo.tx{db->repo.saveMemory(db,m);repo.candidate(db,"a","m1",m,"Synthetic question","candidate1")

@@ -27,7 +27,7 @@ internal data class LearningChange(
 
 /** A read-only presentation of the same valid projection used by conversations. */
 internal suspend fun CompanionRepository.learningRecords(role:String):List<LearningRecord> = ProcessingRepository(store).read { db ->
-    val context=roleContext(db,role)
+    val context=roleContext(db,role,innerReview=true)
     if(context.learning.isEmpty())return@read emptyList()
     val current=context.learning.associateBy{it.id}
     val entries=context.entries.associateBy{it.source.turnId}

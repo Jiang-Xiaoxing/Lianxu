@@ -700,4 +700,32 @@ class CompleteBackupAndroidTest {
         assertTrue(runCatching{other.backup.preview(pack(export),"ADD")}.isFailure)
         assertEquals(before,other.store.friends())
     }
+
+    @Test fun phaseTwoCopiesEventsWithRemappedProofAndPortableCorrection():Unit=runBlocking {
+        val turn=ChatLedger(f.store).begin("a","明天要带小猫复诊","test")
+        val core=CompanionRepository(f.store)
+        val ref=core.sourceFor(turn);assertTrue(ChatLedger(f.store).finish(turn.id,1,"好"))
+        val at=System.currentTimeMillis()
+        fun event(id:String,slot:Int,text:String)=InnerEvent(id,"one",slot,"thought","care","create",null,null,"model",null,text,at,at,
+            listOf(InnerEvidence(ref,RelationshipBackup.hash("明天要带小猫复诊"))))
+        f.repo.tx{db->
+            InnerEvents.insert(db,"a",event("open",1,"挂念小猫"))
+            InnerEvents.insert(db,"a",event("private",2,"绝不能出现在备份的错误推断"))
+            InnerEvents.insert(db,"a",event("mood",0,"等小猫回来").copy(kind="atmosphere",topic=null,op="set",tone=null))
+        }
+        assertTrue(core.editInner("a","private","correct"))
+        for(all in listOf(false,true)){
+            val target=fixture()
+            f.backup.export(if(all)null else "a").use{assertFalse(it.root.toString().contains("绝不能出现在备份的错误推断"))}
+            roundTrip(target,all)
+            val role=target.store.friends().single{it.name=="合成甲"}.id
+            val state=CompanionRepository(target.store).innerWorld(role)
+            assertEquals("等小猫回来",state.atmosphere?.line);assertNull(state.atmosphere?.tone)
+            assertEquals("挂念小猫",state.thoughts.single().line);assertNotEquals("open",state.thoughts.single().id)
+            assertEquals(role,state.thoughts.single().evidence.single().ref.characterId)
+            assertEquals("明天要带小猫复诊",target.store.message(state.thoughts.single().evidence.single().ref.turnId)?.text)
+            target.repo.read{db->assertEquals(1,android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM inner_events WHERE role=? AND op='correct'",arrayOf(role)).toInt())}
+        }
+    }
+
 }

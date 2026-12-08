@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 27) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 28) {
     companion object {
         internal const val DRAFT_GENERATION = "chat-draft-generation:"
         internal fun replaceDraftGeneration(db:SQLiteDatabase,role:String){
@@ -63,6 +63,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         ReceivedChatReply.create(db)
         Stickers.create(db)
         MemoryVectorStore.create(db)
+        InnerEvents.schema(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { if(oldVersion<2)ChatLedger.createSchema(db);if(oldVersion<5)ProcessingSchema.create(db);if(oldVersion<7)CompanionRepository.create(db);if(oldVersion in 7 until 8)CompanionRepository.create(db);if(oldVersion<9)RetiredRelationshipMigration.remove(db);if(oldVersion<10)createReasoningSchema(db);if(oldVersion<11){
         db.execSQL("ALTER TABLE companion_opportunities RENAME TO relation_old_opportunities")
@@ -98,6 +99,10 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             db.execSQL("DELETE FROM preferences WHERE key GLOB 'memory-vectors-v1:*'")
         }
         if(oldVersion<27)ContactSchedule.migrate(db,AppServices.companionClock())
+        if(oldVersion<28){
+            InnerEvents.schema(db)
+            db.rawQuery("SELECT id FROM friends",null).use{c->while(c.moveToNext())InnerEvents.markLegacy(db,c.getString(0))}
+        }
     }
     private fun dailyColumns(db:SQLiteDatabase){
         for(column in listOf("plan_due","plan_user","plan_retry","plan_ran_at"))if(!hasColumn(db,"companion_state",column))db.execSQL("ALTER TABLE companion_state ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")

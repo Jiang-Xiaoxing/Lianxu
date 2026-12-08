@@ -31,6 +31,7 @@ internal object RoleConsistency {
         if(used.isNotEmpty()&&judgment.isEmpty())return "LEARNING_USE_NEEDS_JUDGMENT_KIND"
         if(considered.isEmpty())return null
         if(learning==null)return "LEARNING_CONTEXT_REQUIRED"
+        if(considered.any{id->learning.any{it.id==id && it.evidenceDays!=null && !it.eligible}})return "UNKNOWN_LEARNING"
         if(considered.any{id->learning.count{it.id==id}!=1})return "UNKNOWN_LEARNING"
         for(id in used){val value=learning.single{it.id==id}
             if(value.kind !in setOf("viewpoint","interest","habit"))return "INVALID_LEARNING_KIND"

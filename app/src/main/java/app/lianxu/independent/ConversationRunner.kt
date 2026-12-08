@@ -435,7 +435,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         var executedControl=cached?.takeIf{it.controlChecked&&it.control!="none"}
         var interpretation=cached?.takeUnless{it.interpretationUnknown||it.controlChecked}?:ExperienceProposal(interpretationUnknown=true)
         val source=companion.sourceFor(current)
-        var roleState=companion.roleContext(friendId,source,historyCache)
+        var roleState=companion.roleContext(friendId,source,historyCache,learningOnly=true)
         val reusable=interpretation.understanding?.takeIf{flow->interpretation.appraisalProfileStamp==profileStamp&&roleState.entries.any{it.source==source&&it.flow==flow}}
         val needsPlan=interpretation.control=="none"&&!interpretation.controlChecked&&reusable==null
         if(needsPlan)interpretation=interpretation.copy(understanding=null)
@@ -479,6 +479,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val accountRecord=false // Mood/relationship review waits for the configured batch, never the reply.
         fun toolReserve()=toolRunner().reservedTokens()
         fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(context.recent.size+6)*8 else 0
+        val followEnabled=contactScheduling && processing.read{ContactSchedule.setting(it,ContactSchedule.FOLLOW,1)!=0}
+        fun withFollowGuide(request:TextChatRequest)=if(!followEnabled)request else request.copy(messages=request.messages.toMutableList().apply{
+            add(indexOfLast{it.role=="user"}.coerceAtLeast(0),WireMessage("system",FollowupTail.INSTRUCTION))
+        })
         suspend fun build():PromptBuild {
             if(CompanionPrompt.profile(context.friend,prompts,context.persona)!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
             val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0)
@@ -486,7 +490,14 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,prepared.request)!=null){
                 return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
             }
-            return prepared
+            if(prepared !is PromptBuild.Ready)return prepared
+            val candidates=InnerEvents.chatReferences(companion.innerWorld(friendId,InnerPurpose.CHAT),originalInput,appraisalTime)
+            val checker=toolRunner()
+            val (ready,used)=CompanionPrompt.withInnerReferences(prepared,candidates){request->
+                checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
+            }
+            companionState=companionState.copy(innerVersions=used)
+            return ready
         }
         suspend fun fitExperiences(){
             if(needsPlan)return
@@ -511,18 +522,17 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             ReplyGate.enter(friendId);st.gated=true
             if(!run.success){ledger.fail(current.id,current.attempt,memoryFailureFor(run.code));changed();return}
             context=ledger.context(current.id);prompts=RolePromptStore.decode(context.rawPrompts);rules=processing.memoryRules().first
-            refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source,historyCache);fitExperiences();built=build()
+            refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source,historyCache,learningOnly=true);fitExperiences();built=build()
             if(context.recent.map{it.id}==before){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_CAPACITY);changed();return}
         }
         if(built is PromptBuild.Blocked){ledger.fail(current.id,current.attempt,built.reason);changed();return}
         var tools=toolRunner()
         var followMinutes=0
-        val followEnabled=contactScheduling && processing.read{ContactSchedule.setting(it,ContactSchedule.FOLLOW,1)!=0}
         val result=run {
             // Plain reply branch: the preview and the stored body go through the same decoder,
             // so an old JSON envelope can never be shown as its reply and saved as the whole shell.
             var decoder=ChatDisplayDecoder()
-            val raw=withContext(Dispatchers.IO){tools.run(credentials.config,credentials.key,(built as PromptBuild.Ready).request.let{req->req.copy(conversationId=ProviderRequestMetadata.conversation(friendId),messages=if(followEnabled)req.messages.toMutableList().apply{add(indexOfLast{it.role=="user"}.coerceAtLeast(0),WireMessage("system",FollowupTail.INSTRUCTION))} else req.messages)},imageRoute,
+            val raw=withContext(Dispatchers.IO){tools.run(credentials.config,credentials.key,(built as PromptBuild.Ready).request.let{req->withFollowGuide(req).copy(conversationId=ProviderRequestMetadata.conversation(friendId))},imageRoute,
                 onResponseStart={tail=FollowupTail();decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder) } else null,onToolActivity={showTool(it)})}
             if(raw is TextChatResult.Success){
                 val text=if(tools.orderedParts!=null) raw.text else FollowupTail.parse(ChatDisplayDecoder().append(raw.text)).let{(body,minutes)->if(followEnabled&&!tools.researchUsed)followMinutes=minutes;body}

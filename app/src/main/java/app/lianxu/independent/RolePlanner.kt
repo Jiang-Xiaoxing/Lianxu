@@ -142,7 +142,7 @@ internal class RolePlanner(client:TextChatClient) {
                 append("- [回复 ${a.replyId}；来源${ExperiencePresentation.reference(a.source)}] 你${actions[a.action]?.let{"选择$it，"}.orEmpty()}回了「${clip(a.reply,80)}」\n")
             }
         }
-        val currentLearning=view.learning.filter{it.state!="paused" && it.state!="faded"}
+        val currentLearning=view.learning.filter{it.eligible}
         if(currentLearning.isNotEmpty()){
             append("你心里正在形成的看法和习惯：\n")
             currentLearning.forEach{l->

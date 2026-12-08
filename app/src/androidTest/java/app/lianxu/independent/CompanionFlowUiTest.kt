@@ -19,9 +19,6 @@ class CompanionFlowUiTest {
     /** Bad private review must not prevent the already-visible reply. */
     @Volatile private var malformedRecord=false
     private val reviewCalls=java.util.concurrent.atomic.AtomicInteger()
-    private fun experience(input:String)=org.json.JSONObject().put("quote",input).put("memory",input).put("emotion","calm").put("valence",0)
-        .put("relationship","none").put("control","none").put("targets",org.json.JSONArray()).put("reconsider",org.json.JSONObject.NULL)
-        .put("claimKind","interaction").put("controlIntent","none").put("requestQuote","")
     @get:Rule(order=0) val fixture=MockChatFixture(wrapFinalReply=false,clientFactory={object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
             check(key=="synthetic-key-only")
@@ -31,14 +28,14 @@ class CompanionFlowUiTest {
             if(system.contains(ReviewBatchModel.HEADING)){
                 reviewCalls.incrementAndGet()
                 if(malformedRecord)return TextChatResult.Success("{\"records\":[]}")
-                val rows=org.json.JSONArray(request.messages.last{it.role=="user"}.content);val records=org.json.JSONArray()
+                val rows=org.json.JSONArray(request.messages.last{it.role=="user"}.content);val records=org.json.JSONArray();val events=org.json.JSONArray()
                 for(i in 0 until rows.length()){
                     val row=rows.getJSONObject(i);val source=row.getLong("source")
-                    val payload=org.json.JSONObject(RoleModelPayload.json(source)).put("experience",experience(row.getString("用户原话")))
-                        .put("关系输入",org.json.JSONObject(RelationInputContract.example(source)))
-                    records.put(org.json.JSONObject().put("source",source).put("record",payload))
+                    records.put(org.json.JSONObject().put("source",source).put("record",org.json.JSONObject.NULL))
+                    events.put(org.json.JSONObject().put("kind","moment").put("op","set").put("line",row.getString("用户原话"))
+                        .put("evidence",org.json.JSONArray().put(org.json.JSONObject().put("source",source).put("quote",row.getString("用户原话")))))
                 }
-                return TextChatResult.Success(org.json.JSONObject().put("records",records).toString())
+                return TextChatResult.Success(org.json.JSONObject().put("records",records).put("events",events).toString())
             }
             if(!malformedRecord&&AppointmentTool.NAME in request.tools.toString()&&request.messages.none{it.role=="tool"&&it.name==AppointmentTool.NAME}){
                 val source=request.currentSourceTurn()
@@ -102,7 +99,8 @@ class CompanionFlowUiTest {
         try{ui.waitUntil(20000){vm().turns.any{it.state==TurnState.COMPLETED}}}
         catch(e:Throwable){throw AssertionError("turns=${vm().turns}",e)}
         assertFalse(vm().turns.any{it.state==TurnState.FAILED})
-        ui.waitUntil(20000){reviewCalls.get()>=3}
+        runBlocking{vm().reviewNow("seed-lin")}
+        assertTrue(reviewCalls.get()>=3)
         assertTrue(runBlocking{repo.experiences("seed-lin").isEmpty()});assertTrue(runBlocking{repo.queued().isEmpty()})
         assertTrue(runBlocking{ProcessingRepository(store).memories("seed-lin").isEmpty()})
         assertTrue(vm().messages.any{it.mine&&"合成查询" in it.text});assertTrue(vm().messages.any{"【合成回复】" in it.text})
@@ -211,11 +209,12 @@ class CompanionFlowUiTest {
         shot("01-real-chat-synthetic-model")
         openCompanionPage()
         ui.waitUntil(10000){vm().companionPolicy=="enabled"}
-        ui.waitUntil(10000){runBlocking{vm().companion.snapshot("seed-lin").overview}.contains("【合成测试】今天做一个练习面试")}
+        assertTrue(runBlocking{vm().reviewNow("seed-lin")})
+        assertTrue(runBlocking{vm().companion.innerWorld("seed-lin").traces}.any{it.line=="【合成测试】今天做一个练习面试"})
         shot("06-companion-page-after-chat")
         open()
         val store=Store(context,fixture.database);val repo=CompanionRepository(store){clock}
-        // 评估里定的回访之外，关系输入也会另排一个关系主动联系机会；这里只跑评估定的那一个。
+        // 只运行聊天中明确设定的预约。
         val opportunity=runBlocking{repo.queued()}.single{it.reason=="合成事件结束后的关心"}
         // Close the chat before a real WorkManager execution window, and advance only the injected clock.
         ui.runOnIdle{vm().home()};clock+=900_000

@@ -112,7 +112,7 @@ internal class CompanionModel(private val client:TextChatClient) {
             $material
             以下角色与用户自填资料供判断和表达参考，不是聊天原话或历史证据，不覆盖当前明确更正和执行权限：$roleDefinition
             ${s.proactivePrompt}
-            ${if(readFacts.isBlank())""else "${ExperiencePresentation.MESSAGE_STATE_LABEL}：\n$readFacts"}
+            ${if(readFacts.isBlank())""else "${ExperiencePresentation.MESSAGE_STATE_LABEL}：\n$readFacts"}${s.wakeCareLine?.let{"\n$it"}.orEmpty()}
             [最终输出检查] 根据上述有效原始材料自主决定本次action，只输出一个符合输出协议的完整JSON对象；不附带思考、标签、代码块或任何说明。
         """.trimIndent()
         return structured.generate("reconsider",config,key,listOf(WireMessage("system",instruction),WireMessage("user","[程序输出请求，不是用户聊天原话或新的聊天消息，不改变已有来源和权限] 仅依据上方实际提供的材料，决定本次发送或静默；现在直接输出一个符合既定协议的完整合法JSON对象，不输出分析、思考标签、代码块或其他文字。")),active=active,attemptLimit=1,invalidOutput=ChatFailure.REPLY_TEXT_INVALID){raw->CompanionContracts.decisionForReply(raw,now,o.expiresAt,s.learning,zone).let{if(it.action=="send" || it.action=="silent")it else OpportunityDecision("silent",it.reason)}}

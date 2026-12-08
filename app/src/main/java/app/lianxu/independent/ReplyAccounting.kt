@@ -111,28 +111,17 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
             batch to ReplyAccountingQueue.frozen(db,role,batch)
         }?:return true
         val valid=repo.read{db->items.filter{ReplyAccountingQueue.valid(db,it)}}
-        if(companion.relationship(role).attributionIncomplete){
-            Diagnostics.event("reply.accounting.blocked",mapOf("batch" to id,"reason" to "RELATIONSHIP_ATTRIBUTION_UNVERIFIED"))
-            CompanionRuntime.changed()
-            return false // Keep frozen raw rounds pending; do not spend a model call or mark them reviewed.
-        }
-        val snapshot=companion.snapshot(role).let{it.copy(sources=it.sources.filter{r->r.turnId<=(items.lastOrNull()?.source?.turnId?:0)})}
+        val snapshot=companion.reviewSnapshot(role)
         val job=currentCoroutineContext().job
         fun unchanged()=job.isActive&&epoch==AppMutationGate.epoch()&&companion.accountingCurrent(store.readableDatabase,snapshot)&&valid.all{ReplyAccountingQueue.valid(store.readableDatabase,it)}
-        if(valid.isEmpty())return companion.finishReviewBatch(batch,items,emptyMap(),snapshot,AppServices.companionClock(),::unchanged)
+        if(valid.isEmpty())return companion.finishReviewBatch(batch,items,emptyMap(),snapshot,AppServices.companionClock(),active=::unchanged)
         val credential=access.reviewCredential()?:return false
         fun active()=unchanged()&&access.reviewCurrent(credential.stamp)
         val first=valid.first().source
-        val before=companion.roleContext(role,first).beforeCurrent()
-        val extra=repo.read{db->val seen=valid.flatMap{it.readSources}.toSet()
-            val resolve=RelationshipRecall.resolver(repo,db,role,AppServices.companionClock())
-            before.relationInputs.filter{it.source in seen&&companion.refCurrent(db,it.source)&&CompanionRepository.aiAllowed(db,role,it.source.turnId)}.mapNotNull{row->
-                before.relationState?.let{state->resolve(row.source).takeIf{it.isNotBlank()}?.let{RelationshipRecall.event(row,state,it)}}
-            }
-        }
-        val view=before.copy(knownSources=before.knownSources.filterKeys{it<=first.turnId},facts=before.facts.filter{it.source.turnId<first.turnId},relationRecent=(before.relationRecent+extra).distinctBy{it["消息"]})
         val now=AppServices.companionClock()
-        val records=try{ReviewBatchModel(client).review(credential.config,credential.key,valid,view,snapshot.roleProfile,now,allowInnerNote=batch.remaining.isEmpty(),active=::active)}
+        val (targets,learning)=repo.read{db->InnerEvents.view(db,role,InnerPurpose.NOW,now).thoughts to
+            companion.roleContext(db,role,first,innerReview=true).beforeCurrent().learning}
+        val result=try{ReviewBatchModel.run(client,credential.config,credential.key,batch,valid,targets,learning,snapshot.roleProfile,now,::active)}
         catch(e:CompanionModelFailure){
             if(e.failure==ChatFailure.CONTEXT_CAPACITY){
                 val split=valid.size>1&&repo.tx{db->active()&&ReplyAccountingQueue.splitForCapacity(db,role,batch)}
@@ -141,7 +130,7 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
             }
             throw e
         }
-        val saved=companion.finishReviewBatch(batch,items,records,snapshot,now,::active)
+        val saved=companion.finishReviewBatch(batch,items,result.records,snapshot,now,result.events,::active)
         if(saved)CompanionRuntime.changed()
         return saved
     }

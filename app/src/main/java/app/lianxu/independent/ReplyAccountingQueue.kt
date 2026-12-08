@@ -32,12 +32,13 @@ internal object ReplyAccountingQueue {
     }
     data class Item(val turn:ChatTurn,val source:SourceRef,val input:String,val spoken:String,val at:Long,val state:String,val readSources:List<SourceRef> = emptyList())
     data class Member(val task_id:String,val revision:Long,val attempt:Int,val state:String,val inputHash:String,val spokenLength:Int,val spokenHash:String,val readSources:List<SourceRef>)
-    data class Batch(val id:String,val members:List<Member>,val remaining:List<Member> = emptyList(),val manual:Boolean=false){
+    data class Batch(val id:String,val members:List<Member>,val remaining:List<Member> = emptyList(),val manual:Boolean=false,val segmentId:String?=null,val usedSlots:Set<Int>?=null){
+        val segment get()=segmentId?:id
         /** Only a failed capacity check may split. Every frozen member remains in original order. */
         fun smaller():Batch?=if(members.size<2)null else copy(members=members.take(members.size/2),remaining=members.drop(members.size/2)+remaining)
     }
     private fun signature(item:Item)=stableDigest(item.input+"\u0000"+item.spoken)
-    private fun rows(db:SQLiteDatabase,role:String,pendingOnly:Boolean):List<Item> = db.rawQuery("SELECT t.id,t.user_message_id,t.assistant_message_id,t.state,t.attempt,t.config_id,t.source_revision,u.body,u.created,a.body,p.value FROM chat_turns t JOIN preferences p ON p.key=?||t.id JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id WHERE t.friend_id=? "+(if(pendingOnly)"""AND p.value LIKE '%"state":"pending"%' """ else "")+"ORDER BY t.user_message_id",arrayOf(PREFIX,role)).use{c->buildList{
+    private fun rows(db:SQLiteDatabase,role:String,pendingOnly:Boolean,tasks:List<String> = emptyList()):List<Item> = db.rawQuery("SELECT t.id,t.user_message_id,t.assistant_message_id,t.state,t.attempt,t.config_id,t.source_revision,u.body,u.created,a.body,p.value FROM chat_turns t JOIN preferences p ON p.key=?||t.id JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id WHERE t.friend_id=? "+(if(tasks.isNotEmpty())"AND t.id IN ("+tasks.joinToString(","){"?"}+") " else if(pendingOnly)"""AND p.value LIKE '%"state":"pending"%' """ else "")+"ORDER BY t.user_message_id",(listOf(PREFIX,role)+tasks).toTypedArray()).use{c->buildList{
         while(c.moveToNext()){
             val m=gson.fromJson(c.getString(10),Marker::class.java)
             val t=ChatTurn(c.getString(0),role,c.getLong(1),if(c.isNull(2))null else c.getLong(2),TurnState.valueOf(c.getString(3)),c.getInt(4),c.getString(5),null)
@@ -47,11 +48,11 @@ internal object ReplyAccountingQueue {
     fun pending(db:SQLiteDatabase,role:String)=rows(db,role,true)
     fun ready(item:Item)=item.state in setOf("COMPLETED","SUPERSEDED","FAILED","CANCELLED","INTERRUPTED","stale")
     /** Review alone may use a saved failed prefix; memory-summary eligibility stays unchanged. */
-    fun valid(db:SQLiteDatabase,item:Item):Boolean = item.state!="stale"&&CompanionRepository.aiAllowed(db,item.source.characterId,item.source.turnId)&&db.rawQuery("SELECT 1 FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id LEFT JOIN message_state us ON us.message_id=t.user_message_id LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id WHERE t.id=? AND t.friend_id=? AND t.source_revision=? AND u.body=? AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0 AND substr(COALESCE(a.body,''),1,?)=?",arrayOf(item.turn.id,item.source.characterId,item.source.version.toString(),item.input,item.spoken.codePointCount(0,item.spoken.length).toString(),item.spoken)).use{it.moveToFirst()}
+    fun valid(db:SQLiteDatabase,item:Item):Boolean = item.state!="stale" && (item.turn.assistantMessageId?.let{CompanionRepository.aiAllowed(db,item.source.characterId,it)}!=false) &&CompanionRepository.aiAllowed(db,item.source.characterId,item.source.turnId)&&db.rawQuery("SELECT 1 FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id LEFT JOIN message_state us ON us.message_id=t.user_message_id LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id WHERE t.id=? AND t.friend_id=? AND t.source_revision=? AND u.body=? AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0 AND substr(COALESCE(a.body,''),1,?)=?",arrayOf(item.turn.id,item.source.characterId,item.source.version.toString(),item.input,item.spoken.codePointCount(0,item.spoken.length).toString(),item.spoken)).use{it.moveToFirst()}
     fun batch(db:SQLiteDatabase,role:String):Batch?=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(batchKey(role))).use{if(it.moveToFirst())gson.fromJson(it.getString(0),Batch::class.java).let{b->b.copy(remaining=b.remaining.orEmpty())}else null}
     /** Only the already-shown prefix captured at claim time belongs to this batch. */
     fun frozen(db:SQLiteDatabase,role:String,batch:Batch):List<Item> {
-        val current=rows(db,role,false).associateBy{it.turn.id}
+        val current=batch.members.map{it.task_id}.chunked(400).flatMap{rows(db,role,false,it)}.associateBy{it.turn.id}
         return batch.members.mapNotNull{m->current[m.task_id]?.let{freeze(it,m)}}
     }
     internal fun freeze(row:Item,m:Member):Item {
@@ -131,11 +132,11 @@ internal object ReplyAccountingQueue {
         val next=expected.smaller()?:return false
         put(db,batchKey(role),next);return true
     }
-    fun finish(db:SQLiteDatabase,role:String,expected:Batch,completedAt:Long?){
+    fun finish(db:SQLiteDatabase,role:String,expected:Batch,completedAt:Long?,used:Set<Int> = emptySet()){
         check(batch(db,role)==expected)
         if(completedAt!=null)put(db,LOCAL_PREFIX+role,completedAt)
         if(expected.remaining.isEmpty())db.delete("preferences","key=?",arrayOf(batchKey(role)))
-        else put(db,batchKey(role),expected.copy(id=UUID.randomUUID().toString(),members=expected.remaining,remaining=emptyList()))
+        else put(db,batchKey(role),expected.copy(id=UUID.randomUUID().toString(),segmentId=expected.segment,usedSlots=expected.usedSlots.orEmpty()+used,members=expected.remaining,remaining=emptyList()))
     }
     fun roles(db:SQLiteDatabase)=db.rawQuery("""
         SELECT t.friend_id FROM chat_turns t JOIN preferences p ON p.key=?||t.id WHERE p.value LIKE '%"state":"pending"%'

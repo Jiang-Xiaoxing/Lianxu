@@ -18,7 +18,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private val deletedReceiptId=Regex("deleted:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
     private val base=RoleArchive.tables.keys.toList()
     private val extra=listOf("processing_policies","memory_batches","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","memory_recall_state","chat_memory_pills","chat_images","image_observations","message_stickers")
-    private val companionTables=listOf("companion_state","companion_sources","companion_blocks","companion_uses","companion_opportunities","companion_receipts","companion_action_learning")
+    private val companionTables=listOf("companion_state","companion_sources","companion_blocks","companion_uses","companion_opportunities","companion_receipts","companion_action_learning","inner_legacy","inner_events","inner_evidence")
     private val order=base+extra+companionTables
     // One-off migration markers travel as global settings, so a full backup never stops on them and a restore never reruns the migration.
     private val globalKeys=setOf(ToolboxPreferences.THEATER_KEY,ReplyDelay.KEY,DailyPlanSettings.KEY,ContactSchedule.WAKE,ContactSchedule.FOLLOW,ContactSchedule.CAP,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
@@ -61,6 +61,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
         val tables=JsonObject();order.forEach{table->tables.add(table,if(table=="companion_uses")JsonArray() else rows(db,table,id))}
+        InnerArchive.prepare(db,id,tables)
         // A pill whose anchor message is not in this export could never be placed after restore.
         val messageIds=tables["messages"].asJsonArray.map{it.asJsonObject["id"].asLong}.toSet()
         run{
@@ -448,7 +449,17 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val messages=tables["messages"].asJsonArray.associate{it.asJsonObject["id"].asLong to ++next}
         tables["companion_opportunities"]?.asJsonArray?.forEach{val old=it.asJsonObject["id"].asString;strings[old]=(if(old.startsWith("daily:manual:"))"daily:manual:" else if(old.startsWith("daily:"))"daily:" else "")+UUID.randomUUID()}
         tables["image_observations"]?.asJsonArray?.forEach{strings[it.asJsonObject["id"].asString]=UUID.randomUUID().toString()}
-        val map=BackupRemapper(oldId,id,strings,messages)
+        val events=tables["inner_events"]?.asJsonArray?.map{it.asJsonObject}.orEmpty()
+        fun remapIds(values:List<String>):Map<String,String>{
+            val originals=values.distinct().sorted()
+            return originals.zip(originals.map{UUID.randomUUID().toString()}.sorted()).toMap()
+        }
+        val eventMap=remapIds(events.map{it["event_id"].asString})
+        val segmentMap=remapIds(events.map{it["segment_id"].asString}+listOfNotNull(role["preferences"].asJsonObject[ReplyAccountingQueue.batchKey(oldId)]?.let{
+            val b=JsonParser.parseString(it.asString).asJsonObject
+            b["segmentId"]?.takeUnless{it.isJsonNull}?.asString?:b["id"]?.asString
+        }))
+        val map=BackupRemapper(oldId,id,strings,messages,eventMap,segmentMap)
         db.insertOrThrow("friends",null,cv(map.json(role["character"]).asJsonObject.apply{addProperty("id",id)}))
         role["assets"].asJsonArray.forEach{v->checkpoint();val a=v.asJsonObject;if(ResearchBackup.matches(a))return@forEach;val key=a["entry"].asString;BackupAssetIO.open(files,key).use{RoleAssets.restoreStream(db,id,a["path"].asString,a["kind"].asString,a["mime"].asString,it,BackupAssetIO.length(files,key),hashes.getValue(key),checkpoint)}}
         for(table in order-"companion_uses"){for(value in (tables[table]?.asJsonArray?:JsonArray())){checkpoint();val row=map.json(if(table=="memory_operations")portableOperation(value.asJsonObject)else value).asJsonObject
@@ -458,7 +469,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ResearchBackup.restore(db,id,tables,role["assets"].asJsonArray,files,messages,strings)
         role["preferences"].asJsonObject.entrySet().forEach{(key,value)->pref(db,map.preferenceKey(key),if(key.startsWith(ChatToolJournal.PREFIX))map.toolDisplayValue(value.asString) else map.preferenceValue(value.asString))}
         ChatUnread.markRestored(db,id)
-        CompanionRepository(store).relationship(db,id)
+        if(!tables.has("inner_legacy"))InnerEvents.markLegacy(db,id)
+        InnerArchive.verify(db,id,tables)
     }
     private fun pref(db:SQLiteDatabase,key:String,value:String){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",value)},SQLiteDatabase.CONFLICT_REPLACE)}
     private suspend fun <T> read(block:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO){AppMutationGate.read{val db=store.readableDatabase;db.beginTransaction();try{block(db)}finally{db.endTransaction()}}}
@@ -469,7 +481,7 @@ internal fun backupPurposeSelections(json:JsonObject):Map<ModelPurpose,String> =
     purpose to value.asString
 }
 
-internal class BackupRemapper(private val old:String,private val id:String,private val strings:Map<String,String>,private val messages:Map<Long,Long>){
+internal class BackupRemapper(private val old:String,private val id:String,private val strings:Map<String,String>,private val messages:Map<Long,Long>,private val events:Map<String,String> = emptyMap(),private val segments:Map<String,String> = emptyMap()){
     private val numeric=setOf("message_id","question_message_id","source_user_id","user_message_id","assistant_message_id","after_message_id","user_id","assistant_id","turn","turnId","cursor","boundary","source_id","turn_source","targets","messageId","actionMessage","replyId","afterMessage")
     private val ids=setOf("id","request","task","task_id","batch_id","batch","candidate_id","target_id","memory_id","result_id","source","target","sourceId","targetId","observation_id","memoryIds","retainedIds","opportunity_id")
     fun json(v:JsonElement,key:String=""):JsonElement=when{
@@ -477,7 +489,7 @@ internal class BackupRemapper(private val old:String,private val id:String,priva
         v.isJsonArray->JsonArray().apply{v.asJsonArray.forEach{add(json(it,key))}}
         v.isJsonNull->JsonNull.INSTANCE
         v.asJsonPrimitive.isNumber&&(key in numeric||key=="id")->JsonPrimitive(if(v.asLong==0L)0L else messages[v.asLong]?:error("原话编号无法映射"))
-        v.asJsonPrimitive.isString->{val s=v.asString;when{key in setOf("json","proposal")->JsonPrimitive(json(JsonParser.parseString(s)).toString());key in setOf("friend_id","friendId","character","character_id","characterId","conversation","role")&&s==old->JsonPrimitive(id);key in ids->JsonPrimitive(if(key=="id"&&s==old)id else strings[s]?:s);key=="owner_session"->JsonPrimitive("");else->v.deepCopy()}}
+        v.asJsonPrimitive.isString->{val s=v.asString;when{key in setOf("event_id","target_event_id","prev_event_id","inner_care_event_id")->JsonPrimitive(events.getValue(s));key in setOf("segment_id","segmentId")->JsonPrimitive(segments.getValue(s));key in setOf("json","proposal")->JsonPrimitive(json(JsonParser.parseString(s)).toString());key in setOf("friend_id","friendId","character","character_id","characterId","conversation","role")&&s==old->JsonPrimitive(id);key in ids->JsonPrimitive(if(key=="id"&&s==old)id else strings[s]?:s);key=="owner_session"->JsonPrimitive("");else->v.deepCopy()}}
         else->v.deepCopy()
     }
     fun preferenceKey(key:String):String {

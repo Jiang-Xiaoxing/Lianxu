@@ -121,6 +121,22 @@ object CompanionPrompt {
         append("[表达方式]\n${expand(prompts.expression.ifBlank{DEFAULT_EXPRESSION},friend,persona)}\n")
         if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
     }
+    internal suspend fun withInnerReferences(base:PromptBuild.Ready,candidates:List<Pair<InnerEvent,String>>,
+                                             fits:suspend(TextChatRequest)->Boolean):Pair<PromptBuild.Ready,List<String>>{
+        var ready=base
+        val selected=mutableListOf<String>()
+        for((event,text) in candidates){
+            val messages=ready.request.messages.toMutableList()
+            messages.add(messages.indexOfLast{it.role=="user"},WireMessage("system",text))
+            val request=ready.request.copy(messages=messages)
+            if(fits(request)){
+                ready=ready.copy(request=request,estimatedInputTokens=ready.estimatedInputTokens+ConservativeTokens.tokens(text)+8)
+                selected+=event.id
+            }
+        }
+        return ready to selected
+    }
+
     fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null):PromptBuild {
         require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null||inputSticker!=null)
         // Each persisted user input is a summarizable source, including a stopped user-only turn.

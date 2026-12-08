@@ -10,11 +10,11 @@ internal data class CompanionSnapshot(val role:String,val epoch:Long,val policyV
     val sources:List<SourceRef>,val prompt:String,val policy:String,val overview:String="",val learning:List<RoleLearningState> = emptyList(),val references:List<PromptReference> = emptyList(),
     val persona:UserPersona=UserPersona(),val roleProfile:String="",val replyPrompt:String="",val hasExperiences:Boolean=false,
     /** Proactive contact: shared numeric state and evidence, no canned summary or template tone. */
-    val proactivePrompt:String="",val accountingRevision:String="",val contactMemories:Map<String,Int>?=null)
+    val proactivePrompt:String="",val contactMemories:Map<String,Int>?=null,val innerVersions:List<String>?=null,val wakeCare:String?=null,val wakeCareLine:String?=null)
 internal data class CompanionOpportunity(val id:String,val role:String,val source:Long,val revision:Long,val epoch:Long,
     val policyVersion:Long,val notBefore:Long,val expiresAt:Long,val reason:String,val state:String,val attempt:Int,val kind:String="history",val number:Int?=null,val repeats:Boolean=false,val memoryId:String?=null,val localMinute:Int=0)
 internal data class CompanionReceipt(val messageId:Long,val readAt:Long?,val requestedAt:Long?,val observedAt:Long?,val clickedAt:Long?,val delivery:String)
-private class ReviewAttributionUnavailable:IllegalStateException()
+
 
 /** One phone-local authority. Network work must happen outside these transactions. */
 internal class CompanionRepository(internal val store:Store,private val now:()->Long=System::currentTimeMillis) {
@@ -152,15 +152,18 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val materialNow=now()
         var remaining=tokenBudget.coerceAtLeast(0)
         val selected=ranked.take(repo.memoryRules(db).first.relatedCount).filter{r->val cost=ConservativeTokens.tokens(ExperiencePresentation.experience(r.first,r.second,r.third.first.memory,materialNow)+"\n");if(cost<=remaining){remaining-=cost;true}else false}
-        val relation=relationship(db,role)
-        val roleState=roleContext(db,role,cache=cache,relationView=relation)
+        val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(role))).use{if(it.moveToFirst())RolePromptStore.decode(it.getString(0))else RolePrompts()}
+        val template=RelationTemplate.named(prompts.relationTemplate)?:RelationTemplate.STEADY
+        val changes=RelationStorage.read(db,role).changes
+        val parameters=changes.lastOrNull{it.at<=materialNow}?.new?:changes.firstOrNull()?.old?:template.parameters
+        val roleState=roleContext(db,role,cache=cache,innerReview=true)
         // The reply round uses this body without the tone line; the control lookup keeps the full body.
         // Reply and proactive contact share the same state/evidence, without a prescribed tone.
         val contactFacts=contactFacts(db,role,materialNow)
         val contactBoundary=if(s.third=="enabled")ExperiencePresentation.permission(s.third)+"；记下的时间只是再次考虑的机会，不保证提醒或送达。" else ""
         fun legacy(includeTone:Boolean,includeMessageState:Boolean=true)=buildString{
-            append("[${RelationshipPrompt.LABEL}]\n").append(relation.modelMaterial).append("\n")
-            if(includeTone)append(relation.template.prompt(relation.parameters)).append("\n")
+
+            if(includeTone)append(template.prompt(parameters)).append("\n")
             if(selected.isNotEmpty())append("[以前记下的经历，只在有关时参考；对方更正或要求忘掉时，以有效记录为准]\n")
             selected.forEach{(ref,created,p)->append(ExperiencePresentation.experience(ref,created,p.first.memory,materialNow)).append('\n')}
             if(latest!=null)append("${ExperiencePresentation.at(latest.second,materialNow)}，当时观察到对方看起来${ExperiencePresentation.emotion(latest.third.first.emotion)}；这是过去的观察，不能断言现在仍然如此。\n${ExperiencePresentation.REFS}\n这次心情观察：${ExperiencePresentation.reference(latest.first)}\n")
@@ -181,7 +184,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val viewBudget=minOf(tokenBudget.coerceAtLeast(0),4096)
         val stateView=if(adaptive)AdaptiveContext.roleView(roleState,query,viewBudget/2,semantic)else roleState
         val contextRefs=buildList{
-            add(PromptReference(RelationshipPrompt.LABEL,relation.modelMaterial,true));add(PromptReference(CompanionPrompt.TONE_LABEL,relation.template.prompt(relation.parameters),true))
+            add(PromptReference(CompanionPrompt.TONE_LABEL,template.prompt(parameters),true))
             add(PromptReference("当前权限与交流边界","$contactBoundary${ExperiencePresentation.READ_STATE_RULE}未回复不扣信任，不能威胁或惩罚。",true))
             if(contactFacts.isNotBlank())add(PromptReference(ExperiencePresentation.MESSAGE_STATE_LABEL,contactFacts,true))
             add(PromptReference("本轮可用的角色状态","下面是过去的理解，以及仍有效的看法和习惯；没有提到的事不代表从未发生。\n"+stateView.prompt(materialNow),priority=1.1))
@@ -192,16 +195,19 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val proactivePrompt=(if(adaptive)AdaptiveContext.references(query,proactiveReferences(contextRefs),viewBudget).joinToString("\n\n"){it.label+":\n"+it.text}
             else legacy(false,includeMessageState=false))
         val persona=store.persona(db)
-        val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(role))).use{if(it.moveToFirst())RolePromptStore.decode(it.getString(0))else RolePrompts()}
         val profile=CompanionPrompt.profile(repo.friend(db,role),prompts,persona)
-        return CompanionSnapshot(role,s.first,s.second,repo.characterStamp(db,role),refs,prompt,s.third,overview,roleState.learning,contextRefs,persona,profile,replyPrompt,selected.isNotEmpty(),proactivePrompt,stableDigest(gson.toJson(RelationStorage.read(db,role))))
+        return CompanionSnapshot(role,s.first,s.second,repo.characterStamp(db,role),refs,prompt,s.third,overview,roleState.learning,contextRefs,persona,profile,replyPrompt,selected.isNotEmpty(),proactivePrompt)
     }
     internal fun current(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val st=state(db,s.role)
-        return st.first==s.epoch&&st.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&contactMemoriesCurrent(db,s)
+        return st.first==s.epoch&&st.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&contactMemoriesCurrent(db,s) && (s.innerVersions.isNullOrEmpty() || InnerEvents.view(db,s.role,InnerPurpose.CHAT,now()).current.map{it.id}.containsAll(s.innerVersions))
     }
     private fun contactMemoriesCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val versions=s.contactMemories?:return true
+        if(s.learning.isNotEmpty()){
+            val available=roleContext(db,s.role,innerReview=true).learning.filter{it.eligible}.associateBy{it.id}
+            if(s.learning.any{prior->available[prior.id]?.let{it.source==prior.source && it.version==prior.version}!=true})return false
+        }
         if(versions.isEmpty())return true
         val rows=versions.keys.mapNotNull{repo.memory(db,s.role,it)}
         return repo.usableMemories(db,s.role,rows).filter{it.life==MemoryLife.ACTIVE && (it.expiresAt?:Long.MAX_VALUE)>now()}.associate{it.id to it.version}==versions
@@ -222,7 +228,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val recordIssues=proposal.recordIssues.orEmpty().toMutableList()
         val relationIssues=proposal.relationIssues.orEmpty().toMutableList()
         val source=SourceRef(turn.friendId,turn.userMessageId,revision)
-        val flow=proposal.understanding?.let{RoleRecordSanitizer.sanitize(it,roleContext(db,turn.friendId,source),input){field,code->
+        val flow=proposal.understanding?.let{RoleRecordSanitizer.sanitize(it,roleContext(db,turn.friendId,source,innerReview=accounting),input){field,code->
             recordIssues+=RelationIssue(field,code);Diagnostics.event("role.input.ignored",mapOf("field" to field,"code" to code))
         }}?.takeIf{it.hasRecords()}
         val relation=proposal.relationInput?.takeIf{row->
@@ -256,59 +262,69 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         return true
     }
     /** New inputs do not invalidate background work. Withdrawals, profile and permissions still do. */
+    internal suspend fun reviewSnapshot(role:String)=repo.read{db->
+        val state=state(db,role)
+        val persona=store.persona(db)
+        val profile=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(role))).use{if(it.moveToFirst())RolePromptStore.decode(it.getString(0))else RolePrompts()}
+        CompanionSnapshot(role,state.first,state.second,repo.characterStamp(db,role),emptyList(),"",state.third,persona=persona,
+            roleProfile=CompanionPrompt.profile(repo.friend(db,role),profile,persona))
+    }
     internal fun accountingCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val current=state(db,s.role)
-        return current.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&s.accountingRevision==stableDigest(gson.toJson(RelationStorage.read(db,s.role)))
+        return current.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)
     }
-    internal suspend fun finishReviewBatch(batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,records:Map<Long,com.google.gson.JsonObject?>,s:CompanionSnapshot,reviewAt:Long,active:()->Boolean):Boolean=try{repo.tx{db->
+    internal suspend fun finishReviewBatch(batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,records:Map<Long,com.google.gson.JsonObject?>,s:CompanionSnapshot,reviewAt:Long,events:List<InnerEvent> = emptyList(),active:()->Boolean):Boolean=repo.tx{db->
         if(ReplyAccountingQueue.batch(db,s.role)!=batch||!active()||!accountingCurrent(db,s))return@tx false
-        if(relationship(db,s.role).attributionIncomplete)return@tx false
+        val targets=events.mapNotNull{it.previous}.toSet()
+        if(targets.isNotEmpty() && !InnerEvents.view(db,s.role,InnerPurpose.NOW,now()).thoughts.map{it.id}.containsAll(targets))return@tx false
         val current=ReplyAccountingQueue.frozen(db,s.role,batch)
         if(current!=items)return@tx false
         check(records.keys==items.filter{ReplyAccountingQueue.valid(db,it)}.map{it.source.turnId}.toSet())
-        val noteCount=records.values.count{it?.get("innerNote")?.isJsonPrimitive==true}
-        require(noteCount<=1 && (noteCount==0 || batch.remaining.isEmpty()))
         for(item in items){
             if(ReplyAccountingQueue.valid(db,item)){
-                val cached=db.rawQuery("SELECT proposal FROM companion_sources WHERE role=? AND source_id=? AND revision=?",arrayOf(s.role,item.source.turnId.toString(),item.source.version.toString())).use{if(it.moveToFirst())gson.fromJson(it.getString(0),ExperienceProposal::class.java)else null}
                 val record=records[item.source.turnId]
-                val seen=item.readSources.filter{refCurrent(db,it)&&aiAllowed(db,s.role,it.turnId)}.map{it.turnId}.toSet()
-                require(record==null || record.size()>0)
-                val light=record!=null && !record.has("experience")
-                val parsed=record?.let {
-                    val facts=ExperienceProposal(interpretationUnknown=!light,claimKind=cached?.claimKind?:"interaction")
-                    RoleRecordParser.parse(it.toString(),item.input,facts,roleContext(db,s.role,item.source).beforeCurrent(),
-                        reviewAt,item.at,false,false,seen,cached?.takeIf{p->p.controlChecked},lightReview=light).reply
+                if(record!=null){
+                    require(record.keySet()==setOf("learning"))
+                    val cached=db.rawQuery("SELECT proposal FROM companion_sources WHERE role=? AND source_id=? AND revision=?",arrayOf(s.role,item.source.turnId.toString(),item.source.version.toString()))
+                        .use{if(it.moveToFirst())gson.fromJson(it.getString(0),ExperienceProposal::class.java) else null}
+                    val base=cached?:ExperienceProposal(claimKind="interaction")
+                    val context=roleContext(db,s.role,item.source,innerReview=true).beforeCurrent()
+                    val reviewed=RoleUnderstandingContract.parse(record.toString(),item.input,ExperienceProposal(),context,reviewAt,false,false,lenient=true,learningOnly=true)
+                    reviewed.learning?.let{learning->
+                        val old=base.understanding
+                        val flow=if(old==null)reviewed.copy(revision=item.turn.attempt) else old.copy(learning=learning,
+                            dependencies=(old.dependencies+reviewed.dependencies).distinct(),revision=item.turn.attempt)
+                        check(saveProposal(db,item.turn,item.source.version,base.copy(understanding=flow),s,true))
+                    }
                 }
-                val immediateFuture=cached?.understanding?.future
-                val flow=parsed?.understanding?.takeIf{it.hasRecords()}?.copy(revision=item.turn.attempt)?.let{f->if(immediateFuture==null)f else f.copy(future=immediateFuture,dependencies=(f.dependencies+immediateFuture.evidence).distinct())}?:cached?.understanding?.takeIf{immediateFuture!=null}
-                val base=if(light) cached?:parsed?.experience else parsed?.experience?:cached
-                val note=record?.get("innerNote")?.takeUnless{it.isJsonNull}?.asString
-                val p=(base?:ExperienceProposal(claimKind="none")).copy(understanding=flow,
-                    innerNote=note?.let{require(ReviewInnerNote.validText(it));ReviewInnerNote(it,reviewAt)},
-                    reconsider=cached?.reconsider,timingReferenceAt=cached?.timingReferenceAt?:reviewAt,appraisalProfileStamp=RoleConsistency.appraisalStamp(s.roleProfile),
-                    relationInput=ReviewBatchModel.relationForCommit(record,parsed?.relationInput,cached?.relationInput),
-                    relationAttempted=true,relationIssues=parsed?.relationIssues.orEmpty(),recordIssues=parsed?.recordIssues.orEmpty(),parameterProposal=cached?.parameterProposal)
-                check(p.control=="none"||cached?.let{it.controlChecked&&it.control==p.control&&it.targets==p.targets}==true)
-                check(saveProposal(db,item.turn,item.source.version,p,s,true))
                 // Immediate actions have already been applied. This transaction only publishes review state.
-                commitAccounting(db,item.turn,item.source.version)
+                db.execSQL("UPDATE companion_sources SET committed=1 WHERE role=? AND source_id=? AND revision=?",arrayOf<Any>(s.role,item.source.turnId,item.source.version))
                 item.turn.assistantMessageId?.let{id->db.insertWithOnConflict("companion_receipts",null,ContentValues().apply{put("message_id",id);put("role",s.role);put("delivery","chat")},SQLiteDatabase.CONFLICT_IGNORE)}
             }
             ReplyAccountingQueue.done(db,item)
         }
-        if(relationship(db,s.role).attributionIncomplete)throw ReviewAttributionUnavailable()
-        ReplyAccountingQueue.finish(db,s.role,batch,if(records.isNotEmpty())now() else null)
+        for(event in events)InnerEvents.insert(db,s.role,event)
+        ReplyAccountingQueue.finish(db,s.role,batch,if(records.isNotEmpty())now() else null,events.map{it.slot}.toSet())
         true
-    }}catch(_:ReviewAttributionUnavailable){
-        // Roll back every proposal and done marker first; preserve only the explicit pause flag.
-        repo.tx{db->RelationFeeling.read(db,s.role)?.let{RelationFeeling.write(db,s.role,it.copy(attributionIncomplete=true))}}
-        Diagnostics.event("reply.accounting.blocked",mapOf("batch" to batch.id,"reason" to "RELATIONSHIP_ATTRIBUTION_UNVERIFIED"))
-        CompanionRuntime.changed()
-        false
     }
 
     /** Raw chat stays visible to its owner; proactive model input follows the same AI-use revocations. */
+    private fun availableCares(db:SQLiteDatabase,role:String):List<InnerEvent>{
+        val candidates=InnerEvents.view(db,role,InnerPurpose.WAKE,now()).thoughts
+        if(candidates.isEmpty())return emptyList()
+        val used=db.rawQuery("SELECT inner_care_event_id FROM companion_receipts WHERE role=? AND inner_care_event_id IS NOT NULL",arrayOf(role)).use{c->
+            buildSet{while(c.moveToNext())add(c.getString(0))}
+        }
+        val appointments=opportunities(db,"role=? AND kind IN ('remind','say') AND state IN ('queued','running','paused')",arrayOf(role))
+        val scheduledSources=appointments.map{it.source}.toMutableSet()
+        db.rawQuery("""SELECT DISTINCT m.json FROM companion_opportunities o JOIN memory_current m
+            ON m.friend_id=o.role AND m.id=o.memory_id WHERE o.role=? AND o.kind IN ('remind','say')
+            AND o.state IN ('queued','running','paused')""",arrayOf(role)).use{c->
+            while(c.moveToNext())StoredMemory.from(org.json.JSONObject(c.getString(0))).evidence.forEach{scheduledSources+=it.source.turnId}
+        }
+        return candidates.filter{care->care.id !in used && care.evidence.none{it.ref.turnId in scheduledSources} &&
+            appointments.none{care.topic=="promise" && MemoryRecall.relevance(it.reason,care.line)>=0.35}}
+    }
     internal suspend fun contactSnapshot(o:CompanionOpportunity,query:String,budget:Int)=repo.read{db->
         val role=o.role
         val policy=state(db,role)
@@ -325,9 +341,18 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
             val cost=ConservativeTokens.tokens(it.text)
             if(cost<=remaining){remaining-=cost;true}else false
         }
-        CompanionSnapshot(role,policy.first,policy.second,repo.characterStamp(db,role),emptyList(),"",policy.third,
+        val care=if(o.kind=="wake")availableCares(db,role).firstOrNull{ConservativeTokens.tokens(InnerEvents.material(it,now()))+8<=remaining} else null
+        if(care!=null)remaining-=ConservativeTokens.tokens(InnerEvents.material(care,now()))+8
+        fun learnedLine(item:RoleLearningState)="变化 ${item.id}（${item.evidenceLabel}，适用范围：${item.scope}）：${item.content}"
+        val learning=if(o.kind=="wake" && remaining>0)roleContext(db,role,innerReview=true).learning
+            .filter{it.eligible}.sortedByDescending{MemoryRecall.relevance(query,it.scope+" "+it.content)}
+            .take(2).filter{item->
+                val cost=ConservativeTokens.tokens(learnedLine(item))+8
+                if(cost<=remaining){remaining-=cost;true}else false
+            } else emptyList()
+        CompanionSnapshot(role,policy.first,policy.second,repo.characterStamp(db,role),emptyList(),"",policy.third,learning=learning,
             persona=persona,roleProfile=CompanionPrompt.profile(repo.friend(db,role),prompts,persona),
-            proactivePrompt=chosen.joinToString("\n"){it.text},contactMemories=chosen.associate{it.id to it.version})
+            proactivePrompt=(chosen.map{it.text}+learning.map(::learnedLine)).joinToString("\n"),wakeCare=care?.id,wakeCareLine=care?.let{InnerEvents.material(it,now())},contactMemories=chosen.associate{it.id to it.version})
     }
     internal suspend fun recentContactRounds(role:String)=repo.read{db->
         db.rawQuery("""SELECT u.id,u.body,u.created,a.id,a.body,a.created FROM chat_turns t
@@ -515,13 +540,18 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun conclude(o:CompanionOpportunity,owner:String,d:OpportunityDecision,s:CompanionSnapshot,executionCurrent:()->Boolean={true},decisionAt:Long=now(),modelCurrent:()->Boolean):Long?=repo.tx{db->
         if(!owned(db,o,owner))return@tx null
         if(!settlePermission(db,o))return@tx null
+        if(s.wakeCare!=null && (o.kind!="wake" || availableCares(db,o.role).none{it.id==s.wakeCare})){
+            db.execSQL("UPDATE companion_opportunities SET state='silent' WHERE id=?",arrayOf(o.id))
+            ContactSchedule.advance(db,o,now())
+            return@tx null
+        }
         if(!modelCurrent()){db.execSQL("UPDATE companion_opportunities SET state='failed' WHERE id=?",arrayOf<Any>(o.id));return@tx null}
         if(!executionCurrent()||pending(db,o.role)||state(db,o.role).first!=o.epoch||s.role!=o.role||s.epoch!=o.epoch||!current(db,s)){
             requeue(db,o);return@tx null
         }
         if(deferNatural(db,o))return@tx null
         // Re-check learning IDs against the authoritative projection at commit time (current(db,s) already holds).
-        val d=CompanionContracts.decisionForReply(gson.toJson(d),decisionAt,o.expiresAt,if(s.contactMemories==null)roleContext(db,o.role).learning else emptyList())
+        val d=CompanionContracts.decisionForReply(gson.toJson(d),decisionAt,o.expiresAt,if(s.contactMemories==null)roleContext(db,o.role).learning else s.learning)
         if(d.action=="defer"){
             require(d.nextAt!=null&&d.nextAt>=decisionAt)
             db.execSQL("UPDATE companion_opportunities SET state='queued',not_before=?,reason=CASE WHEN r_number IS NULL THEN ? ELSE reason END WHERE id=?",arrayOf<Any>(d.nextAt,d.reason,o.id));return@tx null
@@ -530,7 +560,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         ContactSchedule.advance(db,o,now())
         if(d.action!="send")return@tx null
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",o.role);put("body",d.text);put("mine",0);put("created",now())})
-        db.insertOrThrow("companion_receipts",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("opportunity_id",o.id);put("delivery","ready")})
+        db.insertOrThrow("companion_receipts",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("opportunity_id",o.id);put("inner_care_event_id",s.wakeCare);put("delivery","ready")})
         db.insertOrThrow("companion_action_learning",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("considered",ProactiveLearningUse.encode(d.consideredLearningIds));put("used",ProactiveLearningUse.encode(d.usedLearningIds));put("judgment",d.judgmentKind)})
         if(o.kind=="followup" && d.nextAt!=null && d.nextAt-decisionAt in 300000L..10800000L && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)!=0){
             val count=db.rawQuery("""SELECT count(*) FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id
@@ -579,9 +609,9 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun notificationCurrent(id:Long)=repo.tx{db->notificationCurrent(db,id)}
     suspend fun publishIfCurrent(id:Long,publish:()->Boolean):Boolean=repo.tx{db->notificationCurrent(db,id)&&publish()}
     private fun notificationCurrent(db:SQLiteDatabase,id:Long):Boolean {
-        val key=db.rawQuery("SELECT opportunity_id,read_at FROM companion_receipts WHERE message_id=?",arrayOf(id.toString())).use{if(!it.moveToFirst()||!it.isNull(1)||it.isNull(0))return false;it.getString(0)}
+        val (key,care)=db.rawQuery("SELECT opportunity_id,read_at,inner_care_event_id FROM companion_receipts WHERE message_id=?",arrayOf(id.toString())).use{if(!it.moveToFirst()||!it.isNull(1)||it.isNull(0))return false;it.getString(0) to it.getString(2)}
         val o=opportunities(db,"id=?",arrayOf(key)).firstOrNull()?:return false
-        return o.state=="send" && permitted(db,o) && (o.kind=="say" || !pending(db,o.role)) && aiAllowed(db,o.role,id)
+        return (care==null || InnerEvents.view(db,o.role,InnerPurpose.WAKE,now()).thoughts.any{it.id==care}) && o.state=="send" && permitted(db,o) && (o.kind=="say" || !pending(db,o.role)) && aiAllowed(db,o.role,id)
     }
     suspend fun markRead(role:String,id:Long,visible:()->Boolean={true})=repo.tx{db->if(visible())db.execSQL("UPDATE companion_receipts SET read_at=COALESCE(read_at,?) WHERE message_id=? AND role=?",arrayOf<Any>(now(),id,role))}
     suspend fun clicked(role:String,id:Long)=repo.tx{db->db.execSQL("UPDATE companion_receipts SET clicked_at=COALESCE(clicked_at,?) WHERE message_id=? AND role=?",arrayOf<Any>(now(),id,role))}
