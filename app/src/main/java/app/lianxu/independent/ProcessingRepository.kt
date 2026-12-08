@@ -191,7 +191,7 @@ class ProcessingRepository(val store:Store) {
     suspend fun reference(friendId:String,input:String,userMessageId:Long):Pair<List<PromptReference>,List<String>> = tx{db->reference(db,friendId,input,userMessageId)}
     private fun reference(db:SQLiteDatabase,friendId:String,input:String,userMessageId:Long,vectors:Map<String,Double> = emptyMap(),at:Long=AppServices.companionClock(),all:List<StoredMemory> = memories(db,friendId),pending:List<Candidate> = candidates(db,friendId)):Pair<List<PromptReference>,List<String>> {
         val values=usableMemories(db,friendId,all,pending)
-        val clarity=MemoryForgetting.clarities(db,friendId,values,at,ensure=true)
+        val (clarity,lastRecalledAt)=MemoryForgetting.recallMeta(db,friendId,values,at,ensure=true)
         fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describe(m)}
         fun available(m:StoredMemory)=clarity.getValue(m.id)>=20 && body(m).isNotBlank()
         val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{PromptReference("核心记忆 ${it.id}@${it.version}",body(it),true,it.id,sources=it.evidence.map{e->e.source}.toSet())}
@@ -199,14 +199,15 @@ class ProcessingRepository(val store:Store) {
         val limit=if(rules.adaptiveContext)values.size.coerceAtLeast(1)else rules.relatedCount
         val graph=MemoryAssociations(this)
         val coreIds=core.map{it.memoryId}.toSet()
-        val recalled=MemoryRecall.select(friendId,input,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors,::available).sortedWith(compareByDescending<MemoryRecall.Hit>{it.score}.thenByDescending{clarity.getValue(it.memory.id)}).map{hit->
+        val recalled=MemoryRecall.select(friendId,input,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors,
+            minDirect=AdaptiveContext.MIN_RELEVANCE,lastRecalledAt=lastRecalledAt,now=at,associationSlots=MemoryRecall.ASSOCIATION_SLOTS,available=::available).map{hit->
             val m=hit.memory
-            PromptReference("${if(hit.via==null)"关键词记忆" else "关联记忆"} ${m.id}@${m.version}",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score)
+            PromptReference("${if(hit.via==null)"关键词记忆" else "关联记忆"} ${m.id}@${m.version}",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score,associated=hit.via!=null)
         }
         val retainedIds=MemoryReferenceHistory.retain(db,friendId,recentMessageIds(db,friendId))
         val already=(core+recalled).map{it.memoryId}.toSet()
         val retained=retainedIds.mapNotNull{id->values.firstOrNull{it.id==id&&id !in already&&available(it)}}
-            .take((limit-recalled.size).coerceAtLeast(0))
+            .take((limit-recalled.count{!it.associated}).coerceAtLeast(0))
             .map{PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)}
         MemoryReferenceHistory.snapshot(db,friendId,userMessageId,recalled.map{it.memoryId})
         val choices=pending.filter{it.valid}.filter{candidate->

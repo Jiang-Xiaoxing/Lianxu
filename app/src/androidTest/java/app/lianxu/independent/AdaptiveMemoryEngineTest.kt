@@ -86,7 +86,7 @@ class AdaptiveMemoryEngineTest {
         return estimateLocalMessagesTokens(messages)+ConservativeTokens.tokens(com.google.gson.Gson().toJson(request.tools))+request.outputLimit+request.messages.sumOf{it.continuation?.tokenCost?:0}
     }
     @Test fun productionRunnerKeepsSeventyShortRoundsAndRepliesWithoutForegroundAccounting()=runBlocking {
-        turns(70);val config=vault.list().single();vault.save(config.copy(contextTokens=64000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
+        turns(70,size=48);val config=vault.list().single();vault.save(config.copy(contextTokens=64000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
         val history = ChatLedger(store).completedMessages("a").map { it.id.toString() }
         assertEquals(140,history.size)
         var stages=0;var finalMessages=emptyList<String>()
@@ -116,7 +116,7 @@ class AdaptiveMemoryEngineTest {
         assertTrue(summaries>0);assertEquals(1,replies);assertTrue(repo.recentSources("a").size<11);assertEquals(22,store.messages().size)
     }
     @Test fun sameSeventyRoundsAt16kSummarizeWithoutOverflowOrStalling()=runBlocking {
-        turns(70);val config=vault.list().single();vault.save(config.copy(contextTokens=16000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
+        turns(70,size=48);val config=vault.list().single();vault.save(config.copy(contextTokens=16000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
         var summaries=0;var replies=0;var peak=0
         val summary=client{summaries++}
         val transport=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{

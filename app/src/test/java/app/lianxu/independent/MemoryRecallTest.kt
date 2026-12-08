@@ -24,6 +24,45 @@ class MemoryRecallTest {
         assertTrue(MemoryRecall.select("a","garden",rows,edges,1,vectors) { false }.isEmpty())
     }
 
+    @Test fun thresholdsAndCooldownUseEffectiveDirectWithoutBreakingDiagnostics(){
+        fun hits(q:String,text:String,last:Long?=null,vector:Double=0.0)=MemoryRecall.select("a",q,listOf(m("m",text)),emptyList(),1,
+            mapOf("m@1" to vector),minDirect=.12,lastRecalledAt=last?.let{mapOf("m" to it)}?:emptyMap(),now=400_000_000L)
+        assertTrue(hits("我们 那个","我们 那个").isEmpty())
+        assertTrue(hits("我们那个","我们那个").isEmpty())
+        assertTrue(hits("garden","garden "+"filler ".repeat(100)).isEmpty())
+        assertTrue(hits("2026-10-26","约在2026-10-26").single().direct>=1)
+        val fresh=MemoryRecallState(400_000_000L,0,120.0,100.0)
+        assertNull(fresh.lastRecalledAt)
+        assertEquals(.16,hits("x","y",fresh.lastRecalledAt,.16).single().direct,1e-9)
+        assertTrue(hits("x","y",399_999_999L,.16).isEmpty())
+        for((age,cost) in listOf(0L to .12,86_400_000L to .06,259_200_000L to 0.0,-1L to 0.0)){
+            val selected=hits("garden","garden",400_000_000L-age)
+            assertEquals(1-cost,selected.single().direct,1e-9)
+            MemoryRecall.diagnostics(selected)
+        }
+    }
+
+    @Test fun graphSeatsSurviveBothPromptBudgets(){
+        val rows=listOf(m("root","garden"),m("direct","garden"),m("b","tea"),m("c","coffee"),m("d","milk"))
+        val edges=listOf("b","c","d").map{edge("root",it)}
+        fun hits(e:List<MemoryRecall.Edge>)=MemoryRecall.select("a","garden",rows,e,2,minDirect=.12,associationSlots=2)
+        assertEquals(2,hits(emptyList()).size)
+        val recalled=hits(edges)
+        assertEquals(listOf("direct","root","b","c"),recalled.map{it.memory.id})
+        val refs=recalled.map{PromptReference(it.memory.id,it.memory.text,memoryId=it.memory.id,related=true,
+            priority=if(it.via==null)it.score else .08,associated=it.via!=null)}
+        val built=CompanionPrompt.build(Friend("a","朋友",""),RolePrompts(),emptyList(),"garden",refs,relatedLimit=2) as PromptBuild.Ready
+        assertEquals(refs,built.selectedReferences)
+        val directRoom=refs.filterNot{it.associated}.sumOf(AdaptiveContext::cost)
+        val weaker=refs.filter{it.associated}.map{it.copy(memoryId="weak-"+it.memoryId,associated=false,priority=.35)}
+        fun packed(room:Int)=AdaptiveContext.references("garden",refs+weaker,room).map{it.memoryId}
+        assertEquals(listOf("direct","root"),packed(directRoom))
+        assertEquals(listOf("direct","root","b","c"),packed(refs.sumOf(AdaptiveContext::cost)))
+        val cooled=MemoryRecall.select("a","garden",rows,edges,2,minDirect=.12,lastRecalledAt=mapOf("b" to 10),now=11,associationSlots=2)
+        MemoryRecall.diagnostics(cooled)
+        assertTrue(cooled.filter{it.via!=null}.all{it.score>=it.direct})
+    }
+
     @Test fun scoresAllCandidatesIncludingBestAfterNinetySix(){
         val rows=(1..150).map{m("early-$it","garden "+"unrelated ".repeat(80))}+m("zz-best","garden tea")
         assertEquals("zz-best",select("garden tea",rows,limit=1).single().memory.id)

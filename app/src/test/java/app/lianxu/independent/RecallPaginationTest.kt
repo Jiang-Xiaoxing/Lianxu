@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecallPaginationTest {
-    private class Reader:AgentRecallReader {
+    private open class Reader:AgentRecallReader {
         var available=true;var recallCalls=0;var historyCalls=0
         override suspend fun isAvailable(sessionId:String)=available&&sessionId=="a"
         override suspend fun searchRecall(sessionId:String,terms:List<String>,limit:Int):List<AgentRecallCandidate>{
@@ -33,6 +33,33 @@ class RecallPaginationTest {
         assertEquals(true,handler.execute("agent_recall_search",mapOf("query" to "面试"))["success"])
         reader.available=false
         assertEquals(false,handler.execute("agent_recall_search",mapOf("query" to "面试","offset" to 5))["success"])
+    }
+    @Test fun searchTermsKeepCoreRunsAheadOfNoise(){
+        val sentence="星期六约好带着那本设计笔记去城西逛书店顺路喝一杯热燕麦拿铁"
+        val terms=recallSearchTerms("我们 $sentence 木棉书店 这个")
+        assertTrue("我们" !in terms && "这个" !in terms)
+        assertTrue(terms.indexOf("木棉书店") in 1 until terms.indexOf("星期"))
+        assertTrue("星期" in recallSearchTerms(sentence))
+        assertTrue(recallSearchTerms("我们 这个").isNotEmpty())
+    }
+    @Test fun onlyFirstPageOfATrueMissShowsNote()=runBlocking{
+        val reader=object:Reader(){
+            override suspend fun searchHistory(sessionId:String,terms:List<String>,limit:Int):List<AgentHistoryMessage>{
+                historyCalls++
+                val text="面试"+"<".repeat(300)
+                return if(terms.any{text.contains(it)}) listOf(AgentHistoryMessage("1","user",text,"2026-12-08")) else emptyList()
+            }
+        }
+        val handler=AgentRecallToolHandler("a",reader,true){600}
+        suspend fun page(query:String,offset:Int=0)=handler.execute("agent_history_search",mapOf("query" to query,"offset" to offset))
+        val miss=page("我们 木棉书店")
+        assertTrue((miss["results"] as List<*>).isEmpty())
+        assertTrue(miss["note"].toString().contains("不要据此断定"))
+        assertFalse(page("我们 木棉书店",1).containsKey("note"))
+        assertEquals(1,reader.historyCalls)
+        val blocked=page("面试")
+        assertEquals(true,blocked["page_blocked_by_capacity"])
+        assertFalse(blocked.containsKey("note"))
     }
     @Test fun endOfSearchDoesNotClaimMoreCandidates()=runBlocking {
         val handler=AgentRecallToolHandler("a",Reader(),true)

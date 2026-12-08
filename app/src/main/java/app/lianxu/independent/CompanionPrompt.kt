@@ -9,7 +9,7 @@ data class DialogueExample(val user:String,val assistant:String)
 /** examples* fields are inert archive compatibility, not runtime settings. */
 data class RolePrompts(val expression:String="",val extra:String="",val examples:List<DialogueExample> = emptyList(),val examplesEnabled:Boolean=false,val examplesClosed:Boolean=false,val initialRelationship:String="",val characterDefinition:String="",val opening:String="",val relationTemplate:String="",val relationStart:String="NEW",val thinkingPrompt:String="")
 internal fun RolePrompts.definition(friend:Friend)=characterDefinition.ifBlank{listOf(friend.bio,friend.prompt).filter{it.isNotBlank()}.joinToString("\n")}
-data class PromptReference(val label:String,val text:String,val mandatory:Boolean=false,val memoryId:String="",val related:Boolean=false,val sources:Set<SourceRef> = emptySet(),val priority:Double=0.0,val remembers:Boolean=memoryId.isNotBlank())
+data class PromptReference(val label:String,val text:String,val mandatory:Boolean=false,val memoryId:String="",val related:Boolean=false,val sources:Set<SourceRef> = emptySet(),val priority:Double=0.0,val remembers:Boolean=memoryId.isNotBlank(),val associated:Boolean=false)
 sealed interface PromptBuild {
     /** summaryCanShrink: 总结记忆能不能从这段历史里拿走整轮（和下面 build 判断等总结的规则同一个）；不能时装不下就只是聊天容量不够。 */
     data class Ready(val request:TextChatRequest,val estimatedInputTokens:Int,val boundaryReached:Boolean,val selectedReferences:List<PromptReference> = emptyList(),val summaryCanShrink:Boolean=false):PromptBuild
@@ -190,7 +190,9 @@ $historyHint"""
         val mandatory=references.filter{it.mandatory}
         val coreIds=mandatory.map{it.memoryId}.filter{it.isNotEmpty()}.toSet()
         val optional=references.filter{!it.mandatory&&!it.related}
-        val related=references.filter{!it.mandatory&&it.related&&it.memoryId !in coreIds}.distinctBy{it.memoryId.ifEmpty{it.label}}.take(relatedLimit)
+        val related=references.filter{!it.mandatory&&it.related&&it.memoryId !in coreIds}.distinctBy{it.memoryId.ifEmpty{it.label}}
+        val direct=related.filterNot{it.associated}.take(relatedLimit)
+        val associated=related.filter{it.associated}.take(MemoryRecall.ASSOCIATION_SLOTS)
         val inputLimit=if(adaptive)AdaptiveContext.inputLimit(capacity,outputLimit,toolReserve)else capacity-outputLimit-toolReserve
         val minimum=compose(mandatory,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
         if(adaptive){
@@ -199,7 +201,7 @@ $historyHint"""
             if(available<0)return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
             if(AdaptiveContext.needsSummary(historyCost,available,rounds))return PromptBuild.Blocked(ChatFailure.CONTEXT_NEEDS_MEMORY)
         }
-        val selected=if(adaptive)AdaptiveContext.references(input,references,inputLimit-compose(emptyList(),emptyList()).sumOf{ConservativeTokens.tokens(it.content)}-32) else mandatory+optional+related
+        val selected=if(adaptive)AdaptiveContext.references(input,references,inputLimit-compose(emptyList(),emptyList()).sumOf{ConservativeTokens.tokens(it.content)}-32) else mandatory+optional+direct+associated
         val base=compose(selected,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
         if(base>inputLimit)return PromptBuild.Blocked(overflow)
         val room=inputLimit-base
