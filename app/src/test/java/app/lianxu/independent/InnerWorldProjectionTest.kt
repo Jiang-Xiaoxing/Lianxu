@@ -6,6 +6,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InnerWorldProjectionTest {
+    @Test fun reviewTimeUsesTheLocalCalendarDay(){
+        val zone=java.time.ZoneId.of("Asia/Shanghai")
+        val midnight=java.time.Instant.parse("2026-12-08T16:00:00Z").toEpochMilli()
+        assertEquals("00:00",reviewTimeLabel(midnight,midnight+1000,zone))
+        assertEquals("12月8日 23:59",reviewTimeLabel(midnight-1,midnight,zone))
+    }
     private val start=1000L
     private val day=RelationshipProjector.DAY
     private val ref=SourceRef("a",7,1)

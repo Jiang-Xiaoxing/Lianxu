@@ -43,7 +43,7 @@ class MemoryRulesUiTest{
         ui.onNodeWithTag("rules-rhythm").assertTextEquals("满 40 轮总结最早 30 轮，留 10 轮热聊 · 超 70 轮暂停")
         ui.onNodeWithTag("rules-preset-40-30").assertIsSelected()
         ui.onNodeWithTag("rules-related-open").assertTextContains("15",substring=true)
-        ui.onNodeWithTag("rules-review-open").assertTextContains("每 5 轮",substring=true)
+        ui.onNodeWithTag("rules-review-open").assertTextContains("停聊 15 分钟",substring=true)
         shot("memory-rules")
         ui.onNodeWithTag("rules-summary-open").performClick()
         ui.onNodeWithTag("rules-value").assertTextContains("30")
@@ -138,7 +138,8 @@ class MemoryRulesUiTest{
         };repo.saveMemoryTools(false,true) }
         assertEquals(old.copy(proactiveRecall=false,immediateWrite=true),stored())
         open()
-        for (field in listOf("related","review")) {
+        run {
+            val field="related"
             ui.onNodeWithTag("rules-$field-open").performClick()
             for (bad in listOf("101",Int.MAX_VALUE.toString())) {
                 ui.onNodeWithTag("rules-value").performTextReplacement(bad)
@@ -148,7 +149,7 @@ class MemoryRulesUiTest{
             hideIme();ui.onNodeWithTag("rules-save").performClick()
             ui.waitUntil(5000){ui.onAllNodesWithTag("rules-save").fetchSemanticsNodes().isEmpty()}
         }
-        assertEquals(old.copy(relatedCount=100,reviewRounds=100,proactiveRecall=false,immediateWrite=true),stored())
+        assertEquals(old.copy(relatedCount=100,proactiveRecall=false,immediateWrite=true),stored())
     }
     @Test fun oldCustomCountsArePreservedAndReviewSavesAlone(){
         val old=MemoryRules(46,20,9,proactiveRecall=false,immediateWrite=true,adaptiveContext=true)
@@ -158,12 +159,16 @@ class MemoryRulesUiTest{
         ui.onNodeWithTag("rules-mode-adaptive").assertIsSelected()
         ui.onNodeWithTag("rules-summary-open").assertDoesNotExist()
         ui.onNodeWithTag("rules-review-open").performClick()
-        ui.onNodeWithTag("rules-plus").performClick();ui.onNodeWithTag("rules-value").assertTextContains("6")
-        ui.onNodeWithTag("rules-save").performClick();waitSaved(old.copy(reviewRounds=6))
+        ui.onNodeWithTag("rules-idle-15").assertIsSelected()
+        ui.onNodeWithTag("rules-idle-30").performClick()
+        ui.onNodeWithTag("rules-save").performClick();waitSaved(old.copy(reviewIdleMinutes=30))
+        ui.onNodeWithTag("rules-review-open").assertTextContains("停聊 30 分钟",substring=true).performClick()
+        ui.onNodeWithTag("rules-idle-0").performClick()
+        ui.onNodeWithTag("rules-save").performClick();waitSaved(old.copy(reviewIdleMinutes=0))
         ui.activityRule.scenario.recreate()
-        ui.onNodeWithTag("rules-review-open").assertTextContains("每 6 轮",substring=true)
+        ui.onNodeWithTag("rules-review-open").assertTextContains("仅手动",substring=true)
         ui.onNodeWithTag("rules-mode-fixed").performClick()
-        waitSaved(old.copy(reviewRounds=6,adaptiveContext=false))
+        waitSaved(old.copy(reviewIdleMinutes=0,adaptiveContext=false))
         ui.onNodeWithTag("rules-summary-open").assertTextContains("20",substring=true)
         ui.onNodeWithTag("rules-related-open").assertTextContains("9 条",substring=true)
     }

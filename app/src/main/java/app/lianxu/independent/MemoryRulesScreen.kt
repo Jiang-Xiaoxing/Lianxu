@@ -51,16 +51,16 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
     Recent("recent","近期保留原话","轮",listOf(20,40,60,80)),
     Summary("summary","每批总结记忆","轮",listOf(10,20,30,40)),
     Related("related","相关记忆上限","条",listOf(10,15,20,30)),
-    Review("review","心情与关系回顾","轮",listOf(3,5,8,10));
+    Review("review","心情与关系回顾","分钟",listOf(0,10,15,30,60));
 
     fun value(r:MemoryRules)=when(this){
-        Recent->r.recentRounds;Summary->r.summaryRounds;Related->r.relatedCount;Review->r.reviewRounds
+        Recent->r.recentRounds;Summary->r.summaryRounds;Related->r.relatedCount;Review->r.reviewIdleMinutes
     }
     fun apply(r:MemoryRules,n:Int)=when(this){
         Recent->r.copy(recentRounds=n,summaryRounds=minOf(r.summaryRounds,n))
         Summary->r.copy(summaryRounds=n)
         Related->r.copy(relatedCount=n)
-        Review->r.copy(reviewRounds=n)
+        Review->r.copy(reviewIdleMinutes=n)
     }
 }
 
@@ -84,7 +84,6 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
     val scope=rememberCoroutineScope()
     LaunchedEffect(vm){saved=vm.processing.memoryRules().first}
     fun save(next:MemoryRules){
-        val previous=saved?:return
         if(busy)return
         busy=true;failure=""
         scope.launch{
@@ -92,7 +91,6 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                 val result=vm.processing.saveMemoryCounts(next)
                 saved=result
                 editor=null
-                if(previous.reviewRounds!=result.reviewRounds)ReplyAccountingScheduler.recover(vm.processing.store)
                 vm.refreshProcessing()
             } catch(e:CancellationException){throw e} catch(_:Exception){failure="保存未完成，请重试。"}
             finally{busy=false}
@@ -174,6 +172,7 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                         Text("总结只将原话移出近期上下文，聊天记录随时可看。",color=colors.onSurfaceVariant)
                         Text("固定轮数按你设定的轮数分批总结。容量不足时会提示，核心记忆会完整保留。",color=colors.onSurfaceVariant)
                         Text("切换为「自适应容量」后，短消息能保留更多轮。近期对话占到模型可用空间的 80% 时，会自动整理回 60%。若模型单价较高，可在模型设置里将上下文上限设为 64K 或 128K。",color=colors.onSurfaceVariant)
+                        Text("心情与关系回顾按停聊时间和对话份量自动整理，也可以设为仅手动，在心情页点「现在整理」。",color=colors.onSurfaceVariant)
                         RuleButton("知道了",true,Modifier.testTag("rules-info-done")){close()}
                     } else if(field!=null && rules!=null) CountEditor(field,rules,busy,failure,::save)
                 }
@@ -309,7 +308,8 @@ private fun ramp(t: Float, start: Float, end: Float) = rulesEasing.transform(((t
 @Composable private fun CountRow(field:CountField,r:MemoryRules,enabled:Boolean,open:(CountField)->Unit){
     Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clickable(enabled=enabled){open(field)}.testTag("rules-${field.key}-open").padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
         Text(field.title,Modifier.weight(1f),color=Ink,fontSize=15.sp)
-        Text((if(field==CountField.Review)"每 " else "")+"${field.value(r)} ${field.unit}  ›",color=MaterialTheme.colorScheme.primary,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+        val value=if(field==CountField.Review){if(r.reviewIdleMinutes==0)"仅手动" else "停聊 ${r.reviewIdleMinutes} 分钟"} else "${field.value(r)} ${field.unit}"
+        Text("$value  ›",color=MaterialTheme.colorScheme.primary,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
     }
 }
 @Composable private fun RuleChip(label:String,on:Boolean,enabled:Boolean,modifier:Modifier=Modifier,click:()->Unit){
@@ -325,6 +325,20 @@ private fun ramp(t: Float, start: Float, end: Float) = rulesEasing.transform(((t
         colors=ButtonDefaults.buttonColors(containerColor=green,contentColor=Color(0xFFFFFDF9))){Text(label)}
 }
 @Composable private fun CountEditor(field:CountField,r:MemoryRules,busy:Boolean,failure:String,save:(MemoryRules)->Unit){
+    if(field==CountField.Review){
+        val c=MaterialTheme.colorScheme
+        var minutes by rememberSaveable(r.reviewIdleMinutes){mutableIntStateOf(r.reviewIdleMinutes)}
+        Text("停聊多久后自动回味",color=c.onSurfaceVariant,fontSize=14.sp)
+        FlowRow(maxItemsInEachRow=4,horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            field.quick.forEach { value ->
+                RuleChip(if(value==0)"仅手动" else "$value 分钟",minutes==value,!busy,Modifier.testTag("rules-idle-$value")){minutes=value}
+            }
+        }
+        Text("聊够 3 轮或说了超过 40 字，停聊满时间即自动回味；偶尔一两句短问候会自动留待下次合并，或满 4 小时兜底整理，不乱烧额度也不冻住情绪。",Modifier.fillMaxWidth().background(c.background,RoundedCornerShape(12.dp)).padding(12.dp),color=c.onSurfaceVariant,fontSize=13.sp,lineHeight=19.sp)
+        if(failure.isNotEmpty())Text(failure,color=c.error)
+        RuleButton("保存",!busy,Modifier.testTag("rules-save")){save(field.apply(r,minutes))}
+        return
+    }
     var raw by rememberSaveable(field){mutableStateOf(field.value(r).toString())}
     var direction by remember { mutableIntStateOf(0) }
     var focused by remember { mutableStateOf(false) }

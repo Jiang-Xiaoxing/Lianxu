@@ -14,7 +14,10 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.*
-import java.util.Calendar
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal enum class MoodSky(val label:String,val a:Color,val b:Color,val c:Color,val x:Float,val outline:String) {
     MISSING("想念",Color(0xFFEFD3A7),Color(0xFFD8C7B4),Color(0xFFE8C9BE),0.18f,"M27 7C15 7 8 16 10 26S25 42 36 32C20 36 13 18 27 7Z M36 9Q36 14 40 15Q36 16 35 21Q35 16 31 15Q35 14 36 9Z M43 5l.2 .2"),
@@ -37,9 +40,19 @@ internal fun moodSky(s:RelationState):MoodSky {
     }
 }
 
-@Composable internal fun MoodHero(view:RelationshipView, correct:(SourceRef)->Unit) {
+private val reviewTime=DateTimeFormatter.ofPattern("HH:mm",Locale.CHINA)
+private val reviewDateTime=DateTimeFormatter.ofPattern("M月d日 HH:mm",Locale.CHINA)
+internal fun reviewTimeLabel(at:Long,now:Long,zone:ZoneId):String {
+    val reviewed=Instant.ofEpochMilli(at).atZone(zone)
+    val today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return reviewed.format(if(reviewed.toLocalDate()==today)reviewTime else reviewDateTime)
+}
+
+@Composable internal fun MoodHero(view:RelationshipView, lastReviewedAt:Long?=null, correct:(SourceRef)->Unit) {
     val sky=if(view.attributionIncomplete)MoodSky.CALM else moodSky(view.state)
-    val morning=Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val now=AppServices.companionClock()
+    val zone=ZoneId.systemDefault()
+    val morning=Instant.ofEpochMilli(now).atZone(zone).hour
     val period=when(morning){in 5..10->"清晨";in 11..16->"午后";in 17..19->"薄暮";else->"夜间"}
     val base=Chrome
     val ink=Ink
@@ -81,7 +94,9 @@ internal fun moodSky(s:RelationState):MoodSky {
         })
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min=maxHeight).padding(horizontal=20.dp,vertical=12.dp),
             verticalArrangement=Arrangement.SpaceBetween) {
-            Text(if(view.attributionIncomplete)period else "$period · "+(if(sky==MoodSky.HURT)RelationshipSummary.mood(view.state).primary.label else sky.label),color=Muted,style=MaterialTheme.typography.labelSmall)
+            val mood=if(sky==MoodSky.HURT)RelationshipSummary.mood(view.state).primary.label else sky.label
+            val until=lastReviewedAt?.let{" · 截至 "+reviewTimeLabel(it,now,zone)}.orEmpty()
+            Text(if(view.attributionIncomplete)period else "$period · $mood$until",color=Muted,style=MaterialTheme.typography.labelSmall)
             Text(when{
                 view.attributionIncomplete->RelationshipPrompt.UNVERIFIED_STATUS
                 sky==MoodSky.KNOT->"心里还有件事放不下"

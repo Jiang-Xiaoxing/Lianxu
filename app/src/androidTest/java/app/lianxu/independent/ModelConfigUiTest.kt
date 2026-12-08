@@ -99,9 +99,16 @@ class ModelConfigUiTest {
         opener.performScrollTo().performClick()
         opener.assertDoesNotExist()
         ui.onNodeWithTag("purpose-select-aux-vision").assertDoesNotExist()
-        ui.onNodeWithTag("purpose-select-memory").performScrollTo().assertTextContains("沿用聊天模型")
+        ui.onNodeWithTag("purpose-select-chat").performScrollTo().performClick()
+        ui.onNodeWithTag("purpose-option-chat-${a.id}").performClick()
+        val memory=ui.onNodeWithTag("purpose-select-memory")
+        ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.CHAT]==a.id}
+        memory.performScrollTo().assertTextContains("↳ 沿用聊天").performClick()
+        ui.onNodeWithTag("purpose-option-memory-${a.id}").performClick()
+        ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.MEMORY]==a.id}
         val review=ui.onNodeWithTag("purpose-select-review")
-        review.performScrollTo().assertTextContains("沿用聊天模型").performClick()
+        review.performScrollTo().assertTextContains("↳ 沿用记忆").assertTextContains(a.modelId).performClick()
+        ui.onNodeWithTag("purpose-clear-review").assertTextContains("默认沿用记忆模型（未配时沿用聊天）")
         ui.onNodeWithTag("purpose-option-review-${b.id}").performClick()
         ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.REVIEW]==b.id}
         back()

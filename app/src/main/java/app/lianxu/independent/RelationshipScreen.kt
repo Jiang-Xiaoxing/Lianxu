@@ -54,6 +54,9 @@ private val Warm=Color(0xFFFA9D3B)
     val scope=rememberCoroutineScope()
     var view by remember(role){mutableStateOf<RelationshipView?>(null)}
     var quotes by remember(role){mutableStateOf<Map<Long,String>>(emptyMap())}
+    var status by remember(role){mutableStateOf<ReplyAccounting.Status?>(null)}
+    var reviewing by remember(role){mutableStateOf(false)}
+    var reviewFailed by remember(role){mutableStateOf(false)}
     var recording by remember(role){mutableStateOf<RelationRecordingReport?>(null)}
     var audit by remember(role){mutableStateOf<List<RelationAudit>>(emptyList())}
     var ignored by remember(role){mutableStateOf(false)}
@@ -67,6 +70,7 @@ private val Warm=Color(0xFFFA9D3B)
     LaunchedEffect(role,refresh){CompanionRuntime.revision.collect{
         try{
             val current=vm.companion.relationship(role);view=current
+            status=vm.reviewStatus(role)
             recording=vm.companion.relationshipRecording(role)
             audit=vm.companion.relationshipAudit(role)
             val ids=current.state.ledger.keys.map{it.turnId}+current.state.moments.map{it.source.turnId}+current.state.promises.map{it.source.turnId}+audit.filter{it.status=="已改正"}.map{it.input.source.turnId}
@@ -83,7 +87,7 @@ private val Warm=Color(0xFFFA9D3B)
             if(error)Row(verticalAlignment=Alignment.CenterVertically){Text("暂时无法读取或保存，请重试。",Modifier.weight(1f),color=Muted);TextButton({refresh++}){Text("重试",color=GreenText)}}
             val current=view
             if(current==null){Box(Modifier.fillMaxWidth().padding(24.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=GreenText)}}else{
-                MoodHero(current) { source -> change { vm.companion.correctInnerNote(source) } }
+                MoodHero(current,status?.lastReviewedAt) { source -> change { vm.companion.correctInnerNote(source) } }
                 LaunchedEffect(current.innerNote) {
                     current.innerNote?.let {
                         val remaining = RelationshipProjector.DAY - (AppServices.companionClock() - it.at)
@@ -95,7 +99,7 @@ private val Warm=Color(0xFFFA9D3B)
                 val moments=current.state.moments
                 val promises=current.state.promises.sortedByDescending{it.at}
                 RelationTabs(listOf("点滴","心结 · ${knots.size}","约定 · ${promises.size}"),tab){all=false;tab=it}
-                SoftPage(tab){panel->
+                Box(Modifier.weight(1f)){SoftPage(tab){panel->
                     Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     val count=when(panel){0->moments.size;1->knots.size;else->promises.size}
                     RelationCard(Modifier.padding(horizontal=16.dp).weight(1f,fill=false).testTag("relationship-tab-$panel")){Column(Modifier.verticalScroll(panelScrolls[panel])){
@@ -111,11 +115,36 @@ private val Warm=Color(0xFFFA9D3B)
                             Text("查看全部",Modifier.fillMaxWidth().clickable{all=true}.padding(vertical=14.dp).testTag("relationship-all"),color=Muted,style=MaterialTheme.typography.bodySmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                         }
                 }}
+                }}}
+                Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
                     Text(if(current.attributionIncomplete)"旧分值仅作历史查看，不提供给模型"else"这些感受来自相处中的点滴，只供她参考",color=Muted,style=MaterialTheme.typography.bodySmall)
                     recording?.takeIf{it.failed>0}?.let{report->Text(" · 最近${report.failed}轮没算进",Modifier.clickable{ignored=true}.padding(vertical=8.dp),color=GreenText,style=MaterialTheme.typography.bodySmall)}
                 }
-                }}
+                val pending=status?.pendingRounds?:0
+                if(!current.attributionIncomplete && pending>0){
+                    if(reviewing)Text("正在整理刚才的对话…",Modifier.padding(vertical=12.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
+                    else Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text(if(reviewFailed)"暂时未能整理，请检查网络或模型后重试" else "刚才有 ${pending} 轮新对话待回味 ·",Modifier.weight(1f,fill=false),color=Muted,style=MaterialTheme.typography.bodySmall)
+                        TextButton(onClick={
+                            if(!reviewing){
+                                reviewing=true;reviewFailed=false
+                                scope.launch{
+                                    try{
+                                        reviewFailed=!vm.reviewNow(role)
+                                        status=vm.reviewStatus(role)
+                                    }
+                                    catch(e:CancellationException){throw e}
+                                    catch(_:Exception){reviewFailed=true}
+                                    finally{refresh++;reviewing=false}
+                                }
+                            }
+                        },modifier=Modifier.testTag("review-now-button"),contentPadding=PaddingValues(horizontal=4.dp)){
+                            Text("现在整理",color=ContactTone.Sage.ink,fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                }
                 if(all)RelationAllDialog(when(tab){0->"点滴";1->"心结";else->"约定"},{all=false}){
                     when(tab){
                         0->{

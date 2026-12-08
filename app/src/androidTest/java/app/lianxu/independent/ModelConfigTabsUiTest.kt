@@ -149,7 +149,7 @@ class ModelConfigTabsUiTest {
         ui.onNodeWithTag("purpose-clear-chat").assertIsDisplayed()
         back()
         ui.onNodeWithTag("purpose-select-memory").performScrollTo().assertTextContains("把长对话整理成长期记忆存档").performClick()
-        ui.onNodeWithTag("purpose-clear-memory").assertTextContains("沿用聊天模型")
+        ui.onNodeWithTag("purpose-clear-memory").assertTextContains("默认沿用聊天模型")
         back()
         ui.onNodeWithTag("auxiliary-vision-switch",useUnmergedTree=true).assertDoesNotExist()
         ui.waitUntil(5000){ui.activity.hasWindowFocus()}
