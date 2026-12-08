@@ -48,7 +48,8 @@ internal suspend fun ProcessingRepository.saveQuietHours(value:QuietHours)=tx{db
     db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(QuietHours.KEY,value.encode()))
 }
 
-internal data class ContactPace(val lastUser:Long,val streak:Int,val today:Int){
+internal data class ContactPace(val lastUser:Long,val streak:Int,val today:Int,val lastProactive:Long=0L){
+    val wakeAfter:Long get()=maxOf(lastUser,lastProactive).let{if(it>0) it+900_000 else 0}
     fun skip(at:Long,maxPerDay:Int=0)=streak>=3 || (maxPerDay>0 && today>=maxPerDay) || lastUser>0 && at-lastUser<900_000
     fun facts(at:Long,maxPerDay:Int=0)="上次用户发言："+(if(lastUser>0)ProactiveMaterial.ago(at-lastUser)+"前" else "尚无记录")+"。此后连续主动发出 $streak 条，今天共主动 $today 条。"+(if(maxPerDay>0)"每日上限 $maxPerDay 条。" else "当天次数不限。")
     companion object {
@@ -56,9 +57,9 @@ internal data class ContactPace(val lastUser:Long,val streak:Int,val today:Int){
             val last=db.rawQuery("""SELECT m.id,m.created FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
                 WHERE m.friend_id=? AND m.mine=1 AND COALESCE(s.deleted,0)=0 ORDER BY m.id DESC LIMIT 1""",arrayOf(role)).use{if(it.moveToFirst())it.getLong(0) to it.getLong(1) else 0L to 0L}
             val day=Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            return db.rawQuery("""SELECT COUNT(CASE WHEN m.id>? THEN 1 END),COALESCE(SUM(CASE WHEN m.created>=? THEN 1 ELSE 0 END),0)
+            return db.rawQuery("""SELECT COUNT(CASE WHEN m.id>? THEN 1 END),COALESCE(SUM(CASE WHEN m.created>=? THEN 1 ELSE 0 END),0),COALESCE(MAX(m.created),0)
                 FROM companion_receipts r JOIN messages m ON m.id=r.message_id LEFT JOIN message_state s ON s.message_id=m.id
-                WHERE r.role=? AND r.opportunity_id IS NOT NULL AND COALESCE(s.deleted,0)=0""",arrayOf(last.first.toString(),day.toString(),role)).use{it.moveToFirst();ContactPace(last.second,it.getInt(0),it.getInt(1))}
+                WHERE r.role=? AND r.opportunity_id IS NOT NULL AND COALESCE(s.deleted,0)=0""",arrayOf(last.first.toString(),day.toString(),role)).use{it.moveToFirst();ContactPace(last.second,it.getInt(0),it.getInt(1),it.getLong(2))}
         }
     }
 }

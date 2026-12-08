@@ -9,6 +9,7 @@ internal object ToolArgumentDiagnosis {
         if(attempts<3||result["success"]!=false)return result
         val notice=when(name){
             CompanionRecord.NAME -> "本轮 companion_record 已失败 3 次，下一步不再提供这个工具；不要再调用它，直接按人设自然回话。"
+            AppointmentTool.NAME -> "本轮 contact_appointment 已尝试 3 次，不要再调用，按实际结果自然回复。"
             else -> return result
         }
         val detail=result["detail"] as? String
@@ -65,6 +66,7 @@ internal object ToolArgumentDiagnosis {
         return out
     }
     fun writeFailure(name:String,raw:String,input:String,knownTargets:Set<String>,base:Map<String,Any>,error:Exception,memoryEvidence:Map<String,MemoryEvidence>?=null,contactSource:Long?=null):Map<String,Any> {
+        if(name==AppointmentTool.NAME && error is ProcessingRejected && error.detail.isNotBlank())return base+("detail" to error.detail)
         if(name !in setOf("agent_memory_update",CompanionRecord.NAME))return base
         // MemoryTools.stage state guards are not argument errors; never diagnose them as fields.
         if(base["error"] in setOf("SOURCE_CHANGED","TOOL_LIMIT","TOOLS_DISABLED","STALE"))return base+mapOf("detail" to "当前状态不允许这次操作，无需修改参数重试。")

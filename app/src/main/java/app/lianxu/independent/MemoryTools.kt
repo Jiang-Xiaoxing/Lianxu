@@ -56,6 +56,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     internal var completedReads:Int=0;private set
     private data class Target(val id:String,val version:Int,val candidate:String?=null)
+    private val stagedMemories=mutableMapOf<String,String>()
+    private var nextAlias=1
     private val targets=linkedMapOf<String,Target>()
     private val gson=Gson()
     private var writeEvidence=emptyMap<String,MemoryEvidence>()
@@ -102,7 +104,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private val recall=AgentRecallToolHandler(turn.friendId,reader,true)
     private fun register(id:String,version:Int,candidate:String?=null):String {
         targets.entries.firstOrNull{it.value==Target(id,version,candidate)}?.let{return it.key}
-        return "M${targets.size+1}".also{targets[it]=Target(id,version,candidate)}
+        return "M${nextAlias++}".also{targets[it]=Target(id,version,candidate)}
     }
     private fun writeDefinition():Map<String,Any> {
         fun field(type:String,description:String)=mapOf("type" to type,"description" to description)
@@ -289,10 +291,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 var rawRecallRows:List<Map<String,Any>>?=null
                 var rawRecallOrigins:List<RecallContentOrigin> = emptyList()
                 val rawOutput=try {
+                    if(call.name==AppointmentTool.NAME)contactAttempts++
                     val args=JSONObject(call.arguments)
                     if(call.name==AppointmentTool.NAME){
                         if(!contactScheduling || contactChanged==null)throw RoleContractViolation("SCHEDULING_DISABLED")
-                        contactAttempts++;AppointmentTool.run(repo,turn,args,contactTime,{targets[it]?.takeIf{t->t.candidate==null}?.id},active).also{contactChanged.invoke()}
+                        AppointmentTool.run(repo,turn,args,contactTime,{stagedMemories[it]?:targets[it]?.takeIf{t->t.candidate==null}?.id},stagedMemories.values,active).also{contactChanged.invoke()}
                     } else if(call.name==CompanionRecord.NAME){recordAttempts++;recordTool!!.invoke(call.arguments)} else if(call.name==RelationshipRecall.NAME){budget.read(actor){searchRelation(args).also{if(it["status"]=="quota_exhausted")relationCalls++}}}
                     else if(call.name=="agent_memory_update")stage(call,args,availableWriteEvidence)
                     else {rejectUnless(authorized(),"TOOLS_DISABLED");
@@ -313,7 +316,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     }}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RecallContextCapacity){if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full")else return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}catch(e:Exception){ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,targets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,availableWriteEvidence,turn.userMessageId)}
                 currentCoroutineContext().ensureActive()
-                val output=ToolArgumentDiagnosis.retryExhausted(call.name,recordAttempts,rawOutput)
+                val output=ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,rawOutput)
                 val resultActivity=ChatToolJournal.result(activity,output)
                 val shown=if(call.name in ChatToolActivity.RECALL_TOOLS&&resultActivity.state=="success"){
                     val refs=try{recallContent.capture(rawRecallRows,output,rawRecallOrigins)}
@@ -376,9 +379,20 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val data=ImmediateMemoryEvidence.stamp(evidence,dateArgs).put("content_supplied",args.optString("content").isNotBlank()).put("category_supplied",args.optString("category").isNotBlank()).put("about_supplied",args.optString("about").isNotBlank()).put("content",content).put("category",category).put("about",about).put("target_id",target?.id?:JSONObject.NULL).put("target_version",target?.version?:0).put("candidate",target?.candidate?:JSONObject.NULL)
         val digest=stableDigest(canonicalJson(data));data.put("digest",digest)
         val stages=JSONArray(pref(stageKey)?:"[]");rejectUnless(stages.length()<16,"TOOL_LIMIT")
+        val result=mutableMapOf<String,Any>("success" to true,"status" to "staged_until_reply_commit","operation" to digest,"note" to "最终回复成功保存时一并写入；失败或取消不会改动原记忆")
+        if(op in setOf("add","update") && old?.locked!=true && old?.manual!=true && args.optString("doubt").isBlank() && (old==null || old.life==MemoryLife.ACTIVE)){
+            val id=old?.id?:proposed?.proposed?.id?:stagedId(digest)
+            val ref=targets.entries.firstOrNull{it.value.id==id && it.value.candidate==null}?.key
+                ?:stagedMemories.entries.firstOrNull{it.value==id}?.key?:"M${nextAlias++}"
+            stagedMemories[ref]=id
+            if(old==null)data.put("staged_id",id)
+            result["memory_id"]=ref
+            result["note"]="最终回复保存时写入；同轮设提醒可直接传此 memory_id"
+        }
         if((0 until stages.length()).none{stages.getJSONObject(it).getString("digest")==digest}){stages.put(data);savePref(stageKey,stages.toString())}
-        mapOf("success" to true,"status" to "staged_until_reply_commit","operation" to digest,"note" to "最终回复成功保存时一并写入；失败或取消不会改动原记忆")
+        result
     }
+    private fun stagedId(digest:String)="tool-"+stableDigest(turn.id+digest).take(40)
     private fun pending(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM chat_turns t JOIN messages m ON m.id=t.user_message_id WHERE t.id=? AND t.friend_id=? AND t.attempt=? AND t.state='PENDING' AND m.body=?",arrayOf(turn.id,turn.friendId,turn.attempt.toString(),input)).use{it.moveToFirst()}
     /** Invoked inside ChatLedger's final reply transaction, after its ownership/context/config guards. */
     fun receivedEffects():ReceivedMemoryEffects {
@@ -413,7 +427,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val eventDate=dates.first
             val category=if(!op.optBoolean("category_supplied")&&base!=null)base.category else MemoryCategory.valueOf(op.getString("category"))
             val about=if(!op.optBoolean("about_supplied")&&base!=null)base.about else MemoryAbout.valueOf(op.getString("about"))
-            val id=old?.id?:candidate?.proposed?.id?:"tool-"+stableDigest(turn.id+op.getString("digest")).take(40)
+            val id=old?.id?:candidate?.proposed?.id?:stagedId(op.getString("digest"))
             val tags=op.optJSONArray("tags")?.let{a->MemoryFacets.tags((0 until a.length()).map{a.getString(it)})}?:old?.tags?:emptyList()
             var value=StoredMemory(id,turn.friendId,category,content,when(kind){"cancel"->MemoryLife.CANCELLED;"complete"->MemoryLife.COMPLETED;"retract"->MemoryLife.RETRACTED;else->old?.life?:MemoryLife.ACTIVE},old?.core?:false,old?.locked?:false,false,(old?.version?:0)+1,true,expression,eventDate,MemoryEvidenceRules.merge(base?.evidence.orEmpty(),listOf(evidence)),about,tags,old?.dueExpression,old?.dueDate,old?.expiresAt,dateType,dates.second)
             value=MemoryForgetting.metadata(value,op,old)
@@ -422,8 +436,9 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 old?.let{value=value.copy(id=it.id,version=it.version+1,evidence=MemoryEvidenceRules.merge(it.evidence,listOf(evidence)))}
             }
             val digest=op.getString("digest")
-            if(kind!="retract"&&candidate==null&&op.optString("doubt").isBlank()&&old!=null&&MemoryEvidenceRules.repeated(old,value,listOf(evidence))){written[old.id]=old.version;linked[digest]=old.id;continue}
-            if(old?.locked==true||old?.manual==true||op.optString("doubt").isNotBlank()){
+            if(kind!="retract"&&candidate==null&&op.optString("doubt").isBlank()&&old!=null&&MemoryEvidenceRules.repeated(old,value,listOf(evidence))){
+                written[old.id]=old.version;linked[digest]=old.id
+            }else if(old?.locked==true||old?.manual==true||op.optString("doubt").isNotBlank()){
                 repo.candidate(db,turn.friendId,target,value,"本轮澄清建议，人工或锁定内容保持保护；${op.optString("doubt")}","tool-candidate-"+stableDigest(turn.id+digest).take(40))
             }else{
                 if(kind=="retract" && old!=null){
@@ -433,6 +448,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     repo.saveMemory(db,value);written[value.id]=value.version;linked[digest]=value.id
                 }
                 if(candidate!=null){db.update("memory_candidates",ContentValues().apply{put("resolved",1)},"id=? AND friend_id=?",arrayOf(candidate.id,turn.friendId));resolved[candidate.id]=candidate}
+            }
+            val provisional=op.optString("staged_id")
+            if(provisional.isNotEmpty() && linked[digest]!=provisional){
+                db.execSQL("UPDATE companion_opportunities SET memory_id=? WHERE role=? AND memory_id=?",arrayOf(linked[digest],turn.friendId,provisional))
             }
         }
         db.delete("preferences","key=?",arrayOf(stageKey))

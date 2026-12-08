@@ -53,6 +53,42 @@ class CorrectionWriteCommitAndroidTest {
         assertEquals(old,repo.memories("a").single{it.valid}.text)
         return turn.userMessageId
     }
+    private suspend fun reminderFromStage(duplicate:Boolean,fail:Boolean=false){
+        val core=CompanionRepository(store)
+        core.setPolicy("a",true,CompanionRuntime.owner)
+        var step=0
+        var provisional:String?=null
+        respond={request->
+            when{
+                step++==0 -> add(old)
+                duplicate && step==2 -> add(old,"桂花乌龙")
+                step==(if(duplicate) 3 else 2) -> {
+                    val ref=result(request,"agent_memory_update").getString("memory_id")
+                    call(AppointmentTool.NAME,JSONObject().put("action","set").put("when","1小时后").put("content","泡茶").put("memory_id",ref))
+                }
+                else -> {
+                    assertTrue(result(request,AppointmentTool.NAME).getBoolean("success"))
+                    provisional=requireNotNull(core.queued().single{it.kind=="remind"}.memoryId)
+                    if(fail)TextChatResult.Failure(ChatFailure.NETWORK) else TextChatResult.Success("安排好了")
+                }
+            }
+        }
+        val turn=send(old)
+        val reminder=core.queued().single{it.kind=="remind"}
+        if(fail){
+            assertEquals(TurnState.FAILED,turn.state);assertNull(reminder.memoryId);assertTrue(repo.memories("a").isEmpty())
+        }else{
+            assertEquals(TurnState.COMPLETED,turn.state)
+            val m=repo.memories("a").single()
+            assertEquals(m.id,reminder.memoryId)
+            if(duplicate)assertNotEquals(provisional,m.id) else assertEquals(provisional,m.id)
+            repo.tx{repo.saveMemory(it,m.copy(life=MemoryLife.COMPLETED,version=m.version+1))}
+            assertTrue(core.queued().none{it.id==reminder.id})
+        }
+    }
+    @Test fun stagedMemoryBindsAndCompletionCancelsReminder()=runBlocking{reminderFromStage(false)}
+    @Test fun repeatedFactBindsToFinalMemory()=runBlocking{reminderFromStage(true)}
+    @Test fun failedReplyClearsProvisionalBinding()=runBlocking{reminderFromStage(false,true)}
     @Test fun retiredControlCannotInvalidateAnExistingMemoryOrCommitAPartialWrite():Unit=runBlocking{
         val target=seed()
         var step=0

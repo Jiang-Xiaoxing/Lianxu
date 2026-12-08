@@ -98,6 +98,24 @@ class ContactScheduleAndroidTest {
         assertNull(core.claim(wake,"test"))
         assertEquals(last+15*60_000,core.queued().single{it.id==wake}.notBefore)
     }
+    @Test fun explicitReminderTakesPriorityAndItsReceiptDefersWakeAgain():Unit=runBlocking {
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val wake=add("wake",now)
+        val reminder=add("remind",now+60_000)
+        assertNull(core.claim(wake,"test"))
+        val deferred=now+900_000
+        assertEquals(deferred,core.queued().single{it.id==wake}.notBefore)
+        now+=60_000
+        val due=requireNotNull(core.claim(reminder,"test"))
+        assertNotNull(core.conclude(due,"test",OpportunityDecision("send","到约定时间","吃维生素了吗？"),core.snapshot("a")){true})
+        val last=repo.read{ContactPace.read(it,"a",now).lastProactive}
+        assertEquals(now,last)
+        now=deferred
+        assertNull(core.claim(wake,"test"))
+        assertEquals(last+900_000,core.queued().single{it.id==wake}.notBefore)
+        now=last+900_000
+        assertNotNull(core.claim(wake,"test"))
+    }
     @Test fun optionalMemoryCanBeBlankOrJsonNull():Unit=runBlocking {
         val turn=ChatLedger(store).begin("a","稍后提醒","test")
         for((i,value) in listOf("",JSONObject.NULL).withIndex()){

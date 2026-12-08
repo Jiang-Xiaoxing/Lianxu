@@ -5,7 +5,7 @@ internal class FollowupTail {
     companion object {
         private const val STEM="[[lx-followup"
         private const val PREFIX=STEM+":"
-        const val INSTRUCTION="在最后一行单独写 [[lx-followup:N]]，N 为 5 到 180 的整数，表示多少分钟后回来接话。对方明确说去忙、晚安或别打扰时填 0。不要读出或解释这个内部标记。"
+        const val INSTRUCTION="每次最终文字回复末行单独写 [[lx-followup:N]]。需再聊填 5 至 180 分钟，道别、去忙、晚安或无需追问填 0。标记会自动剥离，用户不可见。"
         fun parse(text:String):Pair<String,Int> {
             val tail=FollowupTail()
             val body=tail.append(text)+tail.finish()

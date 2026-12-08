@@ -102,8 +102,14 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     }}
     internal suspend fun settleActivities(id:String,attempt:Int,committed:Boolean,recordSaved:Boolean,memorySaved:Boolean)=withContext(Dispatchers.IO){atomic{db->ChatToolJournal.settle(db,id,attempt,committed,recordSaved,memorySaved)}}
     suspend fun recoverInterrupted()=withContext(Dispatchers.IO){atomic{db->
-        db.update("chat_turns",ContentValues().apply{put("state",TurnState.INTERRUPTED.name);put("error_code",ChatFailure.INTERRUPTED.name)},
+        val interrupted=db.update("chat_turns",ContentValues().apply{put("state",TurnState.INTERRUPTED.name);put("error_code",ChatFailure.INTERRUPTED.name)},
             "state='PENDING' AND owner_session<>? AND NOT EXISTS(SELECT 1 FROM received_chat_replies r WHERE r.turn_id=chat_turns.id AND r.attempt=chat_turns.attempt) AND NOT EXISTS(SELECT 1 FROM preferences p WHERE p.key=?||friend_id AND p.value LIKE chat_turns.id||':%')",arrayOf(session,ReplyDelay.WAIT_PREFIX))
+        if(interrupted>0)db.rawQuery("""SELECT t.id,t.attempt FROM chat_turns t JOIN preferences p
+            ON p.key='memory-tools:'||t.id||':'||t.attempt WHERE t.state='INTERRUPTED'""",null).use{c->
+            val attempts=buildList{while(c.moveToNext())add(c.getString(0) to c.getInt(1))}
+            attempts.forEach{(id,attempt)->discardStaged(db,id,attempt)}
+        }
+        interrupted
     }}
     internal suspend fun waitingTurns() = withContext(Dispatchers.IO) { atomic { db ->
         db.rawQuery("""SELECT t.id FROM chat_turns t JOIN preferences p ON p.key=?||t.friend_id
@@ -304,8 +310,22 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         },"id=?",arrayOf(id))
         if(message!=null)db.delete("preferences","key=?",arrayOf(PARTIAL_REASONING_PREFIX+id))
         else if(t.state==TurnState.PENDING)savePartialReasoning(db,id,partialReasoning)
+        discardStaged(db,id,attempt)
         deleteError(db,id);true
     }}
+    /** An appointment survives an unsuccessful reply, its uncommitted memory does not. */
+    private fun discardStaged(db:SQLiteDatabase,id:String,attempt:Int){
+        val key="memory-tools:$id:$attempt"
+        val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key)).use{if(it.moveToFirst())it.getString(0) else return}
+        val stages=org.json.JSONArray(raw)
+        for(i in 0 until stages.length()){
+            val staged=stages.getJSONObject(i).optString("staged_id")
+            if(staged.isNotEmpty())db.execSQL("""UPDATE companion_opportunities SET memory_id=NULL
+                WHERE role=(SELECT friend_id FROM chat_turns WHERE id=?) AND memory_id=?
+                AND NOT EXISTS(SELECT 1 FROM memory_current WHERE friend_id=role AND id=?)""",arrayOf(id,staged,staged))
+        }
+        db.delete("preferences","key=?",arrayOf(key))
+    }
     private suspend fun transition(id:String,attempt:Int,state:TurnState,error:ChatFailure?,detail:String="",meta:ChatFailureMeta?=null,partialReasoning:String="")=withContext(Dispatchers.IO){
         // Plain transaction, as before outside the mutation gate: status and its detail land together.
         val db=store.writableDatabase
@@ -313,6 +333,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val changed=try{
             val moved=db.update("chat_turns",ContentValues().apply{put("state",state.name);if(error==null)putNull("error_code") else put("error_code",error.name)},"id=? AND attempt=? AND state='PENDING' AND owner_session=?",arrayOf(id,attempt.toString(),session))==1
             if(moved){
+                discardStaged(db,id,attempt)
                 savePartialReasoning(db,id,partialReasoning)
                 db.delete("preferences","key=(SELECT ?||friend_id FROM chat_turns WHERE id=?) AND value LIKE ?",arrayOf(ReplyDelay.WAIT_PREFIX,id,"$id:%"))
                 deleteError(db,id)

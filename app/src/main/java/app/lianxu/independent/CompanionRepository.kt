@@ -449,7 +449,9 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
             pace.streak>=3 -> if(o.kind=="remind") at+ContactSchedule.GRACE else 0L
             quiet.contains(at,zone) -> quiet.nextMorning(at,zone)
             cap>0 && pace.today>=cap -> java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-            o.kind=="wake" && pace.lastUser>0 && at-pace.lastUser<900_000 -> pace.lastUser+900_000
+            o.kind=="wake" && at<pace.wakeAfter -> pace.wakeAfter
+            o.kind=="wake" && db.rawQuery("""SELECT 1 FROM companion_opportunities WHERE role=? AND state IN ('queued','running')
+                AND kind IN ('remind','followup','say') AND not_before<=? LIMIT 1""",arrayOf(o.role,(at+900_000).toString())).use{it.moveToFirst()} -> at+900_000
             else -> return false
         }
         if(due==0L)db.execSQL("UPDATE companion_opportunities SET state='silent',owner='' WHERE id=?",arrayOf(o.id))

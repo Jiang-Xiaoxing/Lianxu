@@ -6,6 +6,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DailyContactTest {
+    @Test fun wakeCooldownUsesTheMostRecentMessageInEitherDirection(){
+        assertEquals(0L,ContactPace(0,0,0).wakeAfter)
+        assertEquals(at("09:15"),ContactPace(at("08:30"),1,1,at("09:00")).wakeAfter)
+        assertEquals(at("09:25"),ContactPace(at("09:10"),0,1,at("09:00")).wakeAfter)
+    }
     private val zone=ZoneId.of("UTC")
     private fun at(hour:String)=Instant.parse("2026-11-25T"+hour+":00Z").toEpochMilli()
     @Test fun quietCrossesMidnightAndRejectsInvalidBackup(){
