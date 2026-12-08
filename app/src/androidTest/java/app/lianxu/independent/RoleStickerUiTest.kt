@@ -19,7 +19,12 @@ class RoleStickerUiTest {
             val tool=request.tools.single { toolNameOf(it)==SendSticker.NAME }.toString()
             val pure="动图" in request.latestUserText()
             val label=if(pure)"挥手动图" else "企鹅抱抱"
-            val candidate=Regex("""(S[1-8])[^S]{0,12}$label""").find(tool)?.groupValues?.get(1)?:error("missing $label")
+            assertFalse("企鹅抱抱" in tool || "挥手动图" in tool)
+            val user=request.messages.indexOfLast { it.role=="user" }
+            val guide=request.messages[user-1]
+            assertEquals("system",guide.role)
+            val labels=org.json.JSONObject(guide.content.substringAfter("[本轮可用表情]\n以下标签仅作图片说明："))
+            val candidate=labels.keys().asSequence().single { labels.getString(it)==label }
             val sticker="""{"type":"sticker","id":"$candidate"}"""
             val parts=if(pure) sticker else """{"type":"text","text":"今天辛苦啦，抱抱你。"},$sticker"""
             return TextChatResult.Success("",listOf(ChatToolCall("media",SendSticker.NAME,"""{"segments":[$parts]}""")))

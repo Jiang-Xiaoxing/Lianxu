@@ -34,6 +34,38 @@ class StickerIntegrationTest {
     private fun client(answer:(TextChatRequest)->String)=object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success(answer(request))
     }
+    @Test fun tightCapacityChargesTheActualCandidateGuideOnceInBothModes():Unit=runBlocking {
+        val repo=ProcessingRepository(store)
+        val turn=ChatLedger(store).begin(role.id,"原话",config.id)
+        val offer=requireNotNull(StickerCandidates.select(listOf(item("合成标签")),"","",emptyList(),emptyList()))
+        val guide=SendSticker.candidateGuide(offer)
+        val gson=com.google.gson.Gson()
+        val request=TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user","原话")),outputLimit=128)
+        for(adaptive in listOf(false,true)){
+            repo.saveMemoryRules(MemoryRules(proactiveRecall=false,adaptiveContext=adaptive))
+            val refs=repo.references(role.id,"原话",turn.userMessageId)
+            fun runner(candidates:StickerCandidates?)=MemoryTools(repo,turn,"原话",refs,stickerOffer=candidates){true}
+            val none=runner(null)
+            assertEquals(0,none.reservedTokens())
+            assertTrue(none.run(config,"mock",request,client { sent ->
+                assertTrue(sent.tools.isEmpty())
+                assertEquals(request.messages,sent.messages)
+                "好的"
+            }) is TextChatResult.Success)
+            val tools=runner(offer)
+            assertTrue(tools.run(config,"mock",request,client { sent ->
+                assertEquals(listOf(SendSticker.definition),sent.tools)
+                assertEquals(listOf("设定",guide,"原话"),sent.messages.map{it.content})
+                "好的"
+            }) is TextChatResult.Success)
+            val schemaCost=ConservativeTokens.tokens(gson.toJson(listOf(SendSticker.definition)))
+            assertEquals(schemaCost+768+ConservativeTokens.tokens(guide)+8,tools.reservedTokens())
+            val cost=estimateLocalMessagesTokens(listOf("system" to "设定","system" to guide,"user" to "原话")
+                .map{(role,text)->mapOf("role" to role,"content" to text)})+schemaCost+request.outputLimit
+            assertEquals(ChatFailure.CONTEXT_CAPACITY,tools.initialCapacityFailure(config.copy(contextTokens=cost),request))
+            assertNull(tools.initialCapacityFailure(config.copy(contextTokens=cost+1),request))
+        }
+    }
     @Test fun roleOfferAndFinalToolPublishOrderedHistoryAndPortableBackups():Unit=runBlocking {
         val e=item("拥抱",true)
         val repo=ProcessingRepository(store)
@@ -104,7 +136,10 @@ class StickerIntegrationTest {
             val transport=object:TextChatClient{
                 override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
                     calls++
-                    if(request.tools.isEmpty())return TextChatResult.Success("文字回退")
+                    if(request.tools.isEmpty()){
+                        assertEquals(listOf(context.input),request.messages.map{it.content})
+                        return TextChatResult.Success("文字回退")
+                    }
                     assertTrue(request.tools.any { toolNameOf(it)==SendSticker.NAME })
                     if(mode=="unsupported")return TextChatResult.Failure(ChatFailure.UNSUPPORTED_TOOLS)
                     if(mode=="removed")Stickers.remove(store,setOf(entry.id))

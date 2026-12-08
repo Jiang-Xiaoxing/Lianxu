@@ -10,6 +10,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 
+private fun guardedGuide(text:String,tools:Set<String>)=
+    WireMessage("system",text,toolInstructions=listOf(ToolInstruction(0,text,tools)))
+
+internal fun initialToolMessages(request:TextChatRequest,userMessageId:Long,stickerGuide:String?,writeGuide:WireMessage?):List<WireMessage> {
+    val guides=listOfNotNull(writeGuide,stickerGuide?.let { guardedGuide(it,setOf(SendSticker.NAME)) })
+    if(guides.isEmpty()) return request.messages
+    val current=request.messages.indexOfLast{it.role=="user" && it.sourceMessageId==userMessageId.toString()}
+    val insertAt=if(current>=0)current else request.messages.indexOfLast{it.role=="user"}.takeIf{it>=0}?:request.messages.size
+    return request.messages.toMutableList().apply{addAll(insertAt,guides)}
+}
+
+internal fun estimatedToolReserve(schema:String,recall:Boolean,stickerGuide:String?):Int =
+    ConservativeTokens.tokens(schema) + (if(recall) ConservativeTokens.tokens(CompanionRecallBudget.QUERY_RULES) else 0) +
+        (stickerGuide?.let { ConservativeTokens.tokens(it)+8 } ?: 0) + 768
+
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
     private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val recordNeedsExperience:Boolean=false,private val contactChanged:(suspend()->Unit)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val researchTargets:()->List<ResearchTarget> = { emptyList() },private val research:(suspend (String,ResearchTarget)->Boolean)?=null,private val active:()->Boolean) {
@@ -130,10 +145,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
 
     var selectedSticker:StickerSnapshot?=null
         private set
-    private val stickerDefinition=stickerOffer?.let(SendSticker::definition)
+    private val stickerGuide=stickerOffer?.let(SendSticker::candidateGuide)
 
-    private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets())=listOfNotNull(stickerDefinition,ResearchRuntime.definition(sources).takeIf{research!=null && !researchUsed})+(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
-    internal fun reservedTokens():Int {val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList());return if(offered.isEmpty())0 else ConservativeTokens.tokens(gson.toJson(offered))+(if(rules.proactiveRecall)ConservativeTokens.tokens(CompanionRecallBudget.QUERY_RULES) else 0)+768}
+    private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets())=listOfNotNull(SendSticker.definition.takeIf { stickerOffer!=null },ResearchRuntime.definition(sources).takeIf{research!=null && !researchUsed})+(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
+    internal fun reservedTokens():Int {
+        val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
+        return if(offered.isEmpty()) 0 else estimatedToolReserve(gson.toJson(offered),rules.proactiveRecall,stickerGuide)
+    }
     /** Read-only planning, before any model/tool execution. Same messages and cost as the first send. */
     internal suspend fun initialCapacityFailure(config:ModelConfig,request:TextChatRequest):ChatFailure? {
         if(noTools())return null
@@ -145,7 +163,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     var researchUsed=false
         private set
-    private fun noTools(eligibility:VoiceEligibility=voiceEligibility())=(research==null || researchUsed || researchTargets().isEmpty())&&stickerDefinition==null&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!rules.proactiveRecall&&!(rules.immediateWrite&&allowWrite&&writeSourceAllowed)
+    private fun noTools(eligibility:VoiceEligibility=voiceEligibility())=(research==null || researchUsed || researchTargets().isEmpty())&&stickerOffer==null&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!rules.proactiveRecall&&!(rules.immediateWrite&&allowWrite&&writeSourceAllowed)
     private fun messageMaps(messages:List<WireMessage>)=messages.map{m->buildMap<String,Any>{
         put("role",m.role);put("content",m.content)
         if(m.name.isNotEmpty())put("name",m.name)
@@ -157,16 +175,9 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private fun requestCost(request:TextChatRequest,offered:List<Map<String,Any>>)=
         estimateLocalMessagesTokens(messageMaps(request.messages).map(::cleanRecallMessage))+request.messages.sumOf{it.continuation?.tokenCost?:0}+ConservativeTokens.tokens(gson.toJson(offered))+request.outputLimit
     private suspend fun initialMessages(request:TextChatRequest,references:ProcessingRepository.References=initial):List<WireMessage> {
-        val guides=buildList {
-            if(rules.immediateWrite && allowWrite) writeGuide(request,references)?.let { add(it) }
-        }
-        if(guides.isEmpty()) return request.messages
-        val current=request.messages.indexOfLast{it.role=="user" && it.sourceMessageId==turn.userMessageId.toString()}
-        val insertAt=if(current>=0)current else request.messages.indexOfLast{it.role=="user"}.takeIf{it>=0}?:request.messages.size
-        return request.messages.toMutableList().apply{addAll(insertAt,guides)}
+        val write=if(rules.immediateWrite && allowWrite) writeGuide(request,references) else null
+        return initialToolMessages(request,turn.userMessageId,stickerGuide,write)
     }
-    private fun guardedGuide(text:String,tools:Set<String>)=
-        WireMessage("system",text,toolInstructions=listOf(ToolInstruction(0,text,tools)))
 
     private suspend fun writeGuide(request:TextChatRequest,references:ProcessingRepository.References):WireMessage? {
         repo.read{db->
