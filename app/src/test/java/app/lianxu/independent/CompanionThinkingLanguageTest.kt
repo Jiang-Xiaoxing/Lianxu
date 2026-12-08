@@ -80,7 +80,8 @@ class CompanionThinkingLanguageTest {
             val language=CompanionPrompt.thinkingLanguage("林间")
             assertTrue(request.messages.last().content.endsWith(language))
             assertFalse(language.contains('【'));assertFalse(language.contains('】'))
-            val memory=if(remembered)CompanionPrompt.REMEMBERING_GUIDANCE else CompanionPrompt.REMEMBERING_EMPTY
+            val memory=CompanionPrompt.REMEMBERING_GUIDANCE
+            assertEquals(!remembered,request.messages.drop(1).any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
             assertTrue(memory.contains("必要时可以翻一翻之前的聊天记录。"))
             assertTrue(memory.contains("翻了就直说是翻了记录，别装作一直记得。"))
             assertTrue(memory.contains("纠正过你的事"));assertFalse(memory.contains("agent_"))

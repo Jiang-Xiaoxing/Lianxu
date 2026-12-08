@@ -19,14 +19,14 @@ class CompanionTimeReferenceTest {
             assertEquals(history.map{if(it.mine)"user"else"assistant"},wire.map{it.role});assertTrue(wire.all{it.sourcePrefix==0})
             val reference=sent.messages.single{it.turnContext};assertEquals("system",reference.role);assertEquals(reference,sent.messages.last())
             assertTrue(sent.messages.last().turnContext)
-            assertFalse(reference.content.contains("第80条"));assertEquals(2,sent.messages.count{it.role=="system"})
+            assertFalse(reference.content.contains("第80条"));assertEquals(3,sent.messages.count{it.role=="system"})
             assertTrue(result.boundaryReached)
         }
     }
     @Test fun longGapsAndShortMidnightCrossingsSitBetweenVerbatimMessages(){
         val times=listOf("2026-11-13T15:55:00Z","2026-11-13T16:05:00Z","2026-11-13T16:06:00Z","2026-11-13T19:06:00Z")
         val history=times.mapIndexed{i,time->Message(i+1L,"a","原话$i",i%2==0,Instant.parse(time).toEpochMilli())}
-        val rows=ready(history).request.messages.drop(1).dropLast(2)
+        val rows=ready(history).request.messages.drop(1).takeWhile{it.sourceMessageId.isNotEmpty() || it.content.startsWith("距离上一条消息")}
         assertEquals(listOf("原话0","距离上一条消息过去了 10 分钟","原话1","原话2","距离上一条消息过去了 3 小时","原话3"),rows.map{it.content})
         assertTrue(rows.filter{it.content.startsWith("距离")}.all{it.role=="system" && it.sourceMessageId.isEmpty()})
     }

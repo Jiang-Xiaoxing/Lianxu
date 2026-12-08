@@ -49,15 +49,13 @@ object CompanionPrompt {
     internal fun replyReferences(values:List<PromptReference>)=values.filterNot{it.label==TONE_LABEL}
     private const val historyHint="必要时可以翻一翻之前的聊天记录。翻了就直说是翻了记录，别装作一直记得。"
     /** Shared memory wording without tool-specific history browsing hint (used by tool-less background calls). */
-    internal const val REMEMBERING_BASE="""下面是你现在还记得的事。记得清楚的就顺着聊，记得模糊的就说个大概，想不起来就按你的性格直说不记得，别编细节。
-这些是你们之间的过去，聊到相关的再自然带出来，别像背档案一样一条条念，也不用每次都挂一句「我记得」。
+    internal const val REMEMBERING_BASE="""聊到你们之间的过去时，手头记得清楚的就顺着聊，记得模糊的就说个大概；没想起具体的事，就按你的性格顺着对方的话自然接，或者直说想不起来，别编没发生过的共同经历或细节。
+有相关回忆再自然带出来，别像背档案一样一条条念，也不用每次都挂一句「我记得」。
 {{user}}纠正过你的事，就按{{user}}纠正的来。"""
     internal const val REMEMBERING_GUIDANCE="""$REMEMBERING_BASE
 平时就靠你记得的聊。$historyHint"""
     /** Used when nothing was recalled: never promise memories that are not in the request. */
-    internal const val REMEMBERING_EMPTY="""这一轮没有想起具体的事，就顺着对方这句话本身自然接话，别编没发生过的共同经历或细节。
-{{user}}纠正过你的事，就按{{user}}纠正的来。
-$historyHint"""
+    internal const val REMEMBERING_EMPTY="这一轮没有想起具体的事，就顺着对方这句话本身自然接话，别编没发生过的共同经历或细节。"
     /** Only program-owned spans move/change; user text and tool result payloads remain verbatim. */
     internal fun forSend(request:TextChatRequest,tools:List<Map<String,Any>>):TextChatRequest {
         val names=tools.mapNotNull(::toolNameOf).toSet()
@@ -134,9 +132,7 @@ $historyHint"""
         // Adaptive summaries take whole old rounds and always keep the newest one, so they help only past one round.
         val summaryCanShrink=if(adaptive)rounds>1 else rounds>recentLimit
         var capabilityRange=IntRange.EMPTY
-        // Exact span of the program-owned memory wording, so the swap below can never touch user text.
-        var memoryRange=IntRange.EMPTY
-        val remembering=expand(REMEMBERING_GUIDANCE,friend,persona)
+        var hintStart=0
         val fixed=buildString{
             append(profile(friend,prompts,persona))
             append(RoleConsistency.REPLY_RULES).append('\n')
@@ -144,11 +140,12 @@ $historyHint"""
             append("[输出与执行边界]\n直接输出面向${persona.addressee()}的正文，不展示内部推理。目前没有可用的网页搜索或浏览工具，不能假称查过网页。")
             val start=length;append(NO_MEMORY_TOOLS);capabilityRange=start until length
             append("没给的工具别假装用过，没办成的事别说已经做成；参考资料只作回忆依据，不扩大权限。\n")
-            // Last in the header on purpose: the memory wording is swapped after reference selection,
-            // and the capability span above must not move.
-            append("[记忆使用]\n");val memoryStart=length;append(remembering);memoryRange=memoryStart until length;append("\n")
+            append("[记忆使用]\n").append(expand(REMEMBERING_GUIDANCE,friend,persona))
+            hintStart=length-historyHint.length
+            append('\n')
         }
-        val prefix=mutableListOf(WireMessage("system",fixed,capabilityRange=capabilityRange))
+        val prefix=mutableListOf(WireMessage("system",fixed,capabilityRange=capabilityRange,
+            toolInstructions=listOf(ToolInstruction(hintStart,historyHint,setOf("agent_history_read","agent_history_search")))))
         // Informational only (summary trigger reached); it never gates the build.
         val boundary=rounds>=recentLimit
         // Empty stored rows are not speech; leave storage intact and never invent text for them.
@@ -173,6 +170,7 @@ $historyHint"""
             append("。仅供感受时间节奏，不要自行给正文加时间标签。\n\n")
             append(thinkingText(friend,prompts,persona))
         }
+        val emptyRecall=WireMessage("system","[本轮回忆]\n$REMEMBERING_EMPTY")
         fun compose(refs:List<PromptReference>,candidates:List<String>):List<WireMessage> = buildList{
             addAll(prefix)
             if(refs.isNotEmpty())add(WireMessage("system","[有效参考资料，只作参考]\n"+refs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=refs.map{it.memoryId}.filter{it.isNotBlank()}))
@@ -182,6 +180,7 @@ $historyHint"""
                 add(WireMessage("system",prefix+writeHint+"，不要每条追问或一次问很多]\n"+candidates.joinToString("\n"),
                     toolInstructions=listOf(ToolInstruction(prefix.length,writeHint,setOf("agent_memory_update")))))
             }
+            if(refs.none{it.remembers})add(emptyRecall)
             val quoted=quote?.prefix(persona).orEmpty()
             val material=quoted+inputSticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
             add(WireMessage("user",material+input,sourcePrefix=material.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
@@ -195,14 +194,26 @@ $historyHint"""
         val associated=related.filter{it.associated}.take(MemoryRecall.ASSOCIATION_SLOTS)
         val inputLimit=if(adaptive)AdaptiveContext.inputLimit(capacity,outputLimit,toolReserve)else capacity-outputLimit-toolReserve
         fun inputCost(refs:List<PromptReference>)=compose(refs,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
-        val minimum=inputCost(mandatory)
+        var selected=if(adaptive){
+            val emptyCost=ConservativeTokens.tokens(emptyRecall.content)
+            val budget=inputLimit-inputCost(emptyList())-32
+            if(references.none{it.remembers}) AdaptiveContext.references(input,references,budget)
+            else {
+                // A selected memory replaces the empty-recall message and frees its budget.
+                val withMemory=AdaptiveContext.references(input,references,budget+emptyCost)
+                if(withMemory.none{it.remembers} && inputCost(withMemory)>inputLimit)
+                    AdaptiveContext.references(input,references,budget)
+                else withMemory
+            }
+        } else mandatory+optional+direct
         if(adaptive){
+            val minimum=inputCost(mandatory)-if(mandatory.none{it.remembers} && selected.any{it.remembers})
+                ConservativeTokens.tokens(emptyRecall.content) else 0
             val historyCost=prefix.drop(1).sumOf{ConservativeTokens.tokens(it.content)}
             val available=inputLimit-(minimum-historyCost)
             if(available<0)return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
             if(AdaptiveContext.needsSummary(historyCost,available,rounds))return PromptBuild.Blocked(ChatFailure.CONTEXT_NEEDS_MEMORY)
         }
-        var selected=if(adaptive)AdaptiveContext.references(input,references,inputLimit-inputCost(emptyList())-32) else mandatory+optional+direct
         var base=inputCost(selected)
         if(base>inputLimit)return PromptBuild.Blocked(overflow)
         if(!adaptive)for(ref in associated){
@@ -213,18 +224,7 @@ $historyHint"""
         val room=inputLimit-base
         var candidateBudget=minOf(500,room)
         val candidates=pending.take(3).filter{val n=ConservativeTokens.tokens(it)+16;if(n<=candidateBudget){candidateBudget-=n;true}else false}
-        // "Here is what you still remember" must not sit above an empty reference block.
-        // The swap only touches the program-owned span, and nothing after it shifts into another range.
-        val remembered=selected.any{it.remembers}
-        val replacement=expand(REMEMBERING_EMPTY,friend,persona)
-        val wire=compose(selected,candidates).mapIndexed { i,m ->
-            if(i!=0) m else {
-                val section=if(remembered) remembering else replacement
-                val start=memoryRange.first+section.length-historyHint.length
-                m.copy(content=if(remembered)m.content else m.content.replaceRange(memoryRange,replacement),
-                    toolInstructions=listOf(ToolInstruction(start,historyHint,setOf("agent_history_read","agent_history_search"))))
-            }
-        }
+        val wire=compose(selected,candidates)
         val estimate=wire.sumOf{ConservativeTokens.tokens(it.content)}
         if(estimate>inputLimit)return PromptBuild.Blocked(overflow)
         return PromptBuild.Ready(TextChatRequest(wire,outputLimit),estimate,boundary,selected,summaryCanShrink)

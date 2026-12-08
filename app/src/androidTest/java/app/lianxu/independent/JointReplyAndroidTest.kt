@@ -295,10 +295,13 @@ class JointReplyAndroidTest {
         assertTrue(r.send("a","哎"){})
         val next=withTimeout(10000){while(true){val t=ChatLedger(store).all().lastOrNull{it.id !in before};if(t!=null&&t.state!=TurnState.PENDING)return@withTimeout t;delay(10)};error("unreachable")}
         assertEquals(TurnState.COMPLETED,next.state)
-        val first=requests.first().messages.first().content
-        assertFalse("a saved experience that does not match this turn must not be promised","下面是你现在还记得的事" in first)
-        assertTrue("这一轮没有想起具体的事" in first)
-        assertFalse("an empty experience list must not print its header","手机保存的经历" in first)
+        val messages=requests.first().messages
+        val current=messages.indexOfLast{it.role=="user"}
+        assertFalse(CompanionPrompt.REMEMBERING_EMPTY in messages.first().content)
+        assertEquals("哎",messages[current].content)
+        assertEquals("system",messages[current-1].role)
+        assertTrue(CompanionPrompt.REMEMBERING_EMPTY in messages[current-1].content)
+        assertFalse(messages.any{"[手机保存的经历]" in it.content})
     }
 
     @Test fun toolReserveCoversThePerTurnRecordGuide(){

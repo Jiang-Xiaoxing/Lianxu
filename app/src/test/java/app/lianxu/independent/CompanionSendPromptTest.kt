@@ -31,6 +31,37 @@ class CompanionSendPromptTest {
         assertFalse(CompanionPrompt.THINKING_REMINDER.contains("【"));assertFalse(CompanionPrompt.THINKING_REMINDER.contains("】"))
         assertTrue(original.messages.first().content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
     }
+    @Test fun recalledAndEmptyTurnsShareTheSerializedPrefixThroughAllHistory(){
+        val history=listOf(Message(1,"a","昨天的问题",true,0),Message(2,"a","昨天的回答",false,1000),
+            Message(3,"a","今天的问题",true,86_400_000),Message(4,"a","今天的回答",false,86_401_000))
+        val config=ModelConfig("local","合成","custom","https://example.invalid","local",16384,2048)
+        val fact=PromptReference("关键词记忆","窗边座位",related=true,memoryId="M1")
+        fun body(refs:List<PromptReference>,tools:List<Map<String,Any>>):org.json.JSONObject {
+            val ready=CompanionPrompt.build(Friend("a","角色","人设"),RolePrompts(),history,"继续",refs,
+                now=java.time.Instant.ofEpochMilli(86_402_000),zone=java.time.ZoneOffset.UTC) as PromptBuild.Ready
+            return ImageWire.body(config,CompanionPrompt.forSend(ready.request,tools),true)
+        }
+        for(tools in listOf(listOf(read,write),listOf(write),emptyList())){
+            val recalled=body(listOf(fact),tools)
+            val empty=body(emptyList(),tools)
+            assertEquals(recalled.optJSONArray("tools")?.toString(),empty.optJSONArray("tools")?.toString())
+            val a=recalled.getJSONArray("messages")
+            val b=empty.getJSONArray("messages")
+            assertEquals(a.length(),b.length())
+            val current=(0 until a.length()).last{a.getJSONObject(it).getString("role")=="user"}
+            val differences=(0 until a.length()).filter{a.getJSONObject(it).toString()!=b.getJSONObject(it).toString()}
+            assertEquals(listOf(current-1),differences)
+            val prefix=(1 until current-1).map{a.getJSONObject(it).getString("content")}
+            assertEquals(history.map{it.text},prefix.filterNot{it.startsWith("距离上一条消息")})
+            assertEquals(1,prefix.count{it.startsWith("距离上一条消息")})
+            assertEquals(read in tools,"必要时可以翻一翻之前的聊天记录" in a.getJSONObject(0).getString("content"))
+            assertFalse(CompanionPrompt.REMEMBERING_EMPTY in a.toString())
+            assertEquals("system",b.getJSONObject(current-1).getString("role"))
+            assertEquals("[本轮回忆]\n${CompanionPrompt.REMEMBERING_EMPTY}",b.getJSONObject(current-1).getString("content"))
+            assertEquals("继续",b.getJSONObject(current).getString("content"))
+        }
+    }
+
     @Test fun noTools(){check(emptyList(),CompanionPrompt.NO_MEMORY_TOOLS)}
     @Test fun recallOnly(){check(listOf(read),"本次仅提供记忆回查工具，不能调用记忆写入工具")}
     @Test fun writeOnly(){check(listOf(write),"本次仅提供记忆写入工具，不能调用记忆回查工具")}
