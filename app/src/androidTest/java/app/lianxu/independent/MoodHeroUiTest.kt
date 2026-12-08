@@ -14,24 +14,23 @@ import org.junit.Test
 
 class MoodHeroUiTest {
     @get:Rule val ui=createComposeRule()
-    @Test fun bothPaperThemesPaintDistinctSkiesAndReadableInkForAllSixMoods(){
+    @Test fun bothPaperThemesUsePlainPaperUntilWeatherIsAvailable(){
         var dark by mutableStateOf(false)
-        val base=RelationState(.3,.2,0.0,0.0,0.0,0.0,0.0,emptyMap(),null)
-        var current by mutableStateOf(base)
+        var current by mutableStateOf<MoodSky?>(null)
         ui.setContent {
             LianxuTheme(dark) {
                 Box(Modifier.fillMaxSize().background(Chrome)){
-                    MoodHero(RelationshipView(RelationTemplate.STEADY,RelationStart.NEW,emptyList(),current,"")){}
+                    MoodHero(null,current,null,0L){_,_->true}
                 }
             }
         }
         ui.onNodeWithText("换").assertDoesNotExist()
         ui.onNodeWithText(RelationTemplate.STEADY.label, substring = true).assertDoesNotExist()
-        ui.onNodeWithText(RelationshipSummary.trust(base.trust) + " · " + RelationshipSummary.closeness(base.closeness)).assertExists()
+        ui.onNodeWithText("此刻很安静").assertIsDisplayed()
         for(night in listOf(false,true)){
             ui.runOnIdle{dark=night}
             val samples=mutableSetOf<Int>()
-            val states=listOf(base.copy(missing=.5),base.copy(happy=.5),base,base.copy(hurt=.5),base.copy(unhappy=.5),base.copy(tension=.5))
+            val states=listOf(null)+MoodSky.entries
             for(s in states){
                 ui.runOnIdle{current=s}
                 val rendered=ui.onNodeWithTag("mood-hero").assertIsDisplayed().captureToImage().toPixelMap()
@@ -44,7 +43,7 @@ class MoodHeroUiTest {
                 samples+=(wash.value shr 32).toInt()
                 assertTrue(if(night)paper.luminance()<.15f && wash.luminance()<.4f else paper.luminance()>.75f && wash.luminance()>.55f)
             }
-            assertEquals(6,samples.size)
+            assertEquals(states.size,samples.size)
         }
     }
 }

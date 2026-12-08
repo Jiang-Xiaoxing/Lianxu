@@ -50,10 +50,10 @@ internal object InnerEvents {
             arrayOf<Any>(role,e.id,p.ref.turnId,p.ref.version,p.ref.turnId,p.hash))
     }
     // Only evidence referenced by events is read. A broken LEFT JOIN invalidates the whole event.
-    fun validRows(db:SQLiteDatabase,role:String):List<InnerEvent>{
+    fun validRows(db:SQLiteDatabase,role:String, quotes:MutableMap<SourceRef,DiaryQuote>?=null):List<InnerEvent>{
         val invalid=mutableSetOf<String>()
         val proofs=mutableMapOf<String,MutableList<InnerEvidence>>()
-        db.rawQuery("""SELECT e.event_id,e.user_message_id,e.source_revision,e.source_hash,m.body
+        db.rawQuery("""SELECT e.event_id,e.user_message_id,e.source_revision,e.source_hash,m.body,m.created
             FROM inner_evidence e LEFT JOIN chat_turns t ON t.friend_id=e.role AND t.user_message_id=e.user_message_id AND t.source_revision=e.source_revision
             LEFT JOIN message_state u ON u.message_id=t.user_message_id LEFT JOIN message_state a ON a.message_id=t.assistant_message_id
             LEFT JOIN companion_blocks b ON b.role=e.role AND b.source_id IN(t.user_message_id,t.assistant_message_id)
@@ -62,7 +62,11 @@ internal object InnerEvents {
             while(c.moveToNext()){
                 val id=c.getString(0)
                 if(c.isNull(4)||RelationshipBackup.hash(c.getString(4))!=c.getString(3))invalid+=id
-                else proofs.getOrPut(id){mutableListOf()}+=InnerEvidence(SourceRef(role,c.getLong(1),c.getLong(2)),c.getString(3))
+                else {
+                    val ref=SourceRef(role,c.getLong(1),c.getLong(2))
+                    proofs.getOrPut(id){mutableListOf()}+=InnerEvidence(ref,c.getString(3))
+                    quotes?.put(ref,DiaryQuote(c.getString(4),c.getLong(5)))
+                }
             }
         }
         return db.rawQuery("SELECT event_id,segment_id,slot,kind,topic,op,target_event_id,prev_event_id,actor,tone,line,occurred_at,recorded_at FROM inner_events WHERE role=? ORDER BY occurred_at,event_id",arrayOf(role)).use{c->buildList{
