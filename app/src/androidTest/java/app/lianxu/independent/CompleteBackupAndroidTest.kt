@@ -77,6 +77,34 @@ class CompleteBackupAndroidTest {
             assertEquals("",target.store.preference(key,""))
         }
     }
+    @Test fun fullBackupRestoresThinkingKeysAndLegacyOmissions() = runBlocking {
+        val fixtures = listOf(
+            ModelConfig("effort", "合成强度", "opendesign-go", ProviderPresets.get("opendesign-go").base,
+                "minimax-m4", 128000, 8192, thinkingMode = "medium"),
+            ModelConfig("enabled", "合成开启", "mimo", ProviderPresets.get("mimo").base,
+                "mimo-v2.6-pro", 128000, 8192, thinkingMode = "on"),
+            ModelConfig("disabled", "合成关闭", "mimo", ProviderPresets.get("mimo").base,
+                "mimo-v2.6-pro", 128000, 8192, thinkingMode = "off"),
+            config("legacy")
+        )
+        fixtures.forEach { f.vault.save(it, "synthetic-only") }
+        val target = fixture()
+        f.backup.export().use { exported ->
+            val legacy = exported.root["models"].asJsonArray.map { it.asJsonObject["config"].asJsonObject }
+                .single { it["id"].asString == "legacy" }
+            legacy.remove("thinkingMode")
+            legacy.remove("thinkingCustom")
+            pack(exported).use { archive ->
+                target.backup.commit(target.backup.preview(archive, "REPLACE"), true)
+            }
+        }
+        for (original in fixtures) {
+            val restored = target.vault.list().single { it.id == original.id }
+            assertEquals(original.thinkingMode, restored.thinkingMode)
+            assertTrue(restored.matchesReceivedStamp(stableDigest(original.toString())))
+        }
+    }
+
     @Test fun researchSelectionAndLegacyBackups() = runBlocking {
         val access = ModelAccess(f.vault)
         val inherited = requireNotNull(access.researchCredential())

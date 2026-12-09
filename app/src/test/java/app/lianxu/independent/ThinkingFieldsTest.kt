@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import org.json.JSONObject
+import app.lianxu.independent.ThinkingMode.*
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -25,14 +26,14 @@ class ThinkingFieldsTest {
     }
 
     private fun assertNoThinkingFields(body:JSONObject,label:String=""){
-        for(key in listOf("thinking","reasoning_effort","enable_thinking","thinking_budget"))
+        for(key in listOf("thinking","reasoning_effort","enable_thinking","thinking_budget","reasoning"))
             assertFalse("$label 不应写 $key",body.has(key))
     }
 
-    private fun assertCommonBody(body:JSONObject,model:String){
+    private fun assertCommonBody(body:JSONObject,model:String,tokenLimitField:String="max_tokens"){
         assertEquals(model,body.getString("model"))
         assertFalse(body.getBoolean("stream"))
-        assertEquals(256,body.getInt("max_tokens"))
+        assertEquals(256,body.getInt(tokenLimitField))
         assertEquals("hi",body.getJSONArray("messages").getJSONObject(0).getString("content"))
     }
 
@@ -126,7 +127,7 @@ class ThinkingFieldsTest {
             deepSeek(ThinkingMode.LOW,model="deepseek-chat"),
             go(ThinkingMode.LOW,base="https://opencode.ai/v1"),
             go(ThinkingMode.LOW,model="glm-5.2"),
-            config("opendesign-go",ProviderPresets.get("opendesign-go").base,"deepseek-v4.1-flash",ThinkingMode.HIGH),
+            config("opendesign-go",ProviderPresets.get("opendesign-go").base,"mimo-v2.6-pro",ThinkingMode.HIGH),
             config("openai",deepSeekBase,"deepseek-flash",ThinkingMode.LOW)
         )
         for(route in routes){
@@ -141,7 +142,7 @@ class ThinkingFieldsTest {
 
     // 未确知路由完全不发思考参数：不再按服务商名称或旧字段规则猜测。
     @Test fun unknownRouteNeverSendsAnyThinkingFields(){
-        val route=config("zhipu-cn","https://open.bigmodel.cn/api/paas/v4","glm-4.6",ThinkingMode.LOW)
+        val route=config("zhipu-cn","https://open.bigmodel.cn/api/paas/v4","glm-4.7",ThinkingMode.LOW)
         assertEquals(listOf(ThinkingMode.DEFAULT),ThinkingFields.options(route))
         for(mode in ThinkingMode.entries){
             assertNoThinkingFields(bodyOf(route.copy(thinkingMode=mode.key)),"zhipu-cn/$mode")
@@ -181,5 +182,125 @@ class ThinkingFieldsTest {
         assertEquals(withThinking,withThinking.copy())
         assertEquals(ThinkingMode.DEFAULT.key,ModelConfig("t","a","deepseek",deepSeekBase,"deepseek-flash").thinkingMode)
         assertEquals("",ModelConfig("t","a","deepseek",deepSeekBase,"deepseek-flash").thinkingCustom)
+    }
+    @Test fun everyOfficialPresetHasAWireContractAndDefaultSendsNothing() {
+        val scenarios = mapOf(
+            "deepseek" to Triple("deepseek-v4.1-flash-1017", HIGH, """{"thinking":{"type":"enabled"},"reasoning_effort":"high"}"""),
+            "opencode-go" to Triple("hy4", OFF, """{"reasoning_effort":"none"}"""),
+            "opendesign-go" to Triple("minimax-m4", MEDIUM, """{"reasoning_effort":"medium"}"""),
+            "openai" to Triple("gpt-5.6-terra", OFF, """{"reasoning_effort":"none"}"""),
+            "openrouter" to Triple("anthropic/claude-sonnet-5", HIGH, """{"reasoning":{"effort":"high"}}"""),
+            "gemini" to Triple("gemini-4-neon", MEDIUM, """{"reasoning_effort":"medium"}"""),
+            "mimo" to Triple("mimo-v2.6-pro", ON, """{"thinking":{"type":"enabled"}}"""),
+            "zhipu-cn" to Triple("GLM-5.3-FlashX", LOW, """{"thinking":{"type":"enabled"},"reasoning_effort":"low"}"""),
+            "moonshot" to Triple("kimi-k3", MAX, """{"reasoning_effort":"max"}"""),
+            "moonshot-cn" to Triple("kimi-k2.6", OFF, """{"thinking":{"type":"disabled"}}"""),
+            "minimax-cn" to Triple("MiniMax-M3", ON, """{"thinking":{"type":"adaptive"}}"""),
+            "minimax-intl" to Triple("MiniMax-M3.1-Flash", MEDIUM, """{"reasoning_effort":"medium"}"""),
+            "stepfun-cn" to Triple("step-5", MAX, """{"reasoning_effort":"max"}"""),
+            "stepfun-intl" to Triple("step-3.5-flash", LOW, """{"reasoning_effort":"low"}"""),
+            "ark-cn" to Triple("doubao-seed-2-1-pro-260915", OFF, """{"reasoning_effort":"none"}"""),
+            "bailian-cn" to Triple("deepseek-v4.1-flash", HIGH, """{"enable_thinking":true,"reasoning_effort":"high"}"""),
+            "silicon-cn" to Triple("Pro/deepseek-ai/DeepSeek-V4", OFF, """{"enable_thinking":false}"""),
+            "tokenhub-cn" to Triple("hy3", OFF, """{"thinking":{"type":"disabled"}}"""),
+            "tokenhub-intl" to Triple("hy4-flash", ON, """{"thinking":{"type":"enabled"}}"""),
+            "qianfan" to Triple("ernie-5.5-flash-preview", MEDIUM, """{"thinking":{"type":"enabled"},"reasoning_effort":"medium"}""")
+        )
+        assertEquals(ProviderPresets.all.map { it.id }.toSet() - "custom", scenarios.keys)
+        scenarios.forEach { (provider, scenario) ->
+            val (model, mode, json) = scenario
+            val route = config(provider, ProviderPresets.get(provider).base, model, mode)
+            assertTrue(provider, mode in ThinkingFields.options(route))
+            val actual = bodyOf(route)
+            val tokenLimit = if (provider in setOf("openai", "mimo")) "max_completion_tokens" else "max_tokens"
+            assertCommonBody(actual, model, tokenLimit)
+            val baseline = bodyOf(route.copy(thinkingMode = DEFAULT.key))
+            assertNoThinkingFields(baseline, provider)
+            val expected = JSONObject(json)
+            expected.keys().forEach { key -> assertEquals("$provider/$key", expected.get(key).toString(), actual.get(key).toString()) }
+            assertEquals(provider, expected.keys().asSequence().toSet(), actual.keys().asSequence().toSet() - baseline.keys().asSequence().toSet())
+        }
+    }
+
+    @Test fun forcedThinkingRoutesNeverSendIncompatibleOffOrMedium() {
+        val cases = mapOf(
+            "zhipu-cn" to "GLM-5.4", "opencode-go" to "glm-5.3", "opendesign-go" to "glm-5.3-flash",
+            "moonshot" to "kimi-k3.1-pro", "bailian-cn" to "ZHIPU/GLM-5.4", "ark-cn" to "glm-5-4-261123"
+        )
+        for ((p, model) in cases) for (mode in listOf(OFF, MEDIUM)) {
+            val config = config(p, ProviderPresets.get(p).base, model, mode)
+            assertEquals(DEFAULT, ThinkingFields.effectiveMode(config))
+            assertNoThinkingFields(bodyOf(config), "$p/$model/$mode")
+        }
+        for ((p, model) in listOf("minimax-cn" to "MiniMax-M4", "openai" to "gpt-6.2-sol",
+            "bailian-cn" to "MiniMax/MiniMax-M3.1-Flash", "gemini" to "gemini-4-hydrogen")) {
+            assertNoThinkingFields(bodyOf(config(p, ProviderPresets.get(p).base, model, OFF)), "$p/$model")
+        }
+    }
+
+    @Test fun catalogTransportAndUntunableModelsDoNotAcquireEffort() {
+        for (model in listOf("gpt-6-luna", "gpt-5.6-luna", "claude-haiku-5-5", "gemini-4-argon",
+            "mimo-v2.6-pro", "kimi-k3", "step-5", "iceman-contributor-free")) {
+            val route = go(HIGH, model)
+            assertEquals(model, listOf(DEFAULT), ThinkingFields.options(route))
+            assertNoThinkingFields(bodyOf(route), model)
+        }
+        val noControl = config("opendesign-go", ProviderPresets.get("opendesign-go").base, "mimo-v2.6-pro", ON)
+        assertTrue(ThinkingFields.describe(noControl).contains("原档位不适用"))
+        assertTrue(ThinkingFields.describe(noControl).contains("未提供推理强度调节"))
+        assertTrue(ThinkingFields.describe(noControl.copy(baseUrl = "https://example.invalid/v1")).contains("尚未适配"))
+        assertTrue(ThinkingFields.describe(go(MEDIUM, "minimax-m4")).contains("reasoning_effort=medium"))
+        for (model in listOf("openrouter/auto", "openrouter/free", "openai/gpt-5-chat", "openai/o1-mini",
+            "google/gemini-3.1-flash-lite-image", "qwen/qwen-tts")) {
+            assertNoThinkingFields(bodyOf(config("openrouter", ProviderPresets.get("openrouter").base, model, HIGH)), model)
+        }
+        assertNoThinkingFields(bodyOf(config("ark-cn", ProviderPresets.get("ark-cn").base, "ep-20261209-fixture", HIGH)))
+        for ((p, model) in listOf("silicon-cn" to "Qwen/Qwen3-Embedding-4B", "silicon-cn" to "Qwen/Qwen3-30B-A3B-Instruct-2507",
+            "bailian-cn" to "qwen3.7-max-preview", "bailian-cn" to "qwen3.7-max-2026-05-17")) {
+            assertNoThinkingFields(bodyOf(config(p, ProviderPresets.get(p).base, model, ON)), model)
+        }
+    }
+
+    @Test fun verifiedRootsAllowExplicitHttpsPortAndRejectNearMatches() {
+        assertEquals("high", bodyOf(go(HIGH, base = "https://OPENCODE.ai:443/inference/go/openai/v1/"))
+            .getString("reasoning_effort"))
+        assertEquals("low", bodyOf(deepSeek(LOW, base = "https://API.DEEPSEEK.COM:443/v1/"))
+            .getString("reasoning_effort"))
+        val workspace = "https://my-ws.cn-beijing.maas.aliyuncs.com:443/compatible-mode/v1/"
+        val alibaba = config("bailian-cn", workspace, "kimi-k3.1-pro", MEDIUM)
+        assertEquals("medium", bodyOf(alibaba).getString("reasoning_effort"))
+        for (base in listOf(
+            "http://my-ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "https://my-ws.cn-beijing.maas.aliyuncs.com.evil/compatible-mode/v1",
+            "https://my-ws.cn-beijing.maas.aliyuncs.com:444/compatible-mode/v1",
+            "https://user@my-ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "https://my-ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1?q=1",
+            "https://my-ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1#fragment",
+            "https://my-ws.cn-beijing.maas.aliyuncs.com/compatible-mode/%76%31",
+            "https://dashscope.aliyuncs.com/v1"
+        )) assertNoThinkingFields(bodyOf(alibaba.copy(baseUrl = base)), base)
+    }
+
+    @Test fun bailianStreamOnlyModelsNeverSendTheSwitchInNonStreamingCalls() {
+        val route = config("bailian-cn", ProviderPresets.get("bailian-cn").base, "qwen3.5-27b", ON)
+        val request = TextChatRequest(listOf(WireMessage("user", "synthetic")))
+        assertTrue(ImageWire.body(route, request, stream = true).getBoolean("enable_thinking"))
+        assertNoThinkingFields(ImageWire.body(route, request, stream = false))
+        assertTrue(ThinkingFields.describe(route).contains("仅在流式请求中"))
+    }
+
+    @Test fun trueOnWinsBeforeLegacyOnToHighAndStampsKeepRawKeys() {
+        val mimo = config("mimo", ProviderPresets.get("mimo").base, "mimo-v2.6-pro", ON)
+        val medium = config("opendesign-go", ProviderPresets.get("opendesign-go").base, "minimax-m4", MEDIUM)
+        for (route in listOf(mimo, mimo.copy(thinkingMode = OFF.key), medium, go(ON))) {
+            val saved = route.copy(contextTokens = 64000, outputTokens = 4096)
+            assertTrue(saved.providerId + "/" + saved.thinkingMode, validModelMetadata(saved))
+            val originalStamp = stableDigest(saved.toString())
+            assertTrue(saved.matchesReceivedStamp(originalStamp))
+            assertFalse(saved.copy(thinkingMode = DEFAULT.key).matchesReceivedStamp(originalStamp))
+        }
+        assertEquals(ON, ThinkingFields.effectiveMode(mimo))
+        assertEquals(HIGH, ThinkingFields.effectiveMode(go(ON)))
+        assertEquals(DEFAULT, ThinkingFields.effectiveMode(config("qianfan", ProviderPresets.get("qianfan").base, "glm-5.3", ON)))
     }
 }

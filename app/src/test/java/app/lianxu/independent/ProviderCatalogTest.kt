@@ -28,7 +28,14 @@ class ProviderCatalogTest {
   assertFalse(ProviderCatalog.info(preset).sessionHeader)
   assertTrue(ProviderRequestMetadata.headers(route, request).isEmpty())
   assertFalse(ProviderRequestMetadata.blockedGoPreset(route))
-  assertNull(preset.thinkingParam)
+  val defaultBody = ImageWire.body(route, request, stream = false)
+  val highBody = ImageWire.body(route.copy(thinkingMode = "high"), request, stream = true)
+  assertFalse(defaultBody.has("reasoning_effort"))
+  assertEquals("high", highBody.getString("reasoning_effort"))
+  assertFalse(highBody.has("thinking"))
+  assertFalse(highBody.has("reasoning"))
+  val mimo = route.copy(modelId = "mimo-v2.6-pro", thinkingMode = "on")
+  assertFalse(ImageWire.body(mimo, request, stream = false).has("thinking"))
  }
  @Test fun openDesignGoAliasesFindOnlyItsChatGroup() {
   val preset = ProviderPresets.get("opendesign-go")

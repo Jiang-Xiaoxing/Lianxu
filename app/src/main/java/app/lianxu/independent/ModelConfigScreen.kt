@@ -113,11 +113,9 @@ private val chatPurposeLabels = listOf(
     var duplicateToastId by remember { mutableStateOf<String?>(null) }
     val activity=LocalActivity.current ?: return
     val lifecycle=LocalLifecycleOwner.current.lifecycle
-    fun draft():ModelConfig{
-        val config=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false)
-        // 界面只显示当前服务与模型允许的档位；保存值跟界面一致，不把旧档位带过去。
-        return config.copy(thinkingMode=ThinkingFields.effectiveMode(config).key)
-    }
+    fun draft():ModelConfig=
+        ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false)
+    fun savedDraft() = draft().let { it.copy(thinkingMode = ThinkingFields.effectiveMode(it).key) }
     fun back(){
         if(state.saving)return
         duplicateToastId = null
@@ -134,7 +132,7 @@ private val chatPurposeLabels = listOf(
     }
     fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
     fun sharedWithOtherPurposes(id:String)=saveForPurpose==ModelPurpose.CHAT&&state.purposes.any{(purpose,value)->purpose!=ModelPurpose.CHAT&&value==id}
-    fun edit(config:ModelConfig,embedding:Boolean){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.effectiveMode(config);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
+    fun edit(config:ModelConfig,embedding:Boolean){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.mode(config.thinkingMode);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
         keyDraft.invalidate()
         val ticket=keyDraft.ticket()
         editorScope.launch {
@@ -143,7 +141,20 @@ private val chatPurposeLabels = listOf(
         }
     }
     fun changed(){modelQuery="";state.clearResult()}
-    fun chooseModel(id:String){model=id;budgets=budgets.forModel(provider,base,model);resetThinking();changed()}
+    fun chooseModel(id:String){if(model.trim()!=id.trim())resetThinking();model=id;budgets=budgets.forModel(provider,base,model);changed()}
+    fun changeBase(value: String) {
+        val next = value.take(500)
+        if (base.trim().trimEnd('/') != next.trim().trimEnd('/')) {
+            prefilledKey = ""
+            keyDraft.invalidate()
+            key = ""
+            reveal = false
+            resetThinking()
+        }
+        base = next
+        budgets = budgets.forModel(provider, base, model)
+        changed()
+    }
     LaunchedEffect(state.loaded,initialEditConfigId,initialPurpose){
         if(!state.loaded||(initialEditConfigId==null&&initialPurpose==null))return@LaunchedEffect
         val targetId=initialEditConfigId?.takeIf{it.isNotBlank()}?:initialPurpose?.let{state.purposes[it]}
@@ -176,7 +187,7 @@ private val chatPurposeLabels = listOf(
             title=when(screen){"purposes"->"模型分工";"providers"->if(embeddingEditor)"选择向量服务商" else "选择聊天服务商";"edit"->if(embeddingEditor)"向量模型配置" else if(original==null)"添加 ${providerName(preset)}" else "编辑配置";else->"大模型配置"},
             onBack={back()},backTag="config-back",enabled=!state.saving,
             extra={when(screen){
-                "edit"->SaveAction(!state.busy&&!sharedWithOtherPurposes(draftId)&&ThinkingFields.customError(thinkingCustom)==null){ProcessDiagnostics.action(ProcessAction.SAVE_MODEL);reveal=false;if(saveForPurpose==ModelPurpose.CHAT)state.saveChatFromCreation(draft(),enteredKey(),original,originalRevision){key="";screen="overview"}else state.save(draft(),enteredKey(),if(embeddingEditor)ModelPurpose.EMBEDDING else null,original,originalRevision){key="";if(returnToChatOnDone&&openedDirectlyToEdit){openedDirectlyToEdit=false;onBack()}else screen="overview"}}
+                "edit"->SaveAction(!state.busy&&!sharedWithOtherPurposes(draftId)&&ThinkingFields.customError(thinkingCustom)==null){ProcessDiagnostics.action(ProcessAction.SAVE_MODEL);reveal=false;if(saveForPurpose==ModelPurpose.CHAT)state.saveChatFromCreation(savedDraft(),enteredKey(),original,originalRevision){key="";screen="overview"}else state.save(savedDraft(),enteredKey(),if(embeddingEditor)ModelPurpose.EMBEDDING else null,original,originalRevision){key="";if(returnToChatOnDone&&openedDirectlyToEdit){openedDirectlyToEdit=false;onBack()}else screen="overview"}}
                 else->Spacer(Modifier.width(48.dp))
             }}
         )
@@ -255,6 +266,8 @@ private val chatPurposeLabels = listOf(
             OutlinedTextField(query,{query=it.take(80)},placeholder={Text("搜索服务商")},singleLine=true,leadingIcon={ControlIcon("search")},modifier=Modifier.fillMaxWidth().padding(horizontal=UiSpace.page,vertical=12.dp).testTag("provider-search"),shape=RoundedCornerShape(16.dp),colors=OutlinedTextFieldDefaults.colors(unfocusedContainerColor=Paper,focusedContainerColor=Paper,unfocusedBorderColor=Color.Transparent))
             val groups=ProviderCatalog.groups(embeddingEditor,query,allProviders)
             fun choose(p:ProviderPreset){
+                if(providerReturn=="edit"&&provider==p.id){screen="edit";return}
+                if(provider!=p.id)thinkingCustom=""
                 val old=ProviderPresets.get(provider)
                 if(original==null||name.isBlank()||name==providerName(old))name=providerName(p)+(if(embeddingEditor)" · 向量" else "")
                 prefilledKey="";keyDraft.invalidate();provider=p.id;base=p.base;model="";budgets=budgets.forModel(provider,base,model);key="";reveal=false;advanced=p.base.isBlank();showUnknownModels=false;resetThinking();changed();screen="edit"
@@ -356,7 +369,7 @@ private val chatPurposeLabels = listOf(
                             reveal=false
                             if(embeddingEditor)state.testEmbedding(draft(),enteredKey()) else {
                                 ProcessDiagnostics.action(ProcessAction.TEST_MODEL)
-                                state.request(draft(),enteredKey(),false)
+                                state.request(savedDraft(),enteredKey(),false)
                             }
                         }) {Text(when {
                             result.phase==ProbePhase.TESTING->"正在测试…"
@@ -370,7 +383,7 @@ private val chatPurposeLabels = listOf(
                     Text(if(embeddingEditor)"点击测试才向 /embeddings 发送一句合成文本，可能按服务商规则计费；不会发送聊天或记忆。" else "点击测试会真发一句话让模型回，可能按服务商规则计费；不会发送聊天记录或记忆。",Modifier.padding(start=4.dp,top=8.dp).testTag("config-test-note"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                 }
                 ModelAdvancedSettings(advanced, onToggle = { advanced = !advanced }) {
-                        ConfigField(base,{prefilledKey="";keyDraft.invalidate();base=it.take(500);budgets=budgets.forModel(provider,base,model);key="";reveal=false;resetThinking();changed()},"服务地址（HTTPS）","config-url",keyboard=KeyboardType.Uri)
+                        ConfigField(base,::changeBase,"服务地址（HTTPS）","config-url",keyboard=KeyboardType.Uri)
                         if(!embeddingEditor){
                         ConfigField(budgets.context,{budgets=budgets.manual(context=it.filter(Char::isDigit).take(7));changed()},"上下文容量（按模型文档）","config-context",keyboard=KeyboardType.Number)
                         ConfigField(budgets.chat,{budgets=budgets.manual(chat=it.filter(Char::isDigit).take(6));changed()},"聊天生成上限 Token","config-output",keyboard=KeyboardType.Number)
@@ -386,12 +399,15 @@ private val chatPurposeLabels = listOf(
                             val shownMode=ThinkingFields.effectiveMode(draft())
                             Column(Modifier.fillMaxWidth().padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                                 Text("推理强度", style=MaterialTheme.typography.labelLarge)
-                                Box(Modifier.fillMaxWidth()) {
+                                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                    val pickerWidth = maxWidth
                                     Row(Modifier.fillMaxWidth().heightIn(min=54.dp).clip(RoundedCornerShape(14.dp)).background(Paper).border(.5.dp,ConfigLine,RoundedCornerShape(14.dp)).then(if(modes.size>1)Modifier.clickable{thinkingMenu=true} else Modifier).testTag("thinking-picker").padding(horizontal=14.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
                                         Text(thinkingModeLabel(shownMode),Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=ConfigInk,maxLines=1)
                                         if(modes.size>1)Text("⌄",color=ConfigMuted)
                                     }
-                                    DropdownMenu(expanded=thinkingMenu,onDismissRequest={thinkingMenu=false},containerColor=Paper,tonalElevation=0.dp){
+                                    DropdownMenu(expanded=thinkingMenu&&modes.size>1,onDismissRequest={thinkingMenu=false},
+                                        modifier=Modifier.width(pickerWidth),shape=RoundedCornerShape(14.dp),
+                                        containerColor=Paper,tonalElevation=0.dp,border=BorderStroke(.5.dp,ConfigLine)){
                                         modes.forEach{mode->DropdownMenuItem(
                                             text={Column{Text(thinkingModeLabel(mode),style=MaterialTheme.typography.bodyMedium,color=ConfigInk);if(mode==ThinkingMode.DEFAULT)Text(mode.hint,style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}},
                                             trailingIcon={if(shownMode==mode)Text("✓",style=MaterialTheme.typography.bodyMedium,color=ConfigInk)},
@@ -400,6 +416,8 @@ private val chatPurposeLabels = listOf(
                                         )}
                                     }
                                 }
+                                Text(ThinkingFields.describe(draft()),Modifier.testTag("thinking-note"),
+                                    style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                             }
                         }
                         if(preset.id=="custom"){

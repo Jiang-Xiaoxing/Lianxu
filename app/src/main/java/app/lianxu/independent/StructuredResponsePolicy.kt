@@ -8,7 +8,7 @@ internal object StructuredResponsePolicy {
     fun supportsJsonObject(config:ModelConfig)=isSupportedMiMo(config)
 
     fun supportsReasoningContinuation(config:ModelConfig):Boolean {
-        if(isSupportedMiMo(config)) return true
+        if(isSupportedMiMo(config) || ThinkingFields.supportsTextContinuation(config)) return true
         val endpoint=config.baseUrl.trimEnd('/')
         if(endpoint !in setOf("https://api.deepseek.com","https://api.deepseek.com/v1")) return false
         return config.modelId in setOf("deepseek-reasoner","deepseek-chat") ||

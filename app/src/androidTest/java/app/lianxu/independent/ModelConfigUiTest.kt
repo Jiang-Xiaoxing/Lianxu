@@ -91,6 +91,77 @@ class ModelConfigUiTest {
         File(dir,"$name.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
     }
     private fun edit(id:String="ui-a"){ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag("config-edit-$id"));ui.onNodeWithTag("config-edit-$id").performClick()}
+    private fun editThinkingConfig(provider: String, model: String, savedMode: String = "default") {
+        val config = ModelConfig("thinking-fixture", "合成推理设置", provider, ProviderPresets.get(provider).base,
+            model, contextTokens = 128000, outputTokens = 8192, thinkingMode = savedMode)
+        vault.save(config, "synthetic-key-only")
+        ui.runOnIdle { state.refresh() }
+        ui.waitUntil(10000) { state.configs.any { it.id == config.id } }
+        edit(config.id)
+        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+    }
+
+    private fun thinkingShot(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("thinkingShots") == "true") shot(name)
+    }
+
+    @Test fun openDesignMiMoShowsStaticExplanationAndLegacySelection() {
+        editThinkingConfig("opendesign-go", "mimo-v2.6-pro", "on")
+        ui.onNodeWithTag("thinking-picker").performScrollTo().assertHasNoClickAction()
+        ui.onNode(hasAnyAncestor(hasTestTag("thinking-picker")) and hasText("跟随模型默认")).assertIsDisplayed()
+        ui.onNode(hasAnyAncestor(hasTestTag("thinking-picker")) and hasText("⌄")).assertDoesNotExist()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextContains("原档位不适用", substring = true)
+        ui.onNodeWithTag("thinking-note").assertTextContains("未提供推理强度调节", substring = true)
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) { state.configs.any { it.id == "thinking-fixture" && it.thinkingMode == "default" } && !state.saving }
+        edit("thinking-fixture")
+        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals(
+            "该模型在此接口未提供推理强度调节，请求里不写思考参数，使用服务默认。")
+        thinkingShot("opendesign-mimo-default")
+        assertEquals(0, client.calls.get() + chat.calls.get())
+    }
+
+    @Test fun openDesignMiniMaxHasMediumAndResetsOnlyForARealModelChange() {
+        editThinkingConfig("opendesign-go", "minimax-m4", "high")
+        val picker = ui.onNodeWithTag("thinking-picker")
+        ui.onNodeWithTag("thinking-note").performScrollTo()
+        picker.performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-medium").assertTextEquals("中").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-off").assertDoesNotExist()
+        thinkingShot("opendesign-minimax-menu")
+        ui.onNodeWithTag("thinking-medium").performClick()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 reasoning_effort=medium。")
+        thinkingShot("opendesign-minimax-medium")
+        val model = ui.onNodeWithTag("config-model")
+        model.performScrollTo().performTextReplacement("minimax-m4 ")
+        hideKeyboard()
+        picker.performScrollTo().assertTextContains("中")
+        ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://amr-link.open-design.ai/v1/")
+        hideKeyboard()
+        picker.performScrollTo().assertTextContains("中")
+        model.performScrollTo().performTextReplacement("glm-5.4")
+        hideKeyboard()
+        picker.performScrollTo().assertTextContains("跟随模型默认")
+        assertEquals(0, client.calls.get() + chat.calls.get())
+    }
+
+    @Test fun directMiMoHasOnlyItsTwoSwitchOptions() {
+        editThinkingConfig("mimo", "mimo-v2.6-pro", "off")
+        ui.onNodeWithTag("thinking-note").performScrollTo()
+        ui.onNodeWithTag("thinking-picker").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-off").assertTextContains("不推理")
+        ui.onNodeWithTag("thinking-on").assertTextEquals("允许思考")
+        ui.onNodeWithTag("thinking-low").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-medium").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-high").assertDoesNotExist()
+        thinkingShot("mimo-direct-menu")
+        ui.onNodeWithTag("thinking-on").performClick()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 thinking={type:enabled}。")
+        thinkingShot("mimo-direct-on")
+        assertEquals(0, client.calls.get() + chat.calls.get())
+    }
+
     @Test fun settingsPurposesPersistsReviewSelectionAndReturnsHome(){
         ui.onNodeWithTag("config-open-purposes").assertDoesNotExist()
         back()

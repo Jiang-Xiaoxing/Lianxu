@@ -36,6 +36,25 @@ class NetworkDiagnosticCorrelationTest {
     }
     @Test fun deepSeekStreamingToolReplyContinuesWithOriginalReasoning()=verifyDeepSeekContinuation(true)
     @Test fun deepSeekNonStreamingToolReplyContinuesWithOriginalReasoning()=verifyDeepSeekContinuation(false)
+    @Test fun expandedTextReasoningRoutesSendOnlyTheirSecondHopContinuation() {
+        val documented = listOf(
+            "moonshot" to "kimi-k3", "moonshot-cn" to "kimi-k3.1-pro-highspeed",
+            "minimax-cn" to "MiniMax-M4", "minimax-intl" to "MiniMax-M3.1-Flash",
+            "opencode-go" to "glm-5.4"
+        )
+        for ((provider, model) in documented) {
+            val route = config.copy(providerId = provider, baseUrl = ProviderPresets.get(provider).base,
+                modelId = model, thinkingMode = "high")
+            verifyContinuation(route, stream = true, expected = true)
+            verifyContinuation(route, stream = false, expected = true)
+            val alternate = route.copy(baseUrl = config.baseUrl)
+            if (provider == "opencode-go") assertFalse(StructuredResponsePolicy.supportsReasoningContinuation(alternate))
+            else verifyContinuation(alternate, stream = false, expected = false)
+        }
+        val openRouter = config.copy(providerId = "openrouter", baseUrl = ProviderPresets.get("openrouter").base,
+            modelId = "anthropic/claude-sonnet-5", thinkingMode = "high")
+        verifyContinuation(openRouter, stream = false, expected = false)
+    }
 
     @Test fun memoryNonStreamingReadsNdjsonLines()=verifySummaryWire(false,false)
     @Test fun memoryNonStreamingReadsWholeDocument()=verifySummaryWire(false,true)
@@ -63,8 +82,11 @@ class NetworkDiagnosticCorrelationTest {
         }
     }
 
-    private fun verifyDeepSeekContinuation(stream:Boolean)=runBlocking {
-        val deepSeek=config.copy(providerId="deepseek",baseUrl="https://api.deepseek.com/v1",modelId="deepseek-v4-pro")
+    private fun verifyDeepSeekContinuation(stream: Boolean) = verifyContinuation(
+        config.copy(providerId = "deepseek", baseUrl = "https://api.deepseek.com/v1", modelId = "deepseek-v4-pro"),
+        stream, expected = true)
+
+    private fun verifyContinuation(route: ModelConfig, stream: Boolean, expected: Boolean) = runBlocking {
         val tool="""{"index":0,"id":"lookup-1","type":"function","function":{"name":"lookup","arguments":"{}"}}"""
         val response=if(stream) listOf(
             """data: {"choices":[{"delta":{"reasoning_content":"first "}}]}""",
@@ -72,19 +94,24 @@ class NetworkDiagnosticCorrelationTest {
             "data: [DONE]"
         ).joinToString("\n\n") else
             """{"choices":[{"message":{"reasoning_content":"first second","tool_calls":[$tool]},"finish_reason":"tool_calls"}]}"""
-        val first=Fake(URL(deepSeek.baseUrl),response.byteInputStream(),if(stream)"text/event-stream" else "application/json")
-        val second=Fake(URL(deepSeek.baseUrl),reply.byteInputStream())
+        val first=Fake(URL(route.baseUrl),response.byteInputStream(),if(stream)"text/event-stream" else "application/json")
+        val second=Fake(URL(route.baseUrl),reply.byteInputStream())
         val connections=ArrayDeque(listOf(first,second))
         val client=HttpsTextChatClient(HttpsConnectionFactory{connections.removeFirst()})
         val lookup=request.copy(tools=listOf(mapOf("type" to "function","function" to mapOf("name" to "lookup"))))
-        val result=(if(stream)client.streamEvents(deepSeek,key,lookup){} else client.complete(deepSeek,key,lookup)) as TextChatResult.Success
+        val result=(if(stream)client.streamEvents(route,key,lookup){} else client.complete(route,key,lookup)) as TextChatResult.Success
         val call=result.toolCalls.single()
+        assertEquals("", result.text)
+        assertEquals(expected, result.continuation != null)
         val next=request.copy(jsonObject=true,messages=request.messages+listOf(
             WireMessage("assistant",result.text,result.toolCalls,continuation=result.continuation),
             WireMessage("tool","found",toolCallId=call.id,name=call.name)))
-        assertTrue(client.complete(deepSeek,key,next) is TextChatResult.Success)
+        assertTrue(client.complete(route,key,next) is TextChatResult.Success)
         val wire=JsonParser.parseString(second.sent.toString("UTF-8")).asJsonObject
-        assertEquals("first second",wire["messages"].asJsonArray[1].asJsonObject["reasoning_content"].asString)
+        val assistant = wire["messages"].asJsonArray[1].asJsonObject
+        assertEquals(expected, assistant.has("reasoning_content"))
+        if (expected) assertEquals("first second", assistant["reasoning_content"].asString)
+        assertEquals("", assistant["content"].asString)
         assertFalse(wire.has("response_format"))
     }
 
