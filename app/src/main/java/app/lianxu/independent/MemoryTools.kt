@@ -25,6 +25,12 @@ internal fun estimatedToolReserve(schema:String,recall:Boolean,stickerGuide:Stri
     ConservativeTokens.tokens(schema) + (if(recall) ConservativeTokens.tokens(CompanionRecallBudget.QUERY_RULES) else 0) +
         (stickerGuide?.let { ConservativeTokens.tokens(it)+8 } ?: 0) + 768
 
+private const val PARALLEL_STICKER_RETRY_LIMIT=3
+
+internal fun successfulStickerSideEffect(name:String,output:Map<String,Any>):Boolean =
+    output["success"]==true && (name=="agent_memory_update" ||
+        name==AppointmentTool.NAME && "appointments" !in output)
+
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
     private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val recordNeedsExperience:Boolean=false,private val contactChanged:(suspend()->Unit)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val researchTargets:()->List<ResearchTarget> = { emptyList() },private val research:(suspend (String,ResearchTarget)->Boolean)?=null,private val active:()->Boolean) {
@@ -226,6 +232,14 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         // The old 8-step loop allowed 7 tool batches before a no-tool answer. Keep that
         // write boundary independently; reads have no program-defined round/deadline/quota.
         var writeBatches=0;var step=0L;var displayReasoning=""
+        var parallelStickerRetries=0
+        fun finishSticker(result:TextChatResult.Success,call:ChatToolCall):TextChatResult.Success? {
+            val offer=stickerOffer?:return null
+            val selection=SendSticker.parse(call.arguments,offer){Stickers.resolve(repo.store,turn,it)}?:return null
+            selectedSticker=selection.snapshot
+            orderedParts=selection.parts
+            return result.copy(text=OrderedChatReply.body(selection.parts),toolCalls=emptyList(),displayReasoning=displayReasoning)
+        }
         while(true){
             kotlinx.coroutines.yield()
             currentCoroutineContext().ensureActive();if(!active()||repo.memoryRules(repo.store.readableDatabase)!=rulesState)return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
@@ -234,7 +248,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val offeredVoice=eligibility.target
             val sources=researchTargets()
             val definitions=definitions(offeredVoice,sources)+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
-            val stepDefinitions=definitions.filterNot{(contactAttempts>=3&&toolNameOf(it)==AppointmentTool.NAME)||(recordAttempts>=3&&toolNameOf(it)==CompanionRecord.NAME)||(relationCalls>RelationshipRecall.LIMIT&&toolNameOf(it)==RelationshipRecall.NAME)||(writeBatches>=7&&toolNameOf(it)=="agent_memory_update")||(progress.stopped!=null&&toolNameOf(it) in CompanionRecallBudget.readNames)}
+            val stepDefinitions=definitions.filterNot{
+                val name=toolNameOf(it)
+                (contactAttempts>=3&&name==AppointmentTool.NAME)||(recordAttempts>=3&&name==CompanionRecord.NAME)||
+                    (relationCalls>RelationshipRecall.LIMIT&&name==RelationshipRecall.NAME)||(writeBatches>=7&&name=="agent_memory_update")||
+                    (progress.stopped!=null&&name in CompanionRecallBudget.readNames)||
+                    (parallelStickerRetries>=PARALLEL_STICKER_RETRY_LIMIT&&name==SendSticker.NAME)
+            }
             val preparedMessages=CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages
             val maps=messageMaps(preparedMessages)
             val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
@@ -259,31 +279,28 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(result !is TextChatResult.Success)return result
             // Thinking is kept across tool rounds: the saved display must match what the user watched.
             if(result.toolCalls.isEmpty())return result.copy(displayReasoning=displayReasoning)
-            if(result.toolCalls.any { it.name==ResearchRuntime.TOOL }) {
-                if(offered.none { toolNameOf(it)==ResearchRuntime.TOOL } || research==null ||
-                    !dispatchResearch(result.toolCalls,sources,researchTargets,research))return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-                researchUsed=true
-                return result.copy(text=result.text.ifBlank{"我去查一下，查到后告诉你。"},toolCalls=emptyList())
-            }
-            if(result.toolCalls.any { it.name==SendSticker.NAME }) {
-                val call=result.toolCalls.singleOrNull()
-                val selection=if(call!=null && stickerOffer!=null && offered.any { toolNameOf(it)==SendSticker.NAME })
-                    SendSticker.parse(call.arguments,stickerOffer){Stickers.resolve(repo.store,turn,it)} else null
-                if(selection==null) {
-                    if(result.text.isNotBlank()) return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
-                    val plain=withoutTools(eligibility)
-                    return if(plain is TextChatResult.Success) plain.copy(displayReasoning=displayReasoning+plain.displayReasoning) else plain
-                }
-                selectedSticker=selection.snapshot
-                orderedParts=selection.parts
-                return result.copy(text=OrderedChatReply.body(selection.parts),toolCalls=emptyList(),displayReasoning=displayReasoning)
+            val singleSticker=result.toolCalls.singleOrNull()?.takeIf{it.name==SendSticker.NAME}
+            if(singleSticker!=null && parallelStickerRetries<PARALLEL_STICKER_RETRY_LIMIT) {
+                if(offered.any{toolNameOf(it)==SendSticker.NAME})finishSticker(result,singleSticker)?.let{return it}
+                if(result.text.isNotBlank())return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
+                val plain=withoutTools(eligibility)
+                return if(plain is TextChatResult.Success) plain.copy(displayReasoning=displayReasoning+plain.displayReasoning) else plain
             }
             if(result.toolCalls.size>8||result.toolCalls.any{c->c.name !in offered.map(::toolNameOf)}) {
                 if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME} && offered.any{toolNameOf(it)==OrderedChatReply.TOOL_NAME}) trace(offeredVoice).rejected(offeredVoice,VoiceReason.INVALID_CALL)
                 return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
             }
+            if(result.toolCalls.any{it.name==ResearchRuntime.TOOL}) {
+                if(research==null || !dispatchResearch(result.toolCalls,sources,researchTargets,research))
+                    return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+                researchUsed=true
+                return result.copy(text=result.text.ifBlank{"我去查一下，查到后告诉你。"},toolCalls=emptyList())
+            }
             if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME})
                 return finishVoiceTool(result,displayReasoning,offeredVoice,{voiceEligibility().target},trace(offeredVoice), onParts={ orderedParts=it }){spokenReply=it}
+            val stickers=result.toolCalls.filter{it.name==SendSticker.NAME}
+            var canFinishWithSticker=stickers.size==1
+            var beforeTool=FollowupTail.parse(ChatDisplayDecoder().append(result.text)).first
             // Display metadata only: even two responses at the same thinking offset stay separate.
             val recallDisplayGroup=java.util.UUID.randomUUID().toString()
             if(result.toolCalls.any{it.name=="agent_memory_update"})writeBatches++
@@ -293,9 +310,18 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             // the model can read the error code and try once more.
             val recordOnly=result.toolCalls.size==1&&result.toolCalls[0].name==CompanionRecord.NAME
             messages+=WireMessage("assistant",result.text,result.toolCalls,continuation=result.continuation)
-            for((callIndex,call) in result.toolCalls.withIndex()){
+            for(call in result.toolCalls){
+                if(call.name==SendSticker.NAME){
+                    val note=if(parallelStickerRetries+1>=PARALLEL_STICKER_RETRY_LIMIT)
+                        "本轮不能再发表情，请继续处理其他工具结果或用文字回复。"
+                    else "本次没有发表情。请先处理其他工具结果，最终回复时可用有效参数单独调用 send_sticker。"
+                    val output=mapOf("success" to false,"error" to "sticker_not_sent","note" to note)
+                    messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+                    continue
+                }
                 // Memory writes show the same human receipt as every other tool; nothing is hidden.
-                val activity=ChatToolJournal.start(call,turn.attempt,if(callIndex==0)FollowupTail.parse(ChatDisplayDecoder().append(result.text)).first else "",recallDisplayGroup)
+                val activity=ChatToolJournal.start(call,turn.attempt,beforeTool,recallDisplayGroup)
+                beforeTool=""
                 onToolActivity?.invoke(activity)
                 Diagnostics.event("tool.call",mapOf("character" to turn.friendId,"turn" to turn.id,"step" to step,"call_id" to call.id,"name" to call.name,"arguments" to Diagnostics.raw(call.arguments)))
                 if(!active()||repo.memoryRules(repo.store.readableDatabase)!=rulesState)return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
@@ -328,6 +354,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RecallContextCapacity){if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full")else return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}catch(e:Exception){ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,targets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,availableWriteEvidence,turn.userMessageId)}
                 currentCoroutineContext().ensureActive()
                 val output=ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,rawOutput)
+                canFinishWithSticker=canFinishWithSticker&&successfulStickerSideEffect(call.name,output)
                 val resultActivity=ChatToolJournal.result(activity,output)
                 val shown=if(call.name in ChatToolActivity.RECALL_TOOLS&&resultActivity.state=="success"){
                     val refs=try{recallContent.capture(rawRecallRows,output,rawRecallOrigins)}
@@ -366,6 +393,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }
                 Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"output" to Diagnostics.rawJson(output)))
             }
+            // Only the chosen final sticker resolves and pins an original. When another
+            // model round is needed, every call already has its tool result in model order.
+            if(canFinishWithSticker)finishSticker(result,stickers.single())?.let{return it}
+            if(stickers.isNotEmpty())parallelStickerRetries++
             step++
         }
     }

@@ -34,6 +34,44 @@ class StickerIntegrationTest {
     private fun client(answer:(TextChatRequest)->String)=object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success(answer(request))
     }
+    private fun stickerCall(id:String="sticker",choice:String="S1",text:String?="我在。"):ChatToolCall {
+        val sticker="""{"type":"sticker","id":"$choice"}"""
+        val segments=if(text==null)sticker else """{"type":"text","text":${JSONObject.quote(text)}},$sticker"""
+        return ChatToolCall(id,SendSticker.NAME,"""{"segments":[$segments]}""")
+    }
+    private fun writeCall(quote:String)=ChatToolCall("write","agent_memory_update",JSONObject()
+        .put("op","add").put("category","PREFERENCE_BOUNDARY").put("about","USER")
+        .put("content",quote).put("quote",quote).toString())
+    private suspend fun parallelReply(repo:ProcessingRepository,input:String,answer:suspend (TextChatRequest)->TextChatResult):ChatTurn {
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=
+                syntheticCompanionStage(request)?:answer(request)
+        }
+        val runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        return ChatLedger(store).all().last()
+    }
+    private suspend fun assertStickerReply(turn:ChatTurn,entry:StickerEntry,text:String,position:Int) {
+        assertEquals(turn.failure.toString()+turn.failureDetail,TurnState.COMPLETED,turn.state)
+        val message=requireNotNull(store.message(requireNotNull(turn.assistantMessageId)))
+        assertEquals(text,message.text)
+        assertEquals(snap(entry),message.sticker)
+        val db=store.readableDatabase
+        assertEquals(position,requireNotNull(OrderedChatReply.decode(message.text,turn.replyLayout)).indexOfFirst{it.sticker})
+        db.rawQuery("SELECT position FROM message_stickers WHERE message_id=? AND mine=0",arrayOf(message.id.toString())).use{
+            assertTrue(it.moveToFirst())
+            assertEquals(position,it.getInt(0))
+        }
+        assertNull(preferenceText(db,Stickers.pinKey(turn)))
+    }
+    private fun toolResults(request:TextChatRequest,calls:List<ChatToolCall>):List<JSONObject> {
+        val exchange=request.messages.dropWhile{it.toolCalls!=calls}
+        assertEquals(calls,exchange.first().toolCalls)
+        val results=exchange.drop(1).takeWhile{it.role=="tool"}
+        assertEquals(calls.map{it.id to it.name},results.map{it.toolCallId to it.name})
+        return results.map{JSONObject(it.content)}
+    }
     @Test fun tightCapacityChargesTheActualCandidateGuideOnceInBothModes():Unit=runBlocking {
         val repo=ProcessingRepository(store)
         val turn=ChatLedger(store).begin(role.id,"原话",config.id)
@@ -169,6 +207,216 @@ class StickerIntegrationTest {
         Stickers.collect(store)
         assertFalse(Stickers.file(store,e.hash).exists())
         assertTrue(store.messagesFor(role.id).none { !it.mine })
+    }
+
+    @Test fun parallelMemoryAndStickerOnlyReplyCommitTogetherInOneRequest():Unit=runBlocking {
+        assertParallelMemorySticker("",null)
+    }
+
+    @Test fun parallelMemoryAndStickerKeepOrderedSegmentsWithNonemptyAssistantText():Unit=runBlocking {
+        assertParallelMemorySticker("先写下来。","已经记下啦。")
+    }
+
+    private suspend fun assertParallelMemorySticker(preamble:String,body:String?) {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        var requests=0
+        val turn=parallelReply(repo,input){request->
+            assertEquals(1,++requests)
+            assertTrue(request.tools.map(::toolNameOf).containsAll(listOf("agent_memory_update",SendSticker.NAME)))
+            TextChatResult.Success(preamble,listOf(writeCall(input),stickerCall(text=body)))
+        }
+        assertEquals(1,requests)
+        assertStickerReply(turn,entry,body.orEmpty(),if(body==null)0 else 1)
+        val memory=repo.memories(role.id).single()
+        assertEquals(input,memory.text)
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals(preamble,receipt.before)
+        assertEquals("success",receipt.state)
+        assertEquals(memory.id,receipt.memoryId)
+    }
+
+    @Test fun parallelAppointmentAndStickerFinishInOneRequest():Unit=runBlocking {
+        val entry=item("好呀")
+        val repo=ProcessingRepository(store)
+        CompanionRepository(store).setPolicy(role.id,true,"test")
+        val appointment=ChatToolCall("remind",AppointmentTool.NAME,"""{"action":"set","when":"30分钟后","content":"提醒我泡茶"}""")
+        var requests=0
+        val turn=parallelReply(repo,"半小时后提醒我泡茶"){request->
+            assertEquals(1,++requests)
+            assertTrue(AppointmentTool.NAME in request.tools.map(::toolNameOf))
+            TextChatResult.Success("",listOf(stickerCall(),appointment))
+        }
+        assertEquals(1,requests)
+        assertStickerReply(turn,entry,"我在。",1)
+        assertEquals("success",turn.toolActivities.single{it.tool==AppointmentTool.NAME}.state)
+        store.readableDatabase.rawQuery("SELECT kind,reason FROM companion_opportunities WHERE role=? AND state='queued' AND r_number IS NOT NULL",arrayOf(role.id)).use{
+            assertTrue(it.moveToFirst())
+            assertEquals("remind",it.getString(0))
+            assertEquals("提醒我泡茶",it.getString(1))
+            assertFalse(it.moveToNext())
+        }
+    }
+
+    @Test fun parallelRecallAndFailedWriteReturnToolResultsBeforeSticker():Unit=runBlocking {
+        val entry=item("挥手")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="今天喜欢吃意大利面"
+        val retrieval=ChatToolCall("recall","agent_recall_search","""{"query":"意大利面"}""")
+        for(other in listOf(retrieval,writeCall("找不到的引文"))){
+            val calls=listOf(stickerCall(),other)
+            var requests=0
+            val turn=parallelReply(repo,input){request->
+                assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
+                when(++requests){
+                    1->TextChatResult.Success("",calls)
+                    2->{
+                        val (sticker,normal)=toolResults(request,calls)
+                        assertEquals("sticker_not_sent",sticker.getString("error"))
+                        if(other==retrieval)assertTrue(normal.has("results"))
+                        else assertFalse(normal.getBoolean("success"))
+                        val pending=ChatLedger(store).all().last()
+                        assertNull(preferenceText(store.readableDatabase,Stickers.pinKey(pending)))
+                        TextChatResult.Success("",listOf(stickerCall("final")))
+                    }
+                    else->error("unexpected reply request")
+                }
+            }
+            assertEquals(2,requests)
+            assertStickerReply(turn,entry,"我在。",1)
+            assertEquals(other.name,turn.toolActivities.single().tool)
+        }
+        assertTrue(repo.memories(role.id).isEmpty())
+    }
+
+    @Test fun appointmentListWithStickerStillReturnsItsResultToTheModel():Unit=runBlocking {
+        val entry=item("好呀")
+        val repo=ProcessingRepository(store)
+        CompanionRepository(store).setPolicy(role.id,true,"test")
+        val calls=listOf(ChatToolCall("list",AppointmentTool.NAME,"""{"action":"list"}"""),stickerCall())
+        var requests=0
+        val turn=parallelReply(repo,"看看还有哪些预约"){request->
+            if(++requests==1)TextChatResult.Success("",calls)
+            else {
+                assertEquals(2,requests)
+                assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
+                val (appointments,sticker)=toolResults(request,calls)
+                assertEquals(0,appointments.getJSONArray("appointments").length())
+                assertEquals("sticker_not_sent",sticker.getString("error"))
+                TextChatResult.Success("",listOf(stickerCall("final")))
+            }
+        }
+        assertEquals(2,requests)
+        assertStickerReply(turn,entry,"我在。",1)
+    }
+
+    @Test fun duplicateAndInvalidParallelStickersStopBeingOfferedAfterThreeRetries():Unit=runBlocking {
+        item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val write=writeCall(input)
+        val batches=listOf(
+            listOf(stickerCall("first"),write.copy(id="write-1"),stickerCall("duplicate")),
+            listOf(write.copy(id="write-2"),stickerCall("invalid-1","S9")),
+            listOf(stickerCall("invalid-2","S9"),write.copy(id="write-3"))
+        )
+        var requests=0
+        val turn=parallelReply(repo,input){request->
+            val index=requests++
+            val offered=request.tools.map(::toolNameOf)
+            assertTrue("agent_memory_update" in offered)
+            if(index>0){
+                val calls=batches[index-1]
+                val results=toolResults(request,calls)
+                calls.zip(results).forEach{(call,output)->
+                    if(call.name==SendSticker.NAME)assertEquals("sticker_not_sent",output.getString("error"))
+                    else assertEquals("staged_until_reply_commit",output.getString("status"))
+                }
+                val pending=ChatLedger(store).all().last()
+                assertNull(preferenceText(store.readableDatabase,Stickers.pinKey(pending)))
+            }
+            if(index<batches.size){
+                assertTrue(SendSticker.NAME in offered)
+                TextChatResult.Success("",batches[index])
+            }else{
+                assertEquals(batches.size,index)
+                assertFalse(SendSticker.NAME in offered)
+                TextChatResult.Success("先用文字回你。")
+            }
+        }
+        assertEquals(4,requests)
+        assertEquals(TurnState.COMPLETED,turn.state)
+        assertNull(turn.replyLayout)
+        val reply=store.messagesFor(role.id).single{!it.mine}
+        assertEquals("先用文字回你。",reply.text)
+        assertNull(reply.sticker)
+        assertEquals(input,repo.memories(role.id).single().text)
+    }
+
+    @Test fun failedLayoutCommitRollsBackParallelMemoryAndStickerTogether():Unit=runBlocking {
+        item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        store.writableDatabase.execSQL("""CREATE TRIGGER reject_reply_layout BEFORE INSERT ON preferences
+            WHEN NEW.key GLOB '${OrderedChatReply.PREFIX}*'
+            BEGIN SELECT RAISE(ABORT,'synthetic layout write failure'); END""")
+        var requests=0
+        val turn=parallelReply(repo,input){
+            assertEquals(1,++requests)
+            TextChatResult.Success("",listOf(writeCall(input),stickerCall()))
+        }
+        assertEquals(1,requests)
+        assertEquals(TurnState.FAILED,turn.state)
+        assertEquals(ChatFailure.STORAGE,turn.failure)
+        assertNull(turn.replyLayout)
+        assertNull(turn.assistantMessageId)
+        assertTrue(repo.memories(role.id).isEmpty())
+        assertTrue(store.messagesFor(role.id).none{!it.mine})
+        assertNull(preferenceText(store.readableDatabase,Stickers.pinKey(turn)))
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("failed",receipt.state)
+        assertNull(receipt.memoryId)
+    }
+
+    @Test fun invalidBatchesAndMixedTerminalToolsAreRejectedBeforeAnyWrite():Unit=runBlocking {
+        item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val write=writeCall(input)
+        val ledger=ChatLedger(store)
+        val research=ResearchTarget("search","搜索","test")
+        val batches=listOf(
+            listOf(write,stickerCall(),ChatToolCall("unknown","unknown_tool","{}")) to ChatFailure.TOOLS_UNAVAILABLE,
+            (listOf(stickerCall())+(1..8).map{write.copy(id="write-$it")}) to ChatFailure.TOOLS_UNAVAILABLE,
+            listOf(write,stickerCall(),ChatToolCall("research",ResearchRuntime.TOOL,"""{"question":"明天天气"}""")) to ChatFailure.TOOLS_UNAVAILABLE,
+            listOf(write,stickerCall(),ChatToolCall("voice",OrderedChatReply.TOOL_NAME,"{}")) to ChatFailure.REPLY_TEXT_INVALID
+        )
+        for((calls,failure) in batches){
+            val turn=ledger.begin(role.id,input,config.id)
+            val offer=requireNotNull(StickerCandidates.load(store,turn,ledger.context(turn.id)))
+            val tools=MemoryTools(repo,turn,input,repo.references(role.id,input,turn.userMessageId),
+                stickerOffer=offer,researchTargets={listOf(research)},research={_,_->error("invalid batch dispatched")},
+                voiceEligibility={VoiceEligibility(VoiceTarget("local","voc_1",1),null)}){true}
+            val transport=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                    assertTrue(request.tools.map(::toolNameOf).containsAll(listOf(write.name,SendSticker.NAME,ResearchRuntime.TOOL,OrderedChatReply.TOOL_NAME)))
+                    return TextChatResult.Success("",calls)
+                }
+            }
+            val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("user",input)),outputLimit=128),transport,
+                onToolActivity={error("invalid batch executed ${it.tool}")})
+            assertEquals(failure,(result as TextChatResult.Failure).reason)
+            assertNull(tools.selectedSticker)
+            assertNull(preferenceText(store.readableDatabase,Stickers.pinKey(turn)))
+            assertNull(preferenceText(store.readableDatabase,"memory-tools:${turn.id}:${turn.attempt}"))
+            assertTrue(ledger.cancel(turn.id,turn.attempt))
+        }
     }
 
     @Test fun labelOnlyRetryCommitsTheFailedAttemptAndStickerTogether():Unit=runBlocking {

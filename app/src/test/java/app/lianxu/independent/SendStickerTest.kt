@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SendStickerTest {
+    @Test fun aParallelStickerCanFinishOnlyAfterSuccessfulSideEffects() {
+        val ok=mapOf("success" to true)
+        assertTrue(successfulStickerSideEffect("agent_memory_update",ok+("status" to "staged_until_reply_commit")))
+        assertTrue(successfulStickerSideEffect(AppointmentTool.NAME,ok+("id" to "R1")))
+        assertFalse(successfulStickerSideEffect(AppointmentTool.NAME,ok+("appointments" to emptyList<Any>())))
+        for(name in listOf("agent_memory_update",AppointmentTool.NAME)){
+            assertFalse(successfulStickerSideEffect(name,mapOf("success" to false)))
+            assertFalse(successfulStickerSideEffect(name,mapOf("status" to "ok")))
+        }
+        for(name in listOf("agent_recall_search","agent_history_search","agent_history_read",RelationshipRecall.NAME,
+            CompanionRecord.NAME,ResearchRuntime.TOOL,OrderedChatReply.TOOL_NAME)){
+            assertFalse(successfulStickerSideEffect(name,ok))
+        }
+    }
+
     @Test fun changingOfferOnlyChangesTheDynamicGuideOnTheWire() {
         val history=listOf(Message(1,"role","上一句",true,1000),Message(2,"role","上一条回答",false,2000))
         val base=(CompanionPrompt.build(Friend("role","合成角色","示例"),RolePrompts(),history,"这次的原话",
