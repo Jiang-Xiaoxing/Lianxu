@@ -50,6 +50,13 @@ private fun providerDetail(p:ProviderPreset)=providerName(p).let{name->regionNam
 private fun thinkingModeLabel(mode:ThinkingMode)=when(mode){ThinkingMode.DEFAULT->"跟随模型默认";ThinkingMode.OFF->"不推理";else->mode.label}
 /** 推理强度下拉的选中行：纸色向墨色混约 8%，暖中性，和未选中项轻轻分开。 */
 private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
+private val chatPurposeLabels = listOf(
+    ModelPurpose.CHAT to "聊天",
+    ModelPurpose.MEMORY to "记忆",
+    ModelPurpose.REVIEW to "回顾",
+    ModelPurpose.RESEARCH to "查资料",
+    ModelPurpose.AUX_VISION to "看图"
+)
 
 @Composable fun ModelConfigScreen(
     onBack:()->Unit,
@@ -93,7 +100,6 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     var prefilledKey by remember {mutableStateOf("")}
     var budgets by remember {mutableStateOf(ModelBudgetDraft())}
     var thinkingMode by remember {mutableStateOf(ThinkingMode.DEFAULT)}
-    var stickerTextOnly by remember { mutableStateOf(false) }
     var streamReplies by remember { mutableStateOf(true) }
     var thinkingMenu by remember {mutableStateOf(false)}
     var thinkingCustom by remember {mutableStateOf("")}
@@ -108,7 +114,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     val activity=LocalActivity.current ?: return
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun draft():ModelConfig{
-        val config=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly)
+        val config=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false)
         // 界面只显示当前服务与模型允许的档位；保存值跟界面一致，不把旧档位带过去。
         return config.copy(thinkingMode=ThinkingFields.effectiveMode(config).key)
     }
@@ -126,9 +132,9 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
             if(directReturn)onBack() else screen="overview"
         } else onBack()
     }
-    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;stickerTextOnly=false;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
+    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
     fun sharedWithOtherPurposes(id:String)=saveForPurpose==ModelPurpose.CHAT&&state.purposes.any{(purpose,value)->purpose!=ModelPurpose.CHAT&&value==id}
-    fun edit(config:ModelConfig,embedding:Boolean){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;stickerTextOnly=config.stickerTextOnly;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.effectiveMode(config);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
+    fun edit(config:ModelConfig,embedding:Boolean){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.effectiveMode(config);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
         keyDraft.invalidate()
         val ticket=keyDraft.ticket()
         editorScope.launch {
@@ -176,7 +182,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         )
         if(saveForPurpose==ModelPurpose.CHAT&&!embeddingEditor)Text("这里只设置全局聊天。其他用途正在使用的配置可直接选用，但不能在这里修改或删除；可另加全局聊天配置。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("config-chat-context"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
         if(panel=="overview"){
-            if(saveForPurpose==null) SlidingPageTabs(tabs, listOf("聊天模型","向量","语音","画图"),
+            if(saveForPurpose==null) SlidingPageTabs(tabs, listOf("聊天","向量","语音","画图"),
                 listOf("config-tab-chat","config-tab-embedding","config-tab-voice","config-tab-image"),
                 "config-tab-indicator", inactive = ConfigGreen, labelStyle = MaterialTheme.typography.labelMedium)
             if(saveForPurpose!=null){
@@ -201,15 +207,17 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                     }}
                     item("chat-list"){Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)){
                         rows.forEachIndexed{index,config->
-                            ChatModelServiceRow(config, state.tests[config.id]?.ok == true,
-                                selected = config.id == state.defaultId, canSelect = !state.busy,
-                                onOpen = { edit(config,embedding=false) }, onSelect = { state.makeDefault(config) })
+                            val roles = chatPurposeLabels.mapNotNull { (purpose, label) ->
+                                label.takeIf { state.purposes[purpose] == config.id &&
+                                    (purpose != ModelPurpose.AUX_VISION || state.auxiliaryVision) }
+                            }
+                            ChatModelServiceRow(config, state.tests[config.id]?.ok == true, roles) { edit(config,embedding=false) }
                             if(index<rows.lastIndex)HorizontalDivider(Modifier.padding(horizontal=16.dp),color=ConfigLine)
                         }
                         if(rows.isNotEmpty())HorizontalDivider(Modifier.padding(horizontal=16.dp),color=ConfigLine)
                         AddServiceRow("+ 添加聊天服务商","config-add-chat"){add()}
                     }}
-                    item("chat-hint"){Text("用于和角色聊天",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
+                    item("chat-hint"){Text("点击可编辑或测通，具体分配前往「模型用途」",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
                 }
                 1->{
                     val rows=state.configs.filter{ProviderCatalog.modelKind(it)==ProviderModelKind.TEXT_EMBEDDING}
@@ -311,7 +319,6 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                 ProviderRequestMetadata.compatibilityNotice(draft())?.let{Notice(it,true)}
                 if (!embeddingEditor) {
                     Column {
-                        FilterChip(selected=stickerTextOnly,onClick={stickerTextOnly=!stickerTextOnly;changed()},label={Text("纯文字模型 · 表情只传标签")})
                         SectionLabel("回复方式")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = streamReplies, onClick = { if(!streamReplies){streamReplies = true;changed()} }, label = { Text("流式") },
@@ -319,6 +326,8 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                             FilterChip(selected = !streamReplies, onClick = { if(streamReplies){streamReplies = false;changed()} }, label = { Text("非流式") },
                                 modifier = Modifier.testTag("reply-mode-complete"))
                         }
+                        Text("图片与表情识图由「工具包 · 图片理解」统一开关接管。",
+                            style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                     }
                 }
                 if(embeddingEditor)Text("向量维度：自动，以模型实际返回为准。无需填写 4096，不向服务强发 dimensions 参数；不同维度不会混合计算。",Modifier.testTag("embedding-dimensions"),style=MaterialTheme.typography.bodyMedium,color=ConfigMuted)
@@ -475,40 +484,30 @@ private fun ModelAdvancedSettings(expanded: Boolean, onToggle: () -> Unit, conte
 }
 
 @Composable private fun ChatModelServiceRow(
-    config: ModelConfig, testOk: Boolean, selected: Boolean, canSelect: Boolean,
-    onOpen: () -> Unit, onSelect: () -> Unit
+    config: ModelConfig, testOk: Boolean, roles: List<String>, onOpen: () -> Unit
 ) {
-    val dark=Paper.luminance()<.3f
-    Row(Modifier.fillMaxWidth().background(if(selected)lerp(Paper,Color(0xFFC49352),.07f) else Paper)
-        .heightIn(min=68.dp).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().heightIn(min=68.dp).clickable(role=Role.Button,onClick=onOpen)
+        .testTag("config-edit-${config.id}").padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        ModelRowInfo(config,testOk,Modifier.weight(1f).clickable(role=Role.Button,onClick=onOpen).testTag("config-edit-${config.id}"))
-        if(selected){
-            Text("• 使用中",Modifier.testTag("config-current-chat-${config.id}")
-                .background(if(dark)Color(0xFF344638) else Color(0xFFE5EFE7),CircleShape).padding(horizontal=10.dp,vertical=5.dp),
-                color=if(dark)Color(0xFFBDD7C3) else Color(0xFF3E6048),style=MaterialTheme.typography.labelMedium)
-        }else{
-            Box(Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp).clickable(enabled=canSelect,role=Role.Button,
-                onClickLabel="将${config.name}设为聊天模型",onClick=onSelect).testTag("config-use-chat-${config.id}"),
-                contentAlignment=Alignment.Center){
-                Text("使用",Modifier.border(.5.dp,ConfigLine,CircleShape).padding(horizontal=12.dp,vertical=5.dp),
-                    style=MaterialTheme.typography.labelMedium,color=ConfigGreen)
-            }
+        ModelRowInfo(config,testOk,Modifier.weight(1f),wrap=true)
+        if(roles.isNotEmpty()){
+            val label=if(roles.size<=2) roles.joinToString(" · ") else "${roles.first()}等${roles.size}项"
+            Text(label,Modifier.testTag("config-roles-${config.id}"),style=MaterialTheme.typography.labelMedium,color=ConfigSuccess,maxLines=1)
         }
-        Box(Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp).clickable(role=Role.Button,onClickLabel="编辑${config.name}",onClick=onOpen),contentAlignment=Alignment.CenterEnd){
-            Text("›",color=Muted,fontSize=18.sp)
-        }
+        Text("›",color=Muted,fontSize=18.sp)
     }
 }
 
-@Composable private fun ModelRowInfo(config:ModelConfig,testOk:Boolean,modifier:Modifier){
+@Composable private fun ModelRowInfo(config:ModelConfig,testOk:Boolean,modifier:Modifier,wrap:Boolean=false){
+    val maxLines=if(wrap) Int.MAX_VALUE else 1
+    val overflow=if(wrap) TextOverflow.Clip else TextOverflow.Ellipsis
     Column(modifier.heightIn(min=48.dp),verticalArrangement=Arrangement.Center){
-        Text(config.name,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+        Text(config.name,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium,maxLines=maxLines,overflow=overflow)
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
             if(testOk)ConnectedLight(Modifier) else Spacer(Modifier.size(6.dp).background(Muted.copy(alpha=.45f),CircleShape))
             val status=if(testOk)"已连接" else "未测通"
             Text("$status · ${providerName(ProviderPresets.get(config.providerId))} · ${config.modelId}",
-                style=MaterialTheme.typography.labelSmall,color=ConfigMuted,maxLines=1,overflow=TextOverflow.Ellipsis)
+                style=MaterialTheme.typography.labelSmall,color=ConfigMuted,maxLines=maxLines,overflow=overflow)
         }
     }
 }

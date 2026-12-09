@@ -132,6 +132,7 @@ class ModelConfigDuplicateUiTest {
         assertTrue(state.tests[chat.id]?.ok == true)
         tag("config-name").assertTextContains(copy.name)
         field("config-model", "another-chat")
+        closeKeyboard()
         click("config-advanced")
         field("config-context", "70000")
         field("config-output", "4200")

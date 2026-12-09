@@ -79,8 +79,7 @@ class ModelConfigUiTest {
     @After fun cleanup(){ui.runOnIdle{state.clearResult()};vault.list().forEach {vault.delete(it.id)}
         Store(context,AppServices.databaseName).use{it.writableDatabase.delete("preferences","key LIKE ?",arrayOf("${ModelStatusStore.PREFIX}${vault.statusNamespace}:%"))}}
     private fun overview(){if(ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isEmpty())back();ui.waitUntil(10000){ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isNotEmpty()}}
-    // 四 tab 之后概览行按设计只留「名字 / 状态 / 胶囊」，上次测试与最近调用不再单独占行，
-    // 所以这里核对状态层算出来的那句话，而不是去读一个已经不存在的文本节点。
+    // 上次测试与最近调用没有单独占行，直接核对状态层的文案。
     private fun shownTest(id:String):String=ModelStatusText.test(state.tests[id],state.configs.first{it.id==id})
     private fun hideKeyboard(){ui.activityRule.scenario.onActivity {activity->
         (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(activity.window.decorView.windowToken,0)
@@ -120,39 +119,45 @@ class ModelConfigUiTest {
         assertEquals(b.id,vault.purposeId(ModelPurpose.REVIEW))
         assertEquals(0,client.calls.get())
     }
-    @Test fun inlineChatSelectionPersistsWithoutProbing() {
-        fun assertSelected(current: ModelConfig, other: ModelConfig) {
-            ui.onNodeWithTag("config-current-chat-${current.id}").assertHasNoClickAction()
-            ui.onNodeWithTag("config-use-chat-${current.id}").assertDoesNotExist()
-            ui.onNodeWithTag("config-current-chat-${other.id}").assertDoesNotExist()
-            ui.onNodeWithTag("config-use-chat-${other.id}").assertHasClickAction().assertTextContains("使用").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-            ui.onAllNodesWithText("• 使用中").assertCountEquals(1)
-            assertEquals(current.id, vault.purposeId(ModelPurpose.CHAT))
-        }
-        fun select(config: ModelConfig) {
-            val tag = "config-use-chat-${config.id}"
-            ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag(tag))
-            ui.onNodeWithTag(tag).performClick()
-            ui.waitUntil(10000) { state.defaultId == config.id && !state.busy }
-        }
-        val otherPurposes = ModelPurpose.entries.filter { it != ModelPurpose.CHAT }
-        val previous = otherPurposes.associateWith(vault::purposeId)
-        assertTrue(vault.defaultId().isEmpty())
+    @Test fun chatListShowsReadOnlyPurposesAndEditorSavesWithoutProbing() {
+        fun role(config:ModelConfig)=ui.onNodeWithTag("config-roles-${config.id}",useUnmergedTree=true)
+        ui.onNodeWithTag("config-tab-chat").assertTextEquals("聊天")
+        ui.onAllNodesWithText("使用").assertCountEquals(0)
         ui.onAllNodesWithText("• 使用中").assertCountEquals(0)
-        select(a)
-        assertSelected(a, b)
-        select(b)
-        assertSelected(b, a)
+        role(a).assertDoesNotExist()
+        role(b).assertDoesNotExist()
+
+        val oldConfig=b.copy(memoryOutputTokens=b.memoryOutputLimit(),stickerTextOnly=true)
+        vault.save(oldConfig,"synthetic-key-only")
+        vault.setPurpose(ModelPurpose.CHAT,a.id)
+        vault.setPurpose(ModelPurpose.MEMORY,b.id)
+        vault.setPurpose(ModelPurpose.AUX_VISION,b.id)
+        ui.runOnIdle{state.refresh()}
+        ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.MEMORY]==b.id && oldConfig in state.configs}
+        role(a).assertTextEquals("聊天").assertHasNoClickAction()
+        role(b).assertTextEquals("记忆").assertHasNoClickAction()
+
+        vault.setPurpose(ModelPurpose.REVIEW,a.id)
+        vault.setPurpose(ModelPurpose.RESEARCH,a.id)
+        Store(context,AppServices.databaseName).use{ChatImages.setEnabled(it.writableDatabase,true)}
+        ui.runOnIdle{state.refresh()}
+        ui.waitUntil(10000){!state.busy && state.auxiliaryVision && state.purposes[ModelPurpose.RESEARCH]==a.id}
+        role(a).assertTextEquals("聊天等3项")
+        role(b).assertTextEquals("记忆 · 看图").assertHasNoClickAction()
+
+        ui.onNodeWithTag("config-edit-${b.id}").assertHasClickAction().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithTag("config-editor").assertIsDisplayed()
+        ui.onNodeWithText("纯文字模型 · 表情只传标签").assertDoesNotExist()
+        ui.onNodeWithText("图片与表情识图由「工具包 · 图片理解」统一开关接管。").performScrollTo().assertIsDisplayed()
+        assertTrue(vault.list().single{it.id==b.id}.stickerTextOnly)
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000){!state.busy && ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isNotEmpty()}
+        role(b).assertTextEquals("记忆 · 看图")
+        assertEquals(oldConfig.copy(stickerTextOnly=false),vault.list().single{it.id==b.id})
+        assertEquals(a.id,vault.purposeId(ModelPurpose.CHAT))
+        assertEquals(b.id,vault.purposeId(ModelPurpose.MEMORY))
         assertEquals(0, client.calls.get())
         assertEquals(0, chat.calls.get())
-        edit(a.id)
-        ui.onNodeWithTag("config-default-${a.id}").performScrollTo().assertIsEnabled()
-        back()
-        back()
-        ui.onNodeWithTag("settings-models").performClick()
-        overview()
-        assertSelected(b, a)
-        assertEquals(previous, otherPurposes.associateWith(vault::purposeId))
     }
 
     @Test fun savedKeyIsMaskedAndEyeToggles(){
