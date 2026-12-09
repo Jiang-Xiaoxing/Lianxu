@@ -609,7 +609,9 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun notificationCurrent(id:Long)=repo.tx{db->notificationCurrent(db,id)}
     suspend fun publishIfCurrent(id:Long,publish:()->Boolean):Boolean=repo.tx{db->notificationCurrent(db,id)&&publish()}
     private fun notificationCurrent(db:SQLiteDatabase,id:Long):Boolean {
-        val (key,care)=db.rawQuery("SELECT opportunity_id,read_at,inner_care_event_id FROM companion_receipts WHERE message_id=?",arrayOf(id.toString())).use{if(!it.moveToFirst()||!it.isNull(1)||it.isNull(0))return false;it.getString(0) to it.getString(2)}
+        val (key,care)=db.rawQuery("""SELECT r.opportunity_id,r.read_at,r.inner_care_event_id FROM companion_receipts r
+            LEFT JOIN message_state s ON s.message_id=r.message_id WHERE r.message_id=? AND COALESCE(s.deleted,0)=0""",
+            arrayOf(id.toString())).use{if(!it.moveToFirst()||!it.isNull(1)||it.isNull(0))return false;it.getString(0) to it.getString(2)}
         val o=opportunities(db,"id=?",arrayOf(key)).firstOrNull()?:return false
         return (care==null || InnerEvents.view(db,o.role,InnerPurpose.WAKE,now()).thoughts.any{it.id==care}) && o.state=="send" && permitted(db,o) && (o.kind=="say" || !pending(db,o.role)) && aiAllowed(db,o.role,id)
     }

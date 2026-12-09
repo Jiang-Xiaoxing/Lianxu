@@ -495,6 +495,17 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         manualMemoryJobs[id]=job;job.start()
     }
     internal suspend fun previewRoleDeletion(id:String)=backup.previewRoleDeletion(id)
+    internal suspend fun deleteChatMessages(plan:ChatDeletion,deleteMemories:Boolean)=withContext(NonCancellable){
+        SourceChanges(processing).confirmChatDeletion(plan,deleteMemories)
+        chatDrafts[plan.role]?.let { draft ->
+            if(draft.quote.value?.messageId in plan.ids){draft.quote.value=null;draft.version.longValue++}
+        }
+        if(notificationTarget in plan.ids)notificationTarget=null
+        val notifications=getApplication<Application>().getSystemService(android.app.NotificationManager::class.java)
+        plan.ids.forEach{notifications.cancel(ChatReplyNotifications.TAG,it.toInt())}
+        companionNotifications.reconcile()
+        reload()
+    }
     internal suspend fun deleteRole(plan:BackupRepository.RoleDeletion,confirmed:Boolean){
         require(confirmed){"删除角色需要再次确认"}
         withContext(NonCancellable){

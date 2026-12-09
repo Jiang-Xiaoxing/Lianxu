@@ -7,14 +7,85 @@ enum class SourceMemoryChoice { KEEP, INVALIDATE }
 
 data class SourceImpact(val dialogue:SourceDialogue,val side:String,val text:String,val retract:Boolean,val memories:List<StoredMemory>,val candidates:List<ProcessingRepository.Candidate>,val stamp:String,val choice:SourceMemoryChoice=SourceMemoryChoice.KEEP)
 
+internal data class ChatDeletion(val role:String,val ids:Set<Long>,val memories:List<StoredMemory>,val stamp:String)
+
 /** Preview and confirmation use the same source+affected-memory stamp; cancellation never writes. */
 class SourceChanges(private val repo:ProcessingRepository){
+    private fun MemoryEvidence.touches(role:String,ids:Set<Long>) =
+        source.characterId==role && source.turnId in ids ||
+            image?.imageSource?.let{it.characterId==role && it.turnId in ids}==true
+
+    private fun revise(db:SQLiteDatabase,id:Long,revision:Long,deleted:Boolean){
+        db.insertWithOnConflict("message_state",null,ContentValues().apply{
+            put("message_id",id);put("revision",revision);put("deleted",if(deleted)1 else 0)
+        },SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun invalidate(db:SQLiteDatabase,m:StoredMemory,choice:SourceMemoryChoice,reviewId:String){
+        val life=if(choice==SourceMemoryChoice.INVALIDATE&&!m.manual&&!m.locked)MemoryLife.RETRACTED else m.life
+        // Evidence may already be invalid after KEEP; lifecycle changes still need a version.
+        if(m.valid||life!=m.life)repo.saveMemory(db,m.copy(version=m.version+1,valid=false,life=life))
+        if(m.locked||m.manual)repo.candidate(db,m.friendId,m.id,m,"来源已修改或撤回，请人工核对；保留原话快照。",reviewId)
+    }
+
+    private data class DeletionTarget(val id:Long,val body:String,val revision:Long,val turn:String?,val source:Long?,
+                                      val sourceRevision:Long,val state:String?)
+
+    private data class DeletionSnapshot(val plan:ChatDeletion,val targets:List<DeletionTarget>,
+                                        val candidates:List<ProcessingRepository.Candidate>)
+
+    private fun chatDeletion(db:SQLiteDatabase,role:String,ids:Set<Long>):DeletionSnapshot {
+        require(ids.isNotEmpty())
+        repo.store.memorySummary.requireEditable(role)
+        val targets=ids.sorted().chunked(400).flatMap { chunk ->
+            db.rawQuery("""SELECT m.id,m.body,COALESCE(s.revision,1),t.id,t.user_message_id,t.source_revision,t.state
+                FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
+                LEFT JOIN chat_turns t ON t.friend_id=m.friend_id AND m.id IN(t.user_message_id,t.assistant_message_id)
+                WHERE m.friend_id=? AND COALESCE(s.deleted,0)=0 AND m.id IN(${chunk.joinToString(","){"?"}}) ORDER BY m.id""",
+                (listOf(role)+chunk.map(Long::toString)).toTypedArray()).use{c->buildList{
+                while(c.moveToNext())add(DeletionTarget(c.getLong(0),c.getString(1),c.getLong(2),c.getString(3),
+                    c.getLong(4).takeUnless{c.isNull(4)},c.getLong(5),c.getString(6)))
+            }}
+        }
+        rejectUnless(targets.size==ids.size,"SOURCE_CHANGED")
+        rejectUnless(targets.none{it.state==TurnState.PENDING.name},"MESSAGE_REPLY_PENDING")
+        val sourceIds=ids+targets.mapNotNull{it.source}
+        val memories=repo.memories(db,role).filter{m->m.evidence.any{it.touches(role,sourceIds)}}
+        val candidates=repo.candidates(db,role).filter{c->c.proposed.evidence.any{it.touches(role,sourceIds)}}
+        val stamp=stableDigest(AppMutationGate.epoch().toString()+role+targets.joinToString{it.copy(body=stableDigest(it.body)).toString()}+
+            memories.joinToString{it.json().toString()}+candidates.joinToString())
+        return DeletionSnapshot(ChatDeletion(role,ids.toSet(),memories.filter{it.valid},stamp),targets,candidates)
+    }
+
+    internal suspend fun previewChatDeletion(role:String,ids:Set<Long>)=repo.read{chatDeletion(it,role,ids).plan}
+
+    internal suspend fun confirmChatDeletion(plan:ChatDeletion,deleteMemories:Boolean)=repo.tx{db->
+        val current=chatDeletion(db,plan.role,plan.ids)
+        rejectUnless(current.plan.stamp==plan.stamp,"SOURCE_CHANGED")
+        val role=plan.role
+        val targets=current.targets
+        targets.forEach{revise(db,it.id,it.revision+1,deleted=true)}
+        targets.mapNotNull{it.turn}.distinct().forEach{
+            db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(it))
+        }
+        (plan.ids+targets.mapNotNull{it.source}).forEach{
+            db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))
+        }
+        CompanionRepository.bump(db,role)
+        current.candidates.forEach{repo.invalidateCandidate(db,role,it.id)}
+        val choice=if(deleteMemories)SourceMemoryChoice.INVALIDATE else SourceMemoryChoice.KEEP
+        current.plan.memories.forEach{m->invalidate(db,m,choice,"chat-delete-${plan.stamp}-${m.id}")}
+        CompanionRepository(repo.store).relationship(db,role)
+        Unit
+    }
+
     private fun preview(db:SQLiteDatabase,friendId:String,turnId:Long,side:String,text:String,retract:Boolean):SourceImpact {
         require(side in setOf("user","assistant"));require(retract||text.isNotBlank()&&text.length<=8000)
         val source=repo.sources(db,friendId).firstOrNull{it.source.turnId==turnId}?:throw ProcessingRejected("SOURCE_CHANGED")
         rejectUnless(side=="user"||source.assistant!=null,"SOURCE_CHANGED")
-        val affected=repo.memories(db,friendId).filter{m->m.evidence.any{(it.source.turnId==turnId&&it.source.characterId==friendId)||(it.image?.imageSource?.turnId==turnId&&it.image?.imageSource?.characterId==friendId)}}
-        val candidates=repo.candidates(db,friendId).filter{c->c.proposed.evidence.any{(it.source.turnId==turnId&&it.source.characterId==friendId)||(it.image?.imageSource?.turnId==turnId&&it.image?.imageSource?.characterId==friendId)}}
+        val sources=setOf(turnId)
+        val affected=repo.memories(db,friendId).filter{m->m.evidence.any{it.touches(friendId,sources)}}
+        val candidates=repo.candidates(db,friendId).filter{c->c.proposed.evidence.any{it.touches(friendId,sources)}}
         val stamp=stableDigest(source.json().toString()+affected.joinToString{it.json().toString()}+candidates.joinToString{it.toString()})
         return SourceImpact(source,side,text,retract,affected,candidates,stamp)
     }
@@ -29,17 +100,12 @@ class SourceChanges(private val repo:ProcessingRepository){
         }
         val body=if(impact.retract)message.text else impact.text
         db.update("messages",ContentValues().apply{put("body",body)},"id=? AND friend_id=?",arrayOf(message.id.toString(),old.source.characterId))
-        db.insertWithOnConflict("message_state",null,ContentValues().apply{put("message_id",message.id);put("revision",revision);put("deleted",if(impact.retract)1 else 0)},SQLiteDatabase.CONFLICT_REPLACE)
+        revise(db,message.id,revision,deleted=impact.retract)
         db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(old.requestId))
         CompanionRepository.bump(db,old.source.characterId)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))
         impact.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}
-        impact.memories.forEach{m->
-            val life=if(impact.choice==SourceMemoryChoice.INVALIDATE&&!m.manual&&!m.locked)MemoryLife.RETRACTED else m.life
-            // Evidence may already be invalid after KEEP; lifecycle changes still need a version.
-            if(m.valid||life!=m.life)repo.saveMemory(db,m.copy(version=m.version+1,valid=false,life=life))
-            if(m.locked||m.manual)repo.candidate(db,m.friendId,m.id,m,"来源已修改或撤回，请人工核对；保留原话快照。","source-${message.id}-$revision-${m.id}")
-        }
+        impact.memories.forEach{m->invalidate(db,m,impact.choice,"source-${message.id}-$revision-${m.id}")}
         CompanionRepository(repo.store).relationship(db,old.source.characterId);Unit
     }
 }

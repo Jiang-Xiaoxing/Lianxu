@@ -19,4 +19,13 @@ class ChatTimelineTest {
         val messages=listOf(Message(1,"a","a",false,0),Message(2,"a","b",true,86400000),Message(3,"a","c",false,0))
         val rows=chatTimeline(messages);assertEquals(rows.size,rows.map{it.key}.distinct().size)
     }
+    @Test fun deletedAnchorLeavesNoDateOrBubbleButKeepsCommittedMemoryPill(){
+        val deleted=Message(1,"a","【已撤回】",false,0,deleted=true)
+        val literal=Message(2,"a","【已撤回】",true,172800000)
+        val pill=MemoryPill("batch","a",deleted.id,1,deleted.created)
+        val rows=chatTimeline(listOf(deleted,literal),listOf(pill))
+        assertEquals(listOf(literal.id),rows.filterIsInstance<ChatRow.Date>().map{it.firstId})
+        assertEquals(listOf(literal),rows.filterIsInstance<ChatRow.Group>().flatMap{it.value.messages})
+        assertEquals(ChatRow.Pill(pill),rows.last())
+    }
 }

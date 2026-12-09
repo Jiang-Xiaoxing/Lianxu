@@ -14,7 +14,7 @@ internal fun ChatTurn.canRetryUnanswered() = assistantMessageId==null &&
 
 internal enum class MessageResend { RETRY, SEND_TEXT }
 internal fun Message.resendAction(latest:ChatTurn?):MessageResend? {
-    if(!mine || text=="【已撤回】")return null
+    if(!mine || deleted)return null
     if(latest?.userMessageId==id && latest.friendId==friendId){
         if(latest.state==TurnState.PENDING)return null
         if(latest.canRetryUnanswered())return MessageResend.RETRY
@@ -193,7 +193,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         sticker?.let{Stickers.attach(db,friendId,message,it)}
         image?.let{ChatImages.put(db,friendId,message,it)}
         db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",capturedZone(java.time.ZoneId.systemDefault()))})
-        quote?.let {
+        quote?.takeUnless { deleted(db,it.messageId) }?.let {
             require(db.rawQuery("SELECT 1 FROM messages WHERE friend_id=? AND id=? AND mine=?",arrayOf(friendId,it.messageId.toString(),if(it.mine)"1" else "0")).use { c -> c.moveToFirst() })
             db.execSQL("INSERT INTO preferences(key,value) VALUES(?,?)",arrayOf(ChatReplyQuote.PREFIX+id,it.encode()))
         }
@@ -206,6 +206,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
                       resendArchivedText:Boolean=false,labelOnlyAttempt:Int?=null):ChatTurn?=withContext(Dispatchers.IO){atomic{db->
         if(expectedEpoch!=null&&expectedEpoch!=AppMutationGate.epoch())return@atomic null
         val old=turn(db,id)?:return@atomic null
+        if(deleted(db,old.userMessageId)||old.assistantMessageId?.let{deleted(db,it)}==true)return@atomic null
         if(labelOnlyAttempt!=null && (old.state!=TurnState.FAILED || old.attempt!=labelOnlyAttempt))return@atomic null
         if(allowEmptySuperseded){
             if(!old.canRetryUnanswered())return@atomic null
@@ -263,6 +264,9 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         // Repository/tool writes already own the mutation gate before checking the attempt.
         AppMutationGate.read{if(lease==null)write() else lease.commit(write)}
     }
+    private fun deleted(db:SQLiteDatabase,id:Long)=db.rawQuery(
+        "SELECT 1 FROM message_state WHERE message_id=? AND deleted=1",arrayOf(id.toString())
+    ).use{it.moveToFirst()}
     suspend fun fail(id:String,attempt:Int,error:ChatFailure,detail:String="",meta:ChatFailureMeta?=null,partialReasoning:String="")=transition(id,attempt,TurnState.FAILED,error,detail,meta,partialReasoning)
     suspend fun cancel(id:String,attempt:Int,partialReasoning:String="")=transition(id,attempt,TurnState.CANCELLED,null,partialReasoning=partialReasoning)
     internal suspend fun completedMessageId(expected:ChatTurn):Long? = withContext(Dispatchers.IO) {

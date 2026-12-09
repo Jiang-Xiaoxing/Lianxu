@@ -39,7 +39,7 @@ internal object ChatReplyNotifications {
             putExtra(CompanionNotifications.MESSAGE, messageId)
         }
         val pending = PendingIntent.getActivity(context, messageId.toInt(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val message = store.message(messageId)?.takeIf { it.friendId == role } ?: return LocalResult.NO_SAVED_MESSAGE
+        val message = store.message(messageId)?.takeIf { it.friendId == role && !it.deleted } ?: return LocalResult.NO_SAVED_MESSAGE
         val name = store.friends().find { it.id == role }?.name
         val notification = MessageNotifications.build(store, message, name, pending)
         return withContext(Dispatchers.Main.immediate) {
