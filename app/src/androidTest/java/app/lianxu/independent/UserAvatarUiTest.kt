@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.*
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -43,11 +44,8 @@ class UserAvatarUiTest {
         ui.runOnIdle{vm.tab=3}
         val owner=object:ActivityResultRegistryOwner{override val activityResultRegistry=object:ActivityResultRegistry(){
             override fun <I,O> onLaunch(code:Int,contract:ActivityResultContract<I,O>,input:I,options:ActivityOptionsCompat?){
-                when (contract) {
-                    is androidx.activity.result.contract.ActivityResultContracts.OpenDocument -> assertArrayEquals(arrayOf("image/*"), input as Array<*>)
-                    is androidx.activity.result.contract.ActivityResultContracts.GetContent -> assertEquals("image/*", input)
-                    else -> error("Unexpected picker contract")
-                }
+                assertTrue(contract is ActivityResultContracts.PickVisualMedia)
+                assertEquals(ActivityResultContracts.PickVisualMedia.ImageOnly, (input as PickVisualMediaRequest).mediaType)
                 selections++;val selected=nextUri
                 Handler(Looper.getMainLooper()).post{dispatchResult(code,if(selected==null)Activity.RESULT_CANCELED else Activity.RESULT_OK,Intent().setData(selected))}
             }

@@ -10,6 +10,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.*
@@ -191,7 +192,7 @@ class MainActivity:ComponentActivity(){
     val time=remember{SimpleDateFormat("HH:mm",Locale.getDefault())}
     Column(Modifier.fillMaxSize()){
         if(removalError.isNotEmpty())Text(removalError,Modifier.padding(UiSpace.page).testTag("role-delete-error"),color=MaterialTheme.colorScheme.error)
-        Row(Modifier.fillMaxWidth().heightIn(min=if(vm.tab==3)64.dp else 80.dp).background(if(vm.tab==3)Paper else Chrome).padding(start=24.dp,end=12.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.fillMaxWidth().heightIn(min=if(vm.tab==3)64.dp else 80.dp).background(Chrome).padding(start=24.dp,end=12.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
             Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically){
                 Text(labels[vm.tab].let{if(vm.tab==0)"恋叙" else it},Modifier.testTag("home-title"),style=BrandStyle)
                 if(vm.tab==0){Spacer(Modifier.width(2.dp));CompanionBirds(Modifier.weight(1f,fill=false).widthIn(max=104.dp))}
@@ -340,7 +341,7 @@ class MainActivity:ComponentActivity(){
             var showAvatarPicker by rememberSaveable(friend.id) { mutableStateOf(false) }
             val hasAvatar=vm.roleAvatars[friend.id]!=null
             val context=androidx.compose.ui.platform.LocalContext.current
-            val pickAvatar=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+            val pickAvatar=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()){uri->
                 if(uri==null)return@rememberLauncherForActivityResult
                 val bytes=context.contentResolver.openInputStream(uri)?.use{it.readBytes()}
                 if(bytes==null||bytes.isEmpty()){return@rememberLauncherForActivityResult}
@@ -350,7 +351,8 @@ class MainActivity:ComponentActivity(){
             if (showAvatarPicker) AvatarPickerSheet(
                 hasAvatar = hasAvatar, onDismiss = { showAvatarPicker = false },
                 onPreset = { vm.setRoleAvatar(friend.id, "image/webp", it) },
-                onAlbum = { pickAvatar.launch("image/*") }, onReset = { vm.clearRoleAvatar(friend.id) }
+                onAlbum = { pickAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onReset = { vm.clearRoleAvatar(friend.id) }
             )
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(20.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){
                 // 点头像本身就能换头像，旁边不再放绿色文字链接。

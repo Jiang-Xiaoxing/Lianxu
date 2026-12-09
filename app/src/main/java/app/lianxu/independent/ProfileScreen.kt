@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -23,14 +24,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable internal fun Profile(vm: AppState) {
-    val avatarPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val avatarPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri!=null) vm.setUserAvatar(uri)
     }
     var showAvatarPicker by rememberSaveable { mutableStateOf(false) }
     val pickAvatar = { showAvatarPicker = true }
     if (showAvatarPicker) AvatarPickerSheet(
         hasAvatar = vm.userAvatar != null, onDismiss = { showAvatarPicker = false },
-        onPreset = vm::setUserAvatarBytes, onAlbum = { avatarPicker.launch(arrayOf("image/*")) },
+        onPreset = vm::setUserAvatarBytes,
+        onAlbum = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
         onReset = vm::clearUserAvatar
     )
     val focus = LocalFocusManager.current
