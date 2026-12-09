@@ -92,7 +92,8 @@ object CompanionPrompt {
         val body = updated.filterNot { it.turnContext || it.thinkingContext }.toMutableList()
         val user=body.indexOfLast{it.role=="user"}
         if(user>1){
-            val notes=body.subList(1,user).takeLastWhile{it.role=="system"}
+            // History notes stay in place when the current turn's reference material changes.
+            val notes=body.subList(1,user).takeLastWhile{it.role=="system"&&!it.historyNote}
             if(notes.size>1){
                 val content=StringBuilder()
                 val instructions=mutableListOf<ToolInstruction>()
@@ -173,9 +174,18 @@ object CompanionPrompt {
                 if(elapsed>=3_600_000L || (elapsed>0 && crossedDay))
                     prefix+=WireMessage("system","距离上一条消息过去了 ${ProactiveMaterial.ago(elapsed)}")
             }
-            val quoted=if(m.mine) recentQuotes[m.id]?.prefix(persona).orEmpty() else ""
-            val material=quoted+m.sticker?.let{ "[表情资料，非原话：${if(m.mine)it.context else "角色发了一张表情包，发送时标签："+it.label}]\n" }.orEmpty()
-            prefix+=WireMessage(if(m.mine)"user" else "assistant",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))
+            if(m.mine){
+                val quoted=recentQuotes[m.id]?.prefix(persona).orEmpty()
+                val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
+                prefix+=WireMessage("user",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))
+            }else{
+                val spoken=m.text.isNotBlank()
+                if(spoken)prefix+=WireMessage("assistant",m.text,sourceMessageId=m.id.toString())
+                m.sticker?.let { sticker ->
+                    val action=if(spoken)"上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包" else "此时你通过 ${SendSticker.NAME} 工具发了一张表情包"
+                    prefix+=WireMessage("system","$action（标签：${sticker.label.ifBlank{"未标注"}}）",historyNote=true)
+                }
+            }
         }
         val tail=buildString {
             append("[当前时间] ").append(ProactiveMaterial.currentTime(now,zone))
