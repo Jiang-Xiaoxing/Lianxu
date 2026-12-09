@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import com.google.gson.Gson
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.UUID
@@ -11,12 +12,13 @@ internal object ReviewBatchModel {
     suspend fun run(client:TextChatClient,config:ModelConfig,key:String,batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,
                     thoughts:List<InnerEvent>,learning:List<RoleLearningState>,profile:String,now:Long,active:()->Boolean):InnerResult {
         val guide="""$HEADING $profile
-            仅从用户本段原话提取明确依据，已发回复只是背景。假设、转述和玩笑须保留原来的语境，不能把它们写成已发生的事。普通闲聊可全空。输出完整 JSON：
+            仅从用户本段原话提取明确依据，已发回复只是背景。假设、转述和玩笑须保留原来的语境，不能把它们写成已发生的事。纯寒暄或无事发生的普通闲聊直接输出 "events":[]，不必硬凑。输出完整 JSON：
             {"records":[{"source":1,"record":null}],"events":[]}。records 按输入顺序每轮一项。
+            有学习时该轮填 {"source":1,"record":{"learning":{"id":"","kind":"habit","scope":"...","content":"...","phase":"propose","quote":"本轮逐字原话","basis":"observe"}}}。learning 为单个对象。
             events 每段最多一条 atmosphere、两次 thought、一条 moment。每项给 kind、op、line 和 evidence 数组，每份依据如 {"source":1,"quote":"用户逐字原话"}。
             atmosphere 用 set，line 为35字内第一人称当时的心境；沉默不证明想念。
             moment 用 set。thought 的 topic 选 spark/care/promise/knot；create 新建，promote/update/settle 必须用 target 填所给的挂念编号，不能猜；update/settle 沿用原 topic。promote 只将 spark 升为 care/promise/knot，默认 care。只在有新原话支持时改动或了却。
-            records 可含 learning，填 id、kind(viewpoint/interest/habit)、scope、content、phase(propose/revise/pause)、quote(本轮逐字短引)、basis(observe/confirm/change/direct)；新项 id 空，已有项只用所给编号，直接叮嘱才用 direct。不要用历史解释作为证据。
+            kind 选 viewpoint/interest/habit，phase 选 propose/revise/pause，basis 选 observe/confirm/change/direct。新项用 propose，id 留空。已有项的印证或改口用 revise，沿用所给 id 和 kind；印证（confirm）保留原 scope，改口用 change。直接叮嘱才用 direct。quote 必须是本轮逐字原话，不要用历史解释作为证据。
         """.trimIndent()
         val remainingSlots=(0..3).filterNot{it in batch.usedSlots.orEmpty()}
         val data=Gson().toJson(items.mapIndexed{i,it->mapOf("source" to i+1,"用户原话" to it.input,"已实际说过的正文" to it.spoken)})
@@ -36,20 +38,52 @@ internal object ReviewBatchModel {
         require(quote.isNotBlank() && quote in input)
         return quote
     }
+    private fun learningCandidates(row:JsonObject):Sequence<JsonElement> {
+        val record=row["record"]?.takeIf{it.isJsonObject}?.asJsonObject
+        val flat=record?.takeIf{it.has("kind") || it.has("phase") || it.has("content")}
+        return sequenceOf(record?.get("learning"),row["learning"],flat)
+            .filterNotNull().filterNot{it.isJsonNull}
+            .flatMap{if(it.isJsonArray)it.asJsonArray.asSequence()else sequenceOf(it)}
+    }
+
+    private fun parseLearning(row:JsonObject,item:ReplyAccountingQueue.Item,allowedLearning:Set<String>):JsonObject? {
+        var found=false
+        val learning=learningCandidates(row).firstNotNullOfOrNull { value ->
+            found=true
+            runCatching {
+                val candidate=value.asJsonObject
+                fun text(key:String,limit:Int=1200,allowEmpty:Boolean=false):String {
+                    val field=requireNotNull(candidate[key])
+                    require(field.isJsonPrimitive && field.asJsonPrimitive.isString)
+                    return field.asString.also{require(it.length<=limit && (allowEmpty || it.isNotBlank()))}
+                }
+                require(text("kind") in setOf("viewpoint","interest","habit"))
+                val phase=text("phase")
+                require(phase in setOf("propose","revise","pause"))
+                val id=text("id",160,allowEmpty=true)
+                require(phase=="propose" || id in allowedLearning)
+                text("scope")
+                text("content")
+                val quote=verifiedQuote(text("quote"),item.input)
+                require(text("basis") in setOf("observe","confirm","change","direct"))
+                candidate.deepCopy().apply{
+                    addProperty("quote",quote)
+                    add("evidence",Gson().toJsonTree(listOf(mapOf("layer" to "fact","source" to item.source.turnId))))
+                }
+            }.getOrNull()
+        }
+        if(found && learning==null)Diagnostics.event("review.field.ignored",mapOf("field" to "learning"))
+        return learning
+    }
+
     fun parse(raw:String,batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,targets:List<InnerEvent>,now:Long,allowedLearning:Set<String> = emptySet()):InnerResult {
         val obj=JsonParser.parseString(raw).asJsonObject
         val rows=obj.getAsJsonArray("records")
         require(rows.size()==items.size)
         val records=items.mapIndexed{i,item->
             val row=rows[i].asJsonObject
-            require(row["source"].asBigDecimal.intValueExact()==i+1 && row.has("record"))
-            val rawLearning=row["record"]?.takeIf{it.isJsonObject}?.asJsonObject?.get("learning")
-            val learning=runCatching{rawLearning?.takeIf{it.isJsonObject}?.asJsonObject?.deepCopy()?.apply{
-                require(get("phase").asString=="propose" || get("id").asString in allowedLearning)
-                addProperty("quote",verifiedQuote(get("quote").asString,item.input))
-                require(get("basis").asString in setOf("observe","confirm","change","direct"))
-                add("evidence",Gson().toJsonTree(listOf(mapOf("layer" to "fact","source" to item.source.turnId))))
-            }}.onFailure{Diagnostics.event("review.field.ignored",mapOf("field" to "learning"))}.getOrNull()
+            require(row["source"].asBigDecimal.intValueExact()==i+1 && (row.has("record") || row.has("learning")))
+            val learning=parseLearning(row,item,allowedLearning)
             item.source.turnId to learning?.let{JsonObject().apply{add("learning",it)}}
         }.toMap()
         val used=batch.usedSlots.orEmpty().toMutableSet()

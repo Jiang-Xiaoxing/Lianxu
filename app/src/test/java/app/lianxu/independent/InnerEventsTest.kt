@@ -11,6 +11,12 @@ class InnerEventsTest {
     private val batch=ReplyAccountingQueue.Batch("old",emptyList())
     private val proof="""[{"source":1,"quote":"去复诊"}]"""
     private val care="""{"kind":"thought","op":"create","topic":"care","line":"想知道复诊结果","evidence":$proof}"""
+    private fun learning(content:String="留心复诊",phase:String="propose",id:String="",quote:String="去复诊",basis:String="observe")=
+        """{"id":"$id","kind":"habit","scope":"复诊","content":"$content","phase":"$phase","quote":"$quote","basis":"$basis"}"""
+    private fun parseLearning(row:String,allowed:Set<String> = emptySet())=
+        ReviewBatchModel.parse("""{"records":[{"source":1,$row}],"events":[]}""",batch,listOf(item),emptyList(),1001,allowed)
+            .records.getValue(item.source.turnId)?.getAsJsonObject("learning")
+
     private fun raw(vararg events:String)="""{"records":[{"source":1,"record":null}],"events":[${events.joinToString()}]}"""
     private fun parse(vararg events:String)=ReviewBatchModel.parse(raw(*events),batch,listOf(item),emptyList(),1001).events
     @Test fun providerCannotForgeHashOrUseAssistantQuoteAndSplitSlotsStaySpent(){
@@ -79,7 +85,7 @@ class InnerEventsTest {
     }
     @Test fun wrappedQuotesStillRequireAnExactUserSubstring(){
         fun response(quote:String)=ReviewBatchModel.parse(raw(care.replace("去复诊",quote)).replace("\"record\":null",
-            """ "record":{"learning":{"phase":"propose","quote":"$quote","basis":"observe"}}"""),batch,listOf(item),emptyList(),1001)
+            """ "record":{"learning":${learning(quote=quote)}}"""),batch,listOf(item),emptyList(),1001)
         for(quote in listOf(" 「去复诊」 ","“去复诊”")){
             val result=response(quote)
             assertEquals(item.source,result.events.single().evidence.single().ref)
@@ -90,6 +96,52 @@ class InnerEventsTest {
             assertTrue(result.events.isEmpty());assertNull(result.records.getValue(item.source.turnId))
         }
     }
+    @Test fun learningAcceptsObjectOrArrayInTheTwoEnvelopePositions(){
+        val valid=learning()
+        val invalid=learning(quote="去看医生")
+        for(row in listOf(
+            """"record":{"learning":$valid}""",
+            """"record":{"learning":[$invalid,$valid]}""",
+            """"record":null,"learning":[$invalid,$valid]""",
+            """"learning":$valid""",
+        )){
+            val result=requireNotNull(parseLearning(row))
+            assertEquals("留心复诊",result["content"].asString)
+            val evidence=result.getAsJsonArray("evidence").single().asJsonObject
+            assertEquals(item.source.turnId,evidence["source"].asLong)
+            assertEquals("fact",evidence["layer"].asString)
+        }
+    }
+
+    @Test fun flatLearningIsAcceptedAndTheFirstValidCandidateWins(){
+        val flat=learning(content="平铺")
+        assertEquals("平铺",parseLearning(""""record":$flat""")?.get("content")?.asString)
+        val nested=learning(content="嵌套")
+        val fallback=learning(content="根层")
+        val invalid=learning(content="",quote="去复诊")
+        val row=""""record":{"learning":[$invalid,$nested,$flat]},"learning":$fallback"""
+        assertEquals("嵌套",parseLearning(row)?.get("content")?.asString)
+        assertEquals("根层",parseLearning(row.replace(nested,invalid).replace(flat,invalid))?.get("content")?.asString)
+    }
+
+    @Test fun invalidLearningNeverProducesARecordAndUpdatesRequireAKnownId(){
+        val allowed=setOf("known")
+        val invalid=listOf(
+            learning(phase="update",id="known"),
+            learning(phase="revise",id="unknown"),
+            learning(quote="去看医生"),
+            learning(basis="guess"),
+            learning().replace("\"habit\"","\"unknown\""),
+            learning(content=" "),
+            "17",
+            "null",
+        )
+        for(candidate in invalid)assertNull(parseLearning(""""record":{"learning":$candidate}""",allowed))
+        assertNull(parseLearning(""""record":{"learning":[${invalid.joinToString()}]},"learning":[]""",allowed))
+        val valid=learning(phase="revise",id="known",basis="change")
+        assertEquals("known",parseLearning(""""record":null,"learning":$valid""",allowed)?.get("id")?.asString)
+    }
+
     @Test fun childWithdrawalAndRootCorrectionReplay(){
         val root=parse(care).single()
         val closed=root.copy(id="closed",op="settle",root=root.id,previous=root.id,at=2000)
