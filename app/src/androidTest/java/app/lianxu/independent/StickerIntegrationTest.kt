@@ -217,6 +217,92 @@ class StickerIntegrationTest {
         assertParallelMemorySticker("先写下来。","已经记下啦。")
     }
 
+    @Test fun streamedSixBubbleReplyAndCopiedToolTextSaveExactlyOnce():Unit=runBlocking {
+        val paragraphs=listOf("我试一下","准备好了","发送啦","等一会","能看见吗","这是最后一句")
+        val body=paragraphs.joinToString("\n\n")
+        assertStickerWithProse(body,body,shown=5,expected=paragraphs)
+    }
+
+    @Test fun shownProseDiscardsARewrittenSecondToolMessage():Unit=runBlocking {
+        val paragraphs=listOf("已经开始显示","这一句还没闭合")
+        assertStickerWithProse(paragraphs.joinToString("\n\n"),"换一个说法\n\n不另发这句",shown=1,
+            expected=paragraphs,choice="S1")
+    }
+
+    @Test fun proseAndStickerOnlyKeepPartialAndFullyShownStreamingText():Unit=runBlocking {
+        val paragraphs=listOf("第一句","接着说","最后一句")
+        val body=paragraphs.joinToString("\n\n")
+        assertStickerWithProse(body,null,shown=1,expected=paragraphs)
+        assertStickerWithProse(body,null,shown=3,expected=paragraphs)
+    }
+
+    @Test fun nonStreamingProseAndStickerOnlyKeepCompleteText():Unit=runBlocking {
+        val paragraphs=listOf("直接回复","再补一句")
+        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=null,expected=paragraphs)
+    }
+
+    @Test fun aParallelWriteAndNaturalStickerCommitWithoutAnExtraRequest():Unit=runBlocking {
+        val paragraphs=listOf("我会记下","再给你一个表情")
+        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,write=true,choice="S1")
+    }
+
+    private suspend fun assertStickerWithProse(body:String,toolText:String?,shown:Int?,expected:List<String>,
+                                               write:Boolean=false,choice:String="S3") {
+        if(Stickers.list(store.readableDatabase).isEmpty())listOf("挥手","拥抱","点头").forEach { item(it) }
+        val input="挥手、拥抱、点头。我喜欢吃意大利面"
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,write)
+        vault.save(config.copy(streamReplies=shown!=null),"synthetic-key-only")
+        val ledger=ChatLedger(store)
+        var requests=0
+        lateinit var entry:StickerEntry
+        lateinit var runner:ConversationRunner
+        val wireBody=body+"\n\n[[lx-followup:60]]"
+        suspend fun finished(request:TextChatRequest):TextChatResult {
+            check(++requests==1 && SendSticker.NAME in request.tools.map(::toolNameOf))
+            val turn=ledger.all().last()
+            entry=requireNotNull(StickerCandidates.load(store,turn,ledger.context(turn.id))).entries.getValue(choice)
+            val calls=listOfNotNull(if(write)writeCall(input) else null,stickerCall(choice=choice,text=toolText))
+            return TextChatResult.Success(wireBody,calls)
+        }
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=
+                syntheticCompanionStage(request)?:finished(request)
+
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let { return it }
+                val result=finished(request)
+                val paragraphs=ChatBubbleSegments.split(body)
+                // Omit the final separator for a still-open last bubble. The model's final
+                // response carries the whole body, including the hidden protocol line.
+                onEvent(TextStreamEvent.Content(if(shown==paragraphs.size)wireBody else body))
+                withContext(Dispatchers.Main){
+                    val preview=runner.previews.getValue(role.id)
+                    check(preview.bubbles==if(shown==paragraphs.size)paragraphs else paragraphs.dropLast(1))
+                    runner.acknowledge(role.id,preview.turnId,preview.attempt,requireNotNull(shown))
+                }
+                withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=shown)delay(10)}
+                return result
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        val turn=ledger.all().last()
+        assertEquals(1,requests)
+        val text=expected.joinToString("\n\n")
+        assertStickerReply(turn,entry,text,expected.size)
+        val decoded=OrderedChatReply.decode(text,turn.replyLayout)
+        assertEquals(expected.map{ReplyPart(it,false)}+ReplyPart("",false,true),decoded)
+        if(write){
+            val memory=repo.memories(role.id).single()
+            assertEquals(input,memory.text)
+            val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+            assertEquals("success",receipt.state)
+            assertEquals(memory.id,receipt.memoryId)
+        }
+    }
+
     private suspend fun assertParallelMemorySticker(preamble:String,body:String?) {
         val entry=item("拥抱")
         val repo=ProcessingRepository(store)

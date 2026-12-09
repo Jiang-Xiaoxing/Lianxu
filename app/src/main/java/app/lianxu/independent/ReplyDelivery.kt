@@ -8,6 +8,7 @@ internal class ReplyDelivery {
     private var current = emptyList<String>()
     private var shown = 0
     private var finished = false
+    private var stickerFinalized = false
     private var stopped = false
     private var restored = emptyList<String>()
     val completed = CompletableDeferred<Unit>()
@@ -46,25 +47,40 @@ internal class ReplyDelivery {
         finished = final
         settle()
     }
-    /** A late tool cannot rewrite a bubble the user has already seen. Ignore its parallel
-     * assistant content when it was still a draft, and retain prefixes from previous rounds. */
-    fun finishOrdered(parts: List<ReplyPart>): List<ReplyPart>? {
+    /** Keep the current response's prose when it already started showing or only adds a sticker. */
+    fun finishOrdered(parts: List<ReplyPart>, sameResponseSpoken: List<String> = emptyList()): List<ReplyPart>? {
         if(stopped) return null
-        if (shown > 0 && parts.any { it.sticker }) nextResponse()
+        val sticker=parts.firstOrNull { it.sticker }
+        val keepSpoken=sticker!=null && sameResponseSpoken.isNotEmpty() && (shown>0 || parts.size==1)
+        val chosen=if(keepSpoken) sameResponseSpoken.map { ReplyPart(it,false) } + requireNotNull(sticker) else parts
+        if (!keepSpoken && shown>0 && sticker!=null) nextResponse()
+        fun matchesPublished(text:String,part:ReplyPart,index:Int):Boolean {
+            if (text==part.text) return true
+            if (!keepSpoken || part.sticker) return false
+            // Final HTTP content is trimmed. Match its edges without changing stored text.
+            val start=if(index==0) text.trimStart() else text
+            return (if(index==sameResponseSpoken.lastIndex) start.trimEnd() else start)==part.text
+        }
         var repeated=0
-        while(repeated<minOf(restored.size,parts.size) && restored[repeated]==parts[repeated].text) repeated++
-        val planned = parts.drop(repeated)
-        val previousRoundSize = earlier.size - restored.size
+        while(repeated<minOf(restored.size,chosen.size) && matchesPublished(restored[repeated],chosen[repeated],repeated)) repeated++
+        val planned = chosen.drop(repeated)
+        // Prose from this response already accounts for shown bubbles in current.
+        val previousRoundSize = if(keepSpoken) 0 else earlier.size - restored.size
         val overlap = (minOf(planned.size, previousRoundSize) downTo 1).firstOrNull { count ->
             earlier.takeLast(count) == planned.take(count).map { it.text }
         } ?: 0
         val tail = planned.drop(overlap)
-        if(current.take(shown)!=tail.take(shown).map { it.text }) return null
+        val published=current.take(shown)
+        if(tail.size<published.size || published.indices.any { !matchesPublished(published[it],tail[it],repeated+it) })return null
+        val finalTail=if(keepSpoken) published.map { ReplyPart(it,false) } + tail.drop(shown) else tail
+        val finalParts=earlier.dropLast(overlap).map { ReplyPart(it,false) } + if(keepSpoken) finalTail else planned
+        if(sticker!=null && OrderedChatReply.body(finalParts).length>16000)return null
         // Only text can have streamed. Structured media is published with the final transaction.
-        current=tail.filterNot { it.sticker }.map { it.text }
+        current=finalTail.filterNot { it.sticker }.map { it.text }
         finished=true
+        stickerFinalized=sticker!=null
         settle()
-        return earlier.dropLast(overlap).map { ReplyPart(it,false) } + planned
+        return finalParts
     }
 
     fun nextResponse() {
@@ -73,7 +89,7 @@ internal class ReplyDelivery {
         current = emptyList(); shown = 0; finished = false
     }
     fun acknowledge(count: Int) {
-        if (stopped) return
+        if (stopped || stickerFinalized) return
         shown = maxOf(shown, (count - earlier.size).coerceIn(0, current.size))
         settle()
     }

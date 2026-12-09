@@ -125,4 +125,22 @@ class SendStickerTest {
         assertEquals("已送达",fresh.spoken)
         assertEquals(2,fresh.bubbles.size)
     }
+
+    @Test fun textSegmentsSplitOutsideCodeFencesWithoutMovingTheSticker() {
+        val before="上句\n\n上句结束"
+        val after="代码\n```\n一\n\n二\n```\n\n最后"
+        fun text(value:String)="""{"type":"text","text":${org.json.JSONObject.quote(value)}}"""
+        for(segments in listOf(listOf(art,text(after)),listOf(text(before),art,text(after)))){
+            val expected=segments.flatMap { part ->
+                when(part){
+                    art->listOf(ReplyPart("",false,true))
+                    text(before)->listOf("上句","上句结束").map{ReplyPart(it,false)}
+                    else->listOf("代码\n```\n一\n\n二\n```","最后").map{ReplyPart(it,false)}
+                }
+            }
+            val selection=requireNotNull(parse(*segments.toTypedArray()))
+            assertEquals(expected,selection.parts)
+            assertEquals(expected,OrderedChatReply.decode(OrderedChatReply.body(expected),OrderedChatReply.encode(selection.parts)))
+        }
+    }
 }

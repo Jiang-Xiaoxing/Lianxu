@@ -238,7 +238,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val selection=SendSticker.parse(call.arguments,offer){Stickers.resolve(repo.store,turn,it)}?:return null
             selectedSticker=selection.snapshot
             orderedParts=selection.parts
-            return result.copy(text=OrderedChatReply.body(selection.parts),toolCalls=emptyList(),displayReasoning=displayReasoning)
+            return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
         }
         while(true){
             kotlinx.coroutines.yield()

@@ -4,6 +4,66 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplyDeliveryTest {
+    private val sticker=ReplyPart("",false,true)
+    private fun assertLayout(delivery:ReplyDelivery,parts:List<ReplyPart>?,lines:List<String>) {
+        val layout=requireNotNull(parts)
+        assertEquals(lines,delivery.bubbles)
+        assertEquals(lines.map{ReplyPart(it,false)}+sticker,layout)
+        assertEquals(layout,OrderedChatReply.decode(lines.joinToString("\n\n"),OrderedChatReply.encode(layout)))
+    }
+
+    @Test fun naturalStickerPreservesAllTextAcrossAcknowledgementStates() {
+        val body=listOf("第一句","第二句","最后一句")
+        for(acknowledged in 0..body.size){
+            val delivery=ReplyDelivery()
+            delivery.update(body.joinToString("\n\n")+if(acknowledged==body.size)"\n\n" else "")
+            delivery.acknowledge(acknowledged)
+            assertEquals(acknowledged,delivery.visible)
+            assertLayout(delivery,delivery.finishOrdered(listOf(sticker),body),body)
+        }
+    }
+
+    @Test fun onlyTheUnshownResponseCanBeReplacedByToolText() {
+        val body=listOf("已显示","未闭合尾句")
+        val delivery=ReplyDelivery().also { it.update(body.joinToString("\n\n"));it.acknowledge(1) }
+        val rewritten=listOf(ReplyPart("另写的话",false),sticker)
+        assertLayout(delivery,delivery.finishOrdered(rewritten,body),body)
+        val unshown=ReplyDelivery().also { it.update(body.joinToString("\n\n")) }
+        assertLayout(unshown,unshown.finishOrdered(rewritten,body),listOf("另写的话"))
+        unshown.acknowledge(1) // The old preview's pending layout callback cannot publish either draft.
+        assertEquals("",unshown.stop())
+    }
+
+    @Test fun sameResponseTextDoesNotConsumePreviousRoundAndRestoredPrefixIsReused() {
+        val delivery=ReplyDelivery()
+        delivery.restore("已存")
+        delivery.update("已存\n\n相同一句\n\n未显示")
+        delivery.acknowledge(2)
+        delivery.nextResponse()
+        val body=listOf("已存","相同一句","新尾句")
+        delivery.update(body.joinToString("\n\n"))
+        delivery.acknowledge(3)
+        assertLayout(delivery,delivery.finishOrdered(listOf(ReplyPart("重写",false),sticker),body),
+            listOf("已存","相同一句","相同一句","新尾句"))
+    }
+
+    @Test fun trimmedWireEdgesDoNotRewriteAcknowledgedWhitespace() {
+        val delivery=ReplyDelivery()
+        delivery.update("  原话\n\n尾句  \n\n")
+        delivery.acknowledge(2)
+        assertLayout(delivery,delivery.finishOrdered(listOf(sticker),listOf("原话","尾句")),listOf("  原话","尾句  "))
+        val restored=ReplyDelivery().also { it.restore("  原话");it.update("  原话\n\n尾句") }
+        assertLayout(restored,restored.finishOrdered(listOf(sticker),listOf("原话","尾句")),listOf("  原话","尾句"))
+    }
+
+    @Test fun oversizedStickerTranscriptDoesNotPublishAnUnclosedTail() {
+        val delivery=ReplyDelivery()
+        delivery.update("已显示\n\n")
+        delivery.acknowledge(1)
+        assertNull(delivery.finishOrdered(listOf(sticker),listOf("已显示","长".repeat(16_000))))
+        assertEquals("已显示",delivery.stop())
+    }
+
     @Test fun restoredReceiptShowsOnlyTheRemainingBubbles(){
         val d=ReplyDelivery();d.restore("一");d.restoreFinal(listOf("一","二","三"))
         assertEquals(1,d.visible);assertFalse(d.completed.isCompleted)
