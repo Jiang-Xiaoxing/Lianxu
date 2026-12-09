@@ -55,7 +55,7 @@ internal object RelationMomentText {
     }
 }
 
-@Composable internal fun RelationshipScreen(vm:AppState,sky:MoodSky?=null){
+@Composable internal fun RelationshipScreen(vm:AppState,sky:MoodSky?=null,animateWeather:Boolean=false){
     val role=vm.activeId
     val scope=rememberCoroutineScope()
     var diary by remember(role){mutableStateOf<InnerDiary?>(null)}
@@ -88,7 +88,7 @@ internal object RelationMomentText {
         if(failed)TextButton({refresh++}){Text("暂时无法读取或保存，点击重试")}
         if(current==null)return@Column
         LazyColumn(Modifier.weight(1f).fillMaxWidth()){
-            if(!traces)item("hero"){MoodHero(current.atmosphere,sky,status?.lastReviewedAt,now,::edit)}
+            if(!traces)item("hero"){MoodHero(current.atmosphere,sky,status?.lastReviewedAt,now,animateWeather,::edit)}
             item("tabs"){
                 Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal=18.dp)){
                     listOf("此刻","留痕").forEachIndexed{index,label->

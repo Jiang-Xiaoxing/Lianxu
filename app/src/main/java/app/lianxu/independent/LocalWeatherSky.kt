@@ -24,7 +24,8 @@ internal data class WeatherReading(val weatherCode:Int,val isDay:Boolean){
     val sky get()=when(weatherCode){
         0,1->if(isDay)MoodSky.HAPPY else MoodSky.MISSING
         2,3,45,48->MoodSky.CALM
-        in 51..86,in 95..99->MoodSky.HURT
+        in 71..77,in 85..86->MoodSky.SNOW
+        in 51..67,in 80..82,in 95..99->MoodSky.HURT
         else->MoodSky.CALM
     }
 }

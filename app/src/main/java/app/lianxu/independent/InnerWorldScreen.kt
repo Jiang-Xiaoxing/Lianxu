@@ -77,8 +77,9 @@ internal class MemoryNavigation(
     }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){setWeather(it)}
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val canShow=tabs.selected==0 && lifecycle==Lifecycle.State.RESUMED && enabled && LocalWeatherSky.granted(context)
-    var weather by remember(canShow){mutableStateOf<WeatherReading?>(null)}
+    val weatherAllowed=enabled && LocalWeatherSky.granted(context)
+    val canShow=tabs.selected==0 && lifecycle==Lifecycle.State.RESUMED && weatherAllowed
+    var weather by remember(weatherAllowed){mutableStateOf<WeatherReading?>(null)}
     LaunchedEffect(canShow){
         if(canShow){
             do{
@@ -125,7 +126,7 @@ internal class MemoryNavigation(
         }
         PageTabContent(tabs, enabled = !detail && !memory.maintenanceOpen.value, retainedNeighbours = 2) { page ->
             when (page) {
-                0 -> key(friend.id){RelationshipScreen(vm,weather?.sky)}
+                0 -> key(friend.id){RelationshipScreen(vm,weather?.sky,animateWeather=canShow)}
                 1 -> LearningRecordsScreen(vm, learning)
                 2 -> MemoryExperience(vm, friend, memory)
             }

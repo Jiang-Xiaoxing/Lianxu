@@ -30,13 +30,13 @@ class InnerDiaryUiTest{
     }},wrapFinalReply=false)
     @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
     private fun await(text:String){ui.waitUntil(10000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}}
-    private fun capture(name:String){
+    private fun capture(name:String,folder:String="phase2-shots"){
         ui.waitForIdle()
         android.os.SystemClock.sleep(350)
         val image=inst.uiAutomation.takeScreenshot()
         try{
             assertEquals(1080,image.width);assertEquals(2400,image.height)
-            val dir=File(inst.targetContext.getExternalFilesDir(null),"phase2-shots").apply{mkdirs()}
+            val dir=File(inst.targetContext.getExternalFilesDir(null),folder).apply{mkdirs()}
             File(dir,"$name.png").outputStream().use{assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))}
         }finally{image.recycle()}
     }
@@ -60,7 +60,8 @@ class InnerDiaryUiTest{
         try{
             prefs.edit().clear().commit()
             var fetches=0
-            AppServices.weatherProvider={fetches++;WeatherReading(0,!dark)}
+            var weatherCode=0
+            AppServices.weatherProvider={fetches++;WeatherReading(weatherCode,!dark)}
             AppServices.companionClock={now}
             mode.setApplicationNightMode(if(dark)UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO)
             ui.waitUntil(10000){ui.activity.resources.configuration.isNightModeActive==dark}
@@ -139,6 +140,21 @@ class InnerDiaryUiTest{
             ui.waitUntil(10000){ui.onAllNodesWithTag("weather-wash",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
             assertEquals(1,fetches)
             capture("$theme-mood-now")
+            val weatherFolder="phase2-weather-shots"
+            capture(if(dark)"weather-night-dark" else "weather-sunny-light",weatherFolder)
+            val skies=if(dark)listOf(75 to "weather-snow-dark") else listOf(3 to "weather-cloudy-light",61 to "weather-rain-light")
+            for((code,name) in skies){
+                ui.onNodeWithTag("mood-menu").performClick()
+                ui.onNodeWithTag("mood-weather-toggle").performClick()
+                ui.waitUntil(10000){ui.onAllNodesWithTag("weather-wash",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+                weatherCode=code
+                prefs.edit().remove("fetchedAt").commit()
+                ui.onNodeWithTag("mood-menu").performClick()
+                ui.onNodeWithTag("mood-weather-toggle").performClick()
+                ui.waitUntil(10000){ui.onAllNodesWithTag("weather-wash",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+                assertEquals(code,prefs.getInt("weatherCode",-1))
+                capture(name,weatherFolder)
+            }
             ui.onNodeWithTag("atmosphere-origin").performClick()
             await("总算熬出头了，评审全票通过。")
             ui.onNodeWithTag("atmosphere-origin").performClick()

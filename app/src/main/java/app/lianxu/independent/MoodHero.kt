@@ -7,8 +7,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
@@ -24,6 +24,7 @@ internal enum class MoodSky(val a:Color,val b:Color,val c:Color,val x:Float,val 
     MISSING(Color(0xFFEFD3A7),Color(0xFFD8C7B4),Color(0xFFE8C9BE),0.18f,"M27 7C15 7 8 16 10 26S25 42 36 32C20 36 13 18 27 7Z M36 9Q36 14 40 15Q36 16 35 21Q35 16 31 15Q35 14 36 9Z M43 5l.2 .2"),
     HAPPY(Color(0xFFF4DAB0),Color(0xFFF5E5C8),Color(0xFFEAD4B8),0.08f,"M25 16C36 15 38 31 28 33C15 36 12 18 25 16Z M26 4l-.6 6 M39 11l-4 4 M41 23l4-1 M37 35l4 3 M27 39l1 5 M15 35l-4 5 M10 26l-6 1 M14 14l-4-4"),
     CALM(Color(0xFFE8E2D6),Color(0xFFD9DFD5),Color(0xFFEFE8DC),0.42f,"M3 17Q7 18 9 14Q10 10 14 12Q18 4 23 12Q26 12 28 15 M5 37Q23 40 43 32 M19 24Q24 27 28 22C31 15 37 16 38 22L42 24L38 25C35 33 27 35 19 24Z M28 33l1 3 M31 32l2 3 M25 26q4 3 7-1"),
+    SNOW(Color(0xFFD6DEE6),Color(0xFFDCE2E8),Color(0xFFCFD6DF),0.35f,"M24 6v36 M9 15l30 18 M39 15L9 33 M20 10l4 4 4-4 M20 38l4-4 4 4 M12 20l4-1-1-4 M36 28l-4 1 1 4 M36 20l-4-1 1-4 M12 28l4 1-1 4"),
     HURT(Color(0xFFCED5D6),Color(0xFFDCD6CE),Color(0xFFD4C9C2),0.67f,"M19 5C19 11 13 16 15 19Q19 23 20 17Q20 12 19 5Z M32 15C32 19 28 23 29 26Q32 29 33 25Q33 21 32 15Z M25 32C11 32 5 35 8 38C12 43 43 40 42 35Q40 32 34 32 M18 36q6 2 13 0")
 }
 
@@ -35,7 +36,7 @@ internal fun reviewTimeLabel(at:Long,now:Long,zone:ZoneId):String {
     return reviewed.format(if(reviewed.toLocalDate()==today)reviewTime else reviewDateTime)
 }
 
-@Composable internal fun MoodHero(entry:DiaryEntry?,sky:MoodSky?,lastReviewedAt:Long?,now:Long,onEdit:suspend (String,String)->Boolean){
+@Composable internal fun MoodHero(entry:DiaryEntry?,sky:MoodSky?,lastReviewedAt:Long?,now:Long,animateWeather:Boolean=false,onEdit:suspend (String,String)->Boolean){
     val zone=ZoneId.systemDefault()
     val hour=Instant.ofEpochMilli(now).atZone(zone).hour
     val period=when(hour){in 5..10->"清晨";in 11..16->"午后";in 17..19->"薄暮";else->"夜间"}
@@ -45,31 +46,17 @@ internal fun reviewTimeLabel(at:Long,now:Long,zone:ZoneId):String {
     Box(Modifier.fillMaxWidth().background(base).testTag("mood-hero")){
         if(sky!=null){
             val outline=remember(sky){PathParser().parsePathString(sky.outline).toPath()}
-            val background = remember(sky, base) {
-                Modifier.drawWithCache {
-                    if (size.isEmpty()) return@drawWithCache onDrawBehind {}
-                    // Rasterize the static sky once so pager frames only composite a bitmap.
-                    val bitmap = ImageBitmap(size.width.toInt(), size.height.toInt())
-                    CanvasDrawScope().draw(this, layoutDirection, Canvas(bitmap), size) {
-                        val opacity = if (base.luminance() < .3f) .20f else .86f
-                        fun wash(color: Color, x: Float, y: Float) {
-                            drawRect(Brush.radialGradient(
-                                listOf(color.copy(alpha = opacity), color.copy(alpha = 0f)),
-                                Offset(size.width * x, size.height * y), size.width * .76f
-                            ))
-                        }
-                        wash(sky.a, sky.x, .36f)
-                        wash(sky.b, .85f, .30f)
-                        wash(sky.c, .50f, .58f)
-                        drawRect(Brush.verticalGradient(listOf(base.copy(alpha = 0f), base), startY = size.height * .48f))
-                        drawRect(Brush.verticalGradient(0f to base, .28f to base.copy(alpha = .72f),
-                            .62f to base.copy(alpha = .24f), 1f to base.copy(alpha = 0f), endY = size.height * .36f))
-                    }
-                    onDrawBehind { drawImage(bitmap) }
+            val phase = weatherPhase(animateWeather)
+            Spacer(Modifier.matchParentSize().clipToBounds().weatherWash(sky, base, phase).testTag("weather-wash"))
+            Spacer(Modifier.align(Alignment.TopEnd).padding(18.dp).size(28.dp).graphicsLayer {
+                val p = phase.value
+                when (sky) {
+                    MoodSky.HAPPY, MoodSky.SNOW -> rotationZ = p * 360f
+                    MoodSky.MISSING -> alpha = .805f + .125f * kotlin.math.sin(p * 12.566371f)
+                    MoodSky.CALM -> translationY = kotlin.math.sin(p * 12.566371f) * 2.dp.toPx()
+                    MoodSky.HURT -> Unit
                 }
-            }
-            Spacer(Modifier.matchParentSize().then(background).testTag("weather-wash"))
-            Spacer(Modifier.align(Alignment.TopEnd).padding(18.dp).size(28.dp).drawWithCache {
+            }.drawWithCache {
                 if (size.isEmpty()) return@drawWithCache onDrawBehind {}
                 val factor = size.width / 48f
                 val path = Path().apply {

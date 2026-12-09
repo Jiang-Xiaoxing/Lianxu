@@ -80,7 +80,8 @@ class InnerWorldProjectionTest {
         assertEquals(MoodSky.HAPPY,WeatherReading(1,true).sky)
         assertEquals(MoodSky.MISSING,WeatherReading(0,false).sky)
         for(code in listOf(2,3,45,48,90))assertEquals(MoodSky.CALM,WeatherReading(code,false).sky)
-        for(code in listOf(51,86,95,99))assertEquals(MoodSky.HURT,WeatherReading(code,true).sky)
+        for(code in listOf(71,75,77,85,86))assertEquals(MoodSky.SNOW,WeatherReading(code,false).sky)
+        for(code in listOf(51,61,67,80,82,95,99))assertEquals(MoodSky.HURT,WeatherReading(code,true).sky)
     }
     @Test fun weatherCachePermissionAndProviderFailure()=kotlinx.coroutines.runBlocking{
         val cached=WeatherReading(1,true);val fresh=WeatherReading(80,false)
