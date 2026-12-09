@@ -216,13 +216,13 @@ internal fun rememberChatVoicePlayback(): ChatVoicePlayback {
 }
 
 @Composable
-internal fun ChatVoiceBubble(file: File, original: String, playback: ChatVoicePlayback, manage: (() -> Unit)? = null,
+internal fun ChatVoiceBubble(file: File, original: String, playback: ChatVoicePlayback, manage: (() -> Unit)? = null,segmentIndex:Int=0,
     observe: @Composable (VoiceStatus, VoiceReason?) -> Unit = { _, _ -> }) {
-    key(file) { VoiceBubbleContent(file, original, playback, manage, observe) }
+    key(file) { VoiceBubbleContent(file, original, playback, manage, segmentIndex, observe) }
 }
 
 @Composable
-private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoicePlayback, manage: (() -> Unit)?, observe: @Composable (VoiceStatus, VoiceReason?) -> Unit) {
+private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoicePlayback, manage: (() -> Unit)?, segmentIndex:Int,observe: @Composable (VoiceStatus, VoiceReason?) -> Unit) {
     val duration by produceState<Long?>(null, file) {
         value = withContext(Dispatchers.IO) {
             try { voiceDurationMs(file) } catch (_: Exception) { 0L }
@@ -245,7 +245,7 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
     }
     if (broken || milliseconds <= 0) {
         observe(VoiceStatus.UNAVAILABLE_RENDERED, if(broken) VoiceReason.PLAYER_ERROR else VoiceReason.DURATION_UNREADABLE)
-        VoiceUnavailable(original, manage)
+        VoiceUnavailable(original, manage, segmentIndex)
         return
     }
     observe(VoiceStatus.VOICE_RENDERED,null)
@@ -261,7 +261,7 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             Modifier.voiceWidth(milliseconds, labelWidth).heightIn(min = 40.dp).clip(shape).background(ChatRoleBubble).border(1.dp, Line, shape)
-                .bubbleActions(original,"voice",expanded,transcript={ expanded=!expanded }, fallback={ expanded=true }, click={ playback.toggle(file, milliseconds) { broken = true } }
+                .bubbleActions(original,"voice",expanded,transcript={ expanded=!expanded },segmentIndex=segmentIndex,fallback={ expanded=true }, click={ playback.toggle(file, milliseconds) { broken = true } }
                 ).semantics {
                     contentDescription = if (playing || state == VoicePlaybackState.Paused) {
                         "语音，剩余${seconds}秒"
@@ -276,7 +276,7 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
             VoiceSpeaker(playing)
             Text("${seconds}″", Modifier.widthIn(min = labelWidth), style = labelStyle, color = Muted, textAlign = TextAlign.End)
         }
-        if (expanded) VoiceTranscript(original, manage, close = { expanded = false })
+        if (expanded) VoiceTranscript(original, manage, segmentIndex, close = { expanded = false })
     }
 }
 
@@ -321,15 +321,15 @@ internal fun VoiceSpeaker(playing: Boolean) {
 }
 
 @Composable
-private fun VoiceTranscript(text: String, manage: (() -> Unit)?, close: () -> Unit) {
+private fun VoiceTranscript(text: String, manage: (() -> Unit)?, segmentIndex:Int,close: () -> Unit) {
     Text(text, Modifier.clip(RoundedCornerShape(16.dp)).background(ChatRoleBubble)
-        .bubbleActions(text,"voice",true,transcript=close,fallback=manage,click=close)
+        .bubbleActions(text,"voice",true,transcript=close,segmentIndex=segmentIndex,fallback=manage,click=close)
         .padding(UiSpace.bubble), style = MaterialTheme.typography.bodyLarge, color = ChatRoleText)
 }
 
 @Composable
-private fun VoiceUnavailable(original: String, manage: (() -> Unit)?) {
-    val actions = if (LocalBubbleMessage.current != null) Modifier.bubbleActions(original, "voice") else if (manage == null) Modifier else Modifier
+private fun VoiceUnavailable(original: String, manage: (() -> Unit)?,segmentIndex:Int) {
+    val actions = if (LocalBubbleMessage.current != null) Modifier.bubbleActions(original,"voice",segmentIndex=segmentIndex) else if (manage == null) Modifier else Modifier
         .pointerInput(manage) { detectTapGestures(onLongPress = { manage() }) }
         .semantics(mergeDescendants = true) { onLongClick("消息操作") { manage(); true } }
     Column(

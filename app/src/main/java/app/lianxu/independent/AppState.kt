@@ -496,13 +496,18 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     internal suspend fun previewRoleDeletion(id:String)=backup.previewRoleDeletion(id)
     internal suspend fun deleteChatMessages(plan:ChatDeletion,deleteMemories:Boolean)=withContext(NonCancellable){
-        SourceChanges(processing).confirmChatDeletion(plan,deleteMemories)
+        val removedSticker=SourceChanges(processing).confirmChatDeletion(plan,deleteMemories)
+        if(removedSticker) withContext(Dispatchers.IO){runCatching{Stickers.collect(store)}}
         chatDrafts[plan.role]?.let { draft ->
-            if(draft.quote.value?.messageId in plan.ids){draft.quote.value=null;draft.version.longValue++}
+            val quote=draft.quote.value
+            if(quote?.messageId in plan.ids && (plan.bubble==null || removedSticker && quote?.mediaKind=="sticker")){
+                draft.quote.value=null;draft.version.longValue++
+            }
         }
-        if(notificationTarget in plan.ids)notificationTarget=null
+        if(plan.bubble==null && notificationTarget in plan.ids)notificationTarget=null
         val notifications=getApplication<Application>().getSystemService(android.app.NotificationManager::class.java)
         plan.ids.forEach{notifications.cancel(ChatReplyNotifications.TAG,it.toInt())}
+        plan.bubble?.let{notifications.cancel(CompanionNotifications.TAG,it.id.toInt())}
         companionNotifications.reconcile()
         reload()
     }

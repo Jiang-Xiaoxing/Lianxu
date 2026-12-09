@@ -34,8 +34,8 @@ internal fun OrderedAssistantBubbles(parts:List<ReplyPart>,turn:ChatTurn,body:St
     val revision by ChatVoiceDelivery.revision.collectAsState()
     val pending by ChatVoiceDelivery.pending.collectAsState()
     parts.forEachIndexed { index, part ->
-        key(turn.id,turn.attempt,index) {
-            val id=remember(body,part.voice){if(part.voice) OrderedChatReply.audioKey(turn,body,index) else null}
+        val id=remember(turn.id,turn.attempt,body,index,part){if(part.voice) OrderedChatReply.audioKey(turn,body,index,part) else null}
+        key(turn.id,turn.attempt,id ?: index) {
             val file=remember(id,revision,fileFor,context){id?.let{fileFor(context,it)}?.takeIf{it.isFile}}
             var bounds by remember { mutableStateOf(Rect.Zero) }
             ReplyPartRow(friend.takeIf { sticker!=null },"reply-avatar-${turn.assistantMessageId}-$index") {
@@ -44,7 +44,7 @@ internal fun OrderedAssistantBubbles(parts:List<ReplyPart>,turn:ChatTurn,body:St
                         part.sticker && sticker!=null -> StickerArt(store,sticker.hash,"表情包：${sticker.label}",
                             motion(index).size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(sticker.summary,"sticker",segmentIndex=index)
                                 .testTag("sticker-message-${turn.assistantMessageId}"),360)
-                        file!=null -> ChatVoiceBubble(file,part.text,playback,manage) { status,reason ->
+                        file!=null -> ChatVoiceBubble(file,part.text,playback,manage,index) { status,reason ->
                             ObserveVoiceRow(turn,status,reason,index){ visible(bounds) }
                         }
                         id!=null && id in pending -> Text("正在合成语音…",style=MaterialTheme.typography.bodySmall,color=Muted)

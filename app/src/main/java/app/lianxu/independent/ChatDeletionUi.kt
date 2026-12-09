@@ -87,7 +87,11 @@ internal val ChatDeleteInk:Color @Composable get() =
     val deletable=plan.memories.count{!it.manual&&!it.locked}
     AlertDialog(onDismissRequest={if(!busy)dismiss()},modifier=Modifier.testTag("chat-delete-dialog"),
         shape=RoundedCornerShape(22.dp),containerColor=Paper,titleContentColor=Ink,textContentColor=Muted,
-        title={Text(if(batch)"删除所选 ${plan.ids.size} 条消息？" else "删除这条消息？",fontWeight=FontWeight.SemiBold)},
+        title={Text(when {
+            batch -> "删除所选 ${plan.ids.size} 条消息？"
+            plan.bubble!=null -> "删除这条气泡？"
+            else -> "删除这条消息？"
+        },fontWeight=FontWeight.SemiBold)},
         text={
             if(plan.memories.isEmpty())Text("删除后无法恢复。")
             else Column(verticalArrangement=Arrangement.spacedBy(10.dp)){

@@ -62,6 +62,80 @@ class ChatDeletionUiTest {
         } finally { bitmap.recycle() }
     }
 
+    @Test fun singleDeleteKeepsTheOtherBubblesAndLastBubbleUsesWholeMessageConfirmation() {
+        val reply = open { ledger, _ ->
+            listOf(ledger.spoken("今天终于可以慢慢走回家。", "这一句先删掉。\n\n风从街角吹过来。\n\n记得看看今晚的月亮。"))
+        }.single()
+        val id = requireNotNull(reply.assistantMessageId)
+        hold(id)
+        tag("chat-menu-delete").performClick()
+        ui.onNodeWithText("删除这条气泡？").assertIsDisplayed()
+        ui.onNodeWithText("删除后无法恢复。").assertIsDisplayed()
+        tag("chat-delete-memory-option").assertDoesNotExist()
+        shot("bubble-confirm")
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7000) { vm.messages.any { it.id == id && it.text == "风从街角吹过来。\n\n记得看看今晚的月亮。" } }
+        ui.onNodeWithText("这一句先删掉。", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("bubble-$id-0", true).assertIsDisplayed()
+        ui.onNodeWithTag("bubble-$id-1", true).assertIsDisplayed()
+        ui.onNodeWithTag("bubble-$id-2", true).assertDoesNotExist()
+        shot("bubble-retained")
+
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("这一句先删掉。", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("风从街角吹过来。", substring = true).assertIsDisplayed()
+        ui.runOnUiThread { vm.open("chat", role) }
+        hold(id, 1)
+        tag("chat-menu-delete").performClick()
+        ui.onNodeWithText("删除这条气泡？").assertIsDisplayed()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7000) { vm.messages.any { it.id == id && it.text == "风从街角吹过来。" } }
+
+        hold(id)
+        tag("chat-menu-delete").performClick()
+        ui.onNodeWithText("删除这条消息？").assertIsDisplayed()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7000) { vm.messages.any { it.id == id && it.deleted } }
+        ui.onNodeWithText("风从街角吹过来。").assertDoesNotExist()
+    }
+
+    @Test fun deletingThePlayingVoiceKeepsTextAndTheOtherCachedVoice() {
+        val parts = listOf(ReplyPart("开头保留", false), ReplyPart("要删的语音", true), ReplyPart("保留的语音", true))
+        val body = OrderedChatReply.body(parts)
+        val layout = OrderedChatReply.encode(parts)
+        val wav = testVoiceWav(ui.activity.cacheDir, "delete-voice")
+        val files = mutableListOf<File>()
+        try {
+            val turn = open { ledger, _ ->
+                val pending = ledger.begin(role, "请你说两句。", "fixture")
+                check(ledger.finishWithMemory(pending.id, 1, body, onCompleted = { OrderedChatReply.save(it, pending.id, layout) }))
+                for (i in listOf(1, 2)) {
+                    val file = ChatVoiceDelivery.file(ui.activity, OrderedChatReply.audioKey(pending, body, i))
+                    files += file
+                    wav.copyTo(file, overwrite = true)
+                }
+                listOf(ledger.all().single { it.id == pending.id })
+            }.single()
+            val id = requireNotNull(turn.assistantMessageId)
+            val voices = ui.onAllNodesWithTag("chat-voice-bubble")
+            ui.waitUntil(7000) { voices.fetchSemanticsNodes().size == 2 }
+            voices[0].performClick()
+            ui.waitUntil(7000) { ui.onAllNodes(hasStateDescription("正在播放")).fetchSemanticsNodes().isNotEmpty() }
+            voices[0].performTouchInput { longClick() }
+            tag("chat-menu-delete").performClick()
+            ui.onNodeWithText("删除这条气泡？").assertIsDisplayed()
+            tag("chat-delete-confirm").performClick()
+            ui.waitUntil(7000) { vm.messages.any { it.id == id && it.text == "开头保留\n\n保留的语音" } &&
+                voices.fetchSemanticsNodes().size == 1 }
+            voices[0].assert(hasStateDescription("待播放"))
+            ui.onAllNodes(hasStateDescription("正在播放")).assertCountEquals(0)
+            tag("reply-part-0").assertIsDisplayed()
+        } finally {
+            wav.delete()
+            files.forEach { it.delete() }
+        }
+    }
+
     @Test fun menuSelectionAndBothConfirmations() {
         val (first, second, last) = open { ledger, repo ->
             val first = ledger.spoken("昨晚回家看见了晚霞。", "给心情留一个好一点的落脚处。")

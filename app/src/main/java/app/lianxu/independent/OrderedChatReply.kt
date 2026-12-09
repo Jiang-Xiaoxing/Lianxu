@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class ReplyPart(val text: String, val voice: Boolean, val sticker: Boolean = false)
+internal data class ReplyPart(val text: String, val voice: Boolean, val sticker: Boolean = false, val audioOrigin: String? = null)
 
 internal object OrderedChatReply {
     const val TOOL_NAME = "send_short_voice"
@@ -51,7 +51,10 @@ internal object OrderedChatReply {
     fun encode(parts: List<ReplyPart>): String = JSONObject()
         .put("body", stableDigest(body(parts)))
         .put("sizes", JSONArray(parts.map { if(it.sticker) 0 else if(it.voice) it.text.length else -it.text.length }))
-        .apply { if(parts.any { it.sticker }) put("version",2) }.toString()
+        .apply {
+            if(parts.any { it.sticker }) put("version",2)
+            if(parts.any { it.audioOrigin!=null }) put("audio_origins",JSONArray(parts.map { it.audioOrigin ?: JSONObject.NULL }))
+        }.toString()
 
     fun decode(body: String, layout: String?): List<ReplyPart>? {
         if(layout == null) return null
@@ -59,12 +62,16 @@ internal object OrderedChatReply {
             val obj = JSONObject(layout)
             require(obj.getString("body") == stableDigest(body))
             val sizes = obj.getJSONArray("sizes")
+            val audio = obj.optJSONArray("audio_origins")
+            require(audio==null || audio.length()==sizes.length())
             val media=obj.optInt("version")==2
             require(sizes.length() in 1..(body.length+if(media) 1 else 0))
             var hasSticker=false
             var offset=0
             List(sizes.length()) { i ->
                 val signed=sizes.getInt(i)
+                val origin=audio?.takeUnless { it.isNull(i) }?.getString(i)
+                require(origin==null || signed>0 && audioOriginFormat.matches(origin))
                 if (media && signed==0) {
                     require(!hasSticker)
                     hasSticker=true
@@ -74,7 +81,7 @@ internal object OrderedChatReply {
                 if(offset>0){require(body.startsWith("\n\n",offset));offset+=2}
                 val length=kotlin.math.abs(signed)
                 require(length <= body.length-offset)
-                ReplyPart(body.substring(offset,offset+length),signed>0).also { offset+=length }
+                ReplyPart(body.substring(offset,offset+length),signed>0,audioOrigin=origin).also { offset+=length }
             }.also { require(offset==body.length && media==hasSticker) }
         }.getOrNull()
     }
@@ -95,6 +102,10 @@ internal object OrderedChatReply {
         })
     }
 
-    fun audioKey(turn: ChatTurn, body: String, index: Int) =
-        ChatVoiceDelivery.key(turn.friendId,turn.id,turn.attempt,"part:$index:"+stableDigest(body))
+    private val audioOriginFormat=Regex("part:[0-9]+:[0-9a-f]{64}")
+
+    fun audioOrigin(body: String, index: Int) = "part:$index:"+stableDigest(body)
+
+    fun audioKey(turn: ChatTurn, body: String, index: Int, part: ReplyPart? = null) =
+        ChatVoiceDelivery.key(turn.friendId,turn.id,turn.attempt,part?.audioOrigin ?: audioOrigin(body,index))
 }

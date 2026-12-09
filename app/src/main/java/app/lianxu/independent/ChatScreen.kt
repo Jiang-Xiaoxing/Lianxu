@@ -252,11 +252,15 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
         notice=System.nanoTime() to label
     }
-    fun previewDelete(ids:Set<Long>){
+    fun previewDelete(ids:Set<Long>,item:BubbleAction?=null){
         if(ids.isEmpty()||deleting)return
         deleting=true
         imageScope.launch {
-            try{deletion=SourceChanges(vm.processing).previewChatDeletion(friend.id,ids)}
+            try{
+                val changes=SourceChanges(vm.processing)
+                deletion=if(item==null) changes.previewChatDeletion(friend.id,ids)
+                else changes.previewChatBubbleDeletion(item.message,item.segmentIndex,item.kind,byAssistant[item.message.id]?.replyLayout)
+            }
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){deletionError(e)}
             finally{deleting=false}
@@ -696,7 +700,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     selection=setOf(item.message.id)
                 }
             }
-            "delete"->previewDelete(setOf(item.message.id))
+            "delete"->previewDelete(setOf(item.message.id),item.takeIf {
+                !it.message.mine && it.kind in setOf("text","voice","sticker") &&
+                    notices[it.message.id]?.let{notice->notice.state!="tool_offline"}!=true
+            })
             "copy" -> {
                 val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("恋叙消息",item.text))
@@ -734,6 +741,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             imageScope.launch{
                 try{
                     vm.deleteChatMessages(plan,deleteMemories)
+                    if(speech.key?.substringBefore(':')?.toLongOrNull()==plan.bubble?.id && plan.bubble!=null)speech.stop()
                     selection=null
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){deletionError(e)}

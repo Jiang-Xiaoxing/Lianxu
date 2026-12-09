@@ -375,7 +375,9 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         fun forModel(quote:ChatReplyQuote):ChatReplyQuote? {
             if(quote.messageId in blocked)return null
             if(quote.messageId !in visible && CompanionRepository(store).contactHistory(db,t.friendId,quote.messageId).isEmpty())return null
-            return edits[quote.messageId]?.let{quote.copy(snippet=ChatReplyQuote.shorten(it))}?:quote
+            val edited=edits[quote.messageId]?:return quote
+            if(quote.mediaKind=="sticker")return quote.takeIf{Stickers.snapshot(db,quote.messageId)!=null}
+            return quote.copy(snippet=ChatReplyQuote.shorten(edited))
         }
         val quote = readQuote(db,id)?.let(::forModel)
         val recentQuotes = db.rawQuery("SELECT t.user_message_id,p.value FROM chat_turns t JOIN preferences p ON p.key=?||t.id WHERE t.friend_id=? ORDER BY t.user_message_id",

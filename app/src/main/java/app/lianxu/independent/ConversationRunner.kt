@@ -254,11 +254,20 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val lastVoice=parts.indexOfLast { it.voice }
         parts.forEachIndexed { index,part ->
             if(part.voice){
-                val id=OrderedChatReply.audioKey(turn,body,index)
+                val id=OrderedChatReply.audioKey(turn,body,index,part)
                 ChatVoiceDelivery.submit(app,turn.friendId,id,valid={
                     account.target(turn.friendId)==target && store.readableDatabase.rawQuery(
-                        "SELECT 1 FROM chat_turns t JOIN messages m ON m.id=t.assistant_message_id WHERE t.id=? AND t.attempt=? AND t.state='COMPLETED' AND m.body=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id=m.id AND s.deleted=1)",
-                        arrayOf(turn.id,turn.attempt.toString(),body)).use { it.moveToFirst() }
+                        """SELECT m.body,p.value FROM chat_turns t JOIN messages m ON m.id=t.assistant_message_id
+                            LEFT JOIN preferences p ON p.key=?||t.id WHERE t.id=? AND t.attempt=? AND t.state='COMPLETED'
+                            AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id=m.id AND s.deleted=1)""",
+                        arrayOf(OrderedChatReply.PREFIX,turn.id,turn.attempt.toString())).use { cursor ->
+                        if(!cursor.moveToFirst())false else {
+                            val current=cursor.getString(0)
+                            OrderedChatReply.decode(current,cursor.getString(1))?.withIndex()?.any{(position,value)->
+                                value.voice && value.text==part.text && OrderedChatReply.audioKey(turn,current,position,value)==id
+                            }==true
+                        }
+                    }
                 },trace=VoiceTrace(turn.id,turn.attempt,target.provider,index),visibility={
                     when(appInForeground?.invoke()){
                         false->VoiceStatus.APP_BACKGROUND
