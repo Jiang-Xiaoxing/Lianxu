@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
@@ -26,6 +27,8 @@ class HttpsTextChatClient(
 ):TextChatClient {
     companion object {
         internal const val DETAIL_LIMIT=16384
+        private val lengthReasons=setOf("length","max_tokens","max_output_tokens")
+        private val filteredReasons=setOf("content_filter","sensitive","safety","recitation","refusal","content_filtered")
         /** What the user sees for an HTTP error: the status line and the body exactly as sent (keys masked by the caller). */
         internal fun providerError(status:Int,message:String?,body:String,complete:Boolean)=buildString{
             append("HTTP $status");message?.takeIf{it.isNotBlank()}?.let{append(" ").append(it)}
@@ -205,7 +208,9 @@ class HttpsTextChatClient(
                 noteBackground()
                 val inBg=sawBackground||requestDiagnostics?.experiencedBackground==true
                 Diagnostics.event("http.stream_rejected",mapOf("reason" to e.reason.name,"check" to e.check,"detail" to e.detail)+guard.snapshot(),trace=diagnosticTrace,secrets=listOf(key))
-                TextChatResult.Failure(e.reason,responded,shown((responded?.let{"HTTP $it\n"}?:"")+"回复流没有通过检查：${e.check}"+(if(e.detail.isNotBlank())"\n${e.detail}" else "")),meta=failureMeta("read_response_body",inBg))}
+                val detail=if(e.reason==ChatFailure.CONTENT_FILTERED)e.detail
+                    else (responded?.let{"HTTP $it\n"}?:"")+"回复流没有通过检查：${e.check}"+(if(e.detail.isNotBlank())"\n${e.detail}" else "")
+                TextChatResult.Failure(e.reason,responded,shown(detail),meta=failureMeta("read_response_body",inBg))}
             catch(e:SSLException){
                 noteBackground()
                 transportFailure("http.tls_failed",e)
@@ -353,13 +358,18 @@ class HttpsTextChatClient(
                 // Tool arguments are a different field and never enter either display channel.
                 if(!legacyContentResult||allowedTools.isEmpty())visibility.append(content).takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))}
             }
-            if(!choice.isNull("finish_reason")){
+            val reason=finishReason(choice)
+            if(reason.isNotEmpty()){
                 if(calls.values.any { OrderedChatReply.TOOL_NAME.contentEquals(it.name) }) observeVoice()
-                val reason=choice.getString("finish_reason")
-                if(reason in setOf("length","max_tokens","max_output_tokens"))throw StreamRejected("finish_length",detail=outputLimit?.let{"模型达到了当前配置的输出上限（$it token），回复未生成完。"}?:"模型达到了输出上限，回复未生成完。",reason=ChatFailure.TRUNCATED)
-                if(reason !in setOf("stop","end_turn","tool_calls"))reject("finish_value")
+                val normalized=reason.lowercase(Locale.ROOT)
+                when(normalized){
+                    in lengthReasons->reject("finish_length",outputLimit?.let{"模型达到了当前配置的输出上限（$it token），回复未生成完。"}?:"模型达到了输出上限，回复未生成完。")
+                    in filteredReasons->reject("finish_content_filter",filteredDetail(reason,key))
+                    "stop","end_turn","tool_calls"->Unit
+                    else->reject("finish_value",finishDetail(reason,key))
+                }
                 if(finished)reject("after_finish")
-                finish=reason;finished=true
+                finish=normalized;finished=true
             }
         }
         var firstLine=true
@@ -393,21 +403,31 @@ class HttpsTextChatClient(
     private fun hasVoiceName(calls:JSONArray) = (0 until minOf(calls.length(),8)).any {
         calls.optJSONObject(it)?.optJSONObject("function")?.optString("name")==OrderedChatReply.TOOL_NAME
     }
+    private fun finishReason(choice:JSONObject)=if(choice.isNull("finish_reason"))"" else choice.optString("finish_reason").trim()
+    private fun finishDetail(reason:String,key:String)="finish_reason=${Diagnostics.redact(reason,listOf(key)).take(64)}"
+    private fun filteredDetail(reason:String,key:String)="模型服务商的内容安全审核拦截了这次回复（${finishDetail(reason,key)}）。"
+
     internal fun parse(raw:String,key:String,allowedTools:Set<String> = emptySet(),retainContinuation:Boolean=false,outputLimit:Int?=null,observeVoice:()->Unit={}):TextChatResult {
         val choice=JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?:return TextChatResult.Failure(ChatFailure.FORMAT)
-        val message=choice.optJSONObject("message")?:return TextChatResult.Failure(ChatFailure.FORMAT)
-        message.optJSONArray("tool_calls")?.let { if(hasVoiceName(it)) observeVoice() }
-        val reason=choice.optString("finish_reason")
-        if(reason in setOf("length","max_tokens","max_output_tokens"))
-            return TextChatResult.Failure(ChatFailure.TRUNCATED,detail="模型返回 finish_reason=$reason，" +
+        val message=choice.optJSONObject("message")
+        val calls=message?.optJSONArray("tool_calls")
+        if(calls!=null&&hasVoiceName(calls))observeVoice()
+        val reason=finishReason(choice)
+        val normalized=reason.lowercase(Locale.ROOT)
+        when(normalized){
+            in lengthReasons->return TextChatResult.Failure(ChatFailure.TRUNCATED,detail="模型返回 ${finishDetail(reason,key)}，" +
                 (outputLimit?.let{"达到了当前配置的输出上限（$it token）。"}?:"达到了输出上限。"))
+            in filteredReasons->return TextChatResult.Failure(ChatFailure.CONTENT_FILTERED,detail=filteredDetail(reason,key))
+            "","stop","end_turn","tool_calls"->Unit
+            else->return TextChatResult.Failure(ChatFailure.FORMAT,detail=finishDetail(reason,key))
+        }
+        if(message==null)return TextChatResult.Failure(ChatFailure.FORMAT)
         val displayReasoning=nativeReasoning(message)?.second.orEmpty()
         if(displayReasoning.length>256*1024||displayReasoning.isNotEmpty()&&displayReasoning.contains(key))return TextChatResult.Failure(ChatFailure.FORMAT)
         if(!message.isNull("function_call"))return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-        val calls=message.optJSONArray("tool_calls")
         if(calls!=null&&calls.length()>0){
             if(allowedTools.isEmpty())return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-            if(choice.optString("finish_reason")!="tool_calls"||calls.length()>8)return TextChatResult.Failure(ChatFailure.FORMAT)
+            if(normalized!="tool_calls"||calls.length()>8)return TextChatResult.Failure(ChatFailure.FORMAT)
             val parsed=(0 until calls.length()).map {i->
                 val c=calls.getJSONObject(i);val f=c.getJSONObject("function");val id=c.getString("id");val name=f.getString("name");val args=f.getString("arguments")
                 if(c.optString("type")!="function"||!id.matches(Regex("[A-Za-z0-9_-]{1,160}"))||name !in allowedTools||args.length>16000||args.contains(key))return TextChatResult.Failure(ChatFailure.FORMAT)
@@ -420,7 +440,7 @@ class HttpsTextChatClient(
             if(reasoning.length>256*1024||reasoning.isNotEmpty()&&reasoning.contains(key))return TextChatResult.Failure(ChatFailure.FORMAT)
             return TextChatResult.Success(content,parsed,reasoning.takeIf{it.isNotEmpty()}?.let{ProviderContinuation(it)},displayReasoning)
         }
-        if(reason !in setOf("stop","end_turn"))return TextChatResult.Failure(ChatFailure.FORMAT)
+        if(normalized!="stop"&&normalized!="end_turn")return TextChatResult.Failure(ChatFailure.FORMAT)
         // Some compatible providers embed thinking in content. Never show or retain it as dialogue.
         val text=message.opt("content") as? String ?:return TextChatResult.Failure(ChatFailure.FORMAT)
         val visible=text.replace(Regex("(?is)<think>.*?</think>"),"").trim()

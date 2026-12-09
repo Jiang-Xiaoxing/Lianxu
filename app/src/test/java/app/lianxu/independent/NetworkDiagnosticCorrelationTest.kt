@@ -193,6 +193,28 @@ class NetworkDiagnosticCorrelationTest {
         assertEquals(0,data(named(all,"network.response").single())["response_bytes"].asInt)
         assertEquals(data(named(all,"network.response").single())["request_id"],data(named(all,"http.stream_rejected").first())["request_id"])
     }}
+    @Test fun streamFinishRejectionsExportTheCheckAndSanitizedProviderValue(){journal{j->
+        for(reason in listOf("network_error","SAFETY","gateway $key")){
+            val choice=org.json.JSONObject().put("finish_reason",reason)
+            val frame=org.json.JSONObject().put("choices",org.json.JSONArray().put(choice))
+            val response="data: $frame\n\n".toByteArray()
+            val client=LoggedTextChatClient(HttpsTextChatClient(HttpsConnectionFactory{
+                Fake(it,ByteArrayInputStream(response),"text/event-stream")
+            }))
+            context{assertTrue(client.streamEvents(config,key,request){} is TextChatResult.Failure)}
+        }
+        val all=rows(j)
+        val rejections=named(all,"http.stream_rejected").map(::data)
+        assertEquals(listOf("finish_value","finish_content_filter","finish_value"),rejections.map{it["check"].asString})
+        assertEquals(listOf("STREAM_PROTOCOL","CONTENT_FILTERED","STREAM_PROTOCOL"),rejections.map{it["reason"].asString})
+        assertEquals("finish_reason=network_error",rejections[0]["detail"].asString)
+        assertTrue(rejections[1]["detail"].asString.contains("finish_reason=SAFETY"))
+        assertEquals("finish_reason=gateway [已脱敏]",rejections[2]["detail"].asString)
+        assertFalse(all.joinToString().contains(key))
+        val basic=j.export(false).toString(Charsets.UTF_8)
+        assertTrue(basic.contains("CONTENT_FILTERED"))
+        assertFalse(basic.contains("finish_reason=network_error"))
+    }}
     @Test fun structuredRetryGetsDistinctRequestsAndValidationIsNotCommit(){journal{j->
         var calls=0;val timeouts=mutableListOf<Int>()
         val client=LoggedTextChatClient(object:TextChatClient{

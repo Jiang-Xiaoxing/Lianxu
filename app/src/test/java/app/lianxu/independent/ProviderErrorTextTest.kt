@@ -1,6 +1,8 @@
 package app.lianxu.independent
 
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -33,6 +35,75 @@ class ProviderErrorTextTest {
         override fun getInputStream():InputStream=if(failOnBody)object:InputStream(){override fun read():Int=throw IOException("Connection reset")} else ByteArrayInputStream(body.toByteArray())
     }
     private fun run(open:(URL)->HttpsURLConnection)=runBlocking{HttpsTextChatClient(HttpsConnectionFactory{open(it)}).complete(config,key,request)} as TextChatResult.Failure
+
+    private fun finishFrame(reason:String,value:JSONObject?,stream:Boolean):String {
+        val choice=JSONObject().put("finish_reason",reason)
+        if(value!=null)choice.put(if(stream)"delta" else "message",value)
+        val body=JSONObject().put("choices",JSONArray().put(choice)).toString()
+        return if(stream)"data: $body\n\n" else body
+    }
+    private fun reply(body:String,stream:Boolean,outgoing:TextChatRequest=request)=runBlocking {
+        val client=HttpsTextChatClient(HttpsConnectionFactory { object:Fake(it,200,body){
+            override fun getContentType()=if(stream)"text/event-stream" else "application/json"
+        } })
+        if(stream)client.streamEvents(config,key,outgoing){} else client.complete(config,key,outgoing)
+    }
+
+    @Test fun explicitContentFiltersAreAProviderRejectionWithTheirOriginalReason(){
+        for(stream in listOf(true,false))for(reason in listOf("content_filter","sensitive","SAFETY","recitation","refusal","CONTENT_FILTERED","CONTENT_FILTER")){
+            val beforeFinish=if(stream)"""data: {"choices":[{"delta":{"reasoning_content":"partial reasoning"}}]}"""+"\n\n" else ""
+            val result=reply(beforeFinish+finishFrame(" $reason ",null,stream),stream) as TextChatResult.Failure
+            assertEquals(reason,ChatFailure.CONTENT_FILTERED,result.reason)
+            assertEquals("模型服务商的内容安全审核拦截了这次回复（finish_reason=$reason）。",result.detail)
+            assertEquals(200,result.httpStatus)
+            assertEquals(stream,result.meta?.streamReplies)
+        }
+    }
+    @Test fun blankStreamReasonsAreIgnoredUntilTheProviderActuallyFinishes(){
+        for(reason in listOf("stop"," STOP ","END_TURN")){
+            val stream=finishFrame("",JSONObject().put("content","你"),true)+
+                finishFrame("  ",JSONObject().put("content","好"),true)+
+                finishFrame(reason,null,true)+"data: [DONE]\n\n"
+            assertEquals("你好",(reply(stream,true) as TextChatResult.Success).text)
+            val nonStreaming=finishFrame(reason,JSONObject().put("content","你好"),false)
+            assertEquals("你好",(reply(nonStreaming,false) as TextChatResult.Success).text)
+        }
+        val onlyBlank=finishFrame("",JSONObject().put("content","你好"),true)+"data: [DONE]\n\n"
+        assertEquals(ChatFailure.TRUNCATED,(reply(onlyBlank,true) as TextChatResult.Failure).reason)
+        val nonStreamingBlank=finishFrame("",JSONObject().put("content","你好"),false)
+        assertEquals(ChatFailure.FORMAT,(reply(nonStreamingBlank,false) as TextChatResult.Failure).reason)
+    }
+    @Test fun unknownFinishValuesCarryTheActualReasonAndAreRedactedBeforeTheLimit(){
+        for(stream in listOf(true,false)){
+            val plain=reply(finishFrame(" network_error ",null,stream),stream) as TextChatResult.Failure
+            assertEquals(if(stream)ChatFailure.STREAM_PROTOCOL else ChatFailure.FORMAT,plain.reason)
+            assertEquals("finish_reason=network_error",plain.detail.lineSequence().last())
+            val prefix="gateway_"+"x".repeat(50)
+            val privateReason="$prefix $key trailer"
+            val sanitized=reply(finishFrame(privateReason,null,stream),stream) as TextChatResult.Failure
+            val lastLine=sanitized.detail.lineSequence().last()
+            assertTrue(lastLine.startsWith("finish_reason=$prefix "))
+            assertTrue(lastLine.removePrefix("finish_reason=").length<=64)
+            assertFalse(lastLine.contains(key.take(8)))
+        }
+    }
+    @Test fun upperCaseLengthReasonsRemainTruncation(){
+        for(stream in listOf(true,false))for(reason in listOf("LENGTH","MAX_TOKENS","MAX_OUTPUT_TOKENS")){
+            val result=reply(finishFrame(reason,null,stream),stream) as TextChatResult.Failure
+            assertEquals(ChatFailure.TRUNCATED,result.reason)
+            assertTrue(result.detail.contains("256"))
+        }
+    }
+    @Test fun upperCaseToolFinishStillRequiresAndReturnsAnAllowedCall(){
+        val outgoing=request.copy(tools=listOf(OrderedChatReply.definition))
+        val call=JSONObject().put("id","voice-call").put("type","function").put("function",
+            JSONObject().put("name",OrderedChatReply.TOOL_NAME).put("arguments","{}"))
+        for(stream in listOf(true,false)){
+            val message=JSONObject().put("tool_calls",JSONArray().put(call.put("index",0)))
+            val frame=finishFrame(" TOOL_CALLS ",message,stream)+(if(stream)"data: [DONE]\n\n" else "")
+            assertEquals(OrderedChatReply.TOOL_NAME,(reply(frame,stream,outgoing) as TextChatResult.Success).toolCalls.single().name)
+        }
+    }
 
     @Test fun httpErrorShowsStatusAndBodyVerbatimWithKeyMasked(){
         val body="""{"error":{"message":"Insufficient balance for key $key","type":"billing_error","code":"insufficient_quota"}}"""

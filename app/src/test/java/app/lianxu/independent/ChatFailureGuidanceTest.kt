@@ -19,6 +19,17 @@ class ChatFailureGuidanceTest {
         assertFalse(ChatFailureGuidance.shouldAutoPrompt(null))
     }
 
+    @Test fun contentFilterGuidesToTagTextAndModelInsteadOfNetworkSettings(){
+        val guide=ChatFailureGuidance.build(ChatFailure.CONTENT_FILTERED,"finish_reason=SAFETY")
+        assertTrue(guide.summary.contains("服务商已返回内容安全审核结果"))
+        assertTrue(guide.summary.contains("原消息已保留"))
+        assertTrue(guide.steps.any{it.contains("改用标签发送")&&it.contains("调整措辞")})
+        assertEquals(FailureGuidanceAction.OPEN_MODEL_CONFIG,guide.action)
+        assertEquals("去换聊天模型",guide.actionLabel)
+        val auxiliary=ChatFailureGuidance.build(ChatFailure.CONTENT_FILTERED,"",meta=ChatFailureMeta(route="aux_vision"))
+        assertEquals("去换辅助看图模型",auxiliary.actionLabel)
+    }
+
     @Test fun backgroundRestrictedConnectionAbortGuidesUserToEnableBackgroundPermissions(){
         val restricted=BackgroundAccessState(
             ignoringBatteryOptimizations=false,

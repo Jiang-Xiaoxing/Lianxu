@@ -119,5 +119,6 @@ internal fun streamCheckFailure(check:String):ChatFailure=when(check){
     "tools_unavailable"->ChatFailure.TOOLS_UNAVAILABLE
     "interrupted"->ChatFailure.INTERRUPTED
     "done_before_finish","incomplete","finish_length"->ChatFailure.TRUNCATED
+    "finish_content_filter"->ChatFailure.CONTENT_FILTERED
     else->ChatFailure.STREAM_PROTOCOL
 }
