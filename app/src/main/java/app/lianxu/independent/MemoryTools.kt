@@ -14,16 +14,25 @@ private fun guardedGuide(text:String,tools:Set<String>)=
     WireMessage("system",text,toolInstructions=listOf(ToolInstruction(0,text,tools)))
 
 internal fun initialToolMessages(request:TextChatRequest,userMessageId:Long,stickerGuide:String?,writeGuide:WireMessage?):List<WireMessage> {
-    val guides=listOfNotNull(writeGuide,stickerGuide?.let { guardedGuide(it,setOf(SendSticker.NAME)) })
-    if(guides.isEmpty()) return request.messages
-    val current=request.messages.indexOfLast{it.role=="user" && it.sourceMessageId==userMessageId.toString()}
-    val insertAt=if(current>=0)current else request.messages.indexOfLast{it.role=="user"}.takeIf{it>=0}?:request.messages.size
-    return request.messages.toMutableList().apply{addAll(insertAt,guides)}
+    if(stickerGuide==null && writeGuide==null)return request.messages
+    return request.messages.toMutableList().apply{
+        if(stickerGuide!=null){
+            val head=first()
+            check(head.role=="system")
+            this[0]=head.copy(content=head.content+stickerGuide,toolInstructions=head.toolInstructions+
+                ToolInstruction(head.content.length,stickerGuide,setOf(SendSticker.NAME)))
+        }
+        if(writeGuide!=null){
+            val current=indexOfLast{it.role=="user" && it.sourceMessageId==userMessageId.toString()}
+            val insertAt=if(current>=0)current else indexOfLast{it.role=="user"}.takeIf{it>=0}?:size
+            add(insertAt,writeGuide)
+        }
+    }
 }
 
 internal fun estimatedToolReserve(schema:String,recall:Boolean,stickerGuide:String?):Int =
     ConservativeTokens.tokens(schema) + (if(recall) ConservativeTokens.tokens(CompanionRecallBudget.QUERY_RULES) else 0) +
-        (stickerGuide?.let { ConservativeTokens.tokens(it)+8 } ?: 0) + 768
+        (stickerGuide?.let{ConservativeTokens.tokens(it)-ConservativeTokens.tokens("")} ?: 0) + 768
 
 private const val PARALLEL_STICKER_RETRY_LIMIT=3
 
@@ -151,7 +160,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
 
     var selectedSticker:StickerSnapshot?=null
         private set
-    private val stickerGuide=stickerOffer?.let(SendSticker::candidateGuide)
+    private val stickerGuide=stickerOffer?.guide
 
     private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets())=listOfNotNull(SendSticker.definition.takeIf { stickerOffer!=null },ResearchRuntime.definition(sources).takeIf{research!=null && !researchUsed})+(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
     internal fun reservedTokens():Int {

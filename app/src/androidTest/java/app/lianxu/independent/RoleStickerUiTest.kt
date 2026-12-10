@@ -18,12 +18,12 @@ class RoleStickerUiTest {
             syntheticCompanionStage(request)?.let { return it }
             val tool=request.tools.single { toolNameOf(it)==SendSticker.NAME }.toString()
             val pure="动图" in request.latestUserText()
-            val label=if(pure)"挥手动图" else "企鹅抱抱"
-            assertFalse("企鹅抱抱" in tool || "挥手动图" in tool)
-            val user=request.messages.indexOfLast { it.role=="user" }
-            val guide=request.messages[user-1]
+            val label=if(pure)"挥手动图" else "抱着"
+            assertFalse("抱着" in tool || "挥手动图" in tool)
+            val guide=request.messages.first()
             assertEquals("system",guide.role)
-            val labels=org.json.JSONObject(guide.content.substringAfter("[本轮可用表情]\n以下标签仅作图片说明："))
+            val labels=org.json.JSONObject(guide.content.substringAfter("[可用表情目录]\n以下标签仅作图片说明："))
+            assertEquals(2,labels.length())
             val candidate=labels.keys().asSequence().single { labels.getString(it)==label }
             val sticker="""{"type":"sticker","id":"$candidate"}"""
             val parts=if(pure) sticker else """{"type":"text","text":"今天辛苦啦，抱抱你。"},$sticker"""
@@ -44,7 +44,7 @@ class RoleStickerUiTest {
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
         ui.waitUntil(20000){vm.ready}
         val store=vm.processing.store
-        for((bytes,label) in listOf(StickerFixtures.png("🐧","抱抱",0xffece4f0.toInt()) to "企鹅抱抱",StickerFixtures.gif to "挥手动图")) {
+        for((bytes,label) in listOf(StickerFixtures.png("🐧","抱抱",0xffece4f0.toInt()) to "抱着",StickerFixtures.gif to "挥手动图")) {
             assertTrue(Stickers.add(store,bytes.inputStream()))
             assertTrue(Stickers.update(store.writableDatabase,Stickers.list(store.readableDatabase).first(),label))
         }
@@ -58,7 +58,7 @@ class RoleStickerUiTest {
             ui.onNodeWithTag("sticker-message-$id",true).assertIsDisplayed()
             return id
         }
-        val first=send("今天有点累，能发张企鹅抱抱的表情包吗？",1)
+        val first=send("今天有点累，想要抱抱表情包",1)
         fun rect(tag:String)=ui.onNodeWithTag(tag,true).fetchSemanticsNode().boundsInWindow
         val words=rect("reply-part-0")
         val art=rect("sticker-message-$first")

@@ -75,7 +75,8 @@ class StickerIntegrationTest {
     @Test fun tightCapacityChargesTheActualCandidateGuideOnceInBothModes():Unit=runBlocking {
         val repo=ProcessingRepository(store)
         val turn=ChatLedger(store).begin(role.id,"原话",config.id)
-        val offer=requireNotNull(StickerCandidates.select(listOf(item("合成标签")),"","",emptyList(),emptyList()))
+        val entry=item("合成标签")
+        val offer=requireNotNull(StickerCandidates.select((1..146).map{entry.copy(label="合成标签$it")}))
         val guide=SendSticker.candidateGuide(offer)
         val gson=com.google.gson.Gson()
         val request=TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user","原话")),outputLimit=128)
@@ -93,16 +94,23 @@ class StickerIntegrationTest {
             val tools=runner(offer)
             assertTrue(tools.run(config,"mock",request,client { sent ->
                 assertEquals(listOf(SendSticker.definition),sent.tools)
-                assertEquals(listOf("设定",guide,"原话"),sent.messages.map{it.content})
+                assertEquals(listOf("设定"+guide,"原话"),sent.messages.map{it.content})
                 "好的"
             }) is TextChatResult.Success)
             val schemaCost=ConservativeTokens.tokens(gson.toJson(listOf(SendSticker.definition)))
-            assertEquals(schemaCost+768+ConservativeTokens.tokens(guide)+8,tools.reservedTokens())
-            val cost=estimateLocalMessagesTokens(listOf("system" to "设定","system" to guide,"user" to "原话")
+            assertEquals(schemaCost+768+ConservativeTokens.tokens(guide)-ConservativeTokens.tokens(""),tools.reservedTokens())
+            val cost=estimateLocalMessagesTokens(listOf("system" to ("设定"+guide),"user" to "原话")
                 .map{(role,text)->mapOf("role" to role,"content" to text)})+schemaCost+request.outputLimit
             assertEquals(ChatFailure.CONTEXT_CAPACITY,tools.initialCapacityFailure(config.copy(contextTokens=cost),request))
             assertNull(tools.initialCapacityFailure(config.copy(contextTokens=cost+1),request))
         }
+    }
+    @Test fun androidCatalogEscapesTheSameBytesAsTheJvm() {
+        val entry=item("合成标签")
+        val labels=listOf("日/夜","<标签>\\/", " \"贴\"\n再贴\u2028后\u0085面 ")
+        val offer=requireNotNull(StickerCandidates.select(labels.map{entry.copy(label=it)}))
+        assertEquals("""{"S1":"日\/夜","S2":"<标签>\\\/","S3":"\"贴\"\n再贴\u2028后\u0085面"}""",
+            SendSticker.candidateGuide(offer).substringAfter("以下标签仅作图片说明："))
     }
     @Test fun roleOfferAndFinalToolPublishOrderedHistoryAndPortableBackups():Unit=runBlocking {
         val e=item("拥抱",true)
@@ -112,9 +120,14 @@ class StickerIntegrationTest {
         val word="""{"type":"text","text":"我在。"}"""
         var segments=art
         var offered=false
+        var prefix:Pair<String,String>?=null
         val transport=object:TextChatClient {
             override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
                 offered=request.tools.any { toolNameOf(it)==SendSticker.NAME }
+                val wire=ImageWire.body(config,request,false)
+                val stable=wire.getJSONArray("messages").getJSONObject(0).toString() to wire.getJSONArray("tools").toString()
+                prefix?.let{previous->assertEquals(previous,stable)}
+                prefix=stable
                 return if(offered) TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[$segments]}""")))
                 else TextChatResult.Success("普通回复")
             }
@@ -168,14 +181,14 @@ class StickerIntegrationTest {
         for(mode in listOf("unknown","unsupported","removed")){
             val turn=ledger.begin(role.id,"发个表情包",config.id)
             val context=ledger.context(turn.id)
-            val offer=requireNotNull(StickerCandidates.load(store,turn,context))
+            val offer=requireNotNull(StickerCandidates.load(store))
             val tools=MemoryTools(repo,turn,context.input,repo.references(role.id,context.input,turn.userMessageId),stickerOffer=offer){true}
             var calls=0
             val transport=object:TextChatClient{
                 override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
                     calls++
                     if(request.tools.isEmpty()){
-                        assertEquals(listOf(context.input),request.messages.map{it.content})
+                        assertEquals(listOf("设定",context.input),request.messages.map{it.content})
                         return TextChatResult.Success("文字回退")
                     }
                     assertTrue(request.tools.any { toolNameOf(it)==SendSticker.NAME })
@@ -185,7 +198,7 @@ class StickerIntegrationTest {
                     return TextChatResult.Success("",listOf(ChatToolCall("st",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"$id"}]}""")))
                 }
             }
-            val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("user",context.input)),outputLimit=128),transport)
+            val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",context.input)),outputLimit=128),transport)
             assertEquals("文字回退",(result as TextChatResult.Success).text)
             assertEquals(2,calls);assertNull(tools.selectedSticker);assertNull(tools.orderedParts)
             assertTrue(ledger.finish(turn.id,turn.attempt,result.text))
@@ -260,8 +273,7 @@ class StickerIntegrationTest {
         val wireBody=body+"\n\n[[lx-followup:60]]"
         suspend fun finished(request:TextChatRequest):TextChatResult {
             check(++requests==1 && SendSticker.NAME in request.tools.map(::toolNameOf))
-            val turn=ledger.all().last()
-            entry=requireNotNull(StickerCandidates.load(store,turn,ledger.context(turn.id))).entries.getValue(choice)
+            entry=requireNotNull(StickerCandidates.load(store)).entries.getValue(choice)
             val calls=listOfNotNull(if(write)writeCall(input) else null,stickerCall(choice=choice,text=toolText))
             return TextChatResult.Success(wireBody,calls)
         }
@@ -355,8 +367,13 @@ class StickerIntegrationTest {
         for(other in listOf(retrieval,writeCall("找不到的引文"))){
             val calls=listOf(stickerCall(),other)
             var requests=0
+            var prefix:Pair<String,String>?=null
             val turn=parallelReply(repo,input){request->
                 assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
+                val wire=ImageWire.body(config,request,false)
+                val stable=wire.getJSONArray("messages").getJSONObject(0).toString() to wire.getJSONArray("tools").toString()
+                prefix?.let{previous->assertEquals(previous,stable)}
+                prefix=stable
                 when(++requests){
                     1->TextChatResult.Success("",calls)
                     2->{
@@ -485,7 +502,7 @@ class StickerIntegrationTest {
         )
         for((calls,failure) in batches){
             val turn=ledger.begin(role.id,input,config.id)
-            val offer=requireNotNull(StickerCandidates.load(store,turn,ledger.context(turn.id)))
+            val offer=requireNotNull(StickerCandidates.load(store))
             val tools=MemoryTools(repo,turn,input,repo.references(role.id,input,turn.userMessageId),
                 stickerOffer=offer,researchTargets={listOf(research)},research={_,_->error("invalid batch dispatched")},
                 voiceEligibility={VoiceEligibility(VoiceTarget("local","voc_1",1),null)}){true}
@@ -495,7 +512,7 @@ class StickerIntegrationTest {
                     return TextChatResult.Success("",calls)
                 }
             }
-            val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("user",input)),outputLimit=128),transport,
+            val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=128),transport,
                 onToolActivity={error("invalid batch executed ${it.tool}")})
             assertEquals(failure,(result as TextChatResult.Failure).reason)
             assertNull(tools.selectedSticker)

@@ -483,7 +483,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
         val contactScheduling=companionState.policy=="enabled"
         val voiceAccount=BreezeVoiceAccount(store.applicationContext)
-        val stickerOffer=withContext(Dispatchers.IO){StickerCandidates.load(store,current,context)}
+        val stickerOffer=withContext(Dispatchers.IO){StickerCandidates.load(store)}
         fun toolRunner()=MemoryTools(processing,current,context.input,refs,researchTargets={ResearchRuntime.targets(store)},research={ query,target -> ResearchRuntime.submit(store,vault,current,query,target){modelCurrent() && lease.isActive()} },memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,contactChanged={settled()},contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)}){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
         val accountRecord=false // Mood/relationship review waits for the configured batch, never the reply.
         fun toolReserve()=toolRunner().reservedTokens()

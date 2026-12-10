@@ -9,15 +9,20 @@ internal object SendSticker {
         val string=mapOf("type" to "string")
         val segment=mapOf("type" to "object","additionalProperties" to false,"required" to listOf("type"),
             "properties" to mapOf("type" to mapOf("type" to "string","enum" to listOf("text","sticker")),
-                "text" to string,"id" to mapOf("type" to "string","enum" to (1..8).map { "S$it" })))
+                "text" to string,"id" to string))
         mapOf("type" to "function","function" to mapOf("name" to NAME,
-            "description" to "只在合适时用一枚表情结束本轮。想在正文结尾配一张表情时，直接正常发正文，并在 segments 里只放一枚表情(type=sticker,id)；想先发表情或插在两句话之间时，再在 segments 里按顺序放文字(type=text,text)与一枚表情。id 只能填本轮可用表情清单中实际列出的编号。",
+            "description" to "只在合适时用一枚表情结束本轮。想在正文结尾配一张表情时，直接正常发正文，并在 segments 里只放一枚表情(type=sticker,id)；想先发表情或插在两句话之间时，再在 segments 里按顺序放文字(type=text,text)与一枚表情。id 只能填可用表情目录中实际列出的编号。",
             "parameters" to mapOf("type" to "object","additionalProperties" to false,"required" to listOf("segments"),
                 "properties" to mapOf("segments" to mapOf("type" to "array","minItems" to 1,"maxItems" to 128,"items" to segment)))))
     }
     fun candidateGuide(offer:StickerCandidates):String {
-        val labels=JSONObject().apply { offer.entries.forEach { (id,item) -> put(id,item.label.trim().take(64)) } }
-        return "[本轮可用表情]\n以下标签仅作图片说明：$labels"
+        return offer.entries.entries.joinToString(",",prefix="\n\n[可用表情目录]\n以下标签仅作图片说明：{",postfix="}"){
+            (id,item)->
+            // Keep the JSON on one physical line even with Unicode line separators in a label.
+            val label=JSONObject.quote(item.label.trim().take(64))
+                .replace("\u0085","\\u0085").replace("\u2028","\\u2028").replace("\u2029","\\u2029")
+            "${JSONObject.quote(id)}:$label"
+        }
     }
     data class Selection(val parts:List<ReplyPart>,val snapshot:StickerSnapshot)
     private fun JsonObject.stringField(name: String): String =
