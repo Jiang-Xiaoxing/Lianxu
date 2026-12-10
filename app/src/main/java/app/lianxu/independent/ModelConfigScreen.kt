@@ -114,7 +114,7 @@ private val chatPurposeLabels = listOf(
     val activity=LocalActivity.current ?: return
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun draft():ModelConfig=
-        ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false)
+        ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false,embedding=embeddingEditor)
     fun savedDraft() = draft().let { it.copy(thinkingMode = ThinkingFields.effectiveMode(it).key) }
     fun back(){
         if(state.saving)return
@@ -132,7 +132,7 @@ private val chatPurposeLabels = listOf(
     }
     fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
     fun sharedWithOtherPurposes(id:String)=saveForPurpose==ModelPurpose.CHAT&&state.purposes.any{(purpose,value)->purpose!=ModelPurpose.CHAT&&value==id}
-    fun edit(config:ModelConfig,embedding:Boolean){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.mode(config.thinkingMode);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
+    fun edit(config:ModelConfig){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=ProviderCatalog.isEmbedding(config);original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.mode(config.thinkingMode);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
         keyDraft.invalidate()
         val ticket=keyDraft.ticket()
         editorScope.launch {
@@ -162,7 +162,7 @@ private val chatPurposeLabels = listOf(
         onInitialHandled()
         if(target!=null){
             openedDirectlyToEdit=true
-            edit(target,embedding=ProviderCatalog.modelKind(target)==ProviderModelKind.TEXT_EMBEDDING)
+            edit(target)
         } else if(initialPurpose==ModelPurpose.MEMORY) {
             directPurposes=returnToChatOnDone
             screen="purposes"
@@ -210,7 +210,7 @@ private val chatPurposeLabels = listOf(
                 if(state.status.isNotBlank())item("status"){Notice(state.status,state.statusError)}
                 when(panel){
                 0->{
-                    val rows=state.configs.filter{ProviderCatalog.modelKind(it)!=ProviderModelKind.TEXT_EMBEDDING}
+                    val rows=state.configs.filterNot(ProviderCatalog::isEmbedding)
                     item("chat-label"){SectionLabel("聊天模型")}
                     if(rows.isEmpty())item("chat-empty"){Column(Modifier.fillMaxWidth().heightIn(min=180.dp).testTag("config-services-empty"),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                         ControlIcon("services",ConfigMuted,56.dp);Spacer(Modifier.height(16.dp))
@@ -222,7 +222,7 @@ private val chatPurposeLabels = listOf(
                                 label.takeIf { state.purposes[purpose] == config.id &&
                                     (purpose != ModelPurpose.AUX_VISION || state.auxiliaryVision) }
                             }
-                            ChatModelServiceRow(config, state.tests[config.id]?.ok == true, roles) { edit(config,embedding=false) }
+                            ChatModelServiceRow(config, state.tests[config.id]?.ok == true, roles) { edit(config) }
                             if(index<rows.lastIndex)HorizontalDivider(Modifier.padding(horizontal=16.dp),color=ConfigLine)
                         }
                         if(rows.isNotEmpty())HorizontalDivider(Modifier.padding(horizontal=16.dp),color=ConfigLine)
@@ -231,11 +231,11 @@ private val chatPurposeLabels = listOf(
                     item("chat-hint"){Text("点击可编辑或测通，具体分配前往「模型用途」",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
                 }
                 1->{
-                    val rows=state.configs.filter{ProviderCatalog.modelKind(it)==ProviderModelKind.TEXT_EMBEDDING}
+                    val rows=state.configs.filter(ProviderCatalog::isEmbedding)
                     item("emb-label"){SectionLabel("向量模型")}
                     item("emb-list"){Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)){
                         rows.forEachIndexed{index,config->
-                            ModelServiceRow(config,state.tests[config.id]?.ok==true,state.purposes[ModelPurpose.EMBEDDING]==config.id){edit(config,embedding=true)}
+                            ModelServiceRow(config,state.tests[config.id]?.ok==true,state.purposes[ModelPurpose.EMBEDDING]==config.id){edit(config)}
                             if(index<rows.lastIndex)HorizontalDivider(Modifier.padding(horizontal=16.dp),color=ConfigLine)
                         }
                         if(rows.isNotEmpty())HorizontalDivider(Modifier.padding(horizontal=16.dp),color=ConfigLine)
@@ -433,7 +433,7 @@ private val chatPurposeLabels = listOf(
                         makeDefault = { state.makeDefault(saved) }, delete = { deleting = saved },
                         duplicate = {
                             state.duplicate(saved) { copy ->
-                                edit(copy, embeddingEditor)
+                                edit(copy)
                                 if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) duplicateToastId = copy.id
                             }
                         }

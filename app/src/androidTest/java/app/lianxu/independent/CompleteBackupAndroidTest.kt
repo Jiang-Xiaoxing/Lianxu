@@ -105,6 +105,27 @@ class CompleteBackupAndroidTest {
         }
     }
 
+    @Test fun fullBackupRoundTripsExplicitVectorAndDefaultsLegacyChat() = runBlocking {
+        val vector = config("relay-vector").copy(embedding = true)
+        f.vault.save(vector, "synthetic-only")
+        f.vault.setPurpose(ModelPurpose.EMBEDDING, vector.id)
+        val target = fixture()
+        f.backup.export().use { exported ->
+            val configs = exported.root["models"].asJsonArray.associate {
+                val config = it.asJsonObject["config"].asJsonObject
+                config["id"].asString to config
+            }
+            assertTrue(configs.getValue(vector.id)["embedding"].asBoolean)
+            assertFalse(configs.getValue("service").has("embedding"))
+            pack(exported).use { archive -> target.backup.commit(target.backup.preview(archive, "REPLACE"), true) }
+        }
+        val restored = target.vault.list().associateBy { it.id }
+        assertEquals(vector, restored[vector.id])
+        assertFalse(restored.getValue("service").embedding)
+        assertEquals("service", target.vault.purposeId(ModelPurpose.CHAT))
+        assertEquals(vector.id, target.vault.purposeId(ModelPurpose.EMBEDDING))
+    }
+
     @Test fun researchSelectionAndLegacyBackups() = runBlocking {
         val access = ModelAccess(f.vault)
         val inherited = requireNotNull(access.researchCredential())

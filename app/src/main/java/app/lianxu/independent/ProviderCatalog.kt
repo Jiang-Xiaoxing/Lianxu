@@ -52,10 +52,13 @@ internal object ProviderCatalog {
         val expected=base==p.base.trimEnd('/') || (p.id=="bailian-cn"&&base.matches(Regex("https://[A-Za-z0-9-]+\\.cn-beijing\\.maas\\.aliyuncs\\.com/compatible-mode/v1")))
         return if(expected&&id in info(p).textModels)ProviderModelKind.TEXT_EMBEDDING else ProviderModelKind.UNKNOWN
     }
-    fun configurations(configs:List<ModelConfig>,purpose:ModelPurpose,current:String,includeUnknown:Boolean=false):List<ModelConfig> = configs.filter{c->
-        c.id==current || if(purpose==ModelPurpose.EMBEDDING)modelKind(c)==ProviderModelKind.TEXT_EMBEDDING||(includeUnknown&&modelKind(c)==ProviderModelKind.UNKNOWN)
-        else modelKind(c)==ProviderModelKind.UNKNOWN
-    }
+    fun isEmbedding(c: ModelConfig) = c.embedding || modelKind(c) == ProviderModelKind.TEXT_EMBEDDING
+
+    fun configurations(configs: List<ModelConfig>, purpose: ModelPurpose, current: String): List<ModelConfig> =
+        configs.filter { config ->
+            config.id == current || (modelKind(config) != ProviderModelKind.OTHER_PROTOCOL &&
+                isEmbedding(config) == (purpose == ModelPurpose.EMBEDDING))
+        }
 }
 internal fun providerMatches(p:ProviderPreset,query:String)=ProviderCatalog.matches(p,query)
 internal object ProviderRequestMetadata {

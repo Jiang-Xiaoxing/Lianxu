@@ -1,6 +1,9 @@
 package app.lianxu.independent
 
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -16,8 +19,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,7 +89,7 @@ import androidx.compose.ui.unit.dp
                                 ModelPurpose.EMBEDDING->"帮助更准确地翻找旧记忆，不配也能正常用"
                                 ModelPurpose.AUX_VISION->if(state.auxiliaryVision)"用辅助模型看图，再交聊天模型" else "直接把图片发给聊天模型"
                             },color=Muted,style=MaterialTheme.typography.bodySmall)
-                            if(effective==null)Text("未配置 · 点击添加",color=Muted,style=MaterialTheme.typography.bodySmall)
+                            if(effective==null)Text("未选择",color=Muted,style=MaterialTheme.typography.bodySmall)
                             else FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),itemVerticalAlignment=Alignment.CenterVertically){
                                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                                     if(chosen!=null)Spacer(Modifier.size(6.dp).background(sage, CircleShape).testTag("purpose-dot-${purpose.key}"))
@@ -97,23 +107,57 @@ import androidx.compose.ui.unit.dp
         if(only==ModelPurpose.AUX_VISION)ToolNotes("聊天模型看不了图时，可以指定辅助视觉模型。","此页即时保存，视频理解也沿用这里的配置。")
     }
     selecting?.let { purpose ->
-        var includeUnknown by remember(purpose) { mutableStateOf(false) }
         val id = state.purposes[purpose].orEmpty()
-        val options = purposeOptions(state.configs, purpose, id, includeUnknown)
+        val options = purposeOptions(state.configs, purpose, id)
+        val dark = Paper.luminance() < 0.5f
         fun choose(next: String) { selecting = null; state.selectPurpose(purpose, next) }
         ModalBottomSheet(onDismissRequest = { selecting = null }, containerColor = Paper,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=UiSpace.page).padding(bottom=16.dp)) {
-                Text(purpose.rowTitle(), style = MaterialTheme.typography.titleLarge)
-                PurposeOption(when(purpose){
-                    ModelPurpose.RESEARCH,ModelPurpose.MEMORY->"默认沿用聊天模型"
-                    ModelPurpose.REVIEW->"默认沿用记忆模型（未配时沿用聊天）"
-                    else->"不选择"
-                }, id.isEmpty(), "purpose-clear-${purpose.key}") { choose("") }
-                options.visible.forEach { config ->
-                    PurposeOption("${config.name} · ${config.modelId}", id == config.id, "purpose-option-${purpose.key}-${config.id}") { choose(config.id) }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).testTag("purpose-sheet")) {
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(purpose.rowTitle(), Modifier.weight(1f), color = Ink,
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    val closeInk = Ink
+                    IconButton(onClick = { selecting = null }, modifier = Modifier.size(UiSpace.action)
+                        .testTag("purpose-sheet-close").semantics { contentDescription = "关闭" }) {
+                        Box(Modifier.size(32.dp).background(
+                            if (dark) Color(0xFF312B25) else Color(0xFFEFE9DF), CircleShape
+                        ), contentAlignment = Alignment.Center) {
+                            Canvas(Modifier.size(10.dp)) {
+                                val width = 1.8.dp.toPx()
+                                drawLine(closeInk, Offset.Zero, Offset(size.width, size.height), width, StrokeCap.Round)
+                                drawLine(closeInk, Offset(size.width, 0f), Offset(0f, size.height), width, StrokeCap.Round)
+                            }
+                        }
+                    }
                 }
-                if (options.hasAdditionalUnknown) PurposeOption("其他已保存配置（能力未核实）", false, "purpose-unknown-embedding") { includeUnknown = true }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(bottom = 16.dp).selectableGroup()) {
+                    val defaultLabel = when (purpose) {
+                        ModelPurpose.RESEARCH, ModelPurpose.MEMORY -> "默认沿用聊天模型"
+                        ModelPurpose.REVIEW -> "默认沿用记忆模型（未配时沿用聊天）"
+                        else -> "不选择"
+                    }
+                    PurposeOption(defaultLabel, id.isEmpty(), "purpose-clear-${purpose.key}", dark) { choose("") }
+                    var previousSelected = id.isEmpty()
+                    options.visible.forEach { config ->
+                        val selected = id == config.id
+                        if (!previousSelected && !selected) {
+                            HorizontalDivider(Modifier.padding(horizontal = 12.dp), 0.5.dp, Line)
+                        }
+                        PurposeOption(config.name, selected, "purpose-option-${purpose.key}-${config.id}", dark, config.modelId) {
+                            choose(config.id)
+                        }
+                        previousSelected = selected
+                    }
+                    if (options.visible.isEmpty()) {
+                        Text(if (purpose == ModelPurpose.EMBEDDING) "暂无向量模型，可前往「向量」页添加"
+                            else "暂无可用模型，可前往「聊天」页添加",
+                            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
     }
@@ -126,10 +170,34 @@ private fun ModelPurpose.rowTitle()=when(this){
     else->title.substringBefore("（")
 }
 
-@Composable private fun PurposeOption(label: String, selected: Boolean, tag: String, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(role=Role.Button, onClick=click).testTag(tag)
-        .heightIn(min=UiSpace.action).padding(8.dp), verticalAlignment=Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), color=if (selected) ConfigSuccess else Ink)
-        if (selected) Text("✓", color=ConfigSuccess)
+@Composable private fun PurposeOption(
+    label: String, selected: Boolean, tag: String, dark: Boolean, modelId: String? = null, click: () -> Unit
+) {
+    val selectedInk = if (dark) Color(0xFFC2E5CE) else Color(0xFF285139)
+    val selectedPaper = if (dark) Color(0xFF223228) else Color(0xFFE9F1EC)
+    val radioInk = if (selected) selectedInk else Muted
+    val checkInk = if (dark) selectedPaper else Color.White
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+        .background(if (selected) selectedPaper else Color.Transparent)
+        .selectable(selected, role = Role.RadioButton, onClick = click).testTag(tag)
+        .heightIn(min = UiSpace.action).padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(label, color = if (selected) selectedInk else Ink, style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            if (modelId != null) Text(modelId, color = Muted, fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Canvas(Modifier.size(20.dp)) {
+            val stroke = 1.5.dp.toPx()
+            if (selected) {
+                drawCircle(radioInk)
+                val corner = Offset(size.width * .44f, size.height * .64f)
+                drawLine(checkInk, Offset(size.width * .27f, size.height * .49f), corner, stroke, StrokeCap.Round)
+                drawLine(checkInk, corner, Offset(size.width * .73f, size.height * .36f), stroke, StrokeCap.Round)
+            } else {
+                drawCircle(radioInk, radius = (size.minDimension - stroke) / 2, style = Stroke(stroke))
+            }
+        }
     }
 }

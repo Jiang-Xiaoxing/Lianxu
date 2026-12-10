@@ -106,7 +106,7 @@ class InnerReviewUiTest {
             val review=ui.onNodeWithTag("purpose-select-review")
             ui.waitUntil(15000){ui.onAllNodes(hasTestTag("purpose-select-review") and hasText("↳ 沿用记忆")).fetchSemanticsNodes().isNotEmpty()}
             review.assertTextContains("deepseek-v4.1-flash")
-            ui.onNodeWithTag("purpose-select-embedding").assertIsDisplayed().assertTextContains("未配置 · 点击添加")
+            ui.onNodeWithTag("purpose-select-embedding").assertIsDisplayed().assertTextContains("未选择")
             ui.waitUntil(10000){ui.onAllNodesWithTag("relationship-page").fetchSemanticsNodes().isEmpty()}
             capture("model-purposes",dark)
             review.performClick()

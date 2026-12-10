@@ -168,6 +168,9 @@ class ModelConfigState @JvmOverloads constructor(
                 oldKey=if(old!=null)vault.secret(config.id)else""
                 resolved=ModelKeyDraft.resolve(old,config,key){oldKey}
                 ConfigRules.validate(config,resolved)?.let{return@read it}
+                if (purpose == ModelPurpose.EMBEDDING && ProviderCatalog.modelKind(config) == ProviderModelKind.OTHER_PROTOCOL) {
+                    return@read "此模型未提供兼容的文本向量接口。"
+                }
                 val changedTarget=old?.probeTarget()!=config.probeTarget() || oldKey!=resolved
                 // A failed status invalidation must leave the old key in force, never attach its test to a new key.
                 if(changedTarget){statusStore.clearTestNow(config.id);tests=tests-config.id;connections=connections-config.id}

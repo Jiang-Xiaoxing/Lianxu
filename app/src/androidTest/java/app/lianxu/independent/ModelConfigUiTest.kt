@@ -452,6 +452,7 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-save").performClick();waitSaved(3)
         val saved=vault.list().single{it.name=="合成向量草稿"}
         assertEquals("BAAI/bge-m3",saved.modelId)
+        assertTrue(saved.embedding)
         assertEquals(beforePurposes[ModelPurpose.CHAT],vault.purposeId(ModelPurpose.CHAT))
         assertEquals(beforePurposes[ModelPurpose.MEMORY],vault.purposeId(ModelPurpose.MEMORY))
         assertEquals(saved.id,vault.purposeId(ModelPurpose.EMBEDDING))

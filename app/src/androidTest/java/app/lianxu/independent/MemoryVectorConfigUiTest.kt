@@ -15,7 +15,7 @@ class MemoryVectorConfigUiTest {
     @get:Rule val ui=createComposeRule()
     private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
     private val namespace="embedding-ui-${System.nanoTime()}"
-    private val model=ModelConfig("embedding-ui","Synthetic embedding","custom","https://example.invalid/v1","synthetic-embedding",64000,2048)
+    private val model=ModelConfig("embedding-ui","Synthetic embedding","custom","https://example.invalid/v1","synthetic-embedding",64000,2048,embedding=true)
     private val directoryCalls=AtomicInteger()
     private val models=ViewModelStore()
     private val vault get()=ModelVault(context,namespace)
@@ -34,7 +34,7 @@ class MemoryVectorConfigUiTest {
     @Test fun existingModelPurposeControlSelectsAndClearsEmbeddingWithoutNetwork(){
         assertEquals("",vault.purposeId(ModelPurpose.EMBEDDING))
         ui.onNodeWithTag("purpose-select-embedding").performScrollTo().performClick()
-        ui.onNodeWithTag("purpose-unknown-embedding").performClick();ui.onNodeWithTag("purpose-option-embedding-embedding-ui").performClick()
+        ui.onNodeWithTag("purpose-option-embedding-embedding-ui").performClick()
         ui.waitUntil(10000){state.purposes[ModelPurpose.EMBEDDING]==model.id&&!state.busy}
         assertEquals(model.id,vault.purposeId(ModelPurpose.EMBEDDING));assertEquals(0,directoryCalls.get())
         runBlocking{
