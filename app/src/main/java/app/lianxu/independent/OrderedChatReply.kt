@@ -12,12 +12,14 @@ internal object OrderedChatReply {
     const val PREFIX = "chat-reply-layout:"
     val definition = mapOf("type" to "function", "function" to mapOf(
         "name" to TOOL_NAME,
-        "description" to "根据角色、上下文和对方当下的偏好决定怎么说。全部用文字时直接自然回复；不方便听时用文字。想发语音或对方希望听你说时，用这个工具一次提交整轮回复：segments 按实际发送顺序列出每条文字或语音，条数和顺序随对话需要。语音段要像真人开口说话一样自然口语化，贴合角色口吻，别念书面语、括弧动作或标点；文字段按平时聊天习惯写。只写要说的原话，不另发正文，不写类型标签。",
+        "description" to "根据角色、上下文和对方当下的偏好决定怎么说。全部用文字时直接自然回复；不方便听时用文字。想发语音或对方希望听你说时，用这个工具一次提交整轮回复：segments 按实际发送顺序列出每条文字或语音，条数和顺序随对话需要。语音段要像真人开口说话一样自然口语化，贴合角色口吻，别念书面语、括弧动作或标点；文字段按平时聊天习惯写。只写要说的原话，不另发正文，不写类型标签。开启短时追问时可一并填 followup_minutes。",
         "parameters" to mapOf("type" to "object", "additionalProperties" to false, "required" to listOf("segments"),
-            "properties" to mapOf("segments" to mapOf("type" to "array", "items" to mapOf(
-                "type" to "object", "additionalProperties" to false, "required" to listOf("type","text"),
-                "properties" to mapOf("type" to mapOf("type" to "string","enum" to listOf("text","voice")), "text" to mapOf("type" to "string"))
-            ))))
+            "properties" to mapOf(
+                "segments" to mapOf("type" to "array", "items" to mapOf(
+                    "type" to "object", "additionalProperties" to false, "required" to listOf("type","text"),
+                    "properties" to mapOf("type" to mapOf("type" to "string","enum" to listOf("text","voice")), "text" to mapOf("type" to "string"))
+                )),
+                FollowupTail.TOOL_PARAM_NAME to FollowupTail.TOOL_PARAM))
     ))
 
     data class Parsed(val parts:List<ReplyPart>,val followMinutes:Int?)
@@ -25,6 +27,10 @@ internal object OrderedChatReply {
     fun parse(raw: String): Parsed? = runCatching {
         require(raw.length <= 32000)
         val obj = JSONObject(raw)
+        val allowed = if (obj.has("segments")) setOf("segments", FollowupTail.TOOL_PARAM_NAME)
+            else setOf("text", FollowupTail.TOOL_PARAM_NAME)
+        require(obj.keys().asSequence().all { it in allowed })
+        val explicitFollowMinutes = FollowupTail.parseToolMinutes(obj.opt(FollowupTail.TOOL_PARAM_NAME))
         var followMinutes:Int?=null
         fun part(rawText:String,voice:Boolean):ReplyPart {
             val (text,minutes)=FollowupTail.read(rawText)
@@ -50,7 +56,7 @@ internal object OrderedChatReply {
                 text.none { it.isISOControl() && (part.voice || it != '\n' && it != '\t') } &&
                 (!part.voice || text.codePointCount(0,text.length) <= 300)
         })
-        Parsed(parts,followMinutes)
+        Parsed(parts,explicitFollowMinutes ?: followMinutes)
     }.getOrNull()
 
     fun body(parts: List<ReplyPart>) = parts.filterNot { it.sticker }.joinToString("\n\n") { it.text }

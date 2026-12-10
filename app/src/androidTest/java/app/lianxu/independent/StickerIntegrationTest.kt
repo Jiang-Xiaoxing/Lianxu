@@ -34,10 +34,11 @@ class StickerIntegrationTest {
     private fun client(answer:(TextChatRequest)->String)=object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success(answer(request))
     }
-    private fun stickerCall(id:String="sticker",choice:String="S1",text:String?="我在。"):ChatToolCall {
+    private fun stickerCall(id:String="sticker",choice:String="S1",text:String?="我在。",followMinutes:Int?=null):ChatToolCall {
         val sticker="""{"type":"sticker","id":"$choice"}"""
         val segments=if(text==null)sticker else """{"type":"text","text":${JSONObject.quote(text)}},$sticker"""
-        return ChatToolCall(id,SendSticker.NAME,"""{"segments":[$segments]}""")
+        val extra=followMinutes?.let { ""","followup_minutes":$it""" }.orEmpty()
+        return ChatToolCall(id,SendSticker.NAME,"""{"segments":[$segments]$extra}""")
     }
     private fun writeCall(quote:String)=ChatToolCall("write","agent_memory_update",JSONObject()
         .put("op","add").put("category","PREFERENCE_BOUNDARY").put("about","USER")
@@ -278,6 +279,37 @@ class StickerIntegrationTest {
         }
         assertStickerReply(conflicting,entry,"晚安。",1)
         assertTrue(core.queuedForRole(role.id).none { it.kind=="followup" })
+    }
+
+    @Test fun stickerToolFollowupMinutesSchedulesOverridesProseAndFallsBackWhenOmitted():Unit=runBlocking {
+        val entry=item("挥手")
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val repo=ProcessingRepository(store)
+
+        val startExplicit=AppServices.companionClock()
+        val explicit=parallelReply(repo,"我先去洗个澡") {
+            TextChatResult.Success("去吧，洗完记得吹干头发。",
+                listOf(stickerCall(text=null,followMinutes=25)))
+        }
+        assertStickerReply(explicit,entry,"去吧，洗完记得吹干头发。",1)
+        assertFollowup(core,startExplicit,25)
+
+        val overrideZero=parallelReply(repo,"今天困了先睡啦") {
+            TextChatResult.Success("晚安好梦。\n[[lx-followup:180]]",
+                listOf(stickerCall(text=null,followMinutes=0)))
+        }
+        assertStickerReply(overrideZero,entry,"晚安好梦。",1)
+        assertTrue(core.queuedForRole(role.id).none { it.kind=="followup" })
+
+        val startFallback=AppServices.companionClock()
+        val fallback=parallelReply(repo,"先拿个快递回来") {
+            TextChatResult.Success("慢点走，回来再聊。\n[[lx-followup:60]]",
+                listOf(stickerCall(text=null)))
+        }
+        assertStickerReply(fallback,entry,"慢点走，回来再聊。",1)
+        assertFollowup(core,startFallback,60)
     }
 
     private suspend fun assertFollowup(core:CompanionRepository,start:Long,minutes:Int) {

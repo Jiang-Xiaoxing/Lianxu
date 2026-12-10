@@ -38,6 +38,46 @@ class OrderedChatReplyTest {
         assertEquals(visible,parts)
         assertEquals(visible,OrderedChatReply.decode(OrderedChatReply.body(parts),OrderedChatReply.encode(parts)))
     }
+    @Test fun followupMinutesToolParameterOverridesSegmentTailFallsBackAndRejectsUnknownKeys() {
+        val tagged=listOf(voice("去洗澡吧\n[[lx-followup:60]]"))
+        val plain=listOf(voice("去洗澡吧"))
+        fun withFollow(parts:List<ReplyPart>,rawFollow:String):String {
+            val base=arguments(parts)
+            return base.dropLast(1)+""","followup_minutes":$rawFollow}"""
+        }
+        assertEquals(25,requireNotNull(OrderedChatReply.parse(withFollow(plain,"25"))).followMinutes)
+        assertEquals(30,requireNotNull(OrderedChatReply.parse(withFollow(plain,"\"30\""))).followMinutes)
+        assertEquals(0,requireNotNull(OrderedChatReply.parse(withFollow(tagged,"0"))).followMinutes)
+        assertEquals(0,requireNotNull(OrderedChatReply.parse(withFollow(tagged,"\"0\""))).followMinutes)
+        for(outOfRange in listOf("4","181","-3","\"200\"")) {
+            assertEquals(0,requireNotNull(OrderedChatReply.parse(withFollow(tagged,outOfRange))).followMinutes)
+        }
+        for(ignored in listOf("null","\"abc\"","25.5","true")) {
+            assertEquals(60,requireNotNull(OrderedChatReply.parse(withFollow(tagged,ignored))).followMinutes)
+            assertNull(OrderedChatReply.parse(withFollow(plain,ignored))!!.followMinutes)
+        }
+        assertEquals(60,requireNotNull(OrderedChatReply.parse(arguments(tagged))).followMinutes)
+        assertNull(requireNotNull(OrderedChatReply.parse(arguments(plain))).followMinutes)
+        assertEquals(OrderedChatReply.Parsed(listOf(voice("原句")),20),
+            OrderedChatReply.parse("""{"text":"原句","followup_minutes":20}"""))
+        for(bad in listOf(
+            """{"segments":[{"type":"voice","text":"原句"}],"extra":1}""",
+            """{"segments":[{"type":"voice","text":"原句"}],"followup_minutes":25,"extra":1}""",
+            """{"text":"原句","extra":1}""",
+            """{"followup_minutes":25}"""
+        )) {
+            assertNull(OrderedChatReply.parse(bad))
+        }
+        val gson=com.google.gson.Gson()
+        assertEquals(gson.toJson(OrderedChatReply.definition),gson.toJson(OrderedChatReply.definition))
+        val params=JSONObject(gson.toJson(OrderedChatReply.definition)).getJSONObject("function").getJSONObject("parameters")
+        assertEquals(false,params.getBoolean("additionalProperties"))
+        assertEquals(listOf("segments"),(0 until params.getJSONArray("required").length()).map{params.getJSONArray("required").getString(it)})
+        val fm=params.getJSONObject("properties").getJSONObject("followup_minutes")
+        assertEquals("integer",fm.getString("type"))
+        assertEquals(0,fm.getInt("minimum"))
+        assertEquals(180,fm.getInt("maximum"))
+    }
     @Test fun exactOrderAndOriginalsSurviveStorage() {
         val cases=listOf(listOf(text("一句")),listOf(voice("一句")),listOf(text("甲"),text("乙")),
             listOf(voice("重复"),voice("重复")),listOf(text("一\n\n仍在同一段"),voice("二"),text("三"),voice("四"),voice("五")))

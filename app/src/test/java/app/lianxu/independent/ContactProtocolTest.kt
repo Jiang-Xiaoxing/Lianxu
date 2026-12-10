@@ -77,4 +77,10 @@ class ContactProtocolTest {
         val at=Instant.parse("2026-03-07T14:00:00Z").toEpochMilli()
         assertEquals(Instant.parse("2026-03-08T13:00:00Z").toEpochMilli(),ContactSchedule.nextOccurrence(540,at,zone))
     }
+    @Test fun followupInstructionCoversAllReplyModesAndLeavesChoiceToCharacter(){
+        val instruction=FollowupTail.INSTRUCTION
+        for(token in listOf("[[lx-followup:N]]","send_sticker","send_short_voice","followup_minutes","情绪、性格和两人语境","自动取消","空间","赌气","睡觉","标记会自动剥离，用户不可见")) {
+            assertTrue("instruction should mention $token",token in instruction)
+        }
+    }
 }

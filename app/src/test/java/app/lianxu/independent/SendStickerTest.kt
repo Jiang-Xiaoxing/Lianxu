@@ -134,6 +134,50 @@ class SendStickerTest {
         assertNull(requireNotNull(parse(art)).followMinutes)
     }
 
+    @Test fun followupMinutesToolParameterOverridesSegmentTailFallsBackAndKeepsStrictKeys() {
+        fun parseRaw(raw:String)=SendSticker.parse(raw,offer){ StickerSnapshot(it.hash,it.label,it.origin) }
+        val tagged="""{"type":"text","text":"去吧，洗完再聊。\n[[lx-followup:60]]"}"""
+
+        assertEquals(25,requireNotNull(parseRaw("""{"segments":[$art],"followup_minutes":25}""")).followMinutes)
+        assertEquals(25,requireNotNull(parseRaw("""{"segments":[$art],"followup_minutes":"25"}""")).followMinutes)
+        assertEquals(30,requireNotNull(parseRaw("""{"segments":[$tagged,$art],"followup_minutes":" 30 "}""")).followMinutes)
+        assertEquals(0,requireNotNull(parseRaw("""{"segments":[$tagged,$art],"followup_minutes":0}""")).followMinutes)
+        assertEquals(0,requireNotNull(parseRaw("""{"segments":[$tagged,$art],"followup_minutes":"0"}""")).followMinutes)
+
+        for(outOfRange in listOf("4","181","-5","999999999999","\"200\"","\"-1\"")) {
+            assertEquals("out-of-range $outOfRange should normalize to 0",0,
+                requireNotNull(parseRaw("""{"segments":[$tagged,$art],"followup_minutes":$outOfRange}""")).followMinutes)
+        }
+        for(ignored in listOf("null","\"abc\"","\"\"","25.5","\"25.0\"","true","{}")) {
+            val withTail=requireNotNull(parseRaw("""{"segments":[$tagged,$art],"followup_minutes":$ignored}"""))
+            assertEquals("unparseable $ignored should fall back to segment tail",60,withTail.followMinutes)
+            val withoutTail=requireNotNull(parseRaw("""{"segments":[$art],"followup_minutes":$ignored}"""))
+            assertNull("unparseable $ignored without segment tail should stay null",withoutTail.followMinutes)
+        }
+        assertEquals(60,requireNotNull(parseRaw("""{"segments":[$tagged,$art]}""")).followMinutes)
+        assertNull(requireNotNull(parseRaw("""{"segments":[$art]}""")).followMinutes)
+
+        for(bad in listOf(
+            """{"segments":[$art],"extra":1}""",
+            """{"segments":[$art],"followup_minutes":25,"extra":1}""",
+            """{"followup_minutes":25}"""
+        )) {
+            assertNull("unknown or missing top-level keys must fail: $bad",parseRaw(bad))
+        }
+
+        val gson=com.google.gson.Gson()
+        val firstSchema=gson.toJson(SendSticker.definition)
+        val secondSchema=gson.toJson(SendSticker.definition)
+        assertEquals(firstSchema,secondSchema)
+        val params=org.json.JSONObject(firstSchema).getJSONObject("function").getJSONObject("parameters")
+        assertEquals(false,params.getBoolean("additionalProperties"))
+        assertEquals(listOf("segments"),(0 until params.getJSONArray("required").length()).map{params.getJSONArray("required").getString(it)})
+        val fm=params.getJSONObject("properties").getJSONObject("followup_minutes")
+        assertEquals("integer",fm.getString("type"))
+        assertEquals(0,fm.getInt("minimum"))
+        assertEquals(180,fm.getInt("maximum"))
+    }
+
     @Test fun trustedPartSurvivesLayoutEncodingAtEveryPosition() {
         for (segments in listOf(listOf(art),listOf(text,art),listOf(art,text),listOf(text,art,text))) {
             val selection=requireNotNull(parse(*segments.toTypedArray()))

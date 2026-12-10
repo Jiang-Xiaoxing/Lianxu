@@ -1,11 +1,61 @@
 package app.lianxu.independent
 
+import com.google.gson.JsonElement
+import org.json.JSONObject
+import java.math.BigDecimal
+import java.math.BigInteger
+
 /** Only an unquoted, standalone protocol line outside a Markdown fence is reserved. */
 internal class FollowupTail {
     companion object {
         private const val STEM="[[lx-followup"
         private const val PREFIX=STEM+":"
-        const val INSTRUCTION="每次最终文字回复末行单独写 [[lx-followup:N]]。需再聊填 5 至 180 分钟，道别、去忙、晚安或无需追问填 0。标记会自动剥离，用户不可见。"
+        const val TOOL_PARAM_NAME="followup_minutes"
+        val TOOL_PARAM:Map<String,Any> = mapOf(
+            "type" to "integer",
+            "minimum" to 0,
+            "maximum" to 180,
+            "description" to "开启短时追问时可一并填写：需稍后再找对方填 5 至 180，无需追问填 0；未填时沿用正文末行 [[lx-followup:N]]"
+        )
+        const val INSTRUCTION="每轮回复结束时，完全按你当下的情绪、性格和两人语境，自己决定待会儿想不想主动再找对方：如果想过会儿惦记一下、接着聊或来哄对方，按你觉得自然的时机填 5 至 180 分钟（若对方提前发消息会自动取消，不必担心打扰）；如果此刻想给彼此空间、正在赌气、该让对方安心睡觉或觉得没必要追问，就填 0。纯文字回复末行单独写 [[lx-followup:N]]，调用 send_sticker 或 send_short_voice 时填在 followup_minutes 字段。标记会自动剥离，用户不可见。"
+        private val INTEGER_TEXT=Regex("^[+-]?[0-9]+$")
+        private fun parseIntegerString(raw:String):Int? {
+            val trimmed=raw.trim()
+            if(!INTEGER_TEXT.matches(trimmed))return null
+            return trimmed.toIntOrNull()?.takeIf{it in 5..180} ?: 0
+        }
+        private fun parseNumericToken(text:String):Int? {
+            val trimmed=text.trim()
+            if(INTEGER_TEXT.matches(trimmed))return trimmed.toIntOrNull()?.takeIf{it in 5..180} ?: 0
+            return runCatching {
+                val raw=trimmed.toBigDecimal()
+                if(raw.compareTo(BigDecimal.ZERO)==0)return 0
+                val decimal=raw.stripTrailingZeros()
+                if(decimal.scale()>0)return null
+                if(decimal.signum()<0 || decimal.precision().toLong()-decimal.scale().toLong()>3L)return 0
+                decimal.toInt().takeIf{it in 5..180} ?: 0
+            }.getOrNull()
+        }
+        /** Parses an optional tool-level followup_minutes value without failing the parent tool call. */
+        fun parseToolMinutes(value:Any?):Int? = when(value) {
+            null, JSONObject.NULL -> null
+            is JsonElement -> when {
+                value.isJsonNull || !value.isJsonPrimitive -> null
+                value.asJsonPrimitive.isNumber -> parseNumericToken(value.asJsonPrimitive.asString)
+                value.asJsonPrimitive.isString -> parseIntegerString(value.asJsonPrimitive.asString)
+                else -> null
+            }
+            is Int -> if(value in 5..180) value else 0
+            is Long -> if(value in 5L..180L) value.toInt() else 0
+            is Short -> if(value.toInt() in 5..180) value.toInt() else 0
+            is Byte -> if(value.toInt() in 5..180) value.toInt() else 0
+            is BigInteger -> parseNumericToken(value.toString())
+            is Double -> if(value.isFinite()) parseNumericToken(BigDecimal.valueOf(value).toString()) else null
+            is Float -> if(value.isFinite()) parseNumericToken(BigDecimal.valueOf(value.toDouble()).toString()) else null
+            is BigDecimal -> parseNumericToken(value.toString())
+            is String -> parseIntegerString(value)
+            else -> null
+        }
         fun parse(text:String):Pair<String,Int> = read(text).let { (body, minutes) -> body to (minutes ?: 0) }
 
         /** Null keeps an omitted instruction distinct from a terminal instruction to schedule nothing. */
