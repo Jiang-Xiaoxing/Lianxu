@@ -82,7 +82,8 @@ class ChatSummaryGuardUiTest {
             vm.refreshChat()
             vm.turns.single{it.id==turn.id}
         }
-        ui.onNodeWithText("改用标签发送").assertIsNotEnabled()
+        ui.onNode(hasTestTag("retry-sticker-label-${failed.id}") and hasAnyAncestor(hasTestTag("turn-state-${failed.id}")))
+            .assertIsDisplayed().assertIsNotEnabled()
         ui.runOnIdle {
             assertTrue(vm.summaryGuard(role,false).sendBlocked)
             vm.retryStickerLabel(failed)

@@ -576,7 +576,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             TurnState.SUPERSEDED -> it.partialReasoning.isNotEmpty()
                             TurnState.CANCELLED -> it.assistantMessageId==null && (it.partialReasoning.isNotEmpty() || it.toolActivities.isNotEmpty())
                             else -> true
-                        }}}.forEach{turn->
+                        }}?.let{it to message.sticker}}.forEach{(turn,sticker)->
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
@@ -585,7 +585,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
                                     ChatToolActivities(turn.toolActivities,loadRecall=recallReader)
                                 }
-                                ChatTurnControls(vm,turn)}
+                                ChatTurnControls(vm,turn,sticker,guard.sendBlocked)}
                                 }
                             }
                         }
@@ -613,10 +613,6 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
         editSticker?.let{StickerEditor(vm.processing.store,it,true,{editSticker=null},{blankSticker=null;stickerRows=null})}
         blankSticker?.let{entry->Row(verticalAlignment=Alignment.CenterVertically){Text("这张未补标签，纯文字模式下看不到画面",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodySmall,color=Muted);TextButton({editSticker=entry}){Text("补标签")}}}
-        val lastStickerTurn=vm.turns.lastOrNull{it.friendId==friend.id}
-        if(!vm.chatSending && lastStickerTurn?.state==TurnState.FAILED && lastStickerTurn.assistantMessageId !in deletedIds && messages.lastOrNull{it.id==lastStickerTurn.userMessageId}?.sticker?.let{it.label.isNotBlank()&&!it.textOnly}==true){
-            TextButton({vm.retryStickerLabel(lastStickerTurn)}, enabled=!guard.sendBlocked){Text("改用标签发送")}
-        }
         selectedImage?.let{image->PendingPicture(image,focused,{inputFocus.requestFocus()},{openMedia(image.source,image.mime)},{selectedImage?.close();selectedImage=null;draftVersion++})}
         if(importingImage)Text("正在读取图片或视频…",Modifier.padding(horizontal=56.dp),style=MaterialTheme.typography.bodySmall,color=Muted)
         if(imageError.isNotBlank())Text(imageError,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
