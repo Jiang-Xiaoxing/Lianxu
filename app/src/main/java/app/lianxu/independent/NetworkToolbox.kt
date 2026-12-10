@@ -1,5 +1,10 @@
 package app.lianxu.independent
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.core.net.toUri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -14,12 +19,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +100,44 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
         }
     }
 }
+@Composable private fun SearchKeyHeroCard(settings:ToolSettings?,enabled:Boolean,onClick:()->Unit) {
+    val dark=Paper.luminance()<.5f
+    val shape=RoundedCornerShape(UiSpace.radius)
+    val saved=settings!=null && settings.provider in settings.keyed
+    val cardBorder=if(dark) Color(0xFF4F4338) else Color(0xFFD9C9B8)
+    val cardBg=if(dark) Brush.verticalGradient(listOf(Paper,Color(0xFF2B2520)))
+        else Brush.verticalGradient(listOf(Color(0xFFFFFDFB),Color(0xFFFAF4EC)))
+    val (badgeLabel,badgeBg,badgeFg)=when {
+        settings==null -> Triple("读取中…",Chrome,Muted)
+        saved -> if(dark) Triple("已保存",Color(0xFF243629),Color(0xFF93C7A1))
+            else Triple("已保存",Color(0xFFE4EFE6),Color(0xFF356642))
+        else -> if(dark) Triple("待填写",Color(0xFF3D2E1E),Color(0xFFE6B67E))
+            else Triple("待填写",Color(0xFFF5E6D3),Color(0xFF8A531E))
+    }
+    val subtitle=when {
+        settings==null -> "正在读取搜索服务商设置…"
+        saved -> "当前：${providerLabel(settings.provider)} · 密钥已保存，点这里切换或测试搜索"
+        else -> "当前：${providerLabel(settings.provider)} · 点这里查看官网教程并粘贴密钥"
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(cardBg).border(1.2.dp,cardBorder,shape)
+            .clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag("net-search-config")
+            .padding(horizontal=14.dp,vertical=14.dp),
+        horizontalArrangement=Arrangement.spacedBy(12.dp),
+        verticalAlignment=Alignment.CenterVertically
+    ) {
+        ToolIcon("key")
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("搜索服务商与密钥",Modifier.weight(1f,fill=false),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold,color=Ink)
+                Text(badgeLabel,Modifier.clip(RoundedCornerShape(50)).background(badgeBg).testTag("net-search-status")
+                    .padding(horizontal=8.dp,vertical=2.dp),style=MaterialTheme.typography.labelSmall,fontWeight=FontWeight.Medium,color=badgeFg)
+            }
+            Text(subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)
+        }
+        ControlIcon("chevron",Muted,18.dp)
+    }
+}
 @Composable internal fun NetworkPage(vm:AppState) {
     val state=rememberToolSettings(vm.processing.store)
     var configure by rememberSaveable{mutableStateOf(false)}
@@ -98,12 +147,14 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
     val browserEnabled=settings?.browser==true
     val available=remember(context,browserEnabled) { browserEnabled && OnDemandBrowser.available(context) }
     ToolboxPage("联网",{vm.back()},"toolbox-network-page"){
-        Text("她能自己用的三件事",color=Ink,style=MaterialTheme.typography.titleMedium)
+        Text("第一步 · 配置搜索密钥",color=Ink,style=MaterialTheme.typography.titleMedium)
+        SearchKeyHeroCard(settings,settings!=null&&!state.busy){configure=true}
+        Text("第二步 · 开启她能用的能力",color=Ink,style=MaterialTheme.typography.titleMedium)
         NetworkCard {
             NetworkSwitch("网页搜索","不用你发链接，她也能按关键词找公开资料","search",settings?.search==true,
                 settings!=null&&!state.busy,"net-switch-search"){state.run("网页搜索设置未保存。",{setSwitch("search",it)})}
             HorizontalDivider(color=Line)
-            NetworkSwitch("读网页正文","优先读你发来的原链接；搜索摘要不算读过原文","document",settings?.read==true,
+            NetworkSwitch("读网页正文","优先直接打开链接读完整正文","document",settings?.read==true,
                 settings!=null&&!state.busy,"net-switch-read"){state.run("读网页设置未保存。",{setSwitch("read",it)})}
             HorizontalDivider(color=Line)
             NetworkSwitch("按需浏览器","静态正文读不到时，临时打开公开网页读取","browser",browserEnabled,
@@ -112,9 +163,6 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
                 if(settings!=null) BrowserSettingsPanel(settings,state,available)
             }
         }
-        BackupActionRow("search","搜索服务商",if(settings==null)"读取中…" else {
-            providerLabel(settings.provider)+" · "+if(settings.provider in settings.keyed)"密钥已保存" else "待填写密钥"
-        },"net-search-config",settings!=null&&!state.busy){configure=true}
         if(state.error.isNotBlank()) Text(state.error,color=MaterialTheme.colorScheme.error)
         if(settings==null&&!state.busy)TextButton({state.run("暂时读不到工具设置，请重试。",{})}){Text("重新读取")}
         BrowserPageStatus(pages,settings?.browserMaxPages)
@@ -195,36 +243,167 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
     }
 }
 
-private fun providerLabel(id:String)=if(id=="bocha") "博查" else "Tavily"
+private data class SearchProviderGuide(
+    val id:String,
+    val label:String,
+    val tagline:String,
+    val guideTitle:String,
+    val url:String,
+    val steps:List<String>,
+    val keyPlaceholder:String,
+    val costNote:String
+)
+
+private val searchProviderGuides=listOf(
+    SearchProviderGuide(
+        id="bocha",
+        label="博查",
+        tagline="国内直连 · 中文更准",
+        guideTitle="博查开放平台（新手 3 步）",
+        url="https://open.bochaai.com",
+        steps=listOf(
+            "1. 打开官网，微信扫码登录（新号自带测试额度）。",
+            "2. 在左侧「API KEY 管理」新建并复制你的密钥。",
+            "3. 回到这里粘贴并点「保存密钥」，再点「测试搜索」。"
+        ),
+        keyPlaceholder="粘贴博查 API 密钥",
+        costNote="博查按当前账号套餐计费。"
+    ),
+    SearchProviderGuide(
+        id="tavily",
+        label="Tavily",
+        tagline="海外资料 · 有免费额度",
+        guideTitle="Tavily 控制台（新手 3 步）",
+        url="https://app.tavily.com",
+        steps=listOf(
+            "1. 打开官网注册或登录账号（每月自带免费搜索额度）。",
+            "2. 在控制台首页复制 tvly- 开头的 API Key。",
+            "3. 回到这里粘贴并点「保存密钥」，再点「测试搜索」。"
+        ),
+        keyPlaceholder="粘贴 tvly- 开头的 Tavily 密钥",
+        costNote="Tavily 使用基础搜索，每次 1 credit。"
+    )
+)
+
+private fun searchProviderGuide(id:String)=searchProviderGuides.firstOrNull{it.id==id} ?: searchProviderGuides.first()
+private fun providerLabel(id:String)=searchProviderGuide(id).label
+
+private fun copyProviderUrl(context:Context,label:String,url:String) {
+    val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("${label}官网",url))
+}
+
 @Composable private fun SearchProviderSheet(state:ToolSettingsUi,settings:ToolSettings,close:()->Unit) {
     var keyText by remember(settings.provider){mutableStateOf("")}
     var feedback by remember(settings.provider){mutableStateOf("")}
     var remove by remember{mutableStateOf(false)}
+    val context=LocalContext.current
+    val dark=Paper.luminance()<.5f
+    val currentGuide=searchProviderGuide(settings.provider)
     BackupSheet("搜索服务商","密钥只保存在本机。测试会发送一次搜索请求，可能消耗服务商额度。",close,footer={}){
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            for(id in listOf("bocha","tavily")) {
-                FilterChip(id==settings.provider,{state.run("服务商未切换。",{configure(id,null)})},enabled=!state.busy,
-                    modifier=Modifier.testTag("net-provider-"+id),label={Text(providerLabel(id))})
+        Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                for(provider in searchProviderGuides) {
+                    val selected=provider.id==settings.provider
+                    val shape=RoundedCornerShape(12.dp)
+                    val bg=if(selected) (if(dark) SelectedBackground else Color(0xFFECE3D8)) else Chrome
+                    val border=if(selected) GreenText else Line
+                    Column(
+                        Modifier.weight(1f).clip(shape).background(bg)
+                            .border(if(selected) 1.5.dp else 1.dp,border,shape)
+                            .selectable(selected,enabled=!state.busy,role=Role.RadioButton){
+                                if(!selected) state.run("服务商未切换。",{configure(provider.id,null)})
+                            }.testTag("net-provider-"+provider.id).padding(horizontal=12.dp,vertical=10.dp),
+                        verticalArrangement=Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(provider.label,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold,color=Ink)
+                        Text(provider.tagline,style=MaterialTheme.typography.labelSmall,color=Muted)
+                    }
+                }
             }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Chrome)
+                    .border(.8.dp,Line,RoundedCornerShape(14.dp)).padding(12.dp),
+                verticalArrangement=Arrangement.spacedBy(8.dp)
+            ) {
+                Text(currentGuide.guideTitle,style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.SemiBold,color=Ink)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Paper)
+                        .border(.8.dp,Line,RoundedCornerShape(10.dp))
+                        .padding(start=10.dp,end=6.dp,top=6.dp,bottom=6.dp),
+                    verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        currentGuide.url,
+                        Modifier.weight(1f).testTag("net-provider-url"),
+                        style=MaterialTheme.typography.bodySmall.copy(fontFamily=FontFamily.Monospace),
+                        color=GreenText,
+                        maxLines=1,
+                        overflow=TextOverflow.Ellipsis
+                    )
+                    val copyBg=if(dark) SelectedBackground else Color(0xFFECE3D8)
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.dp)).background(copyBg)
+                            .clickable(role=Role.Button){
+                                copyProviderUrl(context,currentGuide.label,currentGuide.url)
+                                feedback="已复制官网地址"
+                            }.testTag("net-provider-copy-url").padding(horizontal=9.dp,vertical=6.dp),
+                        contentAlignment=Alignment.Center
+                    ) {
+                        Text("复制网址",style=MaterialTheme.typography.labelSmall,fontWeight=FontWeight.Medium,color=Ink)
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.dp)).background(GreenText)
+                            .clickable(role=Role.Button){
+                                val opened=runCatching {
+                                    val intent=Intent(Intent.ACTION_VIEW,currentGuide.url.toUri()).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                }.isSuccess
+                                if(!opened){
+                                    copyProviderUrl(context,currentGuide.label,currentGuide.url)
+                                    feedback="未找到可用浏览器，已复制官网地址"
+                                }
+                            }.testTag("net-provider-open-url").padding(horizontal=9.dp,vertical=6.dp),
+                        contentAlignment=Alignment.Center
+                    ) {
+                        Text("去官网",style=MaterialTheme.typography.labelSmall,fontWeight=FontWeight.Medium,color=Color.White)
+                    }
+                }
+                Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    for(step in currentGuide.steps) {
+                        Text(step,style=MaterialTheme.typography.bodySmall,color=Ink.copy(alpha=.85f))
+                    }
+                }
+            }
+            OutlinedTextField(
+                keyText,
+                {keyText=it;feedback=""},
+                Modifier.fillMaxWidth().testTag("net-provider-key"),
+                enabled=!state.busy,
+                label={Text(if(settings.provider in settings.keyed)"替换已保存的密钥" else "API 密钥")},
+                placeholder={Text(currentGuide.keyPlaceholder)},
+                singleLine=true,
+                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
+                visualTransformation=PasswordVisualTransformation()
+            )
+            val focus=androidx.compose.ui.platform.LocalFocusManager.current
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                Button({focus.clearFocus();state.run("密钥未保存。",{configure(settings.provider,keyText.trim())}){keyText="";feedback="密钥已保存"}},
+                    Modifier.testTag("net-save-key"),enabled=!state.busy&&keyText.isNotBlank()){Text("保存密钥")}
+                if(settings.provider in settings.keyed)TextButton({remove=true},Modifier.testTag("net-clear-key"),enabled=!state.busy){Text("清除密钥")}
+            }
+            Text(currentGuide.costNote,color=Muted,style=MaterialTheme.typography.bodySmall)
+            OutlinedButton({feedback="";var count=0
+                state.run("测试未通过，请检查密钥、额度和网络。",{count=testSearch().size}){feedback="测试完成，收到 "+count+" 条搜索结果"}
+            },Modifier.fillMaxWidth().testTag("net-test-search"),enabled=!state.busy&&keyText.isBlank()&&settings.provider in settings.keyed){
+                Text(if(state.busy)"处理中…" else "测试搜索")
+            }
+            if(feedback.isNotBlank())Text(feedback,Modifier.testTag("net-provider-feedback"),color=GreenText,style=MaterialTheme.typography.bodySmall)
+            if(state.error.isNotBlank())Text(state.error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
         }
-        OutlinedTextField(keyText,{keyText=it;feedback=""},Modifier.fillMaxWidth().testTag("net-provider-key"),enabled=!state.busy,
-            label={Text(if(settings.provider in settings.keyed)"替换已保存的密钥" else "API 密钥")},singleLine=true,
-            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
-        val focus=androidx.compose.ui.platform.LocalFocusManager.current
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Button({focus.clearFocus();state.run("密钥未保存。",{configure(settings.provider,keyText.trim())}){keyText="";feedback="密钥已保存"}},
-                Modifier.testTag("net-save-key"),enabled=!state.busy&&keyText.isNotBlank()){Text("保存密钥")}
-            if(settings.provider in settings.keyed)TextButton({remove=true},enabled=!state.busy){Text("清除密钥")}
-        }
-        Text(if(settings.provider=="tavily") "Tavily 使用基础搜索，每次 1 credit。" else "博查按当前账号套餐计费。",
-            color=Muted,style=MaterialTheme.typography.bodySmall)
-        OutlinedButton({feedback="";var count=0
-            state.run("测试未通过，请检查密钥、额度和网络。",{count=testSearch().size}){feedback="测试完成，收到 "+count+" 条搜索结果"}
-        },Modifier.fillMaxWidth().testTag("net-test-search"),enabled=!state.busy&&keyText.isBlank()&&settings.provider in settings.keyed){
-            Text(if(state.busy)"处理中…" else "测试搜索")
-        }
-        if(feedback.isNotBlank())Text(feedback,color=GreenText)
-        if(state.error.isNotBlank())Text(state.error,color=MaterialTheme.colorScheme.error)
     }
     if(remove) AlertDialog(onDismissRequest={remove=false},title={Text("清除"+providerLabel(settings.provider)+"的密钥？")},
         confirmButton={TextButton({remove=false;state.run("密钥未清除。",{configure(settings.provider,"")}){feedback="已清除密钥"}}){Text("清除")}},

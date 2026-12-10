@@ -195,6 +195,12 @@ private val badgeArt=mapOf(
                     drawPath(Path().apply {moveTo(12f,17f);lineTo(12f,18.5f);cubicTo(12f,22f,6f,22f,6f,18.5f)},iconColor,style=IconStroke)
                 }
                 "search"->{drawCircle(iconColor,6.5f,Offset(10f,10f),style=IconStroke);drawLine(iconColor,Offset(14.6f,14.6f),Offset(20.5f,20.5f),IconStroke.width,cap=StrokeCap.Round)}
+                "key"->{
+                    drawCircle(iconColor,4.2f,Offset(8f,12f),style=IconStroke)
+                    drawLine(iconColor,Offset(12.2f,12f),Offset(21f,12f),IconStroke.width,cap=StrokeCap.Round)
+                    drawLine(iconColor,Offset(17f,12f),Offset(17f,15.5f),IconStroke.width,cap=StrokeCap.Round)
+                    drawLine(iconColor,Offset(20f,12f),Offset(20f,14.8f),IconStroke.width,cap=StrokeCap.Round)
+                }
                 "model"->{
                     drawPath(Path().apply {addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(6f,6f,18f,18f),2.5f,2.5f))},iconColor,style=IconStroke)
                     for(p in listOf(9f,15f)) {
