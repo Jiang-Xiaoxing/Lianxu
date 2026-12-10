@@ -214,13 +214,14 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val newer=db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND user_message_id>?",arrayOf(old.friendId,old.userMessageId.toString())).use{it.moveToFirst()}
         if(newer)return@atomic null
         if(allowEmptySuperseded){
-            val sql="""SELECT m.body, EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id
+            val sql="""SELECT m.body, t.source_revision, COALESCE((SELECT cursor FROM memory_progress WHERE friend_id=t.friend_id),0),
+                EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id
                 AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)
                 FROM chat_turns t JOIN messages m ON m.id=t.user_message_id
                 LEFT JOIN message_state ms ON ms.message_id=m.id WHERE t.id=? AND COALESCE(ms.deleted,0)=0"""
             db.rawQuery(sql,arrayOf(id)).use{c->
                 if(!c.moveToFirst())return@atomic null
-                if(c.getInt(1)!=0){
+                if(c.getInt(3)!=0 || SourceRef(old.friendId,old.userMessageId,c.getLong(1)).coveredByCursor(c.getLong(2))){
                     val text=c.getString(0)
                     return@atomic if(resendArchivedText && old.state==TurnState.SUPERSEDED && text.isNotBlank())
                         begin(db,old.friendId,text,configId,UUID.randomUUID().toString(),null,null) else null

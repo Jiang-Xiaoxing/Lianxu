@@ -101,6 +101,17 @@ class ProcessingRepository(val store:Store) {
     internal fun evidenceValid(db:SQLiteDatabase,e:MemoryEvidence)=sourceValid(db,e.source)&&ImageMemory.valid(db,e)
     internal fun cursor(db:SQLiteDatabase,friendId:String)=db.rawQuery("SELECT cursor FROM memory_progress WHERE friend_id=?",arrayOf(friendId)).use{if(it.moveToFirst())it.getLong(0) else 0L}
     suspend fun cursor(friendId:String)=read{cursor(it,friendId)}
+    /** An imported cursor has no version stamp, so it only covers untouched original sources. */
+    internal suspend fun retireCursorPrefix(role:String,targets:List<SourceDialogue>,rulesVersion:Int,active:()->Boolean):Boolean=tx{db->
+        rejectUnless(active(),"CANCELLED")
+        val cursor=cursor(db,role)
+        if(memoryRules(db).second!=rulesVersion || targets.any{!it.source.coveredByCursor(cursor)} ||
+            recentSources(db,role).take(targets.size)!=targets)return@tx false
+        for(target in targets)db.execSQL("""INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
+            VALUES(?,?,?,'cursor-retired')""",arrayOf<Any>(role,target.source.turnId,target.source.version))
+        rejectUnless(active(),"CANCELLED")
+        true
+    }
     data class TaskStatus(val state:String="IDLE",val attempt:Int=0,val error:String="")
     suspend fun memoryStatus(friendId:String)=read{db->db.rawQuery("SELECT state,attempt,error FROM memory_batches WHERE friend_id=? ORDER BY rowid DESC LIMIT 1",arrayOf(friendId)).use{if(it.moveToFirst())TaskStatus(it.getString(0),it.getInt(1),if(it.isNull(2))"" else it.getString(2)) else TaskStatus()}}
     internal fun memory(db:SQLiteDatabase,friendId:String,id:String):StoredMemory?=db.rawQuery("SELECT json FROM memory_current WHERE id=? AND friend_id=?",arrayOf(id,friendId)).use{if(it.moveToFirst())StoredMemory.from(JSONObject(it.getString(0))) else null}

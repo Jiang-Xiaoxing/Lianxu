@@ -175,7 +175,7 @@ internal class RoleArchiveRepository(private val store:Store) {
                     SELECT t.user_message_id,t.source_revision FROM chat_turns t ${ProcessingRepository.SOURCE_JOINS}
                     WHERE ${ProcessingRepository.VALID_SOURCE}
                     ORDER BY t.user_message_id DESC LIMIT -1 OFFSET ?
-                ) WHERE user_message_id<=?
+                ) WHERE user_message_id<=? AND source_revision=1
             """,arrayOf<Any>(id,id,MemoryRules().recentRounds,cursor))
         }
     }

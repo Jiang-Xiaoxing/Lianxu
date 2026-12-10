@@ -2,6 +2,12 @@ package app.lianxu.independent
 
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.json.JSONObject
@@ -91,8 +97,65 @@ class RoleArchiveAndroidTest {
         assertEquals(45,importedCount(0L))
         assertEquals(42,importedCount(turns[2].userMessageId))
         assertEquals(40,importedCount(turns.last().userMessageId))
+        val changes=SourceChanges(repo)
+        changes.confirm(changes.preview("a",turns[1].userMessageId,"user","导出前编辑过",false))
+        assertEquals(41,importedCount(turns.last().userMessageId))
         repo.tx{it.execSQL("INSERT INTO memory_retired VALUES(?,?,?,?)",arrayOf<Any>("a",turns.first().userMessageId,1,"fixture"))}
         assertEquals(44,importedCount(turns.last().userMessageId))
+    }
+    @Test fun importedCursorKeepsFortyHotRoundsAndSlidesWithoutACredential()=runBlocking {
+        val ledger=ChatLedger(store)
+        suspend fun exchange(role:String,text:String)=ledger.begin(role,text,"fixture").also{
+            assertTrue(ledger.finish(it.id,it.attempt,"收到"))
+        }
+        val old=List(43){exchange("a","导入原话 ${it+1}")}
+        repo.tx{db->
+            db.execSQL("INSERT INTO memory_progress VALUES('a',?)",arrayOf(old.last().userMessageId))
+            for(t in old.take(3))db.execSQL("INSERT INTO memory_retired VALUES('a',?,1,'fixture')",arrayOf(t.userMessageId))
+        }
+        val role=transfer.commit(transfer.preview(pack(transfer.export("a",true)),null))
+        val original=repo.recentSources(role)
+        assertEquals(40,original.size)
+        assertEquals(original.last().source.turnId,repo.cursor(role))
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Default)
+        val noCall=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                error("already summarized history must not call a model")
+        }
+        try{
+            val engine=MemoryEngine(scope,repo,ModelAccess(ModelVault(context,dbName,store)),noCall,{})
+            val first=exchange(role,"搬家后第一句")
+            engine.afterChat(role)
+            withTimeout(15000){while(repo.recentSourceCount(role)!=40)delay(30)}
+            assertEquals(original.drop(1).map{it.source.turnId}+first.userMessageId,repo.recentSources(role).map{it.source.turnId})
+            val second=exchange(role,"搬家后第二句")
+            withTimeout(15000){
+                while(!engine.catchUp(role).success)delay(30)
+            }
+            assertEquals(original.drop(2).map{it.source.turnId}+listOf(first.userMessageId,second.userMessageId),
+                repo.recentSources(role).map{it.source.turnId})
+            assertEquals(45,repo.sources(role).size)
+            assertTrue(repo.memories(role).isEmpty())
+            assertEquals(original.last().source.turnId,repo.cursor(role))
+            assertEquals(2L,repo.read{db->android.database.DatabaseUtils.longForQuery(db,
+                "SELECT count(*) FROM memory_retired WHERE friend_id=? AND batch_id='cursor-retired'",arrayOf(role))})
+        }finally{scope.cancel()}
+    }
+    @Test fun retryOfAHotImportedSupersededSourceCreatesANewTurn()=runBlocking {
+        val ledger=ChatLedger(store)
+        val old=ledger.begin("a","搬家前曾说过","fixture")
+        repo.tx{db->
+            db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE id=?",arrayOf(old.id))
+            db.execSQL("INSERT INTO memory_progress VALUES('a',?)",arrayOf(old.userMessageId))
+        }
+        val role=transfer.commit(transfer.preview(pack(transfer.export("a",true)),null))
+        val previous=ledger.all().single{it.friendId==role}
+        assertEquals(previous.userMessageId,repo.cursor(role))
+        assertEquals(1,repo.recentSourceCount(role))
+        val fresh=requireNotNull(ledger.retry(previous.id,"fixture",allowEmptySuperseded=true,resendArchivedText=true))
+        assertTrue(fresh.userMessageId>previous.userMessageId)
+        assertNotEquals(previous.id,fresh.id)
+        assertEquals(TurnState.SUPERSEDED,ledger.all().first{it.id==previous.id}.state)
     }
     @Test fun roundTripAddsIsolatedCopyWithSourcesAndMemory()=runBlocking{seed();val oldB=transfer.export("b",true);val source=repo.sources("a").single();val p=pack(transfer.export("a",true));val id=transfer.commit(transfer.preview(p,null))
         assertNotEquals("a",id);val copied=repo.memories(id).single();assertNotEquals("m1",copied.id);assertTrue(copied.locked);assertTrue(copied.core);assertEquals(id,copied.friendId);assertNotEquals(source.source.turnId,copied.evidence.single().source.turnId);assertTrue(repo.read{repo.sourceValid(it,copied.evidence.single().source)})
