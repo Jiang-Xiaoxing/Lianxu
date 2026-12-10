@@ -439,14 +439,14 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
         var tail=FollowupTail()
         var nextReasoningCheckpoint:Long?=null
-        suspend fun receive(event:TextStreamEvent,decoder:ChatDisplayDecoder?=null,plainText:Boolean=false)=withContext(Dispatchers.Main.immediate){
+        suspend fun receive(event:TextStreamEvent,decoder:ChatDisplayDecoder?=null,plainText:Boolean=false,offer:StickerCandidates?=null)=withContext(Dispatchers.Main.immediate){
             if(leases[friendId]!==lease||!modelCurrent())return@withContext
             val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?:return@withContext
             val next=when(event){
                 is TextStreamEvent.Reasoning->old.copy(reasoning=old.reasoning+event.text,phase=ChatReplyPhase.THINKING)
                 is TextStreamEvent.Content->{val part=if(plainText)event.text else tail.append(decoder?.append(event.text).orEmpty());if(part.isEmpty())old else old.copy(text=old.text+part,phase=ChatReplyPhase.REPLYING)}
             }
-            st.delivery.update(next.text)
+            st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,offer))
             previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible))
             if(event is TextStreamEvent.Reasoning && event.text.isNotEmpty()){
                 st.partialReasoning=next.reasoning
@@ -599,7 +599,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             // so an old JSON envelope can never be shown as its reply and saved as the whole shell.
             var decoder=ChatDisplayDecoder()
             val raw=withContext(Dispatchers.IO){tools.run(credentials.config,credentials.key,(built as PromptBuild.Ready).request.let{req->withFollowGuide(req).copy(conversationId=ProviderRequestMetadata.conversation(friendId))},imageRoute,
-                onResponseStart={tail=FollowupTail();decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder) } else null,onToolActivity={showTool(it)})}
+                onResponseStart={tail=FollowupTail();decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder,offer=stickerOffer) } else null,onToolActivity={showTool(it)})}
             if(raw is TextChatResult.Success){
                 val ordered=tools.orderedReply
                 val (text,minutes)=if(ordered!=null && tools.selectedSticker==null) raw.text to null
@@ -615,26 +615,65 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         modelStatus.recordCall(credentials.config.id,"聊天",result is TextChatResult.Success,(result as? TextChatResult.Failure)?.reason?.display.orEmpty())
         when(result){
             is TextChatResult.Success->{
-                val sameResponseSpoken=if(tools.selectedSticker!=null) ChatBubbleSegments.split(result.text) else emptyList()
-                val parts=withContext(Dispatchers.Main.immediate){
-                    currentCoroutineContext().ensureActive()
-                    val ordered=tools.orderedReply?.parts
-                    if(ordered==null){st.delivery.update(result.text,final=true);null}
-                    else {
-                        val final=st.delivery.finishOrdered(ordered,sameResponseSpoken)?:throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
-                        if(tools.selectedSticker!=null)previews[friendId]?.let { preview ->
-                            // Stop pacing the old draft while the ordered reply is being saved.
-                            val visible=st.delivery.visible
-                            previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles.take(visible),visible=visible))
-                        }
-                        final
+                var selectedSticker=tools.selectedSticker
+                var ordered=tools.orderedReply?.parts
+                var fromFallback=false
+                var fallbackStripped=0
+                var sameResponseSpoken=emptyList<String>()
+                if(selectedSticker!=null){
+                    val (cleanedSpoken,strippedSpoken)=StickerBracketFallback.stripBubbles(result.text,stickerOffer)
+                    sameResponseSpoken=cleanedSpoken
+                    var strippedOrdered=0
+                    if(ordered!=null){
+                        val (cleanedOrdered,count)=StickerBracketFallback.stripOrdered(ordered,stickerOffer)
+                        ordered=cleanedOrdered
+                        strippedOrdered=count
+                    }
+                    val stripped=strippedSpoken+strippedOrdered
+                    if(stripped>0)Diagnostics.event("sticker.bracket_fallback",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"mode" to "strip_extra","stripped" to stripped))
+                }else if(ordered==null && !tools.researchUsed && tools.stickerFallbackAllowed && stickerOffer!=null){
+                    val fallback=StickerBracketFallback.parse(result.text,stickerOffer)
+                    val resolved=fallback?.let{withContext(Dispatchers.IO){Stickers.resolve(store,current,it.entry)}}
+                    if(fallback!=null && resolved!=null){
+                        selectedSticker=resolved
+                        ordered=fallback.parts
+                        fromFallback=true
+                        fallbackStripped=fallback.strippedExtras
                     }
                 }
-                st.sticker=tools.selectedSticker
+                var fallbackDropped=false
+                val parts=withContext(Dispatchers.Main.immediate){
+                    currentCoroutineContext().ensureActive()
+                    val planned=ordered
+                    if(planned==null){st.delivery.update(result.text,final=true);null}
+                    else {
+                        val final=st.delivery.finishOrdered(planned,sameResponseSpoken,fromSameResponse=fromFallback)
+                        if(final==null && fromFallback){
+                            fallbackDropped=true
+                            selectedSticker=null
+                            st.delivery.update(result.text,final=true)
+                            null
+                        }else {
+                            val accepted=final?:throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
+                            if(selectedSticker!=null)previews[friendId]?.let { preview ->
+                                // Stop pacing the old draft while the ordered reply is being saved.
+                                val visible=st.delivery.visible
+                                previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles.take(visible),visible=visible))
+                            }
+                            accepted
+                        }
+                    }
+                }
+                if(fallbackDropped){
+                    withContext(Dispatchers.IO){store.writableDatabase.delete("preferences","key=?",arrayOf(Stickers.pinKey(current)))}
+                }else if(fromFallback){
+                    Diagnostics.event("sticker.bracket_fallback",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"mode" to "convert","stripped" to fallbackStripped))
+                }
+                st.sticker=selectedSticker
                 val pace=displayReplies && credentials.config.streamReplies && (parts==null || st.sticker!=null)
                 val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.stamp,refs.stamp,
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
-                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,parts?.let(OrderedChatReply::encode),tools.spokenReply?.target,tools.selectedSticker,followMinutes)
+                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,parts?.let(OrderedChatReply::encode),tools.spokenReply?.target,selectedSticker,followMinutes)
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 if(!pace)ChatRequestOwner.release(st.owner)
@@ -667,7 +706,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 shownOnce(st,friendId,current.id,current.attempt,if(saved)"success" else "conflict",
                     mapOf("final_reasoning_chars" to result.displayReasoning.length)+
                         Diagnostics.reasoning(result.displayReasoning).mapKeys{"final_"+it.key})
-                Diagnostics.event("chat.result",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"saved" to saved,"reply_chars" to (if(tools.selectedSticker!=null)transcript else result.text).length))
+                Diagnostics.event("chat.result",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"saved" to saved,"reply_chars" to (if(selectedSticker!=null)transcript else result.text).length))
             }
             is TextChatResult.Failure->{
                 // A failed turn still showed whatever had streamed in before the failure.

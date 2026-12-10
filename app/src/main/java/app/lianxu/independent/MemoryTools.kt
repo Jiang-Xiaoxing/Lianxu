@@ -160,6 +160,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
 
     var selectedSticker:StickerSnapshot?=null
         private set
+    var stickerFallbackAllowed:Boolean=false
+        private set
     private val stickerGuide=stickerOffer?.guide
 
     private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets())=listOfNotNull(SendSticker.definition.takeIf { stickerOffer!=null },ResearchRuntime.definition(sources).takeIf{research!=null && !researchUsed})+(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
@@ -287,7 +289,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             if(result !is TextChatResult.Success)return result
             // Thinking is kept across tool rounds: the saved display must match what the user watched.
-            if(result.toolCalls.isEmpty())return result.copy(displayReasoning=displayReasoning)
+            if(result.toolCalls.isEmpty()){
+                stickerFallbackAllowed=offered.any{toolNameOf(it)==SendSticker.NAME} && parallelStickerRetries==0
+                return result.copy(displayReasoning=displayReasoning)
+            }
             val singleSticker=result.toolCalls.singleOrNull()?.takeIf{it.name==SendSticker.NAME}
             if(singleSticker!=null && parallelStickerRetries<PARALLEL_STICKER_RETRY_LIMIT) {
                 if(offered.any{toolNameOf(it)==SendSticker.NAME})finishSticker(result,singleSticker)?.let{return it}

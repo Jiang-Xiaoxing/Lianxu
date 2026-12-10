@@ -170,4 +170,42 @@ class ReplyDeliveryTest {
         d.acknowledge(4);assertFalse(d.spoken.endsWith("五"))
         d.acknowledge(5);assertEquals(text,d.spoken)
     }
+
+    @Test fun sameResponseFallbackStickerPreservesStreamedPrefixWhitespaceAndRetryHistory() {
+        val delivery=ReplyDelivery()
+        delivery.update("  原话  \n\n")
+        delivery.acknowledge(1)
+        val middle=listOf(ReplyPart("原话  ",false),sticker,ReplyPart("后句",false))
+        val parts=requireNotNull(delivery.finishOrdered(middle,fromSameResponse=true))
+        assertEquals(listOf(ReplyPart("  原话  ",false),sticker,ReplyPart("后句",false)),parts)
+        assertEquals(1,delivery.visible)
+        assertEquals("  原话  ",delivery.spoken)
+        delivery.acknowledge(2,ordered=true)
+        assertEquals(listOf(ReplyPart("  原话  ",false),sticker),delivery.shownParts)
+        delivery.acknowledge(3,ordered=true)
+        assertTrue(delivery.completed.isCompleted)
+        assertEquals("  原话  \n\n后句",delivery.spoken)
+
+        val retried=ReplyDelivery()
+        retried.restore("已存")
+        retried.update("已存\n\n新句\n\n")
+        retried.acknowledge(2)
+        val retryParts=requireNotNull(
+            retried.finishOrdered(listOf(ReplyPart("已存",false),ReplyPart("新句",false),sticker,ReplyPart("尾句",false)),fromSameResponse=true)
+        )
+        assertEquals(listOf(ReplyPart("已存",false),ReplyPart("新句",false),sticker,ReplyPart("尾句",false)),retryParts)
+        assertEquals(2,retried.visible)
+        assertEquals("已存\n\n新句",retried.spoken)
+
+        val paddedRetry=ReplyDelivery()
+        paddedRetry.restore("旧话")
+        paddedRetry.update("  旧话\n\n")
+        paddedRetry.acknowledge(2)
+        val paddedParts=requireNotNull(
+            paddedRetry.finishOrdered(listOf(ReplyPart("旧话",false),sticker),fromSameResponse=true)
+        )
+        assertEquals(listOf(ReplyPart("旧话",false),ReplyPart("  旧话",false),sticker),paddedParts)
+        assertEquals(2,paddedRetry.visible)
+        assertEquals("旧话\n\n  旧话",paddedRetry.spoken)
+    }
 }

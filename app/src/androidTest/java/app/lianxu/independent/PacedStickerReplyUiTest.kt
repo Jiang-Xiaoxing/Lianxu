@@ -96,4 +96,20 @@ class PacedStickerReplyUiTest {
         ui.runOnIdle{vm.stopReply(role)}
         verifySaved(TurnState.SUPERSEDED,prefix)
     }
+
+    @Test fun bracketFallbackStickerPacesInPlaceAndSavesOrderedLayout(){
+        ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
+        ui.waitUntil(15000){vm.ready}
+        runBlocking {
+            val store=vm.processing.store
+            Stickers.add(store,StickerFixtures.gif.inputStream())
+            Stickers.update(store.writableDatabase,Stickers.list(store.readableDatabase).single(),"挥手")
+        }
+        ui.runOnIdle{vm.open("chat",role);assertTrue(vm.send("合成会话，方括号兜底挥手"))}
+        answer.complete(TextChatResult.Success("${first.text}\n\n[挥手]\n\n${second.text}",
+            displayReasoning="先说一句，中间插个挥手再接着聊。"))
+        awaitVisible(1)
+        awaitVisible(2)
+        verifySaved(TurnState.COMPLETED,listOf(first,sticker,second))
+    }
 }

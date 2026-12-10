@@ -914,4 +914,168 @@ class StickerIntegrationTest {
         }
         assertTrue(Stickers.list(store.readableDatabase).isEmpty());assertFalse(Stickers.file(store,gif.hash).exists())
     }
+
+    @Test fun bracketFallbackConvertsExactStandaloneLabelStripsExtrasPreservesFollowupAndCleansHistory():Unit=runBlocking {
+        val peek=item("偷瞄")
+        item("嘿嘿嘿")
+        val repo=ProcessingRepository(store)
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        vault.save(config.copy(streamReplies=true),"synthetic-key-only")
+        val start=AppServices.companionClock()
+        var turnCount=0
+        var secondRequest:TextChatRequest?=null
+        lateinit var runner:ConversationRunner
+        val rawBody="是在说我吗\n\n[偷瞄]\n\n好啦，下班没呀\n\n[嘿嘿嘿]\n\n[[lx-followup:60]]"
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=
+                syntheticCompanionStage(request)?:TextChatResult.Success("普通收尾")
+
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let { return it }
+                if(++turnCount==1){
+                    onEvent(TextStreamEvent.Content("是在说我吗\n\n"))
+                    withContext(Dispatchers.Main){
+                        val preview=runner.previews.getValue(role.id)
+                        assertEquals(listOf("是在说我吗"),preview.bubbles)
+                        runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                    }
+                    onEvent(TextStreamEvent.Content("[偷瞄]\n\n好啦，下班没呀\n\n[嘿嘿嘿]\n\n[[lx-followup:60]]"))
+                    withContext(Dispatchers.Main){
+                        val preview=runner.previews.getValue(role.id)
+                        assertEquals(listOf("是在说我吗"),preview.bubbles)
+                    }
+                    return TextChatResult.Success(rawBody)
+                }
+                secondRequest=request
+                return TextChatResult.Success("收到啦")
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{},{})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,"回个表情") {})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        val firstTurn=ChatLedger(store).all().last()
+        assertStickerReply(firstTurn,peek,"是在说我吗\n\n好啦，下班没呀",1)
+        assertFollowup(core,start,60)
+
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,"下轮确认历史") {})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        val nextReq=requireNotNull(secondRequest)
+        val assistantHistory=nextReq.messages.filter { it.role=="assistant" }.joinToString("\n") { it.content }
+        assertFalse(assistantHistory.contains("[偷瞄]"))
+        assertFalse(assistantHistory.contains("[嘿嘿嘿]"))
+        assertTrue(nextReq.messages.any { it.role=="system" && it.content.contains("通过 ${SendSticker.NAME} 工具附发了一张表情包（标签：偷瞄）") })
+    }
+
+    @Test fun realToolStickerKeepsChosenStickerAndStripsRedundantMatchedBrackets():Unit=runBlocking {
+        val hehe=item("嘿嘿嘿")
+        item("偷瞄")
+        val xixi=item("嘻嘻")
+        val repo=ProcessingRepository(store)
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        vault.save(config.copy(streamReplies=true),"synthetic-key-only")
+        val start=AppServices.companionClock()
+        lateinit var runner:ConversationRunner
+        val wireBody="盯着屏幕不敢眨眼的又是谁呀\n\n[嘿嘿嘿]\n\n好啦好啦\n\n[偷瞄]\n\n[[lx-followup:45]]"
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=
+                syntheticCompanionStage(request)?:error("expected streaming")
+
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let { return it }
+                val offer=requireNotNull(StickerCandidates.load(store))
+                val xixiId=offer.entries.entries.single { it.value.hash==xixi.hash }.key
+                assertNotEquals(hehe.hash,xixi.hash)
+                onEvent(TextStreamEvent.Content("盯着屏幕不敢眨眼的又是谁呀\n\n"))
+                withContext(Dispatchers.Main){
+                    val preview=runner.previews.getValue(role.id)
+                    assertEquals(listOf("盯着屏幕不敢眨眼的又是谁呀"),preview.bubbles)
+                    runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                }
+                onEvent(TextStreamEvent.Content("[嘿嘿嘿]\n\n好啦好啦\n\n[偷瞄]\n\n[[lx-followup:45]]"))
+                withContext(Dispatchers.Main){
+                    assertEquals(listOf("盯着屏幕不敢眨眼的又是谁呀"),runner.previews.getValue(role.id).bubbles)
+                }
+                return TextChatResult.Success(wireBody,listOf(stickerCall(choice=xixiId,text=null)))
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{},{})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,"不要漏方括号") {})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        val turn=ChatLedger(store).all().last()
+        assertStickerReply(turn,xixi,"盯着屏幕不敢眨眼的又是谁呀\n\n好啦好啦",2)
+        assertFollowup(core,start,45)
+    }
+
+    @Test fun unknownBracketAndDeletedLibraryStickerFallBackToPlainTextWithoutFailing():Unit=runBlocking {
+        val peek=item("偷瞄")
+        val repo=ProcessingRepository(store)
+        val unknownTurn=parallelReply(repo,"测试未知括号") {
+            TextChatResult.Success("第一句\n\n[摸摸头]\n\n（悄悄说）")
+        }
+        assertEquals(TurnState.COMPLETED,unknownTurn.state)
+        val unknownMessage=requireNotNull(store.message(requireNotNull(unknownTurn.assistantMessageId)))
+        assertEquals("第一句\n\n[摸摸头]\n\n（悄悄说）",unknownMessage.text)
+        assertNull(unknownMessage.sticker)
+
+        val deletedTurn=parallelReply(repo,"测试中途删表情") {
+            Stickers.remove(store,setOf(peek.id))
+            TextChatResult.Success("第一句\n\n[偷瞄]\n\n第二句")
+        }
+        assertEquals(TurnState.COMPLETED,deletedTurn.state)
+        val deletedMessage=requireNotNull(store.message(requireNotNull(deletedTurn.assistantMessageId)))
+        assertEquals("第一句\n\n[偷瞄]\n\n第二句",deletedMessage.text)
+        assertNull(deletedMessage.sticker)
+
+        item("抱抱")
+        val invalidStickerTurn=parallelReply(repo,"无效工具调用后不二次兜底") { request ->
+            if(request.tools.any { toolNameOf(it)==SendSticker.NAME })
+                TextChatResult.Success("先用文字回你\n\n[抱抱]",listOf(stickerCall(choice="S9",text=null)))
+            else TextChatResult.Success("回退文字\n\n[抱抱]")
+        }
+        assertEquals(TurnState.COMPLETED,invalidStickerTurn.state)
+        val invalidStickerMessage=requireNotNull(store.message(requireNotNull(invalidStickerTurn.assistantMessageId)))
+        assertEquals("先用文字回你\n\n[抱抱]",invalidStickerMessage.text)
+        assertNull(invalidStickerMessage.sticker)
+    }
+
+    @Test fun realToolStickerPreservesTildeFencedBracketInToolTextWhileStrippingUnfencedBracket():Unit=runBlocking {
+        item("偷瞄")
+        item("嘿嘿嘿")
+        val xixi=item("嘻嘻")
+        val repo=ProcessingRepository(store)
+        val offer=requireNotNull(StickerCandidates.load(store))
+        val xixiId=offer.entries.entries.single { it.value.hash==xixi.hash }.key
+        val turn=parallelReply(repo,"带波浪线代码块的工具表情") {
+            TextChatResult.Success("",listOf(stickerCall(choice=xixiId,text="~~~text\n\n[偷瞄]\n\n~~~\n\n[嘿嘿嘿]")))
+        }
+        assertStickerReply(turn,xixi,"~~~text\n\n[偷瞄]\n\n~~~",3)
+    }
+
+    @Test fun invalidParallelStickerDoesNotFallbackConvertBracketOnNextHop():Unit=runBlocking {
+        item("抱抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        var requests=0
+        val turn=parallelReply(repo,input) { request ->
+            if(++requests==1){
+                assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
+                TextChatResult.Success("",listOf(writeCall(input),stickerCall(id="bad",choice="S9",text=null)))
+            }else{
+                assertEquals(2,requests)
+                assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
+                TextChatResult.Success("已经记下啦\n\n[抱抱]")
+            }
+        }
+        assertEquals(2,requests)
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val message=requireNotNull(store.message(requireNotNull(turn.assistantMessageId)))
+        assertEquals("已经记下啦\n\n[抱抱]",message.text)
+        assertNull(message.sticker)
+        assertEquals(input,repo.memories(role.id).single().text)
+    }
 }

@@ -64,32 +64,43 @@ internal class ReplyDelivery {
         settle()
     }
     /** Keep the current response's prose when it already started showing or only adds a sticker. */
-    fun finishOrdered(parts: List<ReplyPart>, sameResponseSpoken: List<String> = emptyList()): List<ReplyPart>? {
+    fun finishOrdered(parts: List<ReplyPart>, sameResponseSpoken: List<String> = emptyList(), fromSameResponse: Boolean = false): List<ReplyPart>? {
         if(stopped) return null
         val sticker=parts.firstOrNull { it.sticker }
         val keepSpoken=sticker!=null && sameResponseSpoken.isNotEmpty() && (shown>0 || parts.size==1)
+        val sameResponse=keepSpoken || (fromSameResponse && sticker!=null)
         val chosen=if(keepSpoken) sameResponseSpoken.map { ReplyPart(it,false) } + requireNotNull(sticker) else parts
-        if (!keepSpoken && shown>0 && sticker!=null) nextResponse()
+        if (!sameResponse && shown>0 && sticker!=null) nextResponse()
+        val lastTextIndex=chosen.indexOfLast { !it.sticker }
         fun matchesPublished(text:String,part:ReplyPart,index:Int):Boolean {
             if (text==part.text) return true
-            if (!keepSpoken || part.sticker) return false
+            if (!sameResponse || part.sticker) return false
             // Final HTTP content is trimmed. Match its edges without changing stored text.
             val start=if(index==0) text.trimStart() else text
-            return (if(index==sameResponseSpoken.lastIndex) start.trimEnd() else start)==part.text
+            if (start==part.text) return true
+            return index==lastTextIndex && start.trimEnd()==part.text
         }
-        var repeated=0
-        while(repeated<minOf(restored.size,chosen.size) && matchesPublished(restored[repeated],chosen[repeated],repeated)) repeated++
-        val planned = chosen.drop(repeated)
+        var maxRepeated=0
+        while(maxRepeated<minOf(restored.size,chosen.size) && matchesPublished(restored[maxRepeated],chosen[maxRepeated],maxRepeated)) maxRepeated++
         // Prose from this response already accounts for shown bubbles in current.
-        val previousRoundSize = if(keepSpoken) 0 else earlier.size - restored.size
-        val overlap = (minOf(planned.size, previousRoundSize) downTo 1).firstOrNull { count ->
-            earlier.takeLast(count) == planned.take(count).map { it.text }
-        } ?: 0
-        val tail = planned.drop(overlap)
+        val previousRoundSize = if(sameResponse) 0 else earlier.size - restored.size
         val published=current.take(shown)
-        if(tail.size<published.size || published.indices.any { !matchesPublished(published[it],tail[it],repeated+it) })return null
-        val finalTail=if(keepSpoken) published.map { ReplyPart(it,false) } + tail.drop(shown) else tail
-        val finalParts=earlier.dropLast(overlap).map { ReplyPart(it,false) } + if(keepSpoken) finalTail else planned
+        var selected:Triple<Int,Int,List<ReplyPart>>?=null
+        for(r in maxRepeated downTo 0){
+            val candidatePlanned=chosen.drop(r)
+            val candidateOverlap=(minOf(candidatePlanned.size, previousRoundSize) downTo 1).firstOrNull { count ->
+                earlier.takeLast(count) == candidatePlanned.take(count).map { it.text }
+            } ?: 0
+            val candidateTail=candidatePlanned.drop(candidateOverlap)
+            if(candidateTail.size>=published.size && published.indices.all { matchesPublished(published[it],candidateTail[it],r+candidateOverlap+it) }){
+                selected=Triple(r,candidateOverlap,candidateTail)
+                break
+            }
+        }
+        val (repeated,overlap,tail)=selected ?: return null
+        val planned=chosen.drop(repeated)
+        val finalTail=if(sameResponse) published.map { ReplyPart(it,false) } + tail.drop(shown) else tail
+        val finalParts=earlier.dropLast(overlap).map { ReplyPart(it,false) } + if(sameResponse) finalTail else planned
         if(sticker!=null && OrderedChatReply.body(finalParts).length>16000)return null
         // The streamed prefix is already visible. Stickers join the same sequence at their final position.
         current=finalTail.filterNot { it.sticker }.map { it.text }
