@@ -543,9 +543,14 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             var decoder=ChatDisplayDecoder()
             val raw=withContext(Dispatchers.IO){tools.run(credentials.config,credentials.key,(built as PromptBuild.Ready).request.let{req->withFollowGuide(req).copy(conversationId=ProviderRequestMetadata.conversation(friendId))},imageRoute,
                 onResponseStart={tail=FollowupTail();decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder) } else null,onToolActivity={showTool(it)})}
-            if(raw is TextChatResult.Success && tools.selectedSticker==null){
-                val text=if(tools.orderedParts!=null) raw.text else FollowupTail.parse(ChatDisplayDecoder().append(raw.text)).let{(body,minutes)->if(followEnabled&&!tools.researchUsed)followMinutes=minutes;body}
-                if(text.isBlank()||text.length>16000)TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)else raw.copy(text=text)
+            if(raw is TextChatResult.Success){
+                val ordered=tools.orderedReply
+                val (text,minutes)=if(ordered!=null && tools.selectedSticker==null) raw.text to null
+                    else FollowupTail.read(ChatDisplayDecoder().append(raw.text))
+                if(followEnabled && !tools.researchUsed)followMinutes=ordered?.followMinutes ?: minutes ?: 0
+                if(tools.selectedSticker==null && (text.isBlank()||text.length>16000))
+                    TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+                else raw.copy(text=text)
             }else raw
         }
         interpretation=executedControl?:interpretation
@@ -553,11 +558,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         modelStatus.recordCall(credentials.config.id,"聊天",result is TextChatResult.Success,(result as? TextChatResult.Failure)?.reason?.display.orEmpty())
         when(result){
             is TextChatResult.Success->{
-                val sameResponseSpoken=if(tools.selectedSticker!=null)
-                    ChatBubbleSegments.split(FollowupTail.parse(ChatDisplayDecoder().append(result.text)).first) else emptyList()
+                val sameResponseSpoken=if(tools.selectedSticker!=null) ChatBubbleSegments.split(result.text) else emptyList()
                 val parts=withContext(Dispatchers.Main.immediate){
                     currentCoroutineContext().ensureActive()
-                    val ordered=tools.orderedParts
+                    val ordered=tools.orderedReply?.parts
                     if(ordered==null){st.delivery.update(result.text,final=true);null}
                     else {
                         val final=st.delivery.finishOrdered(ordered,sameResponseSpoken)?:throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)

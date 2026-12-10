@@ -200,7 +200,7 @@ class StickerIntegrationTest {
             }
             val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",context.input)),outputLimit=128),transport)
             assertEquals("文字回退",(result as TextChatResult.Success).text)
-            assertEquals(2,calls);assertNull(tools.selectedSticker);assertNull(tools.orderedParts)
+            assertEquals(2,calls);assertNull(tools.selectedSticker);assertNull(tools.orderedReply)
             assertTrue(ledger.finish(turn.id,turn.attempt,result.text))
         }
         assertTrue(store.messages().all{it.sticker==null})
@@ -259,18 +259,49 @@ class StickerIntegrationTest {
         assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,write=true,choice="S1")
     }
 
+    @Test fun structuredStickerSchedulesFinalTextTailAndHonorsExplicitZero():Unit=runBlocking {
+        val entry=item("挥手")
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val repo=ProcessingRepository(store)
+        val start=AppServices.companionClock()
+        val fromTool=parallelReply(repo,"晚点再聊") {
+            TextChatResult.Success("",listOf(stickerCall(text="晚点聊。\n[[lx-followup:60]]")))
+        }
+        assertStickerReply(fromTool,entry,"晚点聊。",1)
+        assertFollowup(core,start,60)
+
+        val conflicting=parallelReply(repo,"现在先休息") {
+            TextChatResult.Success("我晚点来。\n[[lx-followup:180]]",
+                listOf(stickerCall(text="晚安。\n[[lx-followup:0]]")))
+        }
+        assertStickerReply(conflicting,entry,"晚安。",1)
+        assertTrue(core.queuedForRole(role.id).none { it.kind=="followup" })
+    }
+
+    private suspend fun assertFollowup(core:CompanionRepository,start:Long,minutes:Int) {
+        val queued=core.queuedForRole(role.id).single{it.kind=="followup"}
+        assertEquals("queued",queued.state)
+        assertTrue(queued.notBefore-minutes*60_000L in start..AppServices.companionClock())
+    }
+
     private suspend fun assertStickerWithProse(body:String,toolText:String?,shown:Int?,expected:List<String>,
                                                write:Boolean=false,choice:String="S3") {
         if(Stickers.list(store.readableDatabase).isEmpty())listOf("挥手","拥抱","点头").forEach { item(it) }
         val input="挥手、拥抱、点头。我喜欢吃意大利面"
         val repo=ProcessingRepository(store)
         repo.saveMemoryTools(true,write)
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val start=AppServices.companionClock()
         vault.save(config.copy(streamReplies=shown!=null),"synthetic-key-only")
         val ledger=ChatLedger(store)
         var requests=0
         lateinit var entry:StickerEntry
         lateinit var runner:ConversationRunner
-        val wireBody=body+"\n\n[[lx-followup:60]]"
+        val wireBody=body+"\n\n[[lx-followup:180]]"
         suspend fun finished(request:TextChatRequest):TextChatResult {
             check(++requests==1 && SendSticker.NAME in request.tools.map(::toolNameOf))
             entry=requireNotNull(StickerCandidates.load(store)).entries.getValue(choice)
@@ -306,6 +337,7 @@ class StickerIntegrationTest {
         assertStickerReply(turn,entry,text,expected.size)
         val decoded=OrderedChatReply.decode(text,turn.replyLayout)
         assertEquals(expected.map{ReplyPart(it,false)}+ReplyPart("",false,true),decoded)
+        assertFollowup(core,start,180)
         if(write){
             val memory=repo.memories(role.id).single()
             assertEquals(input,memory.text)

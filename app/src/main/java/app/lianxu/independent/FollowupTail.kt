@@ -6,10 +6,13 @@ internal class FollowupTail {
         private const val STEM="[[lx-followup"
         private const val PREFIX=STEM+":"
         const val INSTRUCTION="每次最终文字回复末行单独写 [[lx-followup:N]]。需再聊填 5 至 180 分钟，道别、去忙、晚安或无需追问填 0。标记会自动剥离，用户不可见。"
-        fun parse(text:String):Pair<String,Int> {
+        fun parse(text:String):Pair<String,Int> = read(text).let { (body, minutes) -> body to (minutes ?: 0) }
+
+        /** Null keeps an omitted instruction distinct from a terminal instruction to schedule nothing. */
+        fun read(text:String):Pair<String,Int?> {
             val tail=FollowupTail()
             val body=tail.append(text)+tail.finish()
-            return body to if(body.isBlank())0 else tail.minutes
+            return body to tail.decision.takeIf { body.isNotBlank() }
         }
     }
     private val prefix=StringBuilder()
@@ -25,13 +28,13 @@ internal class FollowupTail {
     private var fenceWidth=0
     private var fenceInfo=false
     private var cr=false
-    var minutes=0
-        private set
+    private var decision:Int?=null
+    val minutes get()=decision ?: 0
     private fun newline(out:StringBuilder,sep:String){
         if(control){
             val tag=prefix.toString().trimEnd()
             val n=tag.removePrefix(PREFIX).removeSuffix("]]").trim()
-            minutes=if(!seen && tag.startsWith(PREFIX) && tag.endsWith("]]") && n.length in 1..3 && n.all(Char::isDigit))n.toInt().takeIf{it in 5..180}?:0 else 0
+            decision=if(!seen && tag.startsWith(PREFIX) && tag.endsWith("]]") && n.length in 1..3 && n.all(Char::isDigit))n.toInt().takeIf{it in 5..180}?:0 else 0
             seen=true
         }else{
             if(!ordinary){
@@ -60,7 +63,7 @@ internal class FollowupTail {
                 if(closeAt==0 && c==']' && prefix[prefix.length-2]==']')closeAt=prefix.length
                 else if(closeAt>0 && !c.isWhitespace()){
                     append(separator).append(prefix,closeAt,prefix.length)
-                    prefix.clear();separator="";control=false;ordinary=true;seen=true;minutes=0
+                    prefix.clear();separator="";control=false;ordinary=true;seen=true;decision=null
                 }
                 continue
             }
@@ -69,7 +72,7 @@ internal class FollowupTail {
             if(fence==null && STEM.startsWith(prefix)){
                 if(prefix.length==STEM.length)control=true
             }else{
-                if(seen)minutes=0
+                decision=null
                 append(separator).append(prefix);separator="";prefix.clear();ordinary=true
             }
         }
@@ -79,7 +82,7 @@ internal class FollowupTail {
         if(control){newline(this,"");separator=""}
         else if(!ordinary){
             if(!(seen && prefix.isEmpty()) && (prefix.length<3 || !STEM.startsWith(prefix)))append(separator).append(prefix)
-            if(prefix.isNotEmpty())minutes=0
+            if(prefix.isNotEmpty())decision=null
         }
     }
 }

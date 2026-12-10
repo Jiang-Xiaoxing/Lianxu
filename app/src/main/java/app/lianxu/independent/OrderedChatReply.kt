@@ -20,9 +20,17 @@ internal object OrderedChatReply {
             ))))
     ))
 
-    fun parse(raw: String): List<ReplyPart>? = runCatching {
+    data class Parsed(val parts:List<ReplyPart>,val followMinutes:Int?)
+
+    fun parse(raw: String): Parsed? = runCatching {
         require(raw.length <= 32000)
         val obj = JSONObject(raw)
+        var followMinutes:Int?=null
+        fun part(rawText:String,voice:Boolean):ReplyPart {
+            val (text,minutes)=FollowupTail.read(rawText)
+            followMinutes=minutes
+            return ReplyPart(text,voice)
+        }
         val parts = if (obj.has("segments")) {
             require(!obj.has("text"))
             val array = obj.getJSONArray("segments")
@@ -31,9 +39,9 @@ internal object OrderedChatReply {
                 val item = array.getJSONObject(index)
                 val type = item.get("type")
                 require(type == "text" || type == "voice")
-                ReplyPart(FollowupTail.parse(item.get("text") as String).first, type == "voice")
+                part(item.get("text") as String, type == "voice")
             }
-        } else listOf(ReplyPart(FollowupTail.parse(obj.get("text") as String).first, true))
+        } else listOf(part(obj.get("text") as String, true))
         require(parts.sumOf { it.text.length } + 2*(parts.size-1) <= 16000)
         require(parts.filter { it.voice }.sumOf { it.text.codePointCount(0,it.text.length) } <= 2400)
         require(parts.all { part ->
@@ -42,7 +50,7 @@ internal object OrderedChatReply {
                 text.none { it.isISOControl() && (part.voice || it != '\n' && it != '\t') } &&
                 (!part.voice || text.codePointCount(0,text.length) <= 300)
         })
-        parts
+        Parsed(parts,followMinutes)
     }.getOrNull()
 
     fun body(parts: List<ReplyPart>) = parts.filterNot { it.sticker }.joinToString("\n\n") { it.text }

@@ -32,7 +32,9 @@ class OrderedChatReplyTest {
     @Test fun protocolTailNeverEntersSpokenTextOrMixedReplyLayout() {
         val incoming=listOf(voice("你好\n[[lx-followup:25]]"),text("下一句\n[[lx-followup:5]]"))
         val visible=listOf(voice("你好"),text("下一句"))
-        val parts=requireNotNull(OrderedChatReply.parse(arguments(incoming)))
+        val parsed=requireNotNull(OrderedChatReply.parse(arguments(incoming)))
+        val parts=parsed.parts
+        assertEquals(5,parsed.followMinutes)
         assertEquals(visible,parts)
         assertEquals(visible,OrderedChatReply.decode(OrderedChatReply.body(parts),OrderedChatReply.encode(parts)))
     }
@@ -40,7 +42,7 @@ class OrderedChatReplyTest {
         val cases=listOf(listOf(text("一句")),listOf(voice("一句")),listOf(text("甲"),text("乙")),
             listOf(voice("重复"),voice("重复")),listOf(text("一\n\n仍在同一段"),voice("二"),text("三"),voice("四"),voice("五")))
         for(parts in cases){
-            assertEquals(parts,OrderedChatReply.parse(arguments(parts)))
+            assertEquals(OrderedChatReply.Parsed(parts,null),OrderedChatReply.parse(arguments(parts)))
             val body=OrderedChatReply.body(parts)
             val layout=OrderedChatReply.encode(parts)
             assertEquals(parts,OrderedChatReply.decode(body,layout))
@@ -54,7 +56,7 @@ class OrderedChatReplyTest {
         }
     }
     @Test fun legacyAndMalformedInputs() {
-        assertEquals(listOf(voice("原句")),OrderedChatReply.parse("""{"text":"原句"}"""))
+        assertEquals(OrderedChatReply.Parsed(listOf(voice("原句")),null),OrderedChatReply.parse("""{"text":"原句"}"""))
         for(raw in listOf("{}", """{"segments":[]}""","""{"segments":[{"type":"html","text":"a"}]}""",
             """{"segments":[{"type":"voice","text":42}]}""",arguments(listOf(voice("长".repeat(301)))),
             """{"text":"重复","segments":[{"type":"text","text":"重复"}]}""")){
@@ -66,7 +68,7 @@ class OrderedChatReplyTest {
         val call=ChatToolCall("reply","send_short_voice",arguments(parts))
         val target=VoiceTarget("owner","voice",1)
         val result=finishVoiceTool(TextChatResult.Success("重复的正文",listOf(call)),"",target,{target},
-            VoiceTrace("unit",1),onParts={assertEquals(parts,it)}) { assertEquals(target,it.target) }
+            VoiceTrace("unit",1),onReply={assertEquals(parts,it.parts)}) { assertEquals(target,it.target) }
         assertEquals("好的\n\n下班啦",(result as TextChatResult.Success).text)
         val delivery=ReplyDelivery()
         delivery.update("好的\n\n尚未发表");delivery.acknowledge(1)

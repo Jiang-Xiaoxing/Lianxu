@@ -24,7 +24,7 @@ internal object SendSticker {
             "${JSONObject.quote(id)}:$label"
         }
     }
-    data class Selection(val parts:List<ReplyPart>,val snapshot:StickerSnapshot)
+    data class Selection(val parts:List<ReplyPart>,val snapshot:StickerSnapshot,val followMinutes:Int?)
     private fun JsonObject.stringField(name: String): String =
         get(name).asJsonPrimitive.let { require(it.isString); it.asString }
 
@@ -35,12 +35,14 @@ internal object SendSticker {
         val arr=obj.getAsJsonArray("segments")
         require(arr.size() in 1..128)
         var selected:StickerEntry?=null
+        var followMinutes:Int?=null
         val parts=arr.map { segment ->
             val item=segment.asJsonObject
             require(item.size()==2)
             when(item.stringField("type")) {
                 "text" -> {
-                    val text=FollowupTail.parse(item.stringField("text")).first
+                    val (text,minutes)=FollowupTail.read(item.stringField("text"))
+                    followMinutes=minutes
                     require(text.isNotBlank() && Charsets.UTF_8.newEncoder().canEncode(text) &&
                         text.none { it.isISOControl() && it!='\n' && it!='\t' })
                     ReplyPart(text,false)
@@ -58,6 +60,6 @@ internal object SendSticker {
             if (part.sticker) listOf(part) else ChatBubbleSegments.split(part.text).also { require(it.isNotEmpty()) }
                 .map { ReplyPart(it,false) }
         }
-        Selection(bubbles,requireNotNull(resolve(requireNotNull(selected))))
+        Selection(bubbles,requireNotNull(resolve(requireNotNull(selected))),followMinutes)
     }.getOrNull()
 }

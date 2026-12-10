@@ -153,7 +153,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     suspend fun run(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?=null,onEvent:(suspend(TextStreamEvent)->Unit)?=null,onToolActivity:(suspend(ChatToolActivity)->Unit)?=null):TextChatResult = runLoop(config,key,request,client,onResponseStart,onEvent,onToolActivity)
     /** A rejected structured candidate cannot leave writes for the next candidate to commit. */
     suspend fun discardCandidate()=repo.tx{db->db.delete("preferences","key=?",arrayOf(stageKey));Unit}
-    var orderedParts: List<ReplyPart>? = null
+    var orderedReply: OrderedChatReply.Parsed? = null
         private set
     var spokenReply: RequestedVoiceReply? = null
         private set
@@ -246,7 +246,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val offer=stickerOffer?:return null
             val selection=SendSticker.parse(call.arguments,offer){Stickers.resolve(repo.store,turn,it)}?:return null
             selectedSticker=selection.snapshot
-            orderedParts=selection.parts
+            orderedReply=OrderedChatReply.Parsed(selection.parts,selection.followMinutes)
             return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
         }
         while(true){
@@ -306,7 +306,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 return result.copy(text=result.text.ifBlank{"我去查一下，查到后告诉你。"},toolCalls=emptyList())
             }
             if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME})
-                return finishVoiceTool(result,displayReasoning,offeredVoice,{voiceEligibility().target},trace(offeredVoice), onParts={ orderedParts=it }){spokenReply=it}
+                return finishVoiceTool(result,displayReasoning,offeredVoice,{voiceEligibility().target},trace(offeredVoice), onReply={ orderedReply=it }){spokenReply=it}
             val stickers=result.toolCalls.filter{it.name==SendSticker.NAME}
             var canFinishWithSticker=stickers.size==1
             var beforeTool=FollowupTail.parse(ChatDisplayDecoder().append(result.text)).first
@@ -551,15 +551,15 @@ internal fun voiceRejection(result: TextChatResult, request: TextChatRequest): V
 }
 
 internal fun finishVoiceTool(result:TextChatResult.Success,displayReasoning:String,offeredVoice:VoiceTarget?,
-    voiceTarget:(()->VoiceTarget?)?,trace:VoiceTrace,onParts:(List<ReplyPart>)->Unit={},accept:(RequestedVoiceReply)->Unit):TextChatResult {
+    voiceTarget:(()->VoiceTarget?)?,trace:VoiceTrace,onReply:(OrderedChatReply.Parsed)->Unit={},accept:(RequestedVoiceReply)->Unit):TextChatResult {
     val speech=result.toolCalls.singleOrNull()?.takeIf{it.name==OrderedChatReply.TOOL_NAME}
-    val parts=speech?.let { OrderedChatReply.parse(it.arguments) }
-    if(parts==null) {
+    val reply=speech?.let { OrderedChatReply.parse(it.arguments) }
+    if(reply==null) {
         trace.rejected(offeredVoice,VoiceReason.INVALID_CALL)
         return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
     }
-    val sentence=OrderedChatReply.body(parts)
-    onParts(parts)
+    val sentence=OrderedChatReply.body(reply.parts)
+    onReply(reply)
     if(offeredVoice!=null && voiceTarget?.invoke()==offeredVoice) {
         accept(RequestedVoiceReply(sentence,offeredVoice))
         trace.record(VoiceStage.TOOL,VoiceStatus.ACCEPTED)
