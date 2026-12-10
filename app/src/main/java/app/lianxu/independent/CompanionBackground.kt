@@ -120,13 +120,23 @@ internal class CompanionNotifications(private val context:Context,private val st
         val pending=PendingIntent.getActivity(context,id.toInt(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification=MessageNotifications.build(store,message,friend?.name,pending)
         try{
-            if(!repo.publishIfCurrent(id){manager.notify(TAG,id.toInt(),notification);true}){repo.delivery(id,"cancelled");return}
-            if(!repo.notificationCurrent(id)){manager.cancel(TAG,id.toInt());repo.delivery(id,"cancelled");return}
-            val observed=manager.activeNotifications.any{it.tag==TAG&&it.id==id.toInt()}
+            if(!repo.publishIfCurrent(id){MessageNotifications.post(manager,TAG,message,notification);true}){repo.delivery(id,"cancelled");return}
+            if(!repo.notificationCurrent(id) || store.message(id)!=message){
+                MessageNotifications.cancelMessages(context,message.friendId,setOf(id));repo.delivery(id,"cancelled");return
+            }
+            val observed=manager.activeNotifications.any{MessageNotifications.isChild(it.tag,TAG)&&MessageNotifications.messageId(it)==id}
             repo.delivery(id,"requested",observed)
         }catch(_:Exception){repo.delivery(id,"unknown")}
     }
     suspend fun reconcile(){
-        manager.activeNotifications.filter{it.tag==TAG}.forEach{if(!repo.notificationCurrent(it.id.toLong()))manager.cancel(TAG,it.id)}
+        val stale=mutableSetOf<Long>()
+        val active=manager.activeNotifications.filter(MessageNotifications::isMessage).distinctBy(MessageNotifications::messageId)
+        for(notice in active){
+            val id=MessageNotifications.messageId(notice)
+            if(MessageNotifications.isChild(notice.tag,TAG)){
+                if(!repo.notificationCurrent(id))stale+=id
+            }else if(store.message(id)?.let{!it.deleted&&it.friendId==MessageNotifications.role(notice)}!=true)stale+=id
+        }
+        MessageNotifications.cancel(manager){MessageNotifications.messageId(it) in stale}
     }
 }

@@ -39,7 +39,10 @@ class ChatReplyNotificationTest {
         }
     } })
 
-    private fun replies() = manager.activeNotifications.filter { it.tag == ChatReplyNotifications.TAG }
+    private fun replies() = manager.activeNotifications.filter { MessageNotifications.isChild(it.tag,ChatReplyNotifications.TAG) }
+    private fun summaries() = manager.activeNotifications.filter {
+        it.notification.group=="lianxu-role-$role" && it.notification.flags and Notification.FLAG_GROUP_SUMMARY!=0
+    }
     private fun waiting() = manager.activeNotifications.filter { it.notification.channelId == ChatRequestService.CHANNEL_ID }
     private suspend fun until(condition: () -> Boolean) = withTimeout(45_000) {
         while (!condition()) delay(100)
@@ -67,7 +70,7 @@ class ChatReplyNotificationTest {
                     test(scenario, vm)
                 } finally {
                     result.complete(TextChatResult.Failure(ChatFailure.NETWORK))
-                    replies().forEach { manager.cancel(it.tag, it.id) }
+                    ChatReplyNotifications.cancelForRole(app,role)
                 }
             }
         }
@@ -160,6 +163,52 @@ class ChatReplyNotificationTest {
         shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
         withContext(Dispatchers.Main) { until { vm.isReadingChat(role) } }
         until { replies().isEmpty() }
+    }
+
+    @Test fun sixBubblesGroupInOrderWithOneAlertAndAnyChildOpensTheChat()=chat{_,vm->
+        withContext(Dispatchers.Main){vm.open("home")}
+        val words=(1..6).map{"合成通知第 $it 句"}
+        val body=words.joinToString("\n\n")
+        result.complete(TextChatResult.Success(body))
+        settled(vm,TurnState.COMPLETED,body)
+        until{replies().size==6 && summaries().size==1}
+        val children=replies().sortedBy{it.notification.sortKey}
+        val saved=vm.turns.single().assistantMessageId
+        assertEquals(words,children.map{it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()})
+        assertTrue(children.all{MessageNotifications.messageId(it)==saved && it.notification.group=="lianxu-role-$role"})
+        assertTrue(children.zipWithNext().all{(a,b)->a.notification.`when`<b.notification.`when`})
+        assertEquals(List(5){Notification.GROUP_ALERT_SUMMARY}+Notification.GROUP_ALERT_CHILDREN,
+            children.map{it.notification.groupAlertBehavior})
+        assertEquals(Notification.GROUP_ALERT_CHILDREN,summaries().single().notification.groupAlertBehavior)
+        children[2].notification.contentIntent.send()
+        withContext(Dispatchers.Main){until{vm.isReadingChat(role)}}
+        until{replies().isEmpty() && summaries().isEmpty()}
+    }
+
+    @Test fun deletingOneMessageCancelsAllOfItsBubblesAndKeepsOtherMessages()=chat{_,vm->
+        withContext(Dispatchers.Main){vm.open("home")}
+        val body="第一气泡\n\n第二气泡\n\n第三气泡"
+        result.complete(TextChatResult.Success(body))
+        settled(vm,TurnState.COMPLETED,body)
+        val id=requireNotNull(vm.turns.single().assistantMessageId)
+        until{replies().size==3 && summaries().size==1}
+        val store=vm.processing.store
+        val ledger=ChatLedger(store)
+        val other=ledger.begin(role,"另一个话题","fixture")
+        assertTrue(ledger.finish(other.id,other.attempt,"保留的通知"))
+        val otherId=requireNotNull(ledger.all().last().assistantMessageId)
+        assertEquals(LocalResult.SUBMITTED,ChatReplyNotifications.post(store,other,otherId){false})
+        until{replies().size==4}
+        withContext(Dispatchers.Main){
+            val plan=SourceChanges(vm.processing).previewChatDeletion(role,setOf(id))
+            vm.deleteChatMessages(plan,false)
+        }
+        until{replies().size==1}
+        assertEquals(otherId,MessageNotifications.messageId(replies().single()))
+        val changes=SourceChanges(vm.processing)
+        changes.confirmChatDeletion(changes.previewChatDeletion(role,setOf(otherId)),false)
+        CompanionNotifications(app,store,CompanionRepository(store)).reconcile()
+        until{replies().isEmpty() && summaries().isEmpty()}
     }
 
     @Test fun visibleChatFinishesWithoutNotification() = chat { _, vm ->

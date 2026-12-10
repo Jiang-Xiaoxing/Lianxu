@@ -9,14 +9,9 @@ import android.content.Intent
 import android.net.Uri
 
 internal object ChatReplyNotifications {
-    fun matchesRole(tag: String?, role: String?, expected: String) = tag == TAG && role == expected
+    fun matchesRole(tag: String?, role: String?, expected: String) = MessageNotifications.isChild(tag,TAG) && role == expected
 
-    fun cancelForRole(context: Context, roleId: String) {
-        val manager = context.getSystemService(NotificationManager::class.java)
-        manager.activeNotifications.filter {
-            matchesRole(it.tag, it.notification.extras.getString(CompanionNotifications.ROLE), roleId)
-        }.forEach { manager.cancel(it.tag, it.id) }
-    }
+    fun cancelForRole(context: Context, roleId: String) = MessageNotifications.cancelForRole(context,roleId)
 
     const val TAG = "lianxu-chat-reply"
 
@@ -42,12 +37,17 @@ internal object ChatReplyNotifications {
         val message = store.message(messageId)?.takeIf { it.friendId == role && !it.deleted } ?: return LocalResult.NO_SAVED_MESSAGE
         val name = store.friends().find { it.id == role }?.name
         val notification = MessageNotifications.build(store, message, name, pending)
-        return withContext(Dispatchers.Main.immediate) {
+        val result=withContext(Dispatchers.Main.immediate) {
             if (reading?.invoke(role) == true) LocalResult.VISIBLE else {
-                manager.notify(TAG, messageId.toInt(), notification)
+                MessageNotifications.post(manager,TAG,message,notification)
                 LocalResult.SUBMITTED
             }
         }
+        if(result==LocalResult.SUBMITTED && store.message(messageId)!=message){
+            MessageNotifications.cancelMessages(context,role,setOf(messageId))
+            return LocalResult.NO_SAVED_MESSAGE
+        }
+        return result
     }
 }
 

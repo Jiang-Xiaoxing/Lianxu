@@ -505,9 +505,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             }
         }
         if(plan.bubble==null && notificationTarget in plan.ids)notificationTarget=null
-        val notifications=getApplication<Application>().getSystemService(android.app.NotificationManager::class.java)
-        plan.ids.forEach{notifications.cancel(ChatReplyNotifications.TAG,it.toInt())}
-        plan.bubble?.let{notifications.cancel(CompanionNotifications.TAG,it.id.toInt())}
+        MessageNotifications.cancelMessages(getApplication(),plan.role,plan.ids)
         companionNotifications.reconcile()
         reload()
     }

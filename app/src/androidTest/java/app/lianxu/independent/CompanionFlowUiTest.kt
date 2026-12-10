@@ -24,7 +24,7 @@ class CompanionFlowUiTest {
             check(key=="synthetic-key-only")
             if(fail)return TextChatResult.Failure(ChatFailure.NETWORK)
             val system=request.messages.filter{it.role=="system"}.joinToString{it.content}
-            if(system.contains("[companion.reconsider.v1]"))return TextChatResult.Success("""{"action":"send","reason":"合成事件已经结束，可以温和关心","text":"【合成回访】事情结束了，想说说今天吗？"}""")
+            if(system.contains("[companion.reconsider.v1]"))return TextChatResult.Success("""{"action":"send","reason":"合成事件已经结束，可以温和关心","text":"【合成回访】事情结束了。\n\n想说说今天吗？"}""")
             if(system.contains(ReviewBatchModel.HEADING)){
                 reviewCalls.incrementAndGet()
                 if(malformedRecord)return TextChatResult.Success("{\"records\":[]}")
@@ -224,8 +224,14 @@ class CompanionFlowUiTest {
         val receipt=runBlocking{repo.receipts("seed-lin").single{it.requestedAt!=null}}
         assertNull(receipt.readAt)
         val manager=context.getSystemService(NotificationManager::class.java)
-        ui.waitUntil(10000){manager.activeNotifications.any{it.tag==CompanionNotifications.TAG&&it.id==receipt.messageId.toInt()}}
-        val active=manager.activeNotifications.single{it.tag==CompanionNotifications.TAG}
+        fun children()=manager.activeNotifications.filter{
+            MessageNotifications.isChild(it.tag,CompanionNotifications.TAG)&&MessageNotifications.messageId(it)==receipt.messageId
+        }.sortedBy{it.notification.sortKey}
+        ui.waitUntil(10000){children().size==2}
+        val active=children().last()
+        assertEquals(listOf("【合成回访】事情结束了。","想说说今天吗？"),children().map{
+            it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
+        })
         assertEquals(receipt.messageId.toInt(),active.id)
         shell("cmd statusbar expand-notifications")
         InstrumentationRegistry.getInstrumentation().uiAutomation.waitForIdle(300,5000)
@@ -237,13 +243,15 @@ class CompanionFlowUiTest {
         ui.onNodeWithTag("message-${receipt.messageId}").assertIsDisplayed()
         ui.waitUntil(10000){runBlocking{repo.receipts("seed-lin").single{it.messageId==receipt.messageId}.readAt!=null}}
         ui.waitUntil(10000){vm().companionReceipts.firstOrNull{it.messageId==receipt.messageId}?.readAt!=null}
+        ui.waitUntil(10000){children().isEmpty() && manager.activeNotifications.none{it.notification.group=="lianxu-role-seed-lin"}}
         assertNotNull(runBlocking{repo.receipts("seed-lin").single{it.messageId==receipt.messageId}.clickedAt})
         ui.onNodeWithTag("read-${receipt.messageId}").assertTextEquals("已读")
         shot("03-notification-opens-own-message-read")
         ui.runOnIdle{vm().open("chat","seed-an")};ui.activityRule.scenario.recreate()
         ui.waitUntil(10000){vm().page=="chat"&&vm().activeId=="seed-an"}
-        open();ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag("message-${receipt.messageId}"))
-        ui.onNodeWithTag("message-${receipt.messageId}").performTouchInput{longClick()}
+        val firstBubble="bubble-${receipt.messageId}-0"
+        open();ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag(firstBubble))
+        ui.onNodeWithTag(firstBubble,useUnmergedTree=true).performTouchInput{longClick()}
         ui.onNodeWithTag("chat-menu-copy").assertIsDisplayed()
         ui.onNodeWithTag("chat-menu-quote").assertIsDisplayed()
         ui.onNodeWithText("这条消息的使用方式").assertDoesNotExist()
