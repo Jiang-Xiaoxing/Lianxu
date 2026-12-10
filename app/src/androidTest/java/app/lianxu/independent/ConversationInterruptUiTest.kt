@@ -41,7 +41,8 @@ class ConversationInterruptUiTest {
         // NonCancellable runner cleanup has finished. Do not add a production testing API.
         lateinit var firstJob:Job
         ui.runOnIdle{
-            val runner=AppState::class.java.getDeclaredField("runner").apply{isAccessible=true}.get(vm)
+            val binding=AppState::class.java.getDeclaredField("chatBinding").apply{isAccessible=true}.get(vm) as ChatRunnerBinding
+            val runner=binding.runner
             val jobs=ConversationRunner::class.java.getDeclaredField("jobs").apply{isAccessible=true}.get(runner) as Map<*,*>
             firstJob=requireNotNull(jobs["seed-lin"] as? Job)
         }

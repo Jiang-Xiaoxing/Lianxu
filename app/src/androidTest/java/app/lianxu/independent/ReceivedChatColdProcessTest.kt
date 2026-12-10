@@ -44,6 +44,7 @@ class ReceivedChatColdProcessTest {
                 r.copy(replyLayout=OrderedChatReply.encode(parts),sticker=StickerSnapshot(entry.hash,"挥手","manual"))
             }else r
             assertTrue(l.saveReceived(t,receipt,ChatAttemptLease()){true})
+            if(withSticker)assertTrue(l.recordSpoken(t.id,t.attempt,"第一段",AppMutationGate.epoch(),stickerShown=true))
             if(innerMode=="corrected")assertTrue(companion.editInner("a","proof","correct"))
             if(withSticker) Stickers.remove(store,Stickers.list(store.readableDatabase).map { it.id }.toSet())
             store.savePreference("proof-pid",android.os.Process.myPid().toString())
@@ -65,12 +66,14 @@ class ReceivedChatColdProcessTest {
                 CompanionRepository(store).checkContinuity(CompanionRuntime.owner)
                 withContext(Dispatchers.Main.immediate){
                     runner.restoreReceived()
-                    if(!withSticker && innerMode!="corrected") {
-                        withTimeout(12000){while(runner.previews["a"]?.bubbles?.size!=2){
+                    if(innerMode!="corrected") {
+                        val total=if(withSticker)3 else 2
+                        withTimeout(12000){while(runner.previews["a"]?.bubbles?.size!=total){
                             val turn=ledger.all().last();assertEquals("local recovery: "+turn.failure,TurnState.PENDING,turn.state);delay(20)
                         }}
                         val view=requireNotNull(runner.previews["a"])
-                        assertEquals(0,view.visible);runner.acknowledge("a",view.turnId,view.attempt,2)
+                        assertEquals(if(withSticker)2 else 0,view.visible)
+                        runner.acknowledge("a",view.turnId,view.attempt,total,ordered=withSticker)
                     }
                     withTimeout(12000){while("a" in runner.sending)delay(20)}
                 }

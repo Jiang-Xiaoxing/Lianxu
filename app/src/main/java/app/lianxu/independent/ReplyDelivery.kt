@@ -8,13 +8,18 @@ internal class ReplyDelivery {
     private var current = emptyList<String>()
     private var shown = 0
     private var finished = false
-    private var stickerFinalized = false
+    var orderedParts: List<ReplyPart>? = null
+        private set
+    private var orderedShown = 0
     private var stopped = false
     private var restored = emptyList<String>()
     val completed = CompletableDeferred<Unit>()
     val bubbles get() = earlier + current
-    val visible get() = earlier.size + shown
-    val spoken get() = (earlier + current.take(shown)).joinToString("\n\n")
+    val visible get() = if (orderedParts == null) earlier.size + shown else orderedShown
+    val pacingSegments get() = orderedParts?.map { it.text } ?: bubbles
+    val shownParts get() = orderedParts?.take(orderedShown)
+    val spoken get() = shownParts?.let(OrderedChatReply::body) ?: (earlier + current.take(shown)).joinToString("\n\n")
+    val transcript get() = orderedParts?.let(OrderedChatReply::body) ?: bubbles.joinToString("\n\n")
 
     fun restore(text:String) {
         check(earlier.isEmpty()&&current.isEmpty())
@@ -32,6 +37,17 @@ internal class ReplyDelivery {
         earlier+=bubbles.take(count)
         current=bubbles.drop(count)
         finished=true
+        settle()
+    }
+
+    fun restoreSticker(parts: List<ReplyPart>, spoken: String, stickerShown: Boolean) {
+        val count = (0..parts.size).firstOrNull { count ->
+            val prefix = parts.take(count)
+            OrderedChatReply.body(prefix) == spoken && prefix.any { it.sticker } == stickerShown
+        } ?: error("stored_reply_prefix_mismatch")
+        orderedParts = parts
+        orderedShown = count
+        finished = true
         settle()
     }
 
@@ -75,10 +91,13 @@ internal class ReplyDelivery {
         val finalTail=if(keepSpoken) published.map { ReplyPart(it,false) } + tail.drop(shown) else tail
         val finalParts=earlier.dropLast(overlap).map { ReplyPart(it,false) } + if(keepSpoken) finalTail else planned
         if(sticker!=null && OrderedChatReply.body(finalParts).length>16000)return null
-        // Only text can have streamed. Structured media is published with the final transaction.
+        // The streamed prefix is already visible. Stickers join the same sequence at their final position.
         current=finalTail.filterNot { it.sticker }.map { it.text }
+        if(sticker!=null) {
+            orderedShown = earlier.size + shown
+            orderedParts = finalParts
+        }
         finished=true
-        stickerFinalized=sticker!=null
         settle()
         return finalParts
     }
@@ -88,11 +107,13 @@ internal class ReplyDelivery {
         earlier += current.take(shown)
         current = emptyList(); shown = 0; finished = false
     }
-    fun acknowledge(count: Int) {
-        if (stopped || stickerFinalized) return
-        shown = maxOf(shown, (count - earlier.size).coerceIn(0, current.size))
+    fun acknowledge(count: Int, ordered: Boolean = orderedParts != null) {
+        if (stopped || ordered != (orderedParts != null)) return
+        val parts = orderedParts
+        if(parts != null) orderedShown = maxOf(orderedShown, count.coerceIn(0,parts.size))
+        else shown = maxOf(shown, (count - earlier.size).coerceIn(0, current.size))
         settle()
     }
     fun stop(): String { stopped = true; return spoken }
-    private fun settle() { if (finished && shown == current.size) completed.complete(Unit) }
+    private fun settle() { if (finished && visible == (orderedParts?.size ?: earlier.size + current.size)) completed.complete(Unit) }
 }

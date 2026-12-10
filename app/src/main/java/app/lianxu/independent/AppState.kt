@@ -208,7 +208,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val chatPreview get()=runner.previews[activeId]
     val busy get()=saving||chatSending
     val chatInputAvailable get()=!saving
-    internal fun replyShown(role:String,turn:String,attempt:Int,count:Int)=runner.acknowledge(role,turn,attempt,count)
+    internal fun replyShown(role:String,turn:String,attempt:Int,count:Int,ordered:Boolean)=runner.acknowledge(role,turn,attempt,count,ordered)
     fun stopReply(role:String)=runner.stop(role)
     private val generator=OriginalRoleGenerator(diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
     private val gate = SearchGate()
@@ -505,7 +505,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             }
         }
         if(plan.bubble==null && notificationTarget in plan.ids)notificationTarget=null
-        MessageNotifications.cancelMessages(getApplication(),plan.role,plan.ids)
+        MessageNotifications.cancelMessages(store,plan.role,plan.ids)
         companionNotifications.reconcile()
         reload()
     }

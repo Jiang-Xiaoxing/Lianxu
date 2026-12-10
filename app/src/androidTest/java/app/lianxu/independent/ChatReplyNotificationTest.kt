@@ -96,7 +96,7 @@ class ChatReplyNotificationTest {
         settled(vm,TurnState.COMPLETED,"")
         until { replies().size==1 }
         val entry=replies().single()
-        assertEquals(vm.turns.single().assistantMessageId,entry.id.toLong())
+        assertEquals(vm.turns.single().assistantMessageId,MessageNotifications.targetMessageId(vm.processing.store,entry))
         assertEquals("[表情：挥手]",entry.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
     }
     @Test fun backgroundSavesThenPostsOneRoleMessage() = chat { _, vm ->
@@ -106,7 +106,7 @@ class ChatReplyNotificationTest {
         settled(vm, TurnState.COMPLETED)
         until { replies().size == 1 }
         val entry = replies().single()
-        assertEquals(vm.turns.single().assistantMessageId, entry.id.toLong())
+        assertEquals(vm.turns.single().assistantMessageId, MessageNotifications.targetMessageId(vm.processing.store,entry))
         assertEquals(Notification.CATEGORY_MESSAGE, entry.notification.category)
         assertEquals(CompanionNotifications.CHANNEL, entry.notification.channelId)
         assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(entry.notification.channelId).importance)
@@ -167,22 +167,78 @@ class ChatReplyNotificationTest {
 
     @Test fun sixBubblesGroupInOrderWithOneAlertAndAnyChildOpensTheChat()=chat{_,vm->
         withContext(Dispatchers.Main){vm.open("home")}
-        val words=(1..6).map{"合成通知第 $it 句"}
+        val words=(1..6).map{"合成通知第 $it 句："+"用于核对逐条出现的速度。".repeat(4)}
         val body=words.joinToString("\n\n")
         result.complete(TextChatResult.Success(body))
+        until { replies().size==1 && summaries().size==1 }
+        val firstSeen=android.os.SystemClock.elapsedRealtime()
+        val firstPostedAt=replies().single().postTime
+        assertEquals(Notification.GROUP_ALERT_CHILDREN,replies().single().notification.groupAlertBehavior)
+        assertTrue(waiting().isNotEmpty())
+        until { replies().size==2 }
+        assertTrue(android.os.SystemClock.elapsedRealtime()-firstSeen>=1600)
+        assertEquals(listOf(Notification.GROUP_ALERT_CHILDREN,Notification.GROUP_ALERT_SUMMARY),
+            replies().sortedBy{it.notification.sortKey}.map{it.notification.groupAlertBehavior})
         settled(vm,TurnState.COMPLETED,body)
         until{replies().size==6 && summaries().size==1}
         val children=replies().sortedBy{it.notification.sortKey}
         val saved=vm.turns.single().assistantMessageId
         assertEquals(words,children.map{it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()})
-        assertTrue(children.all{MessageNotifications.messageId(it)==saved && it.notification.group=="lianxu-role-$role"})
+        assertTrue(children.all{MessageNotifications.targetMessageId(vm.processing.store,it)==saved && it.notification.group=="lianxu-role-$role"})
         assertTrue(children.zipWithNext().all{(a,b)->a.notification.`when`<b.notification.`when`})
-        assertEquals(List(5){Notification.GROUP_ALERT_SUMMARY}+Notification.GROUP_ALERT_CHILDREN,
+        assertEquals(firstPostedAt,children.first().postTime)
+        assertEquals(listOf(Notification.GROUP_ALERT_CHILDREN)+List(5){Notification.GROUP_ALERT_SUMMARY},
             children.map{it.notification.groupAlertBehavior})
         assertEquals(Notification.GROUP_ALERT_CHILDREN,summaries().single().notification.groupAlertBehavior)
         children[2].notification.contentIntent.send()
         withContext(Dispatchers.Main){until{vm.isReadingChat(role)}}
         until{replies().isEmpty() && summaries().isEmpty()}
+    }
+
+    @Test fun awayDeliveryCountsStickerAndMergesTheTailIntoBubbleEight()=chat(sticker=true){_,vm->
+        withContext(Dispatchers.Main){vm.open("home")}
+        val lines=(1..10).map { "通知第 $it 句" }
+        val segments=org.json.JSONArray().apply {
+            lines.forEachIndexed { i,line ->
+                if(i==2)put(org.json.JSONObject().put("type","sticker").put("id","S1"))
+                put(org.json.JSONObject().put("type","text").put("text",line))
+            }
+        }
+        result.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,
+            org.json.JSONObject().put("segments",segments).toString()))))
+        until { replies().size==1 }
+        assertTrue(waiting().isNotEmpty())
+        settled(vm,TurnState.COMPLETED,lines.joinToString("\n\n"))
+        until { replies().size==8 }
+        val ordered=lines.take(2)+"[表情：挥手]"+lines.drop(2)
+        assertEquals(ordered.take(7)+ordered.drop(7).joinToString("\n"),
+            replies().sortedBy{it.notification.sortKey}.map{it.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()})
+        assertEquals(2,vm.messages.single{it.id==vm.turns.single().assistantMessageId}.stickerPosition)
+    }
+
+    @Test fun tappingPendingNoticeHandsOffToChatAndLeavingContinuesAtNextBubble()=chat { _,vm ->
+        withContext(Dispatchers.Main){vm.open("home")}
+        val lines=(1..6).map{"接力第 $it 句："+"用于核对在切换页面之后的气泡顺序。".repeat(3)}
+        val body=lines.joinToString("\n\n")
+        result.complete(TextChatResult.Success(body))
+        until { replies().size==1 }
+        val first=replies().single()
+        assertEquals(vm.turns.single().userMessageId,MessageNotifications.messageId(first))
+        first.notification.contentIntent.send()
+        withContext(Dispatchers.Main){until{vm.isReadingChat(role)}}
+        until { replies().isEmpty() && summaries().isEmpty() }
+        withContext(Dispatchers.Main){
+            until { vm.chatPreview?.visible==2 }
+            assertEquals(TurnState.PENDING,vm.turns.single().state)
+        }
+        shell("input keyevent KEYCODE_HOME")
+        withContext(Dispatchers.Main){until{!vm.isReadingChat(role)}}
+        until { replies().size==1 }
+        assertEquals(lines[2],replies().single().notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        settled(vm,TurnState.COMPLETED,body)
+        until { replies().size==4 }
+        assertEquals(lines.drop(2),replies().sortedBy{it.notification.sortKey}
+            .map{it.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()})
     }
 
     @Test fun deletingOneMessageCancelsAllOfItsBubblesAndKeepsOtherMessages()=chat{_,vm->
@@ -280,6 +336,20 @@ class ChatReplyNotificationTest {
         settled(vm, TurnState.SUPERSEDED)
         result.complete(TextChatResult.Success(reply))
         assertTrue(replies().isEmpty())
+    }
+
+    @Test fun stoppingFromTheServiceDuringPacingKeepsOnlyTheNotifiedPrefix()=chat{_,vm->
+        withContext(Dispatchers.Main){vm.open("home")}
+        val first="先发这一条。"
+        result.complete(TextChatResult.Success(first+"\n\n"+"这个尾部不应送达。".repeat(10)))
+        until { replies().size==1 && waiting().isNotEmpty() }
+        val postedAt=replies().single().postTime
+        waiting().single().notification.actions.single().actionIntent.send()
+        settled(vm,TurnState.SUPERSEDED)
+        val saved=requireNotNull(vm.turns.single().assistantMessageId)
+        assertEquals(first,vm.messages.single{it.id==saved}.text)
+        assertEquals(saved,MessageNotifications.targetMessageId(vm.processing.store,replies().single()))
+        assertEquals(postedAt,replies().single().postTime)
     }
 
     private fun shell(command: String): String =

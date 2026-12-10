@@ -270,16 +270,16 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     ).use{it.moveToFirst()}
     suspend fun fail(id:String,attempt:Int,error:ChatFailure,detail:String="",meta:ChatFailureMeta?=null,partialReasoning:String="")=transition(id,attempt,TurnState.FAILED,error,detail,meta,partialReasoning)
     suspend fun cancel(id:String,attempt:Int,partialReasoning:String="")=transition(id,attempt,TurnState.CANCELLED,null,partialReasoning=partialReasoning)
-    internal suspend fun completedMessageId(expected:ChatTurn):Long? = withContext(Dispatchers.IO) {
+    internal suspend fun deliveredMessageId(expected:ChatTurn,state:TurnState=TurnState.COMPLETED):Long? = withContext(Dispatchers.IO) {
         turn(store.readableDatabase, expected.id)?.takeIf {
-            it.state == TurnState.COMPLETED && it.attempt == expected.attempt && it.friendId == expected.friendId
+            it.state == state && it.attempt == expected.attempt && it.friendId == expected.friendId
         }?.assistantMessageId
     }
     internal suspend fun spoken(id:String):String=withContext(Dispatchers.IO){
         store.readableDatabase.rawQuery("SELECT m.body FROM chat_turns t JOIN messages m ON m.id=t.assistant_message_id WHERE t.id=?",arrayOf(id)).use{if(it.moveToFirst())it.getString(0)else ""}
     }
     /** A UI acknowledgement is saved independently of network success and accounting. */
-    internal suspend fun recordSpoken(id:String,attempt:Int,text:String,expectedEpoch:Long,configUnchanged:()->Boolean={true},lease:ChatAttemptLease?=null)=withContext(Dispatchers.IO){
+    internal suspend fun recordSpoken(id:String,attempt:Int,text:String,expectedEpoch:Long,configUnchanged:()->Boolean={true},lease:ChatAttemptLease?=null,stickerShown:Boolean=false)=withContext(Dispatchers.IO){
         // Same order as completion and repository/tool writes: mutation gate, then attempt.
         // Neither side can hold the attempt while waiting for the other side's mutation gate.
         val write={atomic{db->
@@ -287,7 +287,16 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val t=turn(db,id)?:return@atomic false
         if(t.attempt!=attempt||t.state !in setOf(TurnState.PENDING,TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED))return@atomic false
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
-        saveSpoken(db,t,text);true
+        saveSpoken(db,t,text)
+        if(stickerShown){
+            val args=arrayOf(id,attempt.toString())
+            val payload=db.rawQuery("SELECT payload FROM received_chat_replies WHERE turn_id=? AND attempt=?",args)
+                .use{if(it.moveToFirst())org.json.JSONObject(it.getString(0)) else null}
+            if(payload!=null)db.update("received_chat_replies",ContentValues().apply{
+                put("payload",payload.put("stickerShown",true).toString())
+            },"turn_id=? AND attempt=?",args)
+        }
+        true
         }}
         AppMutationGate.read{if(lease==null)write()else lease.guard(write)}
     }
@@ -305,12 +314,18 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         return message
     }
     /** End a user-stopped reply without inventing an assistant message for its unseen tail. */
-    internal suspend fun interrupt(id:String,attempt:Int,spoken:String,preserveWait:Boolean=false,partialReasoning:String="")=withContext(Dispatchers.IO){atomic{db->
+    internal suspend fun interrupt(id:String,attempt:Int,spoken:String,preserveWait:Boolean=false,partialReasoning:String="",
+        sticker:StickerSnapshot?=null,parts:List<ReplyPart>?=null)=withContext(Dispatchers.IO){atomic{db->
         val t=turn(db,id)?:return@atomic false
         if(t.attempt!=attempt||t.state !in setOf(TurnState.PENDING,TurnState.CANCELLED,TurnState.FAILED))return@atomic false
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
         if(preserveWait && ChatImages.setting(db,ReplyDelay.WAIT_PREFIX+t.friendId).startsWith(t.id+":"))return@atomic false
-        val message=saveSpoken(db,t,spoken)
+        val position=parts?.indexOfFirst { it.sticker }?.takeIf { it>=0 && sticker!=null }
+        val message=saveSpoken(db,t,spoken,allowEmpty=position!=null)
+        if(position!=null){
+            Stickers.attachAssistant(db,t.friendId,requireNotNull(message),position,requireNotNull(sticker))
+            OrderedChatReply.save(db,id,OrderedChatReply.encode(requireNotNull(parts)))
+        }
         db.update("chat_turns",ContentValues().apply{
             put("state",TurnState.SUPERSEDED.name);putNull("error_code")
             if(message==null)putNull("assistant_message_id")else put("assistant_message_id",message)

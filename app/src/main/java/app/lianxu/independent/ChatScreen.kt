@@ -353,13 +353,13 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val time=remember{SimpleDateFormat("HH:mm",Locale.getDefault())}
     // The attempt owns delivered bubbles, so switching pages never releases an unseen tail.
     val pacedTurn=preview?.turnId
-    var pacedShown by remember(friend.id,preview?.turnId,preview?.attempt){mutableIntStateOf(preview?.visible?:0)}
-    LaunchedEffect(pacedTurn,preview?.attempt,preview?.bubbles?.size,preview?.visible,pacedShown){
+    var pacedShown by remember(friend.id,preview?.turnId,preview?.attempt,preview?.sticker){mutableIntStateOf(preview?.visible?:0)}
+    LaunchedEffect(pacedTurn,preview?.attempt,preview?.bubbles?.size,preview?.visible,pacedShown,lifecycleState,preview?.sticker,preview?.lastShownAt){
         val p=preview?:return@LaunchedEffect
         if(pacedShown<p.visible)pacedShown=p.visible
-        if(pacedShown<p.bubbles.size&&pacedShown<=p.visible){
-            kotlinx.coroutines.delay(ReplyPacing.waitBefore(pacedShown,p.bubbles))
-            pacedShown++
+        if(vm.isReadingChat(friend.id)&&pacedShown<p.bubbles.size&&pacedShown<=p.visible){
+            kotlinx.coroutines.delay(ReplyPacing.remaining(pacedShown,p.bubbles,p.lastShownAt,android.os.SystemClock.elapsedRealtime()))
+            if(vm.isReadingChat(friend.id))pacedShown++
         }
     }
     val summaryRoles by vm.processing.store.memorySummary.roles.collectAsState()
@@ -582,7 +582,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
-                                if(turn.state==TurnState.PENDING && vm.chatReplyStarted)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
+                                if(turn.state==TurnState.PENDING && vm.chatReplyStarted)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance,store=vm.processing.store){count,ordered->vm.replyShown(friend.id,turn.id,turn.attempt,count,ordered)}
                                 else Column(Modifier.width(width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null){
                                     ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
                                     ChatToolActivities(turn.toolActivities,loadRecall=recallReader)

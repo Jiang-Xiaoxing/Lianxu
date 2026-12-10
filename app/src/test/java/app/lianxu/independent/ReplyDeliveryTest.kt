@@ -30,8 +30,37 @@ class ReplyDeliveryTest {
         assertLayout(delivery,delivery.finishOrdered(rewritten,body),body)
         val unshown=ReplyDelivery().also { it.update(body.joinToString("\n\n")) }
         assertLayout(unshown,unshown.finishOrdered(rewritten,body),listOf("另写的话"))
-        unshown.acknowledge(1) // The old preview's pending layout callback cannot publish either draft.
+        unshown.acknowledge(1,ordered=false) // A callback from the replaced text layout cannot publish the new draft.
         assertEquals("",unshown.stop())
+    }
+
+    @Test fun orderedStickerCountsAsABubbleWithoutAddingTextToTheSpokenPrefix() {
+        val first=ReplyPart("已显示",false)
+        val tail=ReplyPart("未显示",false)
+        val parts=listOf(first,sticker,tail)
+        for(count in 0..parts.size){
+            val delivery=ReplyDelivery()
+            assertEquals(parts,delivery.finishOrdered(parts))
+            for(index in 1..count)delivery.acknowledge(index)
+            assertEquals(count,delivery.visible)
+            assertEquals(parts.take(count),delivery.shownParts)
+            assertEquals(OrderedChatReply.body(parts.take(count)),delivery.stop())
+            delivery.acknowledge(parts.size)
+            assertEquals(count,delivery.visible)
+        }
+    }
+
+    @Test fun receiptRestoresLeadingStickerEvenWhenTheSpokenBodyIsEmpty(){
+        val parts=listOf(sticker,ReplyPart("后面这句",false))
+        val d=ReplyDelivery()
+        d.restoreSticker(parts,"",stickerShown=true)
+        assertEquals(1,d.visible)
+        assertEquals(listOf(sticker),d.shownParts)
+        assertFalse(d.completed.isCompleted)
+        assertEquals("后面这句",d.transcript)
+        d.acknowledge(2)
+        assertTrue(d.completed.isCompleted)
+        assertEquals("后面这句",d.spoken)
     }
 
     @Test fun sameResponseTextDoesNotConsumePreviousRoundAndRestoredPrefixIsReused() {

@@ -47,7 +47,7 @@ internal object MessageNotifications {
             if (image) "发来了一张图片" else "收到新消息"
         }
 
-    private const val MAX_BUBBLES=8
+    const val MAX_BUBBLES=8
     private const val SUMMARY_TAG="lianxu-role-summary:"
 
     fun bubbles(message:Message,layout:String?):List<String> {
@@ -66,6 +66,20 @@ internal object MessageNotifications {
     internal fun messageId(notice:StatusBarNotification)=
         notice.notification.extras.getLong(CompanionNotifications.MESSAGE,notice.id.toLong())
 
+    private fun isPaced(notice:StatusBarNotification)=notice.tag?.startsWith(ChatReplyNotifications.PACED_TAG)==true
+
+    // Paced notifications keep their original user-message anchor. The reply ID may be created later.
+    suspend fun targetMessageId(store:Store,notice:StatusBarNotification):Long {
+        val anchor=messageId(notice)
+        if(!isPaced(notice))return anchor
+        return withContext(Dispatchers.IO){
+            store.readableDatabase.rawQuery("SELECT assistant_message_id FROM chat_turns WHERE user_message_id=? AND friend_id=?",
+                arrayOf(anchor.toString(),role(notice).orEmpty())).use { cursor ->
+                if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getLong(0) else anchor
+            }
+        }
+    }
+
     private fun group(role:String)="lianxu-role-$role"
     private fun childTag(base:String,index:Int)=if(index==0)base else "$base-bubble-$index"
 
@@ -76,30 +90,43 @@ internal object MessageNotifications {
             ON p.key=?||t.id WHERE t.friend_id=? AND t.assistant_message_id=?""",
             arrayOf(OrderedChatReply.PREFIX,message.friendId,message.id.toString())).use{if(it.moveToFirst())it.getString(0)else null}
         val bodies=bubbles(message,layout)
-        val bitmap = runCatching {
-            val bytes = RoleAssets(ProcessingRepository(store)).avatar(message.friendId)?.bytes
-            avatar(bytes?.let { decodeAvatar(it, 128) })
-        }.getOrNull()
-        fun notification(body:String)=Notification.Builder(store.applicationContext, CompanionNotifications.CHANNEL)
+        val bitmap = roleAvatar(store,message.friendId)
+        fun notification(body:String)=builder(store.applicationContext,message.friendId,message.id,name,pending,bitmap,body)
+        val children=bodies.mapIndexed{index,body->notification(body)
+            .setWhen(message.created+index)
+            .setSortKey(sortKey(message.id,index))
+            .setGroupAlertBehavior(if(index==bodies.lastIndex)Notification.GROUP_ALERT_CHILDREN else Notification.GROUP_ALERT_SUMMARY)
+            .build()}
+        val summary=notification("角色发来新消息").setGroupSummary(true)
+            .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN).setWhen(message.created+bodies.lastIndex).build()
+        Batch(children,summary)
+    }
+
+    suspend fun roleAvatar(store:Store,role:String):Bitmap? = runCatching {
+        val bytes = RoleAssets(ProcessingRepository(store)).avatar(role)?.bytes
+        avatar(bytes?.let { decodeAvatar(it, 128) })
+    }.getOrNull()
+
+    fun sortKey(id:Long,index:Int)=id.toString().padStart(19,'0')+"-"+index.toString().padStart(2,'0')
+
+    fun builder(context:Context,role:String,id:Long,name:String?,pending:PendingIntent,bitmap:Bitmap?,body:String)=
+        Notification.Builder(context, CompanionNotifications.CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
             .setLargeIcon(bitmap)
             .setContentTitle(name?.takeIf { it.isNotBlank() } ?: "恋叙")
             .setContentText(body).setStyle(Notification.BigTextStyle().bigText(body))
             .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setShowWhen(true).setGroup(group(message.friendId))
+            .setShowWhen(true).setGroup(group(role))
             .addExtras(Bundle().apply {
-                putString(CompanionNotifications.ROLE,message.friendId)
-                putLong(CompanionNotifications.MESSAGE,message.id)
+                putString(CompanionNotifications.ROLE,role)
+                putLong(CompanionNotifications.MESSAGE,id)
             })
-        val children=bodies.mapIndexed{index,body->notification(body)
-            .setWhen(message.created+index)
-            .setSortKey(message.id.toString().padStart(19,'0')+"-"+index.toString().padStart(2,'0'))
-            .setGroupAlertBehavior(if(index==bodies.lastIndex)Notification.GROUP_ALERT_CHILDREN else Notification.GROUP_ALERT_SUMMARY)
-            .build()}
-        val summary=notification("角色发来新消息").setGroupSummary(true)
-            .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN).setWhen(message.created+bodies.lastIndex).build()
-        Batch(children,summary)
+
+    @Synchronized fun postPaced(manager:NotificationManager,role:String,tag:String,id:Int,child:Notification,summary:Notification?) {
+        val summaryTag=SUMMARY_TAG+role
+        if(summary!=null && manager.activeNotifications.none{it.tag==summaryTag})manager.notify(summaryTag,0,summary)
+        manager.notify(tag,id,child)
     }
 
     @Synchronized fun post(manager:NotificationManager,base:String,message:Message,batch:Batch) {
@@ -119,9 +146,11 @@ internal object MessageNotifications {
         cancel(manager){role(it)==role}
     }
 
-    fun cancelMessages(context:Context,role:String,ids:Set<Long>) {
-        val manager=context.getSystemService(NotificationManager::class.java)
-        cancel(manager){role(it)==role&&messageId(it) in ids}
+    suspend fun cancelMessages(store:Store,role:String,ids:Set<Long>) {
+        val manager=store.applicationContext.getSystemService(NotificationManager::class.java)
+        val pacedAnchors=manager.activeNotifications.filter { isPaced(it)&&role(it)==role }.distinctBy(::messageId)
+            .filter { targetMessageId(store,it) in ids }.mapTo(hashSetOf(),::messageId)
+        cancel(manager){role(it)==role&&(messageId(it) in ids || isPaced(it)&&messageId(it) in pacedAnchors)}
     }
 
     @Synchronized fun cancel(manager:NotificationManager,remove:(StatusBarNotification)->Boolean) {
