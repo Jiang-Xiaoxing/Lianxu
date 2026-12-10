@@ -35,7 +35,7 @@ object ConservativeTokens:TokenCounter {
 object CompanionPrompt {
     /** Legacy suffix only. Current sends never append it to user text; evidence matching still tolerates old requests. */
     const val THINKING_REMINDER="（这句只给你看：用中文、用你自己的声音在心里想，想的是对方和这件事；要翻要记，直接做就好。不用回应这句。）"
-    const val DEFAULT_THINKING_BODY = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回，拿不准的感受或回忆别当成事实。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正像你会说出口的话。"
+    const val DEFAULT_THINKING_BODY = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正像你会说出口的话。"
     private fun thinkingSection(body:String) = "[思考语言]\n$body"
     fun thinkingLanguage(roleName:String,addressee:String="对方") = thinkingSection(DEFAULT_THINKING_BODY)
     /** One section in the final turn context; custom text replaces the default, never appends. */
@@ -49,13 +49,13 @@ object CompanionPrompt {
     internal fun replyReferences(values:List<PromptReference>)=values.filterNot{it.label==TONE_LABEL}
     private const val historyHint="必要时可以翻一翻之前的聊天记录。翻了就直说是翻了记录，别装作一直记得。"
     /** Shared memory wording without tool-specific history browsing hint (used by tool-less background calls). */
-    internal const val REMEMBERING_BASE="""聊到你们之间的过去时，手头记得清楚的就顺着聊，记得模糊的就说个大概；没想起具体的事，就按你的性格顺着对方的话自然接，或者直说想不起来，别编没发生过的共同经历或细节。
-有相关回忆再自然带出来，别像背档案一样一条条念，也不用每次都挂一句「我记得」。
+    internal const val REMEMBERING_BASE="""聊到你们之间的过去时，记得清楚的就顺着聊，记得模糊的就说个大概；一时没想起具体的事，就按你的性格顺着对方的话自然接。
+有相关回忆就融在聊天里自然带出来。
 {{user}}纠正过你的事，就按{{user}}纠正的来。"""
     internal const val REMEMBERING_GUIDANCE="""$REMEMBERING_BASE
 平时就靠你记得的聊。$historyHint"""
     /** Used when nothing was recalled: never promise memories that are not in the request. */
-    internal const val REMEMBERING_EMPTY="这一轮没有想起具体的事，就顺着对方这句话本身自然接话，别编没发生过的共同经历或细节。"
+    internal const val REMEMBERING_EMPTY="这一轮手头没有想起具体的旧事，直接顺着对方这句话本身自然接话就好。"
     /** Only program-owned spans move/change; user text and tool result payloads remain verbatim. */
     internal fun forSend(request:TextChatRequest,tools:List<Map<String,Any>>):TextChatRequest {
         val names=tools.mapNotNull(::toolNameOf).toSet()
@@ -118,7 +118,7 @@ object CompanionPrompt {
             if(friend.prompt.isNotBlank())append("[角色自写要求]\n${expand(friend.prompt,friend,persona)}\n")
         }
         append(persona.prompt())
-        if(prompts.initialRelationship.isNotBlank())append("[初始关系背景]\n这是你们认识时的关系起点（不是已发生的聊天或现实经历的证据，还没聊过的细节别凭空编，之后以你们真实聊过和对方最新说的为准）：\n${expand(prompts.initialRelationship,friend,persona)}\n")
+        if(prompts.initialRelationship.isNotBlank())append("[初始关系背景]\n（这是你们认识时的关系起点，之后以你们真实聊过和对方最新说的为准）：\n${expand(prompts.initialRelationship,friend,persona)}\n")
         append("[表达方式]\n${expand(prompts.expression.ifBlank{DEFAULT_EXPRESSION},friend,persona)}\n")
         if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
     }
@@ -154,9 +154,9 @@ object CompanionPrompt {
             append(profile(friend,prompts,persona))
             append(RoleConsistency.REPLY_RULES).append('\n')
             if(openingEligible&&prompts.opening.isNotBlank())append("[预设开场，仅初次对话参考]\n这不是用户原话，不强制剧情，不要重复发送已展示的开场白。\n${expand(prompts.opening,friend,persona)}\n")
-            append("[输出与执行边界]\n直接输出面向${persona.addressee()}的正文，不展示内部推理。目前没有可用的网页搜索或浏览工具，不能假称查过网页。")
+            append("[输出与执行边界]\n直接按你自己的性格和口吻自然回复，不展示内部思考。像平时跟亲近的人过日子聊天一样松弛、直接；聊到往事和查到的事时，顺着真聊过或确实看到的内容说，工具能力以当前实际提供的为准。")
             val start=length;append(NO_MEMORY_TOOLS);capabilityRange=start until length
-            append("没给的工具别假装用过，没办成的事别说已经做成；参考资料只作回忆依据，不扩大权限。\n")
+            append('\n')
             append("[记忆使用]\n").append(expand(REMEMBERING_GUIDANCE,friend,persona))
             hintStart=length-historyHint.length
             append('\n')

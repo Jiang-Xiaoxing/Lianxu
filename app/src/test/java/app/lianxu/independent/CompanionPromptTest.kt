@@ -15,8 +15,9 @@ class CompanionPromptTest {
         assertTrue(profile.contains("用户原设定：我是 AI 研究员"))
         assertTrue(profile.contains("附加要求"));assertTrue(profile.contains("轻声说话"))
         val head=(CompanionPrompt.build(f,p,emptyList(),"你好") as PromptBuild.Ready).request.messages.first().content
-        assertFalse(head.contains("当前程序"));assertFalse(head.contains("没法上网"));assertTrue(head.contains("目前没有可用的网页搜索或浏览工具"))
-        assertTrue(head.contains("不能假称查过网页"))
+        assertFalse(head.contains("当前程序"));assertFalse(head.contains("没法上网"))
+        assertFalse(head.contains("目前没有可用的网页搜索或浏览工具"));assertFalse(head.contains("不能假称查过网页"))
+        assertTrue(head.contains("工具能力以当前实际提供的为准"))
         assertFalse(head.contains("只有对方开启主动联系后"));assertFalse(head.contains("不能保证准时联系或一定送到"))
     }
     @Test fun orderedLayersRawUserAndTimeFooter(){
@@ -136,7 +137,7 @@ class CompanionPromptTest {
         val m=(CompanionPrompt.build(f,p,emptyList(),raw,listOf(PromptReference("已确认","当前事实",true,"M1")),listOf("未确认建议")) as PromptBuild.Ready).request.messages
         val fixed=m.first().content
         assertTrue(fixed.contains(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")));assertEquals(1,fixed.split(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")).size-1);assertFalse(fixed.contains("{{user}}"))
-        assertTrue(fixed.contains("别编没发生过的共同经历或细节"));assertTrue(fixed.contains("旅人纠正过你的事，就按旅人纠正的来。"))
+        assertTrue(fixed.contains("记得清楚的就顺着聊"));assertTrue(fixed.contains("旅人纠正过你的事，就按旅人纠正的来。"))
         assertTrue(fixed.contains("自定义语气"));assertTrue(fixed.contains("保留附加要求"))
         assertEquals(raw,m.single{it.role=="user"}.content);assertTrue(m.single{it.turnContext}.content.contains("[当前时间]"));assertTrue(m.last().turnContext)
         assertTrue(m.any{"拿不准的记忆，不得当作确定事实" in it.content&&"未确认建议" in it.content})
@@ -158,7 +159,8 @@ class CompanionPromptTest {
             assertTrue(systemText.contains(RoleConsistency.REPLY_RULES))
             assertTrue("non-exclusive boundary must stay active even with custom expression",systemText.contains("不诱导排他依赖"))
             if(prompts.expression.isNotBlank())assertTrue(systemText.contains(prompts.expression))
-            for(banned in listOf("适度关心","温和表达不同意见","脱口而出","别端着","viewpoint","interest","habit","candidate","developing","active","paused","人设与成长共同规则")){
+            for(banned in listOf("适度关心","温和表达不同意见","脱口而出","别端着","viewpoint","interest","habit","candidate","developing","active","paused","人设与成长共同规则",
+                "目前没有可用的网页搜索或浏览工具","查不到新东西就坦白说不确定","拿不准就直接说不确定","不是你亲眼看到的","但须忠于依据并说明不确定","别把任一条说成定论")){
                 assertFalse("prepared foreground system prompts should not contain '$banned'",banned in systemText)
             }
             val thinking=prepared.request.messages.last().content

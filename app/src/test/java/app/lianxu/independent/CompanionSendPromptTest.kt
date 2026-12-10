@@ -13,7 +13,8 @@ class CompanionSendPromptTest {
     private fun check(tools:List<Map<String,Any>>,expected:String) {
         val original=request();val sent=CompanionPrompt.forSend(original,tools)
         assertTrue(sent.messages.first().content.contains(expected))
-        assertTrue(sent.messages.first().content.contains("目前没有可用的网页搜索或浏览工具，不能假称查过网页"))
+        assertFalse(sent.messages.first().content.contains("目前没有可用的网页搜索或浏览工具"))
+        assertTrue(sent.messages.first().content.contains("工具能力以当前实际提供的为准"))
         assertFalse(sent.messages.first().content.contains("只有对方开启主动联系后，你才有机会再考虑要不要找对方，不能保证准时联系或一定送到"))
         assertFalse(sent.messages.first().content.contains("没有开放联网、主动聊天或工具执行能力"))
         assertEquals(listOf("system","system","user","system"),sent.messages.map{it.role})

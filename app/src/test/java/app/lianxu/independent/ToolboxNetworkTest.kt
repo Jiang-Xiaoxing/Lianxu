@@ -71,7 +71,9 @@ class ToolboxNetworkTest {
     @Test fun searchesUseChosenEndpointAndDistinguishSnippetsFromReadPages() = runBlocking {
         server.enqueue(json("""{"code":200,"data":{"webPages":{"value":[{"name":"图书馆","url":"https://library.example/","snippet":"周六营业"}]}}}"""))
         other.enqueue(json("""{"results":[{"title":"书店","url":"https://books.example/","content":"周日营业"}]}"""))
-        assertTrue(api.search("bocha","one","营业时间").single().excerpt.contains("搜索摘要（未读原文）"))
+        val bochaExcerpt = api.search("bocha","one","营业时间").single().excerpt
+        assertTrue(bochaExcerpt.startsWith("搜索结果："))
+        assertFalse("未读原文" in bochaExcerpt)
         assertEquals("书店",api.search("tavily","two","营业时间").single().title)
         val bocha=server.takeRequest()
         val tavily=other.takeRequest()
