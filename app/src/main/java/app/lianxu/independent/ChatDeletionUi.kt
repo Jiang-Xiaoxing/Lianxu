@@ -44,7 +44,7 @@ internal val ChatDeleteInk:Color @Composable get() =
             HorizontalDivider(thickness=.5.dp,color=Line)
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("点消息可继续增减",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=Muted)
+                Text("点任意气泡可继续增减",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=Muted)
                 val red=ChatDeleteInk
                 Button(delete,Modifier.testTag("chat-delete-selected"),enabled=count>0&&!busy,
                     colors=ButtonDefaults.buttonColors(containerColor=red.copy(alpha=.10f),contentColor=red,
@@ -59,8 +59,7 @@ internal val ChatDeleteInk:Color @Composable get() =
 }
 
 /** The top hit area owns the entire row in selection mode, including attachment controls. */
-@Composable internal fun ChatSelectableMessage(message:Message,selected:Boolean?,toggle:()->Unit,content:@Composable ()->Unit){
-    if(selected==null){content();return}
+@Composable internal fun ChatSelectableItem(tag:String,description:String,selected:Boolean,toggle:()->Unit,content:@Composable ()->Unit){
     val shape=RoundedCornerShape(15.dp)
     Box(Modifier.fillMaxWidth().clip(shape).background(if(selected)GreenText.copy(alpha=.08f) else Color.Transparent)){
         Row(Modifier.fillMaxWidth().clearAndSetSemantics{}.padding(start=6.dp,end=6.dp,top=4.dp,bottom=4.dp),
@@ -78,8 +77,13 @@ internal val ChatDeleteInk:Color @Composable get() =
             Column(Modifier.weight(1f)){content()}
         }
         Box(Modifier.matchParentSize().toggleable(selected,role=Role.Checkbox){toggle()}
-            .testTag("chat-select-${message.id}").semantics{contentDescription=message.searchText})
+            .testTag(tag).semantics{contentDescription=description})
     }
+}
+
+@Composable internal fun ChatSelectableMessage(message:Message,selected:Boolean?,toggle:()->Unit,content:@Composable ()->Unit){
+    if(selected==null){content();return}
+    ChatSelectableItem("chat-select-${message.id}",message.searchText,selected,toggle,content)
 }
 
 @Composable internal fun ChatDeleteDialog(plan:ChatDeletion,batch:Boolean,busy:Boolean,dismiss:()->Unit,confirm:(Boolean)->Unit){
@@ -88,9 +92,10 @@ internal val ChatDeleteInk:Color @Composable get() =
     AlertDialog(onDismissRequest={if(!busy)dismiss()},modifier=Modifier.testTag("chat-delete-dialog"),
         shape=RoundedCornerShape(22.dp),containerColor=Paper,titleContentColor=Ink,textContentColor=Muted,
         title={Text(when {
-            batch -> "删除所选 ${plan.ids.size} 条消息？"
-            plan.bubble!=null -> "删除这条气泡？"
-            else -> "删除这条消息？"
+            !batch -> if(plan.hasBubbleEdits) "删除这条气泡？" else "删除这条消息？"
+            plan.hasBubbleEdits && plan.hasWholeDeletes -> "删除所选 ${plan.selectedCount} 条内容？"
+            plan.hasBubbleEdits -> "删除所选 ${plan.selectedCount} 条气泡？"
+            else -> "删除所选 ${plan.selectedCount} 条消息？"
         },fontWeight=FontWeight.SemiBold)},
         text={
             if(plan.memories.isEmpty())Text("删除后无法恢复。")

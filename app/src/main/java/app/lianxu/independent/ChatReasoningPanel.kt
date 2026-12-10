@@ -136,7 +136,7 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
         if(shown.isNotEmpty()){
             val sticker=current?.sticker
             val stickerIndex=current?.stickerIndex
-            Column(Modifier.testTag("reply-draft-$owner").semantics(mergeDescendants=true){text=androidx.compose.ui.text.AnnotatedString(shown.joinToString("\n\n"))},verticalArrangement=Arrangement.spacedBy(if(sticker==null)5.dp else 12.dp)){
+            Column(Modifier.testTag("reply-draft-$owner").semantics(mergeDescendants=true){text=androidx.compose.ui.text.AnnotatedString(shown.joinToString("\n\n"))},verticalArrangement=Arrangement.spacedBy(12.dp)){
                 shown.forEachIndexed{index,segment->
                     val bubble=Modifier.testTag("bubble-draft-$owner-$index").onGloballyPositioned{
                         val bounds=androidx.compose.ui.geometry.Rect(it.localToWindow(androidx.compose.ui.geometry.Offset.Zero),androidx.compose.ui.geometry.Size(it.size.width.toFloat(),it.size.height.toFloat()))

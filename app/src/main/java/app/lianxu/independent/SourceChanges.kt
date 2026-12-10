@@ -8,7 +8,23 @@ enum class SourceMemoryChoice { KEEP, INVALIDATE }
 data class SourceImpact(val dialogue:SourceDialogue,val side:String,val text:String,val retract:Boolean,val memories:List<StoredMemory>,val candidates:List<ProcessingRepository.Candidate>,val stamp:String,val choice:SourceMemoryChoice=SourceMemoryChoice.KEEP)
 
 internal data class ChatBubbleTarget(val id:Long,val index:Int,val kind:String)
-internal data class ChatDeletion(val role:String,val ids:Set<Long>,val memories:List<StoredMemory>,val stamp:String,val bubble:ChatBubbleTarget?=null)
+internal data class ChatSelectionKey(val messageId:Long,val index:Int=0,val kind:String="whole") {
+    val isWhole:Boolean get() = kind=="whole"
+    fun toBubbleTarget():ChatBubbleTarget? = if(isWhole) null else ChatBubbleTarget(messageId,index,kind)
+}
+internal data class ChatDeletion(
+    val role:String,
+    val ids:Set<Long>,
+    val memories:List<StoredMemory>,
+    val stamp:String,
+    val bubbles:List<ChatBubbleTarget> = emptyList(),
+    val selectedCount:Int = if(bubbles.isNotEmpty()) bubbles.size else ids.size
+) {
+    val bubble:ChatBubbleTarget? get() = if(ids.isEmpty() && bubbles.size==1) bubbles.single() else null
+    val hasWholeDeletes:Boolean get() = ids.isNotEmpty()
+    val hasBubbleEdits:Boolean get() = bubbles.isNotEmpty()
+    val affectedMessageIds:Set<Long> get() = ids + bubbles.mapTo(hashSetOf()){it.id}
+}
 
 /** Preview and confirmation use the same source+affected-memory stamp; cancellation never writes. */
 class SourceChanges(private val repo:ProcessingRepository){
@@ -63,13 +79,14 @@ class SourceChanges(private val repo:ProcessingRepository){
         return DeletionSnapshot(ChatDeletion(role,ids.toSet(),memories.filter{it.valid},stamp),targets,candidates)
     }
 
-    internal suspend fun previewChatDeletion(role:String,ids:Set<Long>)=repo.read{chatDeletion(it,role,ids).plan}
-
     private data class BubbleSnapshot(val target:DeletionTarget,val message:Message,val layout:String?) {
-        fun edit(bubble:ChatBubbleTarget)=removeReplyBubble(message,target.turn!=null,layout,bubble.index,bubble.kind)
-        fun stamp(bubble:ChatBubbleTarget)=stableDigest(AppMutationGate.epoch().toString()+message.friendId+
-            target.copy(body=stableDigest(target.body)).toString()+layout+message.sticker+message.stickerPosition+bubble)
+        fun edit(bubbles:Collection<ChatBubbleTarget>)=removeReplyBubbles(message,target.turn!=null,layout,bubbles)
+        fun stamp(bubbles:List<ChatBubbleTarget>)=stableDigest(AppMutationGate.epoch().toString()+message.friendId+
+            target.copy(body=stableDigest(target.body)).toString()+layout+message.sticker+message.stickerPosition+bubbles)
     }
+
+    private data class BubblePlanEntry(val snapshot:BubbleSnapshot,val targets:List<ChatBubbleTarget>,val edit:ReplyBubbleEdit)
+    private data class CombinedPlan(val plan:ChatDeletion,val whole:DeletionSnapshot?,val edits:List<BubblePlanEntry>)
 
     private fun bubbleSnapshot(db:SQLiteDatabase,role:String,id:Long):BubbleSnapshot {
         val target=deletionTargets(db,role,setOf(id)).single()
@@ -82,46 +99,96 @@ class SourceChanges(private val repo:ProcessingRepository){
         return BubbleSnapshot(target,Message(id,role,target.body,target.mine,0,sticker=sticker,stickerPosition=position),layout)
     }
 
+    private fun buildCombinedPlan(
+        db:SQLiteDatabase,
+        role:String,
+        wholeIdsInput:Set<Long>,
+        bubblesInput:List<ChatBubbleTarget>,
+        selectedCount:Int
+    ):CombinedPlan {
+        require(wholeIdsInput.isNotEmpty() || bubblesInput.isNotEmpty())
+        repo.store.memorySummary.requireEditable(role)
+        val wholeIds=wholeIdsInput.toMutableSet()
+        val edits=mutableListOf<BubblePlanEntry>()
+        val grouped=bubblesInput.groupBy{it.id}.toSortedMap()
+        for((id,rawTargets) in grouped){
+            if(id in wholeIds) continue
+            val sortedTargets=rawTargets.sortedWith(compareBy<ChatBubbleTarget>({it.index},{it.kind}))
+            val snapshot=bubbleSnapshot(db,role,id)
+            val edit=snapshot.edit(sortedTargets)
+            if(edit==null) wholeIds+=id
+            else edits+=BubblePlanEntry(snapshot,sortedTargets,edit)
+        }
+        val whole=if(wholeIds.isEmpty()) null else chatDeletion(db,role,wholeIds)
+        val normalizedBubbles=edits.flatMap{it.targets}
+        val stamp=stableDigest(buildString {
+            append(AppMutationGate.epoch()).append('|').append(role).append('|')
+            append(whole?.plan?.stamp.orEmpty()).append('|')
+            edits.forEach { entry -> append(entry.snapshot.stamp(entry.targets)).append(';') }
+        })
+        val plan=ChatDeletion(
+            role=role,
+            ids=whole?.plan?.ids ?: emptySet(),
+            memories=whole?.plan?.memories ?: emptyList(),
+            stamp=stamp,
+            bubbles=normalizedBubbles,
+            selectedCount=selectedCount
+        )
+        return CombinedPlan(plan,whole,edits)
+    }
+
+    internal suspend fun previewChatDeletion(role:String,ids:Set<Long>)=repo.read{
+        buildCombinedPlan(it,role,ids,emptyList(),ids.size).plan
+    }
+
+    internal suspend fun previewChatSelectionDeletion(role:String,selected:Set<ChatSelectionKey>)=repo.read{db->
+        val wholeIds=selected.filter{it.isWhole}.mapTo(hashSetOf()){it.messageId}
+        val bubbles=selected.mapNotNull{it.toBubbleTarget()}
+        buildCombinedPlan(db,role,wholeIds,bubbles,selected.size).plan
+    }
+
     internal suspend fun previewChatBubbleDeletion(message:Message,index:Int,kind:String,layout:String?)=repo.read{db->
         val snapshot=bubbleSnapshot(db,message.friendId,message.id)
         val current=snapshot.message
         rejectUnless(current.text==message.text && current.mine==message.mine && current.sticker==message.sticker &&
             current.stickerPosition==message.stickerPosition && snapshot.layout==layout,"SOURCE_CHANGED")
         val bubble=ChatBubbleTarget(message.id,index,kind)
-        if(snapshot.edit(bubble)==null)chatDeletion(db,message.friendId,setOf(message.id)).plan
-        else ChatDeletion(message.friendId,setOf(message.id),emptyList(),snapshot.stamp(bubble),bubble)
+        buildCombinedPlan(db,message.friendId,emptySet(),listOf(bubble),1).plan
     }
 
-    private fun deleteBubble(db:SQLiteDatabase,plan:ChatDeletion,bubble:ChatBubbleTarget):Boolean {
-        val current=bubbleSnapshot(db,plan.role,bubble.id)
-        rejectUnless(current.stamp(bubble)==plan.stamp,"SOURCE_CHANGED")
-        val edit=current.edit(bubble)?:throw ProcessingRejected("SOURCE_CHANGED")
-        val args=arrayOf(bubble.id.toString(),plan.role)
+    private fun applyBubbleEdit(
+        db:SQLiteDatabase,
+        role:String,
+        entry:BubblePlanEntry,
+        userSource:SourceDialogue?,
+        wholeTurnIds:Set<String>,
+        wholeSourceIds:Set<Long>
+    ):Boolean {
+        val current=entry.snapshot
+        val edit=entry.edit
         val target=current.target
-        val userSource=target.source?.let { id->repo.sources(db,plan.role,id-1,id).singleOrNull() }
+        val args=arrayOf(target.id.toString(),role)
         db.update("messages",ContentValues().apply{put("body",edit.body)},"id=? AND friend_id=?",args)
         val removedSticker=edit.stickerPosition==null && current.message.sticker!=null
         if(removedSticker)db.delete("message_stickers","message_id=? AND friend_id=?",args)
         else edit.stickerPosition?.let { position ->
             db.update("message_stickers",ContentValues().apply{put("position",position)},"message_id=? AND friend_id=?",args)
         }
-        revise(db,bubble.id,target.revision+1,deleted=false)
+        revise(db,target.id,target.revision+1,deleted=false)
         target.turn?.let { turn ->
-            db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(turn))
+            if(turn !in wholeTurnIds) db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(turn))
             val key=OrderedChatReply.PREFIX+turn
             if(edit.layout==null)db.delete("preferences","key=?",arrayOf(key))
             else db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,edit.layout))
         }
-        val ids=setOfNotNull(target.source,bubble.id)
-        ids.forEach{db.delete("companion_vectors","role=? AND source_id=?",arrayOf(plan.role,it.toString()))}
-        target.source?.let { id ->
+        val ids=setOfNotNull(target.source,target.id)
+        ids.forEach{db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))}
+        target.source?.takeIf{it !in wholeSourceIds}?.let { id ->
             db.execSQL("""INSERT OR IGNORE INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
                 SELECT friend_id,source_user_id,source_version+1,batch_id FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?""",
-                arrayOf<Any>(plan.role,id,target.sourceRevision))
-            keepUserEvidence(db,SourceRef(plan.role,id,target.sourceRevision),userSource)
+                arrayOf<Any>(role,id,target.sourceRevision))
+            keepUserEvidence(db,SourceRef(role,id,target.sourceRevision),userSource)
         }
-        CompanionRepository.bump(db,plan.role)
-        CompanionRepository(repo.store).relationship(db,plan.role)
         return removedSticker
     }
 
@@ -158,24 +225,35 @@ class SourceChanges(private val repo:ProcessingRepository){
     }
 
     internal suspend fun confirmChatDeletion(plan:ChatDeletion,deleteMemories:Boolean):Boolean=repo.tx{db->
-        plan.bubble?.let{return@tx deleteBubble(db,plan,it)}
-        val current=chatDeletion(db,plan.role,plan.ids)
-        rejectUnless(current.plan.stamp==plan.stamp,"SOURCE_CHANGED")
         val role=plan.role
-        val targets=current.targets
-        targets.forEach{revise(db,it.id,it.revision+1,deleted=true)}
-        targets.mapNotNull{it.turn}.distinct().forEach{
-            db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(it))
+        val current=buildCombinedPlan(db,role,plan.ids,plan.bubbles,plan.selectedCount)
+        rejectUnless(current.plan.stamp==plan.stamp && current.plan.ids==plan.ids && current.plan.bubbles==plan.bubbles,"SOURCE_CHANGED")
+        val userSources=current.edits.associate { entry ->
+            val sid=entry.snapshot.target.source
+            entry.snapshot.target.id to sid?.let { id -> repo.sources(db,role,id-1,id).singleOrNull() }
         }
-        (plan.ids+targets.mapNotNull{it.source}).forEach{
-            db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))
+        val wholeTargets=current.whole?.targets.orEmpty()
+        val wholeTurnIds=wholeTargets.mapNotNull{it.turn}.toSet()
+        val wholeSourceIds=plan.ids + wholeTargets.mapNotNull{it.source}
+        current.whole?.let { whole ->
+            wholeTargets.forEach{revise(db,it.id,it.revision+1,deleted=true)}
+            wholeTurnIds.forEach{
+                db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(it))
+            }
+            wholeSourceIds.forEach{
+                db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))
+            }
+            whole.candidates.forEach{repo.invalidateCandidate(db,role,it.id)}
+            val choice=if(deleteMemories)SourceMemoryChoice.INVALIDATE else SourceMemoryChoice.KEEP
+            whole.plan.memories.forEach{m->invalidate(db,m,choice,"chat-delete-${plan.stamp}-${m.id}")}
+        }
+        var removedSticker=false
+        for(entry in current.edits){
+            if(applyBubbleEdit(db,role,entry,userSources[entry.snapshot.target.id],wholeTurnIds,wholeSourceIds)) removedSticker=true
         }
         CompanionRepository.bump(db,role)
-        current.candidates.forEach{repo.invalidateCandidate(db,role,it.id)}
-        val choice=if(deleteMemories)SourceMemoryChoice.INVALIDATE else SourceMemoryChoice.KEEP
-        current.plan.memories.forEach{m->invalidate(db,m,choice,"chat-delete-${plan.stamp}-${m.id}")}
         CompanionRepository(repo.store).relationship(db,role)
-        false
+        removedSticker
     }
 
     private fun preview(db:SQLiteDatabase,friendId:String,turnId:Long,side:String,text:String,retract:Boolean):SourceImpact {

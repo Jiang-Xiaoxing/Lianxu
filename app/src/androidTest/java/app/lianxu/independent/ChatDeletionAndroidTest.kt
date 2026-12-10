@@ -239,4 +239,98 @@ class ChatDeletionAndroidTest {
         context.deleteDatabase("$name-restored")
         Unit
     }
+
+    @Test fun mixedBatchSelectionEditsPartialBubblesDeletesWholeMessagesAndGuardsStamps() = runBlocking {
+        assertTrue(Stickers.add(store, StickerFixtures.stillGif.inputStream()))
+        val stickerEntry = Stickers.list(store.readableDatabase).single()
+        val sticker = StickerSnapshot(stickerEntry.hash, "抱着", "manual")
+
+        val t1 = turn("我叫林川。", "第一条要删。\n\n第二条保留。\n\n第三条保留。")
+        val t1ReplyId = requireNotNull(t1.assistantMessageId)
+        val t2 = turn("周六去爬山。", "好呀。\n\n我们早点出发。")
+        val t2ReplyId = requireNotNull(t2.assistantMessageId)
+        val t3Pending = ledger.begin("a", "发个表情给我。", "mock")
+        val t3Parts = listOf(ReplyPart("给你一个。", false), ReplyPart("", false, true), ReplyPart("收好啦。", false))
+        val t3Layout = OrderedChatReply.encode(t3Parts)
+        assertTrue(
+            ledger.finishWithMemory(
+                t3Pending.id, 1, OrderedChatReply.body(t3Parts),
+                onCompleted = { OrderedChatReply.save(it, t3Pending.id, t3Layout) },
+                displayReasoning = "", sticker = sticker, layout = t3Layout
+            )
+        )
+        val t3ReplyId = requireNotNull(ledger.all().single { it.id == t3Pending.id }.assistantMessageId)
+
+        val sources = repo.sources("a").associateBy { it.source.turnId }
+        val s1 = sources.getValue(t1.userMessageId)
+        val s2 = sources.getValue(t2.userMessageId)
+        val m1User = StoredMemory(
+            "m1-user", "a", MemoryCategory.STATE_FACT, "用户叫林川。", about = MemoryAbout.USER,
+            evidence = listOf(MemoryEvidence(s1.source, "user", s1.user.text, s1.user.text, s1.user.created, s1.zone))
+        )
+        val m1Role = StoredMemory(
+            "m1-role", "a", MemoryCategory.STATE_FACT, "第一条要删。", about = MemoryAbout.USER,
+            evidence = listOf(MemoryEvidence(s1.source, "assistant", "第一条要删。", requireNotNull(s1.assistant).text, s1.assistant.created, s1.zone))
+        )
+        val m2User = StoredMemory(
+            "m2-user", "a", MemoryCategory.STATE_FACT, "周六计划去爬山。", about = MemoryAbout.USER,
+            evidence = listOf(MemoryEvidence(s2.source, "user", s2.user.text, s2.user.text, s2.user.created, s2.zone))
+        )
+        repo.tx { db -> listOf(m1User, m1Role, m2User).forEach { repo.saveMemory(db, it) } }
+
+        // Select: t1 bubble 0 (partial), ALL 2 bubbles of t2 reply (downgrades to whole delete), t3 sticker (partial)
+        val keys = setOf(
+            ChatSelectionKey(t1ReplyId, 0, "text"),
+            ChatSelectionKey(t2ReplyId, 0, "text"),
+            ChatSelectionKey(t2ReplyId, 1, "text"),
+            ChatSelectionKey(t3ReplyId, 1, "sticker")
+        )
+        val plan = changes.previewChatSelectionDeletion("a", keys)
+        val stale = changes.previewChatSelectionDeletion("a", setOf(ChatSelectionKey(t1ReplyId, 1, "text")))
+        assertEquals(4, plan.selectedCount)
+        assertEquals(setOf(t2ReplyId), plan.ids)
+        assertTrue(plan.hasWholeDeletes && plan.hasBubbleEdits)
+        assertEquals(listOf(ChatBubbleTarget(t1ReplyId, 0, "text"), ChatBubbleTarget(t3ReplyId, 1, "sticker")), plan.bubbles)
+        assertEquals(listOf("m2-user"), plan.memories.map { it.id })
+
+        val removedSticker = changes.confirmChatDeletion(plan, deleteMemories = true)
+        assertTrue(removedSticker)
+        assertEquals(
+            "SOURCE_CHANGED",
+            (runCatching { changes.confirmChatDeletion(stale, false) }.exceptionOrNull() as? ProcessingRejected)?.code
+        )
+
+        val msgs = store.messagesFor("a").associateBy { it.id }
+        assertFalse(msgs.getValue(t1ReplyId).deleted)
+        assertEquals("第二条保留。\n\n第三条保留。", msgs.getValue(t1ReplyId).text)
+        assertTrue(msgs.getValue(t2ReplyId).deleted)
+        assertFalse(msgs.getValue(t3ReplyId).deleted)
+        assertEquals("给你一个。\n\n收好啦。", msgs.getValue(t3ReplyId).text)
+        assertNull(msgs.getValue(t3ReplyId).sticker)
+
+        val mems = repo.memories("a").associateBy { it.id }
+        assertTrue(mems.getValue("m1-user").valid)
+        assertFalse(mems.getValue("m1-role").valid)
+        assertFalse(mems.getValue("m2-user").valid)
+        assertEquals(MemoryLife.RETRACTED, mems.getValue("m2-user").life)
+
+        // Same-turn mix: whole-delete t1 user message + partial-delete t1 reply bubble 0 in one transaction
+        val sameTurnPlan = changes.previewChatSelectionDeletion(
+            "a",
+            setOf(ChatSelectionKey(t1.userMessageId), ChatSelectionKey(t1ReplyId, 0, "text"))
+        )
+        assertEquals(2, sameTurnPlan.selectedCount)
+        assertEquals(setOf(t1.userMessageId), sameTurnPlan.ids)
+        assertEquals(listOf(ChatBubbleTarget(t1ReplyId, 0, "text")), sameTurnPlan.bubbles)
+        assertEquals(listOf("m1-user"), sameTurnPlan.memories.map { it.id })
+        assertFalse(changes.confirmChatDeletion(sameTurnPlan, deleteMemories = true))
+
+        val afterSameTurn = store.messagesFor("a").associateBy { it.id }
+        assertTrue(afterSameTurn.getValue(t1.userMessageId).deleted)
+        assertFalse(afterSameTurn.getValue(t1ReplyId).deleted)
+        assertEquals("第三条保留。", afterSameTurn.getValue(t1ReplyId).text)
+        val m1After = repo.memories("a").single { it.id == "m1-user" }
+        assertFalse(m1After.valid)
+        assertEquals(MemoryLife.RETRACTED, m1After.life)
+    }
 }

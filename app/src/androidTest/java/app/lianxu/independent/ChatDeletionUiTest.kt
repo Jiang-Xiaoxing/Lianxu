@@ -49,14 +49,15 @@ class ChatDeletionUiTest {
 
     private fun tag(name: String) = ui.onNodeWithTag(name)
 
-    private fun shot(name: String) {
+    private fun shot(name: String, suffix: String? = captureMode) {
         val mode = captureMode ?: return
         ui.waitForIdle()
         val bitmap = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
         try {
             assertEquals(1080, bitmap.width)
             assertEquals(2400, bitmap.height)
-            File(ui.activity.filesDir, "$name-$mode.png").outputStream().use {
+            val filename = if (suffix.isNullOrEmpty()) "$name.png" else "$name-$suffix.png"
+            File(ui.activity.filesDir, filename).outputStream().use {
                 assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         } finally { bitmap.recycle() }
@@ -157,18 +158,20 @@ class ChatDeletionUiTest {
 
         tag("chat-menu-select").performClick()
         tag("chat-selection-count").assertTextEquals("已选 1 条")
-        ui.onAllNodesWithTag("chat-select-$replyId").assertCountEquals(1)
+        ui.onNodeWithText("点任意气泡可继续增减").assertIsDisplayed()
+        tag("chat-select-$replyId-text-1").assertIsOn()
+        tag("chat-select-$replyId-text-0").assertIsOff()
         tag("chat-input-bar").assertDoesNotExist()
-        tag("chat-select-$replyId").assertIsOn().performClick().assertIsOff()
+        tag("chat-select-$replyId-text-1").performClick().assertIsOff()
         tag("chat-delete-selected").assertIsNotEnabled()
-        tag("chat-select-$replyId").performClick()
+        tag("chat-select-$replyId-text-1").performClick().assertIsOn()
         tag("chat-select-${second.userMessageId}").assertIsOff().performTouchInput { click(center) }
         tag("chat-select-${second.userMessageId}").assertIsOn()
         tag("chat-select-${last.userMessageId}").performClick()
         tag("chat-selection-count").assertTextEquals("已选 3 条")
         shot("selection")
         tag("chat-delete-selected").performClick()
-        ui.onNodeWithText("删除所选 3 条消息？").assertIsDisplayed()
+        ui.onNodeWithText("删除所选 3 条内容？").assertIsDisplayed()
         ui.onNodeWithText("周六一起去海边散步。").assertIsDisplayed()
         ui.onNodeWithText("人工锁定 · 保留").assertIsDisplayed()
         tag("chat-delete-memory-option").assertIsOn()
@@ -191,10 +194,13 @@ class ChatDeletionUiTest {
         ui.onNodeWithText("给心情留一个好一点的落脚处。").assertIsDisplayed()
         ui.onNodeWithText("【已撤回】").assertDoesNotExist()
 
-        hold(replyId)
+        hold(replyId, segment = 0)
         tag("chat-menu-select").performClick()
+        tag("chat-select-$replyId-text-0").assertIsOn()
+        tag("chat-select-$replyId-text-1").performClick().assertIsOn()
         tag("chat-select-${second.userMessageId}").performClick()
         tag("chat-delete-selected").performClick()
+        ui.onNodeWithText("删除所选 3 条消息？").assertIsDisplayed()
         tag("chat-delete-memory-option").performClick().assertIsOff()
         tag("chat-delete-confirm").performClick()
         ui.waitUntil(7000) { vm.messages.count { it.deleted } == 3 }
@@ -203,6 +209,69 @@ class ChatDeletionUiTest {
         val memory = runBlocking { vm.processing.memories(role).single { it.id == "shore" } }
         assertEquals(MemoryLife.ACTIVE, memory.life)
         assertTrue(!memory.valid)
+    }
+
+    @Test fun spacingIsUnified12dpAndPerBubbleMultiSelectDeletesOnlySelectedBubbles() {
+        val (plainTurn, stickerTurn) = open { ledger, repo ->
+            val store = repo.store
+            assertTrue(Stickers.add(store, StickerFixtures.png("🐱", "抱着", 0xfff6debd.toInt()).inputStream()))
+            val entry = Stickers.list(store.readableDatabase).single()
+            assertTrue(Stickers.update(store.writableDatabase, entry, "抱着"))
+            val snap = StickerSnapshot(entry.hash, "抱着", entry.origin)
+
+            val t1 = ledger.spoken(
+                "洗完啦，过来看看你",
+                "哟，洗完啦\n\n还湿着头发就跑来看我了吧\n\n擦干没有，不许滴着水玩手机"
+            )
+            val t2Pending = ledger.begin(role, "擦干啦，快发个表情看看", "fixture")
+            val parts = listOf(ReplyPart("行吧算你乖", false), ReplyPart("", false, true), ReplyPart("那奖励你一个抱抱", false))
+            val layout = OrderedChatReply.encode(parts)
+            check(
+                ledger.finishWithMemory(
+                    t2Pending.id, 1, OrderedChatReply.body(parts),
+                    onCompleted = { OrderedChatReply.save(it, t2Pending.id, layout) },
+                    displayReasoning = "", sticker = snap, layout = layout
+                )
+            )
+            listOf(t1, ledger.all().single { it.id == t2Pending.id })
+        }
+        val plainId = requireNotNull(plainTurn.assistantMessageId)
+        val stickerId = requireNotNull(stickerTurn.assistantMessageId)
+
+        val b0 = ui.onNodeWithTag("bubble-$plainId-0", true).getUnclippedBoundsInRoot()
+        val b1 = ui.onNodeWithTag("bubble-$plainId-1", true).getUnclippedBoundsInRoot()
+        val b2 = ui.onNodeWithTag("bubble-$plainId-2", true).getUnclippedBoundsInRoot()
+        val gap01 = b1.top - b0.bottom
+        val gap12 = b2.top - b1.bottom
+        assertTrue("plain gap 0-1 should be ~12dp, was $gap01", gap01.value in 10.5f..13.5f)
+        assertTrue("plain gap 1-2 should be ~12dp, was $gap12", gap12.value in 10.5f..13.5f)
+        if (captureMode == "spacing") shot("chat-spacing-12dp", suffix = "")
+
+        hold(plainId, segment = 1)
+        tag("chat-menu-select").performClick()
+        tag("chat-selection-count").assertTextEquals("已选 1 条")
+        ui.onNodeWithText("点任意气泡可继续增减").assertIsDisplayed()
+        tag("chat-select-$plainId-text-0").assertIsOff()
+        tag("chat-select-$plainId-text-1").assertIsOn()
+        tag("chat-select-$plainId-text-2").assertIsOff()
+
+        tag("chat-select-$stickerId-sticker-1").performScrollTo().performClick().assertIsOn()
+        tag("chat-selection-count").assertTextEquals("已选 2 条")
+        if (captureMode == "spacing") shot("chat-multiselect-bubbles", suffix = "")
+
+        tag("chat-delete-selected").performClick()
+        ui.onNodeWithText("删除所选 2 条气泡？").assertIsDisplayed()
+        tag("chat-delete-memory-option").assertDoesNotExist()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7000) {
+            vm.messages.any { it.id == plainId && it.text == "哟，洗完啦\n\n擦干没有，不许滴着水玩手机" } &&
+                vm.messages.any { it.id == stickerId && it.sticker == null && it.text == "行吧算你乖\n\n那奖励你一个抱抱" }
+        }
+        tag("chat-selection-count").assertDoesNotExist()
+        ui.onNodeWithText("还湿着头发就跑来看我了吧").assertDoesNotExist()
+        ui.onNodeWithText("哟，洗完啦", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("擦干没有，不许滴着水玩手机", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("那奖励你一个抱抱", substring = true).assertIsDisplayed()
     }
 
     @Test fun removingQuotedLatestMessageClearsDraftAndHomeFallsBack() {
