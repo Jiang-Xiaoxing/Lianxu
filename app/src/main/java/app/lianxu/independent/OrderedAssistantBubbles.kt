@@ -19,16 +19,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.toSize
 
 @Composable
-private fun ReplyPartRow(friend:Friend?,tag:String,content:@Composable ()->Unit) {
-    if(friend==null) content() else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Avatar(friend,32,Modifier.testTag(tag))
-        Column { content() }
-    }
-}
-
-@Composable
 internal fun OrderedAssistantBubbles(parts:List<ReplyPart>,turn:ChatTurn,body:String,playback:ChatVoicePlayback,speech:ChatBubbleSpeech,
-    store:Store,friend:Friend,sticker:StickerSnapshot?,shape:Shape,highlight:Color,manage:()->Unit,motion:@Composable (Int)->Modifier={Modifier},visible:(Rect)->Boolean) {
+    store:Store,sticker:StickerSnapshot?,shape:Shape,highlight:Color,manage:()->Unit,motion:@Composable (Int)->Modifier={Modifier},visible:(Rect)->Boolean) {
     val context=LocalContext.current
     val fileFor=LocalChatVoiceFile.current
     val revision by ChatVoiceDelivery.revision.collectAsState()
@@ -38,27 +30,25 @@ internal fun OrderedAssistantBubbles(parts:List<ReplyPart>,turn:ChatTurn,body:St
         key(turn.id,turn.attempt,id ?: index) {
             val file=remember(id,revision,fileFor,context){id?.let{fileFor(context,it)}?.takeIf{it.isFile}}
             var bounds by remember { mutableStateOf(Rect.Zero) }
-            ReplyPartRow(friend.takeIf { sticker!=null },"reply-avatar-${turn.assistantMessageId}-$index") {
-                Box(Modifier.onGloballyPositioned { bounds=Rect(it.localToWindow(Offset.Zero),it.size.toSize()) }) {
-                    when {
-                        part.sticker && sticker!=null -> StickerArt(store,sticker.hash,"表情包：${sticker.label}",
-                            motion(index).size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(sticker.summary,"sticker",segmentIndex=index)
-                                .testTag("sticker-message-${turn.assistantMessageId}"),360)
-                        file!=null -> ChatVoiceBubble(file,part.text,playback,manage,index) { status,reason ->
-                            ObserveVoiceRow(turn,status,reason,index){ visible(bounds) }
-                        }
-                        id!=null && id in pending -> Text("正在合成语音…",style=MaterialTheme.typography.bodySmall,color=Muted)
-                        else -> {
-                            if(part.voice && ChatVoiceDiagnostics.known(turn,index))
-                                ObserveVoiceRow(turn,VoiceStatus.TEXT_RENDERED,null,index){ visible(bounds) }
-                            Text(part.text,motion(index).testTag("reply-part-$index").clip(shape).background(ChatRoleBubble)
-                                .background(highlight).bubbleActions(part.text,segmentIndex=index,fallback=manage).padding(UiSpace.bubble),
-                                style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
-                        }
+            Box(Modifier.onGloballyPositioned { bounds=Rect(it.localToWindow(Offset.Zero),it.size.toSize()) }) {
+                when {
+                    part.sticker && sticker!=null -> StickerArt(store,sticker.hash,"表情包：${sticker.label}",
+                        motion(index).size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(sticker.summary,"sticker",segmentIndex=index)
+                            .testTag("sticker-message-${turn.assistantMessageId}"),360)
+                    file!=null -> ChatVoiceBubble(file,part.text,playback,manage,index) { status,reason ->
+                        ObserveVoiceRow(turn,status,reason,index){ visible(bounds) }
+                    }
+                    id!=null && id in pending -> Text("正在合成语音…",style=MaterialTheme.typography.bodySmall,color=Muted)
+                    else -> {
+                        if(part.voice && ChatVoiceDiagnostics.known(turn,index))
+                            ObserveVoiceRow(turn,VoiceStatus.TEXT_RENDERED,null,index){ visible(bounds) }
+                        Text(part.text,motion(index).testTag("reply-part-$index").clip(shape).background(ChatRoleBubble)
+                            .background(highlight).bubbleActions(part.text,segmentIndex=index,fallback=manage).padding(UiSpace.bubble),
+                            style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
                     }
                 }
-                if(!part.sticker) BubbleSpeechPill(speech,"${turn.assistantMessageId}:$index")
             }
+            if(!part.sticker) BubbleSpeechPill(speech,"${turn.assistantMessageId}:$index")
         }
     }
 }

@@ -456,12 +456,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             }
                             return@items
                         }
-                        val roleSticker=!group.mine && group.messages.singleOrNull()?.sticker!=null
                         val selected=selection?.let{single?.id in it}
                         ChatSelectableMessage(single?:group.messages.first(),selected,{single?.let{toggleSelected(it.id)}}){
                         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=if(group.mine)Arrangement.End else Arrangement.Start,verticalAlignment=Alignment.Top){
-                            if(!group.mine && !roleSticker){Avatar(friend,32);Spacer(Modifier.width(8.dp))}
+                            if(!group.mine){
+                                Avatar(friend,32,Modifier.testTag("reply-avatar-${group.messages.first().id}"))
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Column(if(group.mine)Modifier.widthIn(max=width)else Modifier,horizontalAlignment=if(group.mine)Alignment.End else Alignment.Start,verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 group.messages.forEach{message->
                                     key(message.id) { CompositionLocalProvider(LocalBubbleMessage provides message) {
@@ -501,8 +503,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     val quoteFocus=Modifier.bringIntoViewRequester(reveal).then(if(message.id==quoteHighlight) Modifier.background(colors.primary.copy(alpha=.18f),shape) else Modifier)
                                     Column {
                                     if(ordered!=null && voiceTurn!=null) {
-                                        Column(Modifier.widthIn(max=if(roleSticker) width+40.dp else width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(if(roleSticker) 12.dp else 5.dp)){
-                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,speech,vm.processing.store,friend,message.sticker,
+                                        Column(Modifier.widthIn(max=width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(if(message.sticker!=null) 12.dp else 5.dp)){
+                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,speech,vm.processing.store,message.sticker,
                                                 shape,colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in highlightIds)highlightAlpha else 0f),
                                                 {}, motion={ index -> bubbleEntrance(message.id,index) { entrance.saved(message,"${voiceTurn.id}-${voiceTurn.attempt}",index) } }) { rect -> vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !rect.isEmpty && rect.overlaps(viewport) }
                                         }
@@ -559,14 +561,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     if(!message.mine) {
                                         val receipt=rememberReplyReceipt(voiceTurn?.toolActivities.orEmpty(),researchMessages[message.id],attached[message.id].orEmpty())
                                         if(!receipt.isEmpty) ReceiptChip(receipt,"reply-receipt-"+message.id,
-                                            Modifier.padding(start=if(roleSticker && ordered!=null)40.dp else 0.dp,top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
+                                            Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
                                     }
                                     }
                                     if(message.mine)RelationshipParameterCard(vm,friend,message,parameterCards)
                                     if(!message.mine)CompanionReadMarker(vm,message,bounds,viewport,viewedImage==null&&menu==null,message.id==latestRoleMessageId)
                                     } }
                                 }
-                                if(row.showTime)Text(time.format(Date(group.messages.last().created)),Modifier.padding(start=if(roleSticker) 44.dp else 4.dp,end=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
+                                if(row.showTime)Text(time.format(Date(group.messages.last().created)),Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
                             }
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
