@@ -989,32 +989,43 @@ private suspend fun LazyListState.showEndOf(index:Int){
         exit=androidx.compose.animation.fadeOut(tween(150))+
             androidx.compose.animation.scaleOut(tween(150),targetScale=.92f)+
             androidx.compose.animation.slideOutVertically(tween(150)){liftPx},
-        modifier=Modifier.align(Alignment.BottomEnd).padding(end=16.dp,bottom=bottomInset)
+        // 8dp/6dp of transparent breathing room so the soft shadow is never clipped by the
+        // visibility layer; the visual pill still lands 16dp from the right edge and bottomInset up.
+        modifier=Modifier.align(Alignment.BottomEnd)
+            .padding(end=8.dp,bottom=(bottomInset-6.dp).coerceAtLeast(0.dp))
     ){
-        Row(Modifier.height(48.dp).clickable(interactionSource=interaction,indication=null,onClick=onJump)
-            .semantics{contentDescription=if(newCount>0)"查看新消息并回到底部" else "回到底部"}
-            .testTag("chat-jump-bottom")
-            .padding(vertical=4.dp).scale(pressScale),
-            verticalAlignment=Alignment.CenterVertically){
-            Row(Modifier.height(40.dp).widthIn(min=40.dp).animateContentSize()
-                .shadow(5.dp,shape).clip(shape).background(Paper).border(1.dp,Line,shape)
-                .padding(horizontal=if(newCount>0)12.dp else 0.dp),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
-                if(newCount>0){
-                    Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.tertiary,CircleShape))
-                    Spacer(Modifier.width(6.dp))
-                    Text(ChatJumpBottom.label(newCount),style=MaterialTheme.typography.labelMedium,color=GreenText,maxLines=1)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Canvas(Modifier.size(24.dp)){
-                    val s=size.width/24f
-                    val stroke=1.8f*s
-                    val cap=androidx.compose.ui.graphics.StrokeCap.Round
-                    val ink=chevronColor
-                    drawLine(ink,Offset(7f*s,8f*s),Offset(12f*s,13f*s),strokeWidth=stroke,cap=cap)
-                    drawLine(ink,Offset(12f*s,13f*s),Offset(17f*s,8f*s),strokeWidth=stroke,cap=cap)
-                    drawLine(ink,Offset(7f*s,13f*s),Offset(12f*s,18f*s),strokeWidth=stroke,cap=cap)
-                    drawLine(ink,Offset(12f*s,18f*s),Offset(17f*s,13f*s),strokeWidth=stroke,cap=cap)
+        Row(Modifier.padding(horizontal=8.dp,vertical=6.dp)){
+            Row(Modifier.height(48.dp).clickable(interactionSource=interaction,indication=null,onClick=onJump)
+                .semantics{contentDescription=if(newCount>0)"查看新消息并回到底部" else "回到底部"}
+                .testTag("chat-jump-bottom")
+                .padding(horizontal=8.dp,vertical=4.dp).scale(pressScale),
+                verticalAlignment=Alignment.CenterVertically){
+                // The shadow lives on the rounded surface and is never clipped: animateContentSize
+                // (which clips to a rectangle) stays on the inner content row.
+                Row(Modifier.height(40.dp).widthIn(min=40.dp)
+                    .shadow(2.dp,shape,clip=false,ambientColor=Ink.copy(alpha=.08f),spotColor=Ink.copy(alpha=.14f))
+                    .clip(shape).background(Paper).border(1.dp,Line,shape),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                    Row(Modifier.animateContentSize()
+                        .padding(horizontal=if(newCount>0)12.dp else 0.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                        if(newCount>0){
+                            Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.tertiary,CircleShape))
+                            Spacer(Modifier.width(6.dp))
+                            Text(ChatJumpBottom.label(newCount),style=MaterialTheme.typography.labelMedium,color=GreenText,maxLines=1)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Canvas(Modifier.size(24.dp)){
+                            val s=size.width/24f
+                            val stroke=1.8f*s
+                            val cap=androidx.compose.ui.graphics.StrokeCap.Round
+                            val ink=chevronColor
+                            drawLine(ink,Offset(7f*s,8f*s),Offset(12f*s,13f*s),strokeWidth=stroke,cap=cap)
+                            drawLine(ink,Offset(12f*s,13f*s),Offset(17f*s,8f*s),strokeWidth=stroke,cap=cap)
+                            drawLine(ink,Offset(7f*s,13f*s),Offset(12f*s,18f*s),strokeWidth=stroke,cap=cap)
+                            drawLine(ink,Offset(12f*s,18f*s),Offset(17f*s,13f*s),strokeWidth=stroke,cap=cap)
+                        }
+                    }
                 }
             }
         }
