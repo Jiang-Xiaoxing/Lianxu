@@ -2,6 +2,8 @@ package app.lianxu.independent
 
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -174,6 +176,8 @@ class ChatDeletionUiTest {
         shot("selection")
         tag("chat-delete-selected").performClick()
         ui.onNodeWithText("删除所选 3 条内容？").assertIsDisplayed()
+        tag("chat-delete-cancel").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        tag("chat-delete-confirm").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
         ui.onNodeWithText("周六一起去海边散步。").assertIsDisplayed()
         ui.onNodeWithText("人工锁定 · 保留").assertIsDisplayed()
         tag("chat-delete-memory-option").assertIsOn()
@@ -190,6 +194,8 @@ class ChatDeletionUiTest {
         ui.onNodeWithText("删除这条消息？").assertIsDisplayed()
         ui.onNodeWithText("删除后无法恢复。").assertIsDisplayed()
         tag("chat-delete-memory-option").assertDoesNotExist()
+        tag("chat-delete-cancel").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        tag("chat-delete-confirm").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
         if (captureMode == "light") shot("confirm-plain")
         tag("chat-delete-confirm").performClick()
         ui.waitUntil(7000) { vm.messages.any { it.id == first.userMessageId && it.deleted } }
