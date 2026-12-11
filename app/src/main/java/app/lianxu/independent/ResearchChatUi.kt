@@ -114,7 +114,10 @@ internal fun ResearchOverlayHost(task: ResearchTask?, role: String, rows: List<R
     val sticky = keptNow != null && !live && keptNow.failed &&
         keptNow.turn in openTurns && keptNow.turn !in closedTurns
     val shown = if (live) current else keptNow.takeIf { sticky }
-    AnimatedVisibility(visible = shown != null, enter = fadeIn(tween(160)), exit = fadeOut(tween(240))) {
+    // 对齐放在 AnimatedVisibility 这一层：它才是 Box 的直接子节点，交给内部 Column 会被丢掉对齐数据。
+    AnimatedVisibility(
+        visible = shown != null, enter = fadeIn(tween(160)), exit = fadeOut(tween(240)), modifier = modifier,
+    ) {
         val t = shown ?: keptNow ?: return@AnimatedVisibility
         val open = t.turn in openTurns
         val newer = rows.any { it.turn == t.turn && it.attempt > t.attempt }
@@ -132,7 +135,7 @@ internal fun ResearchOverlayHost(task: ResearchTask?, role: String, rows: List<R
                 closedTurns = closedTurns - t.turn
                 vm.retryResearch(t.id)
             }) else null,
-            modifier = modifier,
+            modifier = Modifier,
         )
     }
 }
