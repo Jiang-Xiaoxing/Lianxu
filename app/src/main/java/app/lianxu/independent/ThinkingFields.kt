@@ -19,6 +19,7 @@ internal enum class ThinkingMode(val key: String, val label: String, val hint: S
 internal object ThinkingFields {
     private val protected = setOf("model", "messages", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens", "response_format")
     private val anthropicProtected = protected + "system"
+    private val responsesProtected = protected + setOf("system", "instructions", "input", "max_output_tokens", "store", "conversation", "previous_response_id", "reasoning_effort", "enable_thinking", "thinking", "output_config")
 
     private fun anthropicBudget(mode: ThinkingMode): Int? = when (mode) {
         LOW -> 1024
@@ -28,12 +29,13 @@ internal object ThinkingFields {
         else -> null
     }
 
-    /** The encoding is specific to one wire: Chat Completions fields or Anthropic Messages fields. */
+    /** The encoding is specific to one wire: Chat Completions fields, Anthropic Messages fields or Responses fields. */
     private enum class Encoding {
         NONE, EFFORT, ROUTER, THINKING, ADAPTIVE, ENABLE, THINKING_AND_EFFORT, ENABLE_AND_EFFORT, THINKING_OFF_OR_EFFORT,
-        ANTHROPIC_ADAPTIVE, ANTHROPIC_BUDGET;
+        ANTHROPIC_ADAPTIVE, ANTHROPIC_BUDGET, RESPONSES_EFFORT;
 
         val anthropic get() = this == ANTHROPIC_ADAPTIVE || this == ANTHROPIC_BUDGET
+        val responses get() = this == RESPONSES_EFFORT
 
         fun fields(mode: ThinkingMode, maxTokens: Int = Int.MAX_VALUE): Map<String, Any> {
             if (mode == DEFAULT) return emptyMap()
@@ -43,6 +45,7 @@ internal object ThinkingFields {
             return when (this) {
                 NONE -> emptyMap()
                 EFFORT -> mapOf("reasoning_effort" to effort)
+                RESPONSES_EFFORT -> mapOf("reasoning" to JSONObject().put("effort", mode.key))
                 ROUTER -> mapOf("reasoning" to JSONObject().put("effort", effort))
                 THINKING, ADAPTIVE -> mapOf("thinking" to thinking())
                 ENABLE -> mapOf("enable_thinking" to (mode != OFF))
@@ -114,6 +117,11 @@ internal object ThinkingFields {
             rule(ids("mimo-v2.6-pro", "mimo-v2.6-flash", "kimi-k3", "step-5", "longcat-2.5"),
                 Encoding.NONE, textContinuation = true),
             rule(ids("iceman-contributor-free"), Encoding.NONE),
+            rule(ids("muse-spark-1.2-contributor", "muse-spark-1.3-contributor"),
+                Encoding.RESPONSES_EFFORT, LOW, MEDIUM, HIGH),
+            rule(ids("muse-ember-1.1-free"), Encoding.RESPONSES_EFFORT, LOW, MEDIUM, HIGH, MAX),
+            rule(ids("subq-savant-1.4-free"), Encoding.RESPONSES_EFFORT, LOW, HIGH, MAX),
+            rule(ids("grok-4.7"), Encoding.RESPONSES_EFFORT, LOW, MEDIUM, HIGH),
             rule(claudeAdaptiveNoOff, Encoding.ANTHROPIC_ADAPTIVE, ON, LOW, MEDIUM, HIGH, MAX),
             rule(claudeAdaptive, Encoding.ANTHROPIC_ADAPTIVE, OFF, ON, LOW, MEDIUM, HIGH, MAX)
         ))
@@ -282,11 +290,13 @@ internal object ThinkingFields {
     fun effectiveMode(config: ModelConfig): ThinkingMode = effectiveMode(mode(config.thinkingMode), options(config))
 
     fun apply(body: JSONObject, config: ModelConfig) {
-        val anthropic = ChatWireProtocol.of(config) == ChatWireProtocol.ANTHROPIC_MESSAGES
+        val protocol = ChatWireProtocol.of(config)
+        val anthropic = protocol == ChatWireProtocol.ANTHROPIC_MESSAGES
+        val responses = protocol == ChatWireProtocol.OPENAI_RESPONSES
         if (ProviderCatalog.isManual(ProviderPresets.get(config.providerId))) {
-            if (config.thinkingCustom.isBlank() || customError(config.thinkingCustom, anthropic) != null) return
+            if (config.thinkingCustom.isBlank() || customError(config.thinkingCustom, anthropic, responses) != null) return
             val extra = JSONObject(config.thinkingCustom.trim())
-            val maxTokens = body.optInt("max_tokens", Int.MAX_VALUE)
+            val maxTokens = body.optInt("max_tokens", body.optInt("max_output_tokens", Int.MAX_VALUE))
             extra.keys().forEach { key ->
                 val value = extra.get(key)
                 if (anthropic && key == "thinking" && value is JSONObject && value.optString("type") == "enabled") {
@@ -300,17 +310,19 @@ internal object ThinkingFields {
         val rule = findRule(config) ?: return
         if (rule.streamingOnly && !body.optBoolean("stream")) return
         if (rule.encoding.anthropic != anthropic) return
+        if (rule.encoding.responses != responses) return
         val selected = effectiveMode(mode(config.thinkingMode), rule.modes)
-        rule.encoding.fields(selected, body.optInt("max_tokens", Int.MAX_VALUE)).forEach { (key, value) -> body.put(key, value) }
+        val limit = if (responses) body.optInt("max_output_tokens", Int.MAX_VALUE) else body.optInt("max_tokens", Int.MAX_VALUE)
+        rule.encoding.fields(selected, limit).forEach { (key, value) -> body.put(key, value) }
     }
 
-    fun customError(raw: String, anthropic: Boolean = false): String? {
+    fun customError(raw: String, anthropic: Boolean = false, responses: Boolean = false): String? {
         if (raw.isBlank()) return null
         val value = raw.trim()
         if (!value.startsWith("{")) return "请填一段花括号包起来的设置，例如 {\"reasoning_effort\":\"high\"}"
         val obj = runCatching { JSONObject(value) }.getOrNull() ?: return "这段写法有问题，检查一下括号、引号和逗号。"
         if (obj.length() == 0) return "这段是空的，填上内容或者留空都可以。"
-        val reserved = if (anthropic) anthropicProtected else protected
+        val reserved = if (responses) responsesProtected else if (anthropic) anthropicProtected else protected
         val blocked = obj.keys().asSequence().filter { it in reserved }.toList()
         if (blocked.isNotEmpty()) return "这里不能写 ${blocked.joinToString("、")}，这些程序自己会填。"
         return null

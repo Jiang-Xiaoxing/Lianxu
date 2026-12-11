@@ -287,7 +287,7 @@ class ThinkingFieldsTest {
             "anthropic" to Triple("claude-haiku-5-5", HIGH, """{"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}"""),
             "custom-anthropic" to Triple("relay-model", DEFAULT, "{}")
         )
-        assertEquals(ProviderPresets.all.map { it.id }.toSet() - "custom", scenarios.keys)
+        assertEquals(ProviderPresets.all.map { it.id }.toSet() - setOf("custom", "custom-responses"), scenarios.keys)
         scenarios.forEach { (provider, scenario) ->
             val (model, mode, json) = scenario
             val route = config(provider, ProviderPresets.get(provider).base, model, mode)
@@ -370,18 +370,43 @@ class ThinkingFieldsTest {
         assertTrue(ThinkingFields.describe(route).contains("仅在流式请求中"))
     }
 
-    @Test fun trueOnWinsBeforeLegacyOnToHighAndStampsKeepRawKeys() {
-        val mimo = config("mimo", ProviderPresets.get("mimo").base, "mimo-v2.6-pro", ON)
-        val medium = config("opendesign-go", ProviderPresets.get("opendesign-go").base, "minimax-m4", MEDIUM)
-        for (route in listOf(mimo, mimo.copy(thinkingMode = OFF.key), medium, go(ON))) {
-            val saved = route.copy(contextTokens = 64000, outputTokens = 4096)
-            assertTrue(saved.providerId + "/" + saved.thinkingMode, validModelMetadata(saved))
-            val originalStamp = stableDigest(saved.toString())
-            assertTrue(saved.matchesReceivedStamp(originalStamp))
-            assertFalse(saved.copy(thinkingMode = DEFAULT.key).matchesReceivedStamp(originalStamp))
+    @Test fun trueOnWinsBeforeLegacyOnToHighAndStampsKeepRawKeys(){val mimo=config("mimo",ProviderPresets.get("mimo").base,"mimo-v2.6-pro",ON);val medium=config("opendesign-go",ProviderPresets.get("opendesign-go").base,"minimax-m4",MEDIUM);for(route in listOf(mimo,mimo.copy(thinkingMode=OFF.key),medium,go(ON))){val saved=route.copy(contextTokens=64000,outputTokens=4096);assertTrue(saved.providerId+"/"+saved.thinkingMode,validModelMetadata(saved));val originalStamp=stableDigest(saved.toString());assertTrue(saved.matchesReceivedStamp(originalStamp));assertFalse(saved.copy(thinkingMode=DEFAULT.key).matchesReceivedStamp(originalStamp))};assertEquals(ON,ThinkingFields.effectiveMode(mimo));assertEquals(HIGH,ThinkingFields.effectiveMode(go(ON)));assertEquals(DEFAULT,ThinkingFields.effectiveMode(config("qianfan",ProviderPresets.get("qianfan").base,"glm-5.3",ON)))}
+
+    @Test fun opencodeGoResponsesModelsSendReasoningEffort() {
+        for ((model, modes) in listOf(
+            "muse-spark-1.2-contributor" to listOf(DEFAULT, LOW, MEDIUM, HIGH),
+            "muse-spark-1.3-contributor" to listOf(DEFAULT, LOW, MEDIUM, HIGH),
+            "muse-ember-1.1-free" to listOf(DEFAULT, LOW, MEDIUM, HIGH, MAX),
+            "subq-savant-1.4-free" to listOf(DEFAULT, LOW, HIGH, MAX),
+            "grok-4.7" to listOf(DEFAULT, LOW, MEDIUM, HIGH)
+        )) {
+            val route = go(DEFAULT, model)
+            assertEquals(model, modes, ThinkingFields.options(route))
+            for (mode in modes) {
+                val body = bodyOf(go(mode, model))
+                if (mode == DEFAULT) assertFalse("$model/$mode", body.has("reasoning"))
+                else assertEquals("$model/$mode", mode.key, body.getJSONObject("reasoning").getString("effort"))
+                assertFalse("$model/$mode", body.has("reasoning_effort"))
+                assertFalse("$model/$mode", body.has("thinking"))
+            }
         }
-        assertEquals(ON, ThinkingFields.effectiveMode(mimo))
-        assertEquals(HIGH, ThinkingFields.effectiveMode(go(ON)))
-        assertEquals(DEFAULT, ThinkingFields.effectiveMode(config("qianfan", ProviderPresets.get("qianfan").base, "glm-5.3", ON)))
+        assertEquals(DEFAULT, ThinkingFields.effectiveMode(go(OFF, "muse-spark-1.2-contributor")))
+        assertEquals(HIGH, ThinkingFields.effectiveMode(go(ON, "muse-spark-1.2-contributor")))
+    }
+
+    @Test fun customResponsesSnippetMergesAndProtectsProgramFields() {
+        val base = "https://relay.example.com/v1"
+        val body = bodyOf(config("custom-responses", base, "relay-model", DEFAULT, """{"reasoning":{"effort":"high"},"top_k":5}"""))
+        assertEquals("high", body.getJSONObject("reasoning").getString("effort"))
+        assertEquals(5, body.getInt("top_k"))
+        assertNull(ThinkingFields.customError("""{"reasoning":{"effort":"high"}}""", responses = true))
+        assertNotNull(ThinkingFields.customError("""{"instructions":"x"}""", responses = true))
+        assertNotNull(ThinkingFields.customError("""{"input":[]}""", responses = true))
+        assertNotNull(ThinkingFields.customError("""{"max_output_tokens":1}""", responses = true))
+        assertNotNull(ThinkingFields.customError("""{"store":false}""", responses = true))
+        assertNull(ThinkingFields.customError("""{"instructions":"x"}"""))
+        assertTrue(validModelMetadata(config("custom-responses", base, "m", DEFAULT, """{"reasoning":{"effort":"high"}}""")))
+        assertFalse(validModelMetadata(config("custom-responses", base, "m", DEFAULT, """{"store":false}""")))
+        assertTrue(validModelMetadata(config("custom", customBase, "m", DEFAULT, """{"store":false}""")))
     }
 }

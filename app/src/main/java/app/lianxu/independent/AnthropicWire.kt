@@ -8,10 +8,12 @@ import java.util.Locale
 
 /** Which chat wire a route speaks. Decided by the saved provider and model, never by the address text. */
 internal enum class ChatWireProtocol {
-    OPENAI_CHAT, ANTHROPIC_MESSAGES;
+    OPENAI_CHAT, ANTHROPIC_MESSAGES, OPENAI_RESPONSES;
 
     companion object {
         fun of(config: ModelConfig): ChatWireProtocol = when {
+            config.providerId == "custom-responses" -> OPENAI_RESPONSES
+            config.providerId == "opencode-go" && ResponsesWire.goServesResponses(config.modelId) -> OPENAI_RESPONSES
             config.providerId == "anthropic" || config.providerId == "custom-anthropic" -> ANTHROPIC_MESSAGES
             config.providerId == "opencode-go" && AnthropicWire.goServesMessages(config.modelId) -> ANTHROPIC_MESSAGES
             else -> OPENAI_CHAT
@@ -24,21 +26,25 @@ internal object ChatWire {
     fun endpoint(config: ModelConfig): String = when (ChatWireProtocol.of(config)) {
         ChatWireProtocol.OPENAI_CHAT -> config.baseUrl.trimEnd('/') + "/chat/completions"
         ChatWireProtocol.ANTHROPIC_MESSAGES -> AnthropicWire.endpoint(config)
+        ChatWireProtocol.OPENAI_RESPONSES -> ResponsesWire.endpoint(config)
     }
 
     fun body(config: ModelConfig, request: TextChatRequest, stream: Boolean): JSONObject = when (ChatWireProtocol.of(config)) {
         ChatWireProtocol.OPENAI_CHAT -> ImageWire.body(config, request, stream)
         ChatWireProtocol.ANTHROPIC_MESSAGES -> AnthropicWire.body(config, request, stream)
+        ChatWireProtocol.OPENAI_RESPONSES -> ResponsesWire.body(config, request, stream)
     }
 
     fun size(config: ModelConfig, body: JSONObject, request: TextChatRequest): Long = when (ChatWireProtocol.of(config)) {
         ChatWireProtocol.OPENAI_CHAT -> ImageWire.size(body, request)
         ChatWireProtocol.ANTHROPIC_MESSAGES -> AnthropicWire.size(body)
+        ChatWireProtocol.OPENAI_RESPONSES -> ResponsesWire.size(body)
     }
 
     fun write(config: ModelConfig, body: JSONObject, request: TextChatRequest, out: OutputStream) = when (ChatWireProtocol.of(config)) {
         ChatWireProtocol.OPENAI_CHAT -> ImageWire.write(body, request, out)
         ChatWireProtocol.ANTHROPIC_MESSAGES -> AnthropicWire.write(body, out)
+        ChatWireProtocol.OPENAI_RESPONSES -> ResponsesWire.write(body, out)
     }
 
     fun requestSize(config: ModelConfig, request: TextChatRequest, stream: Boolean): Long =

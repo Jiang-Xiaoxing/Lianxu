@@ -27,11 +27,12 @@ internal object ProviderCatalog {
         "opendesign-go"->ProviderInfo("OpenDesign Go","opendesign opendesigngo corouter amr-link")
         "anthropic"->ProviderInfo("Anthropic","claude anthropic")
         "custom-anthropic"->ProviderInfo("自定义 Anthropic 兼容","custom anthropic claude 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
+        "custom-responses"->ProviderInfo("自定义 OpenAI Responses 兼容","custom responses openai 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
         "custom"->ProviderInfo("自定义服务","custom openai-compatible 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
         else->ProviderInfo(p.label.substringBefore(" · "),p.id)
     }
     /** Free-form presets whose address and model ID are typed by the user. */
-    fun isManual(p:ProviderPreset)=p.id=="custom"||p.id=="custom-anthropic"
+    fun isManual(p:ProviderPreset)=p.id=="custom"||p.id=="custom-anthropic"||p.id=="custom-responses"
     fun matches(p:ProviderPreset,query:String):Boolean {
         val words=query.trim().split(Regex("\\s+")).filter{it.isNotBlank()}
         val hay="${p.label} ${p.id} ${p.base} ${info(p).aliases}"

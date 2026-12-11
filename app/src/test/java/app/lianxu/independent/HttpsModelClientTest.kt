@@ -52,9 +52,9 @@ class HttpsModelClientTest {
     ]}"""
     private val go = ModelConfig("go", "合成", "opencode-go", "https://opencode.ai/inference/go/openai/v1", "glm-5.3")
 
-    @Test fun goChatDirectoryListsSixChatModelsAndSkipsResponsesAndVectors() {
+    @Test fun goChatDirectoryListsChatMessagesAndResponsesModels() {
         val (result, fake) = fetch(go, goCatalog)
-        assertEquals(listOf("deepseek-v4.1-flash", "claude-haiku-5-5", "glm-5.3", "qwen4-max", "step-5", "glm-5.4"), (result as ConfigResult.Success).modelIds)
+        assertEquals(listOf("deepseek-v4.1-flash", "claude-haiku-5-5", "grok-4.7", "glm-5.3", "qwen4-max", "step-5", "glm-5.4"), (result as ConfigResult.Success).modelIds)
         assertEquals("https://opencode.ai/inference/go/v1/models", fake.url.toString())
         assertEquals("Bearer $key", fake.headers["Authorization"])
         assertFalse(fake.headers.containsKey("anthropic-version"))

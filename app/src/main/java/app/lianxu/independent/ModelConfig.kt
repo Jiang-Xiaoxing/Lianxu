@@ -28,6 +28,7 @@ object ProviderPresets {
             "OpenDesign Cloud API 兼容 OpenAI Chat Completions。可用模型与额度以当前工作空间的套餐为准。",modelsPath="models"),
         ProviderPreset("anthropic","Anthropic · Claude","https://api.anthropic.com/v1","Anthropic 官方 API Key；使用 Messages 协议。","models",authHeader="x-api-key"),
         ProviderPreset("custom-anthropic","自定义 Anthropic 兼容","","仅 HTTPS；使用 x-api-key 与 Anthropic Messages 协议，兼容中转站与套餐端点。","models",authHeader="x-api-key"),
+        ProviderPreset("custom-responses","自定义 OpenAI Responses 兼容","","仅 HTTPS；标准 Bearer 鉴权，手动填地址与模型。","models"),
         ProviderPreset("custom","自定义 OpenAI 兼容","","仅 HTTPS；标准 Bearer 鉴权。可尝试 /models，不支持时请手填。","models")
     )
     fun get(id:String)=all.firstOrNull {it.id==id} ?: all.last()
@@ -64,7 +65,7 @@ internal fun validModelMetadata(config:ModelConfig)=
         && ConfigRules.validate(config,"validation-placeholder")==null
         && ThinkingMode.entries.any{it.key==config.thinkingMode}
         && config.thinkingCustom.length<=4000
-        && ThinkingFields.customError(config.thinkingCustom, ChatWireProtocol.of(config) == ChatWireProtocol.ANTHROPIC_MESSAGES)==null
+        && ThinkingFields.customError(config.thinkingCustom, ChatWireProtocol.of(config) == ChatWireProtocol.ANTHROPIC_MESSAGES, ChatWireProtocol.of(config) == ChatWireProtocol.OPENAI_RESPONSES)==null
 
 object ConfigRules {
     fun urlError(value:String):String? = try {

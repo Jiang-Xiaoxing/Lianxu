@@ -94,7 +94,7 @@ class HttpsModelClient(
                     currentBody=requireNotNull(nextBody)
                     page++
                 }
-                val scope=when{!provider.openAiChatModelsOnly->null;config.embedding->setOf("embeddings");else->setOf("chat-completions","messages")}
+                val scope=when{!provider.openAiChatModelsOnly->null;config.embedding->setOf("embeddings");else->setOf("chat-completions","messages","responses")}
                 ConfigResult.Success(ModelDirectoryParser.ids(entries,scope).filter{!it.contains(key)})
             }
         } catch(e:CancellationException) {requestDiagnostics?.cancel(e);throw e}
@@ -116,6 +116,7 @@ internal object ModelDirectoryRules {
         }
         val path=if(fetchModels)preset.modelsPath else preset.testPath
         if(preset.authHeader=="x-api-key"&&path!=null)return AnthropicWire.modelsUrl(config.baseUrl)
+        if(config.providerId=="custom-responses"&&path!=null)return ResponsesWire.modelsUrl(config.baseUrl)
         return path?.let{config.baseUrl.trimEnd('/')+"/"+it}
     }
 }
