@@ -30,6 +30,26 @@ class MemoryForgettingAndroidTest {
         }
     }
 
+    @Test fun cooldownUsesOnlyRecalledMatchingRows():Unit=runBlocking {
+        store().use { store ->
+            store.add(listOf(Friend("r","合成角色","合成设定")),false)
+            val repo=ProcessingRepository(store)
+            val at=100_000L
+            val fresh=StoredMemory("fresh","r",MemoryCategory.STATE_FACT,"约好看书",createdAt=at)
+            val seen=fresh.copy(id="seen")
+            val replaced=fresh.copy(id="replaced")
+            repo.tx{db->
+                for(m in listOf(fresh,seen,replaced)){
+                    repo.saveMemory(db,m)
+                    MemoryForgetting.put(db,m,MemoryRecallState(at,if(m==fresh)0 else 1,120.0,100.0))
+                }
+                val rows=listOf(fresh,seen,replaced.copy(createdAt=at+1))
+                val meta=MemoryForgetting.recallMeta(db,"r",rows,at+2,true)
+                assertEquals(mapOf("seen" to at),meta.lastRecalledAt)
+                assertEquals(3,meta.clarities.size)
+            }
+        }
+    }
     @Test fun recallDoesNotVersionAndRollbackDoesNotReinforce():Unit=runBlocking {
         store().use{s->s.addConfigured(Friend("r","合成角色","成年虚构"),RolePrompts(characterDefinition="成年合成测试角色"));val repo=ProcessingRepository(s)
             val m=StoredMemory("m","r",MemoryCategory.EXPERIENCE_MEMORY,"合成原话",manual=true,about=MemoryAbout.BOTH,createdAt=0)

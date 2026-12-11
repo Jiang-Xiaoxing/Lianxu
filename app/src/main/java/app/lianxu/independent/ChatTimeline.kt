@@ -21,7 +21,7 @@ internal fun clusterMessages(messages:List<Message>,zone:ZoneId=ZoneId.systemDef
     }
 }
 internal fun chatTimeline(messages:List<Message>,pills:List<MemoryPill> = emptyList(),standalone:Set<Long> = emptySet()):List<ChatRow> = buildList {
-    val groups=clusterMessages(messages,standalone=standalone)
+    val groups=clusterMessages(messages.filterNot{it.deleted},standalone=standalone)
     // Defensive: a batch id is unique in storage, and a duplicated input may never repeat a list key.
     val remaining=pills.distinctBy{it.batchId}.toMutableList()
     groups.forEachIndexed {index,group->

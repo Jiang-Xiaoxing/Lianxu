@@ -4,6 +4,95 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplyDeliveryTest {
+    private val sticker=ReplyPart("",false,true)
+    private fun assertLayout(delivery:ReplyDelivery,parts:List<ReplyPart>?,lines:List<String>) {
+        val layout=requireNotNull(parts)
+        assertEquals(lines,delivery.bubbles)
+        assertEquals(lines.map{ReplyPart(it,false)}+sticker,layout)
+        assertEquals(layout,OrderedChatReply.decode(lines.joinToString("\n\n"),OrderedChatReply.encode(layout)))
+    }
+
+    @Test fun naturalStickerPreservesAllTextAcrossAcknowledgementStates() {
+        val body=listOf("第一句","第二句","最后一句")
+        for(acknowledged in 0..body.size){
+            val delivery=ReplyDelivery()
+            delivery.update(body.joinToString("\n\n")+if(acknowledged==body.size)"\n\n" else "")
+            delivery.acknowledge(acknowledged)
+            assertEquals(acknowledged,delivery.visible)
+            assertLayout(delivery,delivery.finishOrdered(listOf(sticker),body),body)
+        }
+    }
+
+    @Test fun onlyTheUnshownResponseCanBeReplacedByToolText() {
+        val body=listOf("已显示","未闭合尾句")
+        val delivery=ReplyDelivery().also { it.update(body.joinToString("\n\n"));it.acknowledge(1) }
+        val rewritten=listOf(ReplyPart("另写的话",false),sticker)
+        assertLayout(delivery,delivery.finishOrdered(rewritten,body),body)
+        val unshown=ReplyDelivery().also { it.update(body.joinToString("\n\n")) }
+        assertLayout(unshown,unshown.finishOrdered(rewritten,body),listOf("另写的话"))
+        unshown.acknowledge(1,ordered=false) // A callback from the replaced text layout cannot publish the new draft.
+        assertEquals("",unshown.stop())
+    }
+
+    @Test fun orderedStickerCountsAsABubbleWithoutAddingTextToTheSpokenPrefix() {
+        val first=ReplyPart("已显示",false)
+        val tail=ReplyPart("未显示",false)
+        val parts=listOf(first,sticker,tail)
+        for(count in 0..parts.size){
+            val delivery=ReplyDelivery()
+            assertEquals(parts,delivery.finishOrdered(parts))
+            for(index in 1..count)delivery.acknowledge(index)
+            assertEquals(count,delivery.visible)
+            assertEquals(parts.take(count),delivery.shownParts)
+            assertEquals(OrderedChatReply.body(parts.take(count)),delivery.stop())
+            delivery.acknowledge(parts.size)
+            assertEquals(count,delivery.visible)
+        }
+    }
+
+    @Test fun receiptRestoresLeadingStickerEvenWhenTheSpokenBodyIsEmpty(){
+        val parts=listOf(sticker,ReplyPart("后面这句",false))
+        val d=ReplyDelivery()
+        d.restoreSticker(parts,"",stickerShown=true)
+        assertEquals(1,d.visible)
+        assertEquals(listOf(sticker),d.shownParts)
+        assertFalse(d.completed.isCompleted)
+        assertEquals("后面这句",d.transcript)
+        d.acknowledge(2)
+        assertTrue(d.completed.isCompleted)
+        assertEquals("后面这句",d.spoken)
+    }
+
+    @Test fun sameResponseTextDoesNotConsumePreviousRoundAndRestoredPrefixIsReused() {
+        val delivery=ReplyDelivery()
+        delivery.restore("已存")
+        delivery.update("已存\n\n相同一句\n\n未显示")
+        delivery.acknowledge(2)
+        delivery.nextResponse()
+        val body=listOf("已存","相同一句","新尾句")
+        delivery.update(body.joinToString("\n\n"))
+        delivery.acknowledge(3)
+        assertLayout(delivery,delivery.finishOrdered(listOf(ReplyPart("重写",false),sticker),body),
+            listOf("已存","相同一句","相同一句","新尾句"))
+    }
+
+    @Test fun trimmedWireEdgesDoNotRewriteAcknowledgedWhitespace() {
+        val delivery=ReplyDelivery()
+        delivery.update("  原话\n\n尾句  \n\n")
+        delivery.acknowledge(2)
+        assertLayout(delivery,delivery.finishOrdered(listOf(sticker),listOf("原话","尾句")),listOf("  原话","尾句  "))
+        val restored=ReplyDelivery().also { it.restore("  原话");it.update("  原话\n\n尾句") }
+        assertLayout(restored,restored.finishOrdered(listOf(sticker),listOf("原话","尾句")),listOf("  原话","尾句"))
+    }
+
+    @Test fun oversizedStickerTranscriptDoesNotPublishAnUnclosedTail() {
+        val delivery=ReplyDelivery()
+        delivery.update("已显示\n\n")
+        delivery.acknowledge(1)
+        assertNull(delivery.finishOrdered(listOf(sticker),listOf("已显示","长".repeat(16_000))))
+        assertEquals("已显示",delivery.stop())
+    }
+
     @Test fun restoredReceiptShowsOnlyTheRemainingBubbles(){
         val d=ReplyDelivery();d.restore("一");d.restoreFinal(listOf("一","二","三"))
         assertEquals(1,d.visible);assertFalse(d.completed.isCompleted)
@@ -80,5 +169,43 @@ class ReplyDeliveryTest {
         d.update(text,true);assertEquals(5,d.bubbles.size)
         d.acknowledge(4);assertFalse(d.spoken.endsWith("五"))
         d.acknowledge(5);assertEquals(text,d.spoken)
+    }
+
+    @Test fun sameResponseFallbackStickerPreservesStreamedPrefixWhitespaceAndRetryHistory() {
+        val delivery=ReplyDelivery()
+        delivery.update("  原话  \n\n")
+        delivery.acknowledge(1)
+        val middle=listOf(ReplyPart("原话  ",false),sticker,ReplyPart("后句",false))
+        val parts=requireNotNull(delivery.finishOrdered(middle,fromSameResponse=true))
+        assertEquals(listOf(ReplyPart("  原话  ",false),sticker,ReplyPart("后句",false)),parts)
+        assertEquals(1,delivery.visible)
+        assertEquals("  原话  ",delivery.spoken)
+        delivery.acknowledge(2,ordered=true)
+        assertEquals(listOf(ReplyPart("  原话  ",false),sticker),delivery.shownParts)
+        delivery.acknowledge(3,ordered=true)
+        assertTrue(delivery.completed.isCompleted)
+        assertEquals("  原话  \n\n后句",delivery.spoken)
+
+        val retried=ReplyDelivery()
+        retried.restore("已存")
+        retried.update("已存\n\n新句\n\n")
+        retried.acknowledge(2)
+        val retryParts=requireNotNull(
+            retried.finishOrdered(listOf(ReplyPart("已存",false),ReplyPart("新句",false),sticker,ReplyPart("尾句",false)),fromSameResponse=true)
+        )
+        assertEquals(listOf(ReplyPart("已存",false),ReplyPart("新句",false),sticker,ReplyPart("尾句",false)),retryParts)
+        assertEquals(2,retried.visible)
+        assertEquals("已存\n\n新句",retried.spoken)
+
+        val paddedRetry=ReplyDelivery()
+        paddedRetry.restore("旧话")
+        paddedRetry.update("  旧话\n\n")
+        paddedRetry.acknowledge(2)
+        val paddedParts=requireNotNull(
+            paddedRetry.finishOrdered(listOf(ReplyPart("旧话",false),sticker),fromSameResponse=true)
+        )
+        assertEquals(listOf(ReplyPart("旧话",false),ReplyPart("  旧话",false),sticker),paddedParts)
+        assertEquals(2,paddedRetry.visible)
+        assertEquals("旧话\n\n  旧话",paddedRetry.spoken)
     }
 }

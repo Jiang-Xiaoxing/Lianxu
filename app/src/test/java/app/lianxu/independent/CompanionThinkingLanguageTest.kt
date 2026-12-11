@@ -5,7 +5,7 @@ import org.junit.Test
 
 class CompanionThinkingLanguageTest {
     @Test fun defaultOrBlankUsesTheApprovedBodyOnceInTheFooter() {
-        val expected = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回，拿不准的感受或回忆别当成事实。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正像你会说出口的话。"
+        val expected = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正像你会说出口的话。"
         assertEquals(expected,CompanionPrompt.DEFAULT_THINKING_BODY)
         for (raw in listOf("", " \n\t")) {
             val sent = assemble(raw)
@@ -80,7 +80,8 @@ class CompanionThinkingLanguageTest {
             val language=CompanionPrompt.thinkingLanguage("林间")
             assertTrue(request.messages.last().content.endsWith(language))
             assertFalse(language.contains('【'));assertFalse(language.contains('】'))
-            val memory=if(remembered)CompanionPrompt.REMEMBERING_GUIDANCE else CompanionPrompt.REMEMBERING_EMPTY
+            val memory=CompanionPrompt.REMEMBERING_GUIDANCE
+            assertEquals(!remembered,request.messages.drop(1).any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
             assertTrue(memory.contains("必要时可以翻一翻之前的聊天记录。"))
             assertTrue(memory.contains("翻了就直说是翻了记录，别装作一直记得。"))
             assertTrue(memory.contains("纠正过你的事"));assertFalse(memory.contains("agent_"))

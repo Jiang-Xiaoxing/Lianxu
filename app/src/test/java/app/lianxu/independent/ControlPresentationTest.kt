@@ -26,19 +26,12 @@ class ControlPresentationTest {
         assertFalse(ControlPresentation.NOT_COMPLETED.contains("这项操作已经完成"))
     }
     @Test fun noOperationHasNoReference(){assertNull(ControlPresentation.reference(null))}
-    @Test fun presentationDoesNotChangeToolReceiptOrControlFacts(){
-        val p=applied("forget");val saved=Gson().toJson(p);val receipt=JointControl.receipt(p);val encoded=Gson().toJson(receipt)
-        repeat(2){ControlPresentation.reference(p)}
-        assertEquals(saved,Gson().toJson(p));assertEquals(encoded,Gson().toJson(JointControl.receipt(p)))
-        assertEquals(setOf("success","action","targets","status","note"),receipt.keys)
-        assertEquals(true,receipt["success"]);assertEquals("applied",receipt["status"])
-    }
     @Test fun normalAndRebuiltRequestsContainOnlyTheirCurrentOutcomeAndKeepOriginal(){
         val original="请忘记我喜欢紫色风筝这件事，然后聊聊天气。"
         for(adaptive in listOf(false,true))for(p in listOf(null,applied("forget"),applied("correct"),applied("stop_reminding"))){
             val ref=ControlPresentation.reference(p);ref?.let{assertTrue(it.mandatory)}
             val ready=CompanionPrompt.build(Friend("a","甲","成年"),RolePrompts(),emptyList(),original,listOfNotNull(ref),adaptive=adaptive,capacity=64000) as PromptBuild.Ready
-            val request=CompanionPrompt.forSend(ready.request,listOf(JointControl.definition))
+            val request=CompanionPrompt.forSend(ready.request,listOf(AppointmentTool.definition))
             val system=request.messages.filter{it.role=="system"}.joinToString("\n"){it.content}
             assertEquals(if(p==null)0 else 1,Regex.fromLiteral(ControlPresentation.LABEL).findAll(system).count())
             ref?.let{assertTrue(system.contains(it.text))};assertFalse(system.contains(ControlPresentation.NOT_COMPLETED))

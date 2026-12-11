@@ -72,8 +72,10 @@ class ChatSenderNameUiTest {
         val think = ui.onAllNodes(SemanticsMatcher("thinking card") {it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.TestTag){""}.startsWith("thinking-card-message-$id")}, useUnmergedTree = true)
         val thinkCount = think.fetchSemanticsNodes().size
         assertTrue("应有思考框", thinkCount > 0)
-        val recall=turn.toolActivities.first{it.tool=="agent_recall_search"}
-        ui.onNodeWithTag("tool-result-${recall.id}",true).assertIsDisplayed()
+        assertTrue(turn.toolActivities.any { it.tool == "agent_recall_search" })
+        ui.onNodeWithTag("reply-receipt-$id").performScrollTo().assertIsDisplayed().performClick()
+        ui.onNode(hasText("回想记录") or hasText("想起的回忆（", substring = true)).assertIsDisplayed()
+        ui.onNodeWithTag("receipt-close").performClick()
         val dir = requireNotNull(instrument.targetContext.getExternalFilesDir("names")).apply { mkdirs() }
         val bitmap = instrument.uiAutomation.takeScreenshot()
         File(dir, "name_removed.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.*
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -37,18 +38,19 @@ class UserAvatarUiTest {
     private lateinit var vm:AppState
     private var nextUri:Uri?=null
     private var selections=0
-    private fun show(narrow:Boolean=false){
+    private fun show(narrow:Boolean=false, useSystemPicker:Boolean=false){
         ui.runOnUiThread{vm=ViewModelProvider(ui.activity,ViewModelProvider.AndroidViewModelFactory.getInstance(ui.activity.application))[AppState::class.java]}
         ui.waitUntil(30000){vm.ready}
         ui.runOnIdle{vm.tab=3}
         val owner=object:ActivityResultRegistryOwner{override val activityResultRegistry=object:ActivityResultRegistry(){
             override fun <I,O> onLaunch(code:Int,contract:ActivityResultContract<I,O>,input:I,options:ActivityOptionsCompat?){
-                assertArrayEquals(arrayOf("image/*"),input as Array<*>)
+                assertTrue(contract is ActivityResultContracts.PickVisualMedia)
+                assertEquals(ActivityResultContracts.PickVisualMedia.ImageOnly, (input as PickVisualMediaRequest).mediaType)
                 selections++;val selected=nextUri
                 Handler(Looper.getMainLooper()).post{dispatchResult(code,if(selected==null)Activity.RESULT_CANCELED else Activity.RESULT_OK,Intent().setData(selected))}
             }
         }}
-        ui.setContent{CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner){LianxuTheme(false){
+        ui.setContent{CompositionLocalProvider(LocalActivityResultRegistryOwner provides (if (useSystemPicker) ui.activity else owner)){LianxuTheme(false){
             if(narrow) androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(320.dp)) { Lianxu(vm) } else Lianxu(vm)
         }}}
     }
@@ -57,12 +59,101 @@ class UserAvatarUiTest {
         return try{ByteArrayOutputStream().also{b.compress(Bitmap.CompressFormat.JPEG,95,it)}.toByteArray()}finally{b.recycle()}
     }
     private fun source(bytes:ByteArray):Uri=Uri.parse("content://${archiveFixtureAuthority()}/saved/capture-${System.nanoTime()}").also{uri->instrument.context.contentResolver.openOutputStream(uri)!!.use{it.write(bytes)}}
-    private fun select(bytes:ByteArray){val expected=UserAvatarData.decode(UserAvatarData.prepare(bytes));nextUri=source(bytes);ui.onNodeWithTag("profile-avatar").performClick();ui.waitUntil(15000){!vm.busy&&vm.userAvatar?.contentEquals(expected)==true}}
+    private fun openProfileAlbum() {
+        ui.onNodeWithTag("profile-avatar").performClick()
+        ui.onNodeWithTag("avatar-pick-album").performClick()
+    }
+    private fun presetBytes(name: String) =
+        instrument.targetContext.assets.open("default-avatars/$name.webp").use { it.readBytes() }
+    private fun checkGrid(group: String, label: String) {
+        for (n in 1..8) {
+            val tag = "avatar-preset-${group}_0$n"
+            ui.waitUntil(5000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+            ui.onNodeWithTag(tag).assertIsDisplayed().assertContentDescriptionEquals("${label}头像 $n")
+        }
+    }
+    @Test fun bothGridsApplyToProfileAndResetToOriginalSilhouette() {
+        show()
+        ui.onNodeWithTag("profile-avatar").performClick()
+        ui.onNodeWithTag("avatar-reset-default").assertDoesNotExist()
+        checkGrid("girl", "女生")
+        shot("avatar-picker-girl")
+        ui.onNodeWithTag("avatar-tab-boy").performClick()
+        checkGrid("boy", "男生")
+        shot("avatar-picker-boy")
+        ui.onNodeWithTag("avatar-preset-boy_08").performClick()
+        ui.onNodeWithTag("avatar-picker-sheet").assertDoesNotExist()
+        val expected = UserAvatarData.prepare(presetBytes("boy_08"))
+        ui.waitUntil(15000) { vm.userAvatar?.contentEquals(UserAvatarData.decode(expected)) == true && !vm.busy }
+        assertEquals(expected, runBlocking { vm.processing.store.preference(UserAvatarData.KEY, "") })
+        ui.onNodeWithTag("profile-avatar-image",true).assertIsDisplayed()
+        ui.onNodeWithTag("profile-avatar").performClick()
+        ui.onNodeWithTag("avatar-reset-default").performClick()
+        ui.waitUntil(15000) { vm.userAvatar == null && !vm.busy }
+        ui.onNodeWithTag("profile-avatar-default",true).assertIsDisplayed()
+        assertEquals("", runBlocking { vm.processing.store.preference(UserAvatarData.KEY, "") })
+        assertEquals(0, selections)
+    }
+    @Test fun rolePresetReplacesImportedPhotoAndResetPreservesAttachmentsAndOtherRoles() {
+        show()
+        val role = "seed-lin"
+        val assets = RoleAssets(vm.processing)
+        val old = jpeg(Color.BLUE)
+        runBlocking {
+            assets.put(role, RoleAssets.Asset("a-old.jpg","avatar","image/jpeg",old))
+            assets.put(role, RoleAssets.Asset("note.bin","attachment","application/octet-stream",byteArrayOf(4)))
+            assets.put("seed-an", RoleAssets.Asset("other.jpg","avatar","image/jpeg",old))
+        }
+        ui.runOnIdle { vm.open("detail",role) }
+        ui.onNodeWithTag("role-avatar").performClick()
+        checkGrid("girl", "女生")
+        ui.onNodeWithTag("avatar-preset-girl_01").performClick()
+        val expected = prepareRoleAvatar(presetBytes("girl_01")).second
+        ui.waitUntil(15000) { vm.roleAvatars[role]?.contentEquals(expected) == true && !vm.busy }
+        assertArrayEquals(expected, runBlocking { assets.avatar(role)?.bytes })
+        ui.onNodeWithTag("avatar-picker-sheet").assertDoesNotExist()
+        ui.onNodeWithTag("role-avatar").performClick()
+        ui.onNodeWithTag("avatar-reset-default").performClick()
+        ui.waitUntil(15000) { role !in vm.roleAvatars && !vm.busy }
+        ui.onNodeWithContentDescription("给她选张头像").assertExists()
+        runBlocking {
+            assertEquals(listOf("note.bin"), assets.list(role).map { it.path })
+            assertArrayEquals(old,assets.avatar("seed-an")?.bytes)
+        }
+        ui.onNodeWithTag("role-avatar").performClick()
+        ui.onNodeWithTag("avatar-reset-default").assertDoesNotExist()
+        nextUri = source(old)
+        ui.onNodeWithTag("avatar-pick-album").performClick()
+        val photo = prepareRoleAvatar(old).second
+        ui.waitUntil(15000) { vm.roleAvatars[role]?.contentEquals(photo) == true && !vm.busy }
+        assertEquals(1, selections)
+        assertNull(vm.userAvatar)
+    }
+    private fun select(bytes:ByteArray){val expected=UserAvatarData.decode(UserAvatarData.prepare(bytes));nextUri=source(bytes);openProfileAlbum();ui.waitUntil(15000){!vm.busy&&vm.userAvatar?.contentEquals(expected)==true}}
     private fun shot(name:String){ui.waitForIdle();val b=instrument.uiAutomation.takeScreenshot();val dir=File(instrument.targetContext.getExternalFilesDir(null),"evidence-self-avatar").apply{mkdirs()};File(dir,"$name.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}
     private fun pack(export:BackupRepository.Export):BackupArchive.Package{
         val out=ByteArrayOutputStream();BackupArchive.write(export.root,export.files,out);return BackupArchive.read(out.toByteArray().inputStream())
     }
     private fun restore(p:BackupArchive.Package,mode:String,target:String?=null)=runBlocking{vm.importBackup(vm.backup.preview(p,mode,target),true,ChatAttemptLease())}
+    @Test fun albumButtonLaunchesAndroidPickerFromBothProfiles() {
+        show(useSystemPicker = true)
+        fun verifyPickerAndReturn(entry: String) {
+            ui.onNodeWithTag(entry).performClick()
+            ui.onNodeWithTag("avatar-pick-album").performClick()
+            ui.waitUntil(10000) {
+                val pkg = instrument.uiAutomation.rootInActiveWindow?.packageName?.toString().orEmpty()
+                pkg.isNotEmpty() && pkg != instrument.targetContext.packageName && !ui.activity.hasWindowFocus()
+            }
+            assertTrue(instrument.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            ui.waitUntil(10000) {
+                instrument.uiAutomation.rootInActiveWindow?.packageName == instrument.targetContext.packageName
+            }
+            ui.onNodeWithTag("avatar-picker-sheet").assertDoesNotExist()
+        }
+        verifyPickerAndReturn("profile-avatar")
+        ui.runOnIdle { vm.open("detail","seed-lin") }
+        verifyPickerAndReturn("role-avatar")
+    }
     @Test fun narrowProfileCanEditScrollAndSave() {
         show(narrow=true)
         ui.onNodeWithTag("persona-introduction").performScrollTo().performTextReplacement("窄屏合成介绍")
@@ -76,9 +167,9 @@ class UserAvatarUiTest {
         val saved=runBlocking{vm.processing.store.preference(UserAvatarData.KEY,"")}
         assertArrayEquals(UserAvatarData.decode(saved),vm.userAvatar)
         ui.onNodeWithTag("profile-avatar-image",true).assertIsDisplayed();shot("profile-selected")
-        nextUri=null;ui.onNodeWithTag("profile-avatar").performClick();ui.waitForIdle()
+        nextUri=null;openProfileAlbum();ui.waitForIdle()
         assertEquals(saved,runBlocking{vm.processing.store.preference(UserAvatarData.KEY,"")})
-        nextUri=source(byteArrayOf(1,2,3));ui.onNodeWithTag("profile-avatar").performClick()
+        nextUri=source(byteArrayOf(1,2,3));openProfileAlbum()
         ui.waitUntil(15000){vm.error.isNotEmpty()&&!vm.busy}
         assertEquals(saved,runBlocking{vm.processing.store.preference(UserAvatarData.KEY,"")});assertEquals(3,selections)
         ui.runOnIdle{vm.open("chat","seed-lin")}

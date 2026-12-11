@@ -46,7 +46,7 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
     }
     val longPress:(()->Unit)?=when {
         message==null -> fallback
-        text=="【已撤回】" || kind=="text" && text.isBlank() -> null
+        message.deleted || kind=="text" && text.isBlank() -> null
         else -> ({ haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             open(BubbleAction(anchor,message,rect,text,kind,expanded,transcript,segmentIndex)) })
     }
@@ -64,7 +64,7 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
         else { progress.animateTo(0f,tween(130));shown=null }
     }
     val item=shown?:return
-    BackHandler { dismiss() }
+    BackHandler(target!=null) { dismiss() }
     var origin by remember { mutableStateOf(Offset.Zero) }
     var measured by remember { mutableStateOf(IntSize.Zero) }
     val dark=Paper.luminance()<.5f
@@ -92,15 +92,17 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
                 scaleX=.82f+.18f*progress.value;scaleY=scaleX;alpha=progress.value.coerceIn(0f,1f)
                 translationY=(if(above)1 else -1)*6.dp.toPx()*(1-progress.value)
             }.shadow(10.dp,shape).background(surface.copy(alpha=.97f),shape).border(.5.dp,Line,shape).clip(shape)
-            .horizontalScroll(rememberScrollState()).padding(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+            .horizontalScroll(rememberScrollState()).testTag("chat-message-menu").padding(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             val buttons=buildList {
                 if(item.transcript!=null)add("transcript" to if(item.expanded)"收起" else "转文字")
                 if(item.kind=="image"||item.kind=="video")add("save" to "保存")
                 if(item.text.isNotBlank())add("copy" to "复制")
                 add("quote" to "引用")
                 if(canResend)add("resend" to "重发")
-                if (!item.message.mine && item.kind=="text" && item.text.isNotBlank() && item.text!="【已撤回】")
+                if (!item.message.mine && item.kind=="text" && item.text.isNotBlank())
                     add("speak" to if(speakingKey=="${item.message.id}:${item.segmentIndex}") "停止" else "朗读")
+                add("select" to "多选")
+                add("delete" to "删除")
             }
             buttons.forEach { (id,label) ->
                 val interaction=remember { MutableInteractionSource() }
@@ -108,22 +110,25 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
                 Row(Modifier.heightIn(min=40.dp).scale(if(pressed).95f else 1f).clip(shape)
                     .background(if(pressed) Accent else Color.Transparent)
                     .clickable(interactionSource=interaction,indication=null,role=Role.Button) { if(target!=null) { dismiss();act(id,item) } }
-                    .testTag("chat-menu-$id").padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    MenuIcon(id);Spacer(Modifier.width(5.dp));Text(label,maxLines=1,style=MaterialTheme.typography.labelLarge,color=Ink)
+                    .testTag("chat-menu-$id").padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    val color=if(id=="delete")ChatDeleteInk else Ink
+                    MenuIcon(id,if(id=="delete")color else GreenText)
+                    Spacer(Modifier.width(5.dp));Text(label,maxLines=1,style=MaterialTheme.typography.labelLarge,color=color)
                 }
             }
         }
     }
 }
 
-@Composable private fun MenuIcon(id:String) {
-    val ink=GreenText
+@Composable internal fun MenuIcon(id:String,ink:Color) {
     val path=remember(id) { androidx.compose.ui.graphics.vector.PathParser().parsePathString(when(id) {
         "speak" -> "M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8 M19 5q7 7 0 14"
         "copy" -> "M8 8h12v13H8z M5 16H3V3h12v2"
         "quote" -> "M10 5 3 11l7 6 M4 11h10q6 0 7 8"
         "resend" -> "M20 12A8 8 0 1 1 17.7 6.4 M20 4V9H15"
         "save" -> "M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5"
+        "select" -> "M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z M8 12l3 3 5-6"
+        "delete" -> "M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15"
         else -> "M3 5h18v12H9l-5 4v-4H3Z M7 9h10 M7 13h6"
     }).toPath() }
     Canvas(Modifier.size(15.dp)) { withTransform({scale(size.width/24,size.height/24,pivot=Offset.Zero)}) {

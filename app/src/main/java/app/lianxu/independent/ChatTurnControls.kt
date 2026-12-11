@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,17 +9,22 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-@Composable internal fun ChatTurnControls(vm:AppState,turn:ChatTurn){
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ChatTurnControls(vm:AppState,turn:ChatTurn,sticker:StickerSnapshot?,sendBlocked:Boolean){
     if(turn.state !in setOf(TurnState.FAILED,TurnState.INTERRUPTED))return
     val context=LocalActivity.current?:LocalContext.current
     val reveal=remember(turn.id){BringIntoViewRequester()}
@@ -60,7 +66,34 @@ import androidx.compose.ui.unit.dp
                 dismiss={reason=false}
             )
         }
-        if(vm.turns.lastOrNull{it.friendId==turn.friendId}?.id==turn.id)TextButton(onClick={vm.retryChat(turn)},enabled=!vm.chatSending,modifier=Modifier.heightIn(min=48.dp).testTag("retry-turn-${turn.id}")){Text("重试")}
+        if(latest){
+            val dark=Paper.luminance()<.5f
+            val retryFill=if(dark)Color(0xFF24382C) else Color(0xFFE8F1EB)
+            val retryBorder=if(dark)Color(0xFF395A46) else Color(0xFFC8DDD0)
+            val retryInk=if(dark)Color(0xFF9ED0B0) else ContactAccent
+            val canRetry=!vm.chatSending
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedButton(onClick={vm.retryChat(turn)},enabled=canRetry,shape=CircleShape,
+                    modifier=Modifier.heightIn(min=48.dp).testTag("retry-turn-${turn.id}"),
+                    border=BorderStroke(1.dp,if(canRetry)retryBorder else Line),
+                    colors=ButtonDefaults.outlinedButtonColors(containerColor=retryFill,contentColor=retryInk,
+                        disabledContainerColor=retryFill.copy(alpha=.45f),disabledContentColor=Muted),
+                    contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp)){
+                    Text("重试",fontWeight=FontWeight.SemiBold)
+                }
+                if(turn.state==TurnState.FAILED && sticker!=null && sticker.label.isNotBlank() && !sticker.textOnly){
+                    val labelFill=if(dark)MaterialTheme.colorScheme.surfaceContainerHigh else Paper
+                    OutlinedButton(onClick={vm.retryStickerLabel(turn)},enabled=canRetry && !sendBlocked,shape=CircleShape,
+                        modifier=Modifier.heightIn(min=48.dp).testTag("retry-sticker-label-${turn.id}"),
+                        border=BorderStroke(1.dp,Line),
+                        colors=ButtonDefaults.outlinedButtonColors(containerColor=labelFill,contentColor=Ink,
+                            disabledContainerColor=labelFill,disabledContentColor=Muted),
+                        contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp)){
+                        Text("改用标签发送",fontWeight=FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }
 

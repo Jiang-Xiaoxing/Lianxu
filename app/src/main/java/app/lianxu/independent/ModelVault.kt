@@ -78,7 +78,9 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     private fun snapshot():ModelVaultCache.Snapshot = ModelVaultCache.getOrLoad(namespace,directory.canonicalPath,onMainThread()) {
         val dir=directory
-        val loaded=dir.listFiles().orEmpty().filter {it.extension=="enc"}.mapNotNull {f -> try {
+        val files=dir.listFiles()
+        val records=files.orEmpty().filter {it.extension=="enc"}
+        val loaded=records.mapNotNull {f -> try {
             val j=read(f.nameWithoutExtension)
             val provider=j.getString("provider");val base=j.getString("base");val model=j.getString("model")
             val context=j.optInt("contextTokens",ModelTokenPolicy.DEFAULT_CONTEXT)
@@ -87,7 +89,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
             // default, so it is lifted to the current default (capped by a checked model's real ceiling);
             // any other saved value stays exactly as the user set it.
             val (liftedContext,liftedOutput)=ModelTokenPolicy.liftLegacy(context,output,provider,base,model)
-            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true),j.optBoolean("stickerTextOnly",false))
+            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true),j.optBoolean("stickerTextOnly",false),j.optBoolean("embedding",false))
             val secret=j.getString("key")
             require(validModelMetadata(config))
             config to secret
@@ -95,12 +97,14 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
             Diagnostics.event("model.record.unreadable", mapOf("type" to e.javaClass.simpleName))
             null
         } }
-        ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second})
+        ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second},
+            readError=files==null || loaded.size!=records.size)
     }
     internal fun matchesCached(config:ModelConfig):Boolean=AppMutationGate.read {
         ModelVaultCache.peek(namespace,directory.canonicalPath)?.configs?.any{it==config}==true
     }
     fun list():List<ModelConfig> = AppMutationGate.read { snapshot().configs.toList() }
+    internal fun hasReadError():Boolean = AppMutationGate.read { snapshot().readError }
     fun secret(id:String)=AppMutationGate.read { snapshot().secrets[id]?.also{Diagnostics.registerSecret(it)} ?: read(id).getString("key").also{Diagnostics.registerSecret(it)} }
     fun save(config:ModelConfig,secret:String):Unit = AppMutationGate.write {
         Diagnostics.registerSecret(secret)
@@ -112,7 +116,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     private fun writeAt(destination:File,config:ModelConfig,secret:String){
         Diagnostics.registerSecret(secret)
         destination.mkdirs()
-        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).put("stickerTextOnly",config.stickerTextOnly).toString().toByteArray(Charsets.UTF_8)
+        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).put("stickerTextOnly",config.stickerTextOnly).put("embedding",config.embedding).toString().toByteArray(Charsets.UTF_8)
         val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key(config.id));cipher.updateAAD(config.id.toByteArray(Charsets.UTF_8))
         val encrypted=byteArrayOf(1)+cipher.iv+cipher.doFinal(data); data.fill(0)
         val atomic=AtomicFile(File(destination,"${config.id}.enc"));val stream=atomic.startWrite()
@@ -145,6 +149,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         val value=purposeValues().put(purpose.key,id).put(purpose.key+".revision",java.util.UUID.randomUUID().toString())
         val atomic=AtomicFile(File(directory,"purpose-selections"));val stream=atomic.startWrite()
         try{stream.write(value.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}catch(e:Exception){atomic.failWrite(stream);throw e}
+        ModelVaultCache.selectionChanged(namespace)
     }
     fun defaultId():String = purposeId(ModelPurpose.CHAT)
     fun setDefault(id:String) {setPurpose(ModelPurpose.CHAT,id)}

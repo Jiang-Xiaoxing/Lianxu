@@ -5,21 +5,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NaturalReceiptTextTest {
-    @Test fun controlResultsDescribeOnlyTheActionAndKeepDataAndCapsule(){
-        for(action in listOf("forget","correct","stop_reminding")){
-            val p=ExperienceProposal(control=action,targets=listOf(12,23),controlChecked=true)
-            val before=Gson().toJson(p);val receipt=JointControl.receipt(p);val note=receipt["note"] as String
-            assertEquals(mapOf("success" to true,"action" to action,"targets" to listOf(12L,23L),"status" to "applied"),receipt-"note")
-            assertEquals(before,Gson().toJson(p));assertTrue(note.contains("原聊天仍保留"));assertFalse(note.contains("程序已执行"))
-            when(action){
-                "forget"->{assertTrue(note.contains("停止使用"));assertTrue(note.contains("没有永久删除"))}
-                "correct"->{assertTrue(note.contains("没有把更正后的新内容写成记忆"));assertTrue(note.contains("实际写入结果"))}
-                else->{assertTrue(note.contains("尚未发送"));assertTrue(note.contains("没有忘掉"))}
-            }
-            val item=ChatToolJournal.start(ChatToolCall("c",JointControl.NAME,"""{"action":"$action"}"""),1,"")
-            assertEquals(ChatToolJournal.result(item,receipt+("note" to "程序已执行")),ChatToolJournal.result(item,receipt))
-        }
-    }
     @Test fun compactRecordKeepsStagingAndPartialOutcomeWithoutChangingToolData(){
         for(note in listOf(CompanionRecord.stagedNote,CompanionRecord.partialStagedNote))for(partial in listOf(false,true)){
             val output=mapOf<String,Any>("success" to true,"recorded" to true,"status" to "staged_until_reply_commit","note" to note)+(if(partial)mapOf("relation" to RelationReceipt.GIVEN_UP)else emptyMap())

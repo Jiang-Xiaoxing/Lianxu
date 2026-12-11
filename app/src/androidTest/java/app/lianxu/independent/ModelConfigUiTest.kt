@@ -79,8 +79,7 @@ class ModelConfigUiTest {
     @After fun cleanup(){ui.runOnIdle{state.clearResult()};vault.list().forEach {vault.delete(it.id)}
         Store(context,AppServices.databaseName).use{it.writableDatabase.delete("preferences","key LIKE ?",arrayOf("${ModelStatusStore.PREFIX}${vault.statusNamespace}:%"))}}
     private fun overview(){if(ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isEmpty())back();ui.waitUntil(10000){ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isNotEmpty()}}
-    // 四 tab 之后概览行按设计只留「名字 / 状态 / 胶囊」，上次测试与最近调用不再单独占行，
-    // 所以这里核对状态层算出来的那句话，而不是去读一个已经不存在的文本节点。
+    // 上次测试与最近调用没有单独占行，直接核对状态层的文案。
     private fun shownTest(id:String):String=ModelStatusText.test(state.tests[id],state.configs.first{it.id==id})
     private fun hideKeyboard(){ui.activityRule.scenario.onActivity {activity->
         (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(activity.window.decorView.windowToken,0)
@@ -92,6 +91,77 @@ class ModelConfigUiTest {
         File(dir,"$name.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
     }
     private fun edit(id:String="ui-a"){ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag("config-edit-$id"));ui.onNodeWithTag("config-edit-$id").performClick()}
+    private fun editThinkingConfig(provider: String, model: String, savedMode: String = "default") {
+        val config = ModelConfig("thinking-fixture", "合成推理设置", provider, ProviderPresets.get(provider).base,
+            model, contextTokens = 128000, outputTokens = 8192, thinkingMode = savedMode)
+        vault.save(config, "synthetic-key-only")
+        ui.runOnIdle { state.refresh() }
+        ui.waitUntil(10000) { state.configs.any { it.id == config.id } }
+        edit(config.id)
+        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+    }
+
+    private fun thinkingShot(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("thinkingShots") == "true") shot(name)
+    }
+
+    @Test fun openDesignMiMoShowsStaticExplanationAndLegacySelection() {
+        editThinkingConfig("opendesign-go", "mimo-v2.6-pro", "on")
+        ui.onNodeWithTag("thinking-picker").performScrollTo().assertHasNoClickAction()
+        ui.onNode(hasAnyAncestor(hasTestTag("thinking-picker")) and hasText("跟随模型默认")).assertIsDisplayed()
+        ui.onNode(hasAnyAncestor(hasTestTag("thinking-picker")) and hasText("⌄")).assertDoesNotExist()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextContains("原档位不适用", substring = true)
+        ui.onNodeWithTag("thinking-note").assertTextContains("未提供推理强度调节", substring = true)
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) { state.configs.any { it.id == "thinking-fixture" && it.thinkingMode == "default" } && !state.saving }
+        edit("thinking-fixture")
+        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals(
+            "该模型在此接口未提供推理强度调节，请求里不写思考参数，使用服务默认。")
+        thinkingShot("opendesign-mimo-default")
+        assertEquals(0, client.calls.get() + chat.calls.get())
+    }
+
+    @Test fun openDesignMiniMaxHasMediumAndResetsOnlyForARealModelChange() {
+        editThinkingConfig("opendesign-go", "minimax-m4", "high")
+        val picker = ui.onNodeWithTag("thinking-picker")
+        ui.onNodeWithTag("thinking-note").performScrollTo()
+        picker.performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-medium").assertTextEquals("中").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-off").assertDoesNotExist()
+        thinkingShot("opendesign-minimax-menu")
+        ui.onNodeWithTag("thinking-medium").performClick()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 reasoning_effort=medium。")
+        thinkingShot("opendesign-minimax-medium")
+        val model = ui.onNodeWithTag("config-model")
+        model.performScrollTo().performTextReplacement("minimax-m4 ")
+        hideKeyboard()
+        picker.performScrollTo().assertTextContains("中")
+        ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://amr-link.open-design.ai/v1/")
+        hideKeyboard()
+        picker.performScrollTo().assertTextContains("中")
+        model.performScrollTo().performTextReplacement("glm-5.4")
+        hideKeyboard()
+        picker.performScrollTo().assertTextContains("跟随模型默认")
+        assertEquals(0, client.calls.get() + chat.calls.get())
+    }
+
+    @Test fun directMiMoHasOnlyItsTwoSwitchOptions() {
+        editThinkingConfig("mimo", "mimo-v2.6-pro", "off")
+        ui.onNodeWithTag("thinking-note").performScrollTo()
+        ui.onNodeWithTag("thinking-picker").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-off").assertTextContains("不推理")
+        ui.onNodeWithTag("thinking-on").assertTextEquals("允许思考")
+        ui.onNodeWithTag("thinking-low").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-medium").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-high").assertDoesNotExist()
+        thinkingShot("mimo-direct-menu")
+        ui.onNodeWithTag("thinking-on").performClick()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 thinking={type:enabled}。")
+        thinkingShot("mimo-direct-on")
+        assertEquals(0, client.calls.get() + chat.calls.get())
+    }
+
     @Test fun settingsPurposesPersistsReviewSelectionAndReturnsHome(){
         ui.onNodeWithTag("config-open-purposes").assertDoesNotExist()
         back()
@@ -99,9 +169,16 @@ class ModelConfigUiTest {
         opener.performScrollTo().performClick()
         opener.assertDoesNotExist()
         ui.onNodeWithTag("purpose-select-aux-vision").assertDoesNotExist()
-        ui.onNodeWithTag("purpose-select-memory").performScrollTo().assertTextContains("沿用聊天模型")
+        ui.onNodeWithTag("purpose-select-chat").performScrollTo().performClick()
+        ui.onNodeWithTag("purpose-option-chat-${a.id}").performClick()
+        val memory=ui.onNodeWithTag("purpose-select-memory")
+        ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.CHAT]==a.id}
+        memory.performScrollTo().assertTextContains("↳ 沿用聊天").performClick()
+        ui.onNodeWithTag("purpose-option-memory-${a.id}").performClick()
+        ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.MEMORY]==a.id}
         val review=ui.onNodeWithTag("purpose-select-review")
-        review.performScrollTo().assertTextContains("沿用聊天模型").performClick()
+        review.performScrollTo().assertTextContains("↳ 沿用记忆").assertTextContains(a.modelId).performClick()
+        ui.onNodeWithTag("purpose-clear-review").assertTextContains("默认沿用记忆模型（未配时沿用聊天）")
         ui.onNodeWithTag("purpose-option-review-${b.id}").performClick()
         ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.REVIEW]==b.id}
         back()
@@ -113,39 +190,45 @@ class ModelConfigUiTest {
         assertEquals(b.id,vault.purposeId(ModelPurpose.REVIEW))
         assertEquals(0,client.calls.get())
     }
-    @Test fun inlineChatSelectionPersistsWithoutProbing() {
-        fun assertSelected(current: ModelConfig, other: ModelConfig) {
-            ui.onNodeWithTag("config-current-chat-${current.id}").assertHasNoClickAction()
-            ui.onNodeWithTag("config-use-chat-${current.id}").assertDoesNotExist()
-            ui.onNodeWithTag("config-current-chat-${other.id}").assertDoesNotExist()
-            ui.onNodeWithTag("config-use-chat-${other.id}").assertHasClickAction().assertTextContains("使用").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-            ui.onAllNodesWithText("• 使用中").assertCountEquals(1)
-            assertEquals(current.id, vault.purposeId(ModelPurpose.CHAT))
-        }
-        fun select(config: ModelConfig) {
-            val tag = "config-use-chat-${config.id}"
-            ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag(tag))
-            ui.onNodeWithTag(tag).performClick()
-            ui.waitUntil(10000) { state.defaultId == config.id && !state.busy }
-        }
-        val otherPurposes = ModelPurpose.entries.filter { it != ModelPurpose.CHAT }
-        val previous = otherPurposes.associateWith(vault::purposeId)
-        assertTrue(vault.defaultId().isEmpty())
+    @Test fun chatListShowsReadOnlyPurposesAndEditorSavesWithoutProbing() {
+        fun role(config:ModelConfig)=ui.onNodeWithTag("config-roles-${config.id}",useUnmergedTree=true)
+        ui.onNodeWithTag("config-tab-chat").assertTextEquals("聊天")
+        ui.onAllNodesWithText("使用").assertCountEquals(0)
         ui.onAllNodesWithText("• 使用中").assertCountEquals(0)
-        select(a)
-        assertSelected(a, b)
-        select(b)
-        assertSelected(b, a)
+        role(a).assertDoesNotExist()
+        role(b).assertDoesNotExist()
+
+        val oldConfig=b.copy(memoryOutputTokens=b.memoryOutputLimit(),stickerTextOnly=true)
+        vault.save(oldConfig,"synthetic-key-only")
+        vault.setPurpose(ModelPurpose.CHAT,a.id)
+        vault.setPurpose(ModelPurpose.MEMORY,b.id)
+        vault.setPurpose(ModelPurpose.AUX_VISION,b.id)
+        ui.runOnIdle{state.refresh()}
+        ui.waitUntil(10000){!state.busy && state.purposes[ModelPurpose.MEMORY]==b.id && oldConfig in state.configs}
+        role(a).assertTextEquals("聊天").assertHasNoClickAction()
+        role(b).assertTextEquals("记忆").assertHasNoClickAction()
+
+        vault.setPurpose(ModelPurpose.REVIEW,a.id)
+        vault.setPurpose(ModelPurpose.RESEARCH,a.id)
+        Store(context,AppServices.databaseName).use{ChatImages.setEnabled(it.writableDatabase,true)}
+        ui.runOnIdle{state.refresh()}
+        ui.waitUntil(10000){!state.busy && state.auxiliaryVision && state.purposes[ModelPurpose.RESEARCH]==a.id}
+        role(a).assertTextEquals("聊天等3项")
+        role(b).assertTextEquals("记忆 · 看图").assertHasNoClickAction()
+
+        ui.onNodeWithTag("config-edit-${b.id}").assertHasClickAction().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithTag("config-editor").assertIsDisplayed()
+        ui.onNodeWithText("纯文字模型 · 表情只传标签").assertDoesNotExist()
+        ui.onNodeWithText("图片与表情识图由「工具包 · 图片理解」统一开关接管。").performScrollTo().assertIsDisplayed()
+        assertTrue(vault.list().single{it.id==b.id}.stickerTextOnly)
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000){!state.busy && ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isNotEmpty()}
+        role(b).assertTextEquals("记忆 · 看图")
+        assertEquals(oldConfig.copy(stickerTextOnly=false),vault.list().single{it.id==b.id})
+        assertEquals(a.id,vault.purposeId(ModelPurpose.CHAT))
+        assertEquals(b.id,vault.purposeId(ModelPurpose.MEMORY))
         assertEquals(0, client.calls.get())
         assertEquals(0, chat.calls.get())
-        edit(a.id)
-        ui.onNodeWithTag("config-default-${a.id}").performScrollTo().assertIsEnabled()
-        back()
-        back()
-        ui.onNodeWithTag("settings-models").performClick()
-        overview()
-        assertSelected(b, a)
-        assertEquals(previous, otherPurposes.associateWith(vault::purposeId))
     }
 
     @Test fun savedKeyIsMaskedAndEyeToggles(){
@@ -369,6 +452,7 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-save").performClick();waitSaved(3)
         val saved=vault.list().single{it.name=="合成向量草稿"}
         assertEquals("BAAI/bge-m3",saved.modelId)
+        assertTrue(saved.embedding)
         assertEquals(beforePurposes[ModelPurpose.CHAT],vault.purposeId(ModelPurpose.CHAT))
         assertEquals(beforePurposes[ModelPurpose.MEMORY],vault.purposeId(ModelPurpose.MEMORY))
         assertEquals(saved.id,vault.purposeId(ModelPurpose.EMBEDDING))

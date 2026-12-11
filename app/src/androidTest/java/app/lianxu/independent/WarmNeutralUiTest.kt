@@ -1,7 +1,11 @@
 package app.lianxu.independent
 
 import android.content.ContentValues
+import android.content.res.Configuration
+import android.view.ContextThemeWrapper
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -14,8 +18,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -114,11 +121,71 @@ class WarmNeutralUiTest {
     private fun checkPlus(){
         val plus=ui.onNodeWithTag("add-menu").assertContentDescriptionEquals("添加角色").assertHasClickAction()
         plus.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-        val image=plus.captureToImage();val pixel=image.toPixelMap()[(image.width*.17f).toInt(),image.height/2]
-        val bg=palette.surfaceContainerLow
-        assertTrue("加号不应有圆底",abs(pixel.red-bg.red)<.02f&&abs(pixel.green-bg.green)<.02f&&abs(pixel.blue-bg.blue)<.02f)
+        val image = plus.captureToImage()
+        val pixels = image.toPixelMap()
+        fun checkPixel(x: Int, y: Int, expected: Color) {
+            val actual = pixels[image.width*x/48, image.height*y/48]
+            assertTrue("按钮内 ($x, $y) 应为 $expected，实为 $actual",
+                abs(actual.red-expected.red)<.01f && abs(actual.green-expected.green)<.01f &&
+                    abs(actual.blue-expected.blue)<.01f)
+        }
+        // At mid-height the 36 dp disk starts 6 dp inside the 48 dp target.
+        checkPixel(5, 24, palette.surfaceContainerLow)
+        checkPixel(7, 24, palette.secondaryContainer)
+        checkPixel(41, 24, palette.secondaryContainer)
+        checkPixel(43, 24, palette.surfaceContainerLow)
+        checkPixel(8, 8, palette.surfaceContainerLow)
+    }
+    private fun enterEmptyHome() {
+        val closedDoor = hasTestTag("first-encounter") and hasClickAction()
+        if (ui.onAllNodes(closedDoor).fetchSemanticsNodes().isNotEmpty()) ui.onNode(closedDoor).performClick()
+        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+    }
+    @Test fun menuFitsLargeTextAndDismissesWithoutNavigation() {
+        // A native popup obtains its density from the Android view context.
+        ui.activityRule.scenario.onActivity { activity ->
+            val context=ContextThemeWrapper(activity,0).apply {
+                applyOverrideConfiguration(Configuration().apply { fontScale=2f })
+            }
+            val view=ComposeView(context)
+            activity.setContentView(view)
+            view.setContent { LianxuTheme { Box(Modifier.width(320.dp)) { Lianxu(app) } } }
+        }
+        enterEmptyHome()
+        val plus=ui.onNodeWithTag("add-menu")
+        val instrument=InstrumentationRegistry.getInstrumentation()
+        plus.performClick()
+        for (label in listOf("寻找角色","创建角色")) {
+            val text=ui.onNode(hasText(label) and hasAnyAncestor(isPopup()),useUnmergedTree=true)
+            val layouts=mutableListOf<TextLayoutResult>()
+            text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+            val layout = layouts.single()
+            assertEquals(1,layout.lineCount)
+            assertEquals(label.length,layout.getLineEnd(0,visibleEnd=true))
+            assertTrue("文字右缘超出可见宽度",layout.getLineRight(0)<=layout.size.width+.5f)
+            assertTrue("文字底缘超出可见高度",layout.getLineBottom(0)<=layout.size.height+.5f)
+            assertEquals(2f,layout.layoutInput.density.fontScale,0f)
+        }
+        for (key in listOf(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK)) {
+            ui.onNode(isPopup()).assertExists()
+            ui.waitUntil(5000) { !ui.activity.hasWindowFocus() }
+            instrument.sendKeyDownUpSync(key)
+            ui.onNode(isPopup()).assertDoesNotExist()
+            ui.waitUntil(5000) { ui.activity.hasWindowFocus() }
+            plus.assertIsDisplayed().performClick()
+        }
+        ui.waitUntil(5000) { !ui.activity.hasWindowFocus() }
+        val outside=ui.onNodeWithTag("home-title").fetchSemanticsNode().boundsInWindow.center
+        val down=SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,outside.x,outside.y,0)
+            try { instrument.sendPointerSync(event) } finally { event.recycle() }
+        }
+        ui.onNode(isPopup()).assertDoesNotExist()
+        plus.assertIsDisplayed()
     }
     @Test fun emptyHomeAndSettingsAcrossThemesWidthsAndLargeText(){
+        enterEmptyHome()
         variants{
             ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed()
             checkPlus();shot("empty-home")
@@ -127,8 +194,8 @@ class WarmNeutralUiTest {
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed()
             ui.onNodeWithTag("add-menu").performClick()
-            ui.onNodeWithText("寻找角色").assertIsDisplayed()
-            ui.onAllNodesWithText("创建角色").onLast().performClick()
+            ui.onNodeWithText("寻找角色").assertIsDisplayed().assertHasClickAction()
+            ui.onNode(hasText("创建角色") and hasAnyAncestor(isPopup())).assertIsDisplayed().assertHasClickAction().performClick()
             ui.onNodeWithTag("friend-name").assertIsDisplayed()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             ui.onNodeWithTag("tab-2").performClick()

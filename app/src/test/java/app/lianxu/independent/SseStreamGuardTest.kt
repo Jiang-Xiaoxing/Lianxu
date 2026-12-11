@@ -141,6 +141,7 @@ class SseStreamGuardTest {
         assertEquals(ChatFailure.TOOLS_UNAVAILABLE,streamCheckFailure("tools_unavailable"))
         assertEquals(ChatFailure.INTERRUPTED,streamCheckFailure("interrupted"))
         assertEquals(ChatFailure.REJECTED,streamCheckFailure("service_error"))
+        assertEquals(ChatFailure.CONTENT_FILTERED,streamCheckFailure("finish_content_filter"))
         assertEquals(ChatFailure.FORMAT,streamCheckFailure("secret_leak"))
         for(check in listOf("incomplete","done_before_finish","finish_length"))
             assertEquals(check,ChatFailure.TRUNCATED,streamCheckFailure(check))

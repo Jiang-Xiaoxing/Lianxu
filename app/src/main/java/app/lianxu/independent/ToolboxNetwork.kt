@@ -53,7 +53,7 @@ internal class ToolboxNetwork(
             for (i in 0 until pages.length()) {
                 val row = pages.optJSONObject(i) ?: continue
                 val text = if (provider == "bocha") row.text("summary").ifEmpty { row.text("snippet") } else row.text("content")
-                publicEvidence(row.text(if(provider=="bocha") "name" else "title"),row.text("url"),text,"搜索摘要（未读原文）")?.let {
+                publicEvidence(row.text(if(provider=="bocha") "name" else "title"),row.text("url"),text,"搜索结果")?.let {
                     if (evidence.none { old -> old.url == it.url }) evidence.add(it)
                 }
                 if (evidence.size == 3) break

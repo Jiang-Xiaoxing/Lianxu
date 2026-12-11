@@ -35,8 +35,17 @@ internal data class ToolSettings(val search:Boolean, val read:Boolean, val brows
     val keyed:Set<String>, val plugins:List<ExternalTool>, val browserMaxPages:Int=1, val browserAutoRepair:Boolean=true)
 internal data class ResearchTarget(val id:String,val label:String,val revision:String,val acceptsQuery:Boolean=true) {
     fun followUpQuestion(review: String): String? {
-        if (!acceptsQuery || !review.startsWith("追查：")) return null
-        return review.removePrefix("追查：").trim().takeIf { it.length in 1..480 }
+        if (!acceptsQuery) return null
+        for (line in review.lineSequence()) {
+            val trimmed = line.trim()
+            val candidate = when {
+                trimmed.startsWith("追查：") -> trimmed.removePrefix("追查：").trim()
+                trimmed.startsWith("追查:") -> trimmed.removePrefix("追查:").trim()
+                else -> null
+            }
+            if (candidate != null && candidate.length in 1..480) return candidate
+        }
+        return null
     }
 }
 

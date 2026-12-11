@@ -16,13 +16,41 @@ class ReplyAccountingTest {
         val id=9L+i*2
         ReplyAccountingQueue.Item(ChatTurn("t$i","a",id,id+1,TurnState.COMPLETED,1,"fake",null),SourceRef("a",id,1),"用户原话$i","确实显示的正文$i",1000L+i,"COMPLETED")
     }
-    private fun emptyBatch(rows:List<ReplyAccountingQueue.Item>)="""{"records":[${rows.joinToString{ """{"source":${it.source.turnId},"record":null}""" }}]}"""
+    private fun emptyBatch(rows:List<ReplyAccountingQueue.Item>)="""{"records":[${rows.indices.joinToString{ """{"source":${it+1},"record":null}""" }}]}"""
+    private val batch=ReplyAccountingQueue.Batch("segment",emptyList())
+    private suspend fun review(client:TextChatClient,rows:List<ReplyAccountingQueue.Item>,active:()->Boolean)=
+        ReviewBatchModel.run(client,config,"fake",batch,rows,emptyList(),emptyList(),"你就是甲",200000,active).records
     @Test fun defaultIsFiveAndExistingSettingsUpgradeWithoutChangingSummary(){
         val original=MemoryRules(summaryRounds=20).json().also{it.remove("reviewRounds")}
         val value=MemoryRules.from(original)
         assertEquals(5,value.reviewRounds);assertEquals(20,value.summaryRounds)
         assertEquals(2,MemoryRules.from(value.copy(reviewRounds=2).json()).reviewRounds)
         assertFalse(value.copy(reviewRounds=0).valid())
+    }
+    @Test fun idleSettingsUpgradeAndRoundTrip(){
+        val rules=MemoryRules.from(MemoryRules(reviewRounds=9).json().apply{remove("reviewIdleMinutes")})
+        assertEquals(15,rules.reviewIdleMinutes);assertEquals(9,rules.reviewRounds)
+        for(minutes in listOf(0,5,15,120)){
+            val updated=rules.copy(reviewIdleMinutes=minutes)
+            assertTrue(updated.editedCountsValid(rules));assertEquals(updated,MemoryRules.from(updated.json()))
+        }
+        for(minutes in listOf(-1,4,121))assertFalse(rules.copy(reviewIdleMinutes=minutes).valid())
+    }
+    @Test fun idleWaitUsesCompletedRoundsAndTrimmedUnicodeInput(){
+        fun decide(n:Int,text:String,elapsed:Long,active:Boolean=false,minutes:Int=15)=
+            ReplyAccountingQueue.timing(items(n).map{it.copy(input=text)},active,0,minutes,elapsed)
+        val quarter=900000L
+        val fallback=4*3600000L
+        assertEquals(ReplyAccountingQueue.Idle.Waiting(fallback-quarter,true),decide(1,"早上好",quarter))
+        assertEquals(ReplyAccountingQueue.Idle.Waiting(1,true),decide(1," "+"🙂".repeat(39)+" ",fallback-1))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(1,"早上好",fallback))
+        assertEquals(ReplyAccountingQueue.Idle.Waiting(1,false),decide(3,"好",quarter-1))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(3,"好",quarter))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(2,"🙂".repeat(20),quarter))
+        assertEquals(ReplyAccountingQueue.Idle.Ready,decide(1,"字".repeat(50),quarter))
+        assertEquals(ReplyAccountingQueue.Idle.ManualOnly,decide(3,"好",fallback,minutes=0))
+        assertEquals(ReplyAccountingQueue.Idle.Active,decide(3,"好",fallback,active=true))
+        assertEquals(ReplyAccountingQueue.Idle.Empty,decide(0,"好",fallback))
     }
     @Test fun triggerCountsSpokenTurnsAndLeavesLaterRowsForNextBatch(){
         assertNull(ReviewBatchTrigger.prefix(listOf(true,true,false,true,true),5))
@@ -40,7 +68,7 @@ class ReplyAccountingTest {
     @Test fun singleOversizedRoundFailsBeforeCallingModelWithoutTruncating():Unit=runBlocking {
         val row=items(1).single().copy(spoken="原样保留".repeat(20000));var calls=0
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{calls++;error("must not call")}}
-        val error=runCatching{ReviewBatchModel(client).review(config,"fake",listOf(row),context,"甲",200000){true}}.exceptionOrNull()
+        val error=runCatching{review(client,listOf(row)){true}}.exceptionOrNull()
         assertEquals(ChatFailure.CONTEXT_CAPACITY,(error as CompanionModelFailure).failure)
         assertEquals(0,calls);assertEquals("原样保留".repeat(20000),row.spoken)
     }
@@ -66,61 +94,18 @@ class ReplyAccountingTest {
         val afterNew=afterOld.finished(2,"new-prefix")
         assertEquals("done",afterNew.state);assertEquals("new-prefix",afterNew.reviewedHash)
     }
-    @Test fun batchKeepsOneReadStatePerActionAndItsOriginalReferences():Unit=runBlocking{
-        val rows=items(1).map{it.copy(input="第一条原文 第二条原文")}
-        val a=RoleActualAction(SourceRef("a",1,2),"listen","chat",2,"第一条原文",emptyList(),emptyList(),"current_request",100000L,null)
-        val b=a.copy(source=SourceRef("a",3,4),replyId=4,reply="第二条原文",readAt=null)
-        val view=context.copy(knownSources=context.knownSources+mapOf(1L to a.source,3L to b.source),actions=listOf(a,b))
-        val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
-            val text=request.messages.joinToString("\n"){it.content}
-            listOf(a,b).forEach{action->
-                val line=ExperiencePresentation.receipt(action.replyId,action.readAt,200000)
-                assertEquals(1,Regex.fromLiteral(line).findAll(text).count())
-                assertTrue(text.contains(action.reply))
-                assertTrue(text.lines().any{it.startsWith("- [回复 ${action.replyId}；来源${ExperiencePresentation.reference(action.source)}]")&&action.reply in it})
-            }
-            assertEquals(1,Regex.fromLiteral(ExperiencePresentation.MESSAGE_STATE_LABEL).findAll(text).count())
-            assertFalse(text.contains("；已读"));assertFalse(text.contains("；未读"))
-            return TextChatResult.Success(emptyBatch(rows))
-        }}
-        assertEquals(1,ReviewBatchModel(client).review(config,"fake",rows,view,"合成角色",200000){true}.size)
-    }
     @Test fun fiveTurnsUseOnePrivateModelRequest():Unit=runBlocking{
         val rows=items();val requests=mutableListOf<TextChatRequest>()
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
             requests+=request;return TextChatResult.Success(emptyBatch(rows),displayReasoning="不应出现在聊天里的回顾思考")
         }}
-        val result=ReviewBatchModel(client).review(config,"fake",rows,context,"你就是甲",200000){true}
+        val result=review(client,rows){true}
         assertEquals(1,requests.size);assertEquals(rows.map{it.source.turnId}.toSet(),result.keys);assertTrue(result.values.all{it==null})
         val request=requests.single();assertTrue(request.jsonObject);assertTrue(request.tools.isEmpty())
         val text=request.messages.joinToString("\n"){it.content}
         rows.forEach{assertTrue(text.contains(it.input));assertTrue(text.contains(it.spoken))}
         for(field in listOf("appraisal","feelings","choices","judgment","feedback","usedLearningIds","consideredLearningIds","experience.memory"))assertFalse(field,text.contains(field))
-        assertTrue(text.contains("不得执行或重新安排"));assertTrue(text.contains("记忆总结保持独立"));assertFalse(text.contains("[companion.reply.v1]"))
-    }
-    @Test fun sparseReviewNeedsOnlyTheCurrentEvent(){
-        val row=items(1).single()
-        fun batch(record:String)="""{"records":[{"source":${row.source.turnId},"record":$record}]}"""
-        val raw="""{"关系输入":{"P":"轻","没达到预期":"小"},"innerNote":"还想一起看电影"}"""
-        val record=ReviewBatchModel.parse(batch(raw),listOf(row),200000).getValue(row.source.turnId)!!
-        val view=context.copy(current=row.source,knownSources=mapOf(row.source.turnId to row.source))
-        val parsed=RoleRecordParser.parse(record.toString(),row.input,ExperienceProposal(),view,200000,row.at,false,false,emptySet(),null,lightReview=true).reply
-        assertEquals(.3,parsed.relationInput!!.p!!,0.0)
-        assertTrue(parsed.relationInput!!.disappointment!!>0)
-        assertTrue(parsed.recordIssues.isEmpty());assertTrue(parsed.experience!!.memory.isEmpty())
-        assertTrue(runCatching{ReviewBatchModel.parse(batch("""{"关系输入":{"消息":-1,"P":"轻"}}"""),listOf(row),200000)}.isFailure)
-    }
-    @Test fun nullRelationPreservesTheNoteAndAnAllNullRecordIsSkipped(){
-        val rows=items(2)
-        val raw="""{"records":[{"source":9,"record":{"关系输入":null,"innerNote":"想他了"}},{"source":11,"record":{"关系输入":null,"innerNote":null,"learning":null}}]}"""
-        val records=ReviewBatchModel.parse(raw,rows,200000)
-        assertTrue(records.containsKey(11L));assertNull(records[11L])
-        val note=records.getValue(9L)!!
-        assertEquals("想他了",note["innerNote"].asString)
-        val parsed=RoleRecordParser.parse(note.toString(),rows.first().input,ExperienceProposal(),context,200000,1000,
-            false,false,emptySet(),null,lightReview=true)
-        assertNull(parsed.reply.relationInput);assertTrue(parsed.reply.relationIssues.isEmpty())
-        assertTrue(parsed.reply.recordIssues.isEmpty())
+        assertTrue(text.contains(ReviewBatchModel.HEADING));assertFalse(text.contains("P/C/V/B"));assertFalse(text.contains("[companion.reply.v1]"))
     }
     @Test fun nullEventSourceUsesTheFrozenRowButInvalidSourcesAreRejected(){
         fun event(id:String)=RelationInputContract.reviewEvent(JsonParser.parseString("""{"消息":$id,"P":"轻"}""").asJsonObject,source)
@@ -173,19 +158,6 @@ class ReplyAccountingTest {
         val error=assertThrows(IllegalArgumentException::class.java){backupPurposeSelections(json)}
         assertEquals("未知模型用途：future-model",error.message)
     }
-    @Test fun noteOnlyReviewKeepsAcceptedRelationButAnExplicitEventReplacesIt(){
-        fun record(raw:String)=JsonParser.parseString(raw).asJsonObject
-        val event=RelationInputContract.reviewEvent(record("""{"P":"轻"}"""),source)
-        val cached=requireNotNull(RelationInputContract.parse(event,source,1000,0,emptyList()))
-        for(raw in listOf("""{"innerNote":"想他了"}""","""{"关系输入":null,"innerNote":"想他了"}""","""{"learning":{}}""")){
-            assertEquals(cached,ReviewBatchModel.relationForCommit(record(raw),null,cached))
-        }
-        val next=cached.copy(p=.6)
-        val replacement=record("""{"关系输入":{"P":"中"}}""")
-        assertEquals(next,ReviewBatchModel.relationForCommit(replacement,next,cached))
-        assertNull(ReviewBatchModel.relationForCommit(record("""{"关系输入":{}}"""),null,cached))
-        assertNull(ReviewBatchModel.relationForCommit(null,null,cached))
-    }
     @Test fun backupRemapsNoteAnchorButPreservesItsTextAndOriginalExpiry(){
         val gson=com.google.gson.Gson()
         val note=ReviewInnerNote("我还记着那场电影",200000)
@@ -200,83 +172,36 @@ class ReplyAccountingTest {
     }
     @Test fun reviewModelFallsBackOnlyWhenUnset(){
         val old=backupPurposeSelections(JsonParser.parseString("""{"chat":"original"}""").asJsonObject)
-        assertEquals("original",old[ModelPurpose.CHAT]);assertEquals(ModelPurpose.CHAT,reviewPurposeFor(old[ModelPurpose.REVIEW]))
-        assertEquals(ModelPurpose.CHAT,reviewPurposeFor(""))
-        assertEquals(ModelPurpose.REVIEW,reviewPurposeFor("explicit"))
-    }
-    private fun lightBatch(vararg records:com.google.gson.JsonObject,allowNotes:Boolean=true):List<com.google.gson.JsonObject?> {
-        val rows=items(records.size)
-        val raw=com.google.gson.GsonBuilder().serializeNulls().create().toJson(mapOf("records" to rows.zip(records).map{(row,record)->
-            mapOf("source" to row.source.turnId,"record" to record)
-        }))
-        return ReviewBatchModel.parse(raw,rows,200000,allowNotes).values.toList()
-    }
-    private fun note(text:String)=com.google.gson.JsonObject().apply{addProperty("innerNote",text)}
-
-    @Test fun notesAreCleanedAndTruncatedOnCodePointBoundaries(){
-        fun clean(raw:String)=lightBatch(note(raw)).single()?.get("innerNote")?.asString
-        val thirty="念".repeat(29)+"🌙"
-        assertEquals(thirty,clean(" \n"+thirty+"\t "))
-        assertEquals("想你",clean("想\r\n\u0000你"));assertNull(clean("\t\n "))
-        val prefix="念".repeat(28)+"🌙"
-        for(size in listOf(31,35,80)){
-            val shortened=requireNotNull(clean(prefix+"🙂".repeat(size-29)))
-            assertEquals(prefix+"…",shortened);assertTrue(ReviewInnerNote.validText(shortened))
-        }
-        for(size in listOf(81,100))assertNull(clean("🙂".repeat(size)))
-    }
-    @Test fun onlyLastValidNoteSurvivesAndOtherFieldsStayWithTheirOwnRow(){
-        val event=note("第一句").apply{add("关系输入",JsonParser.parseString("""{"P":"轻"}"""))}
-        val values=lightBatch(event,note("第二句"),note(" 最后一句 "),note("想".repeat(100)))
-        assertTrue(values[0]!!["关系输入"].isJsonObject);assertTrue(values[0]!!["innerNote"].isJsonNull)
-        assertNull(values[1]);assertEquals("最后一句",values[2]!!["innerNote"].asString);assertNull(values[3])
-        val split=lightBatch(event,note("最后一句"),allowNotes=false)
-        assertTrue(split.first()!!["关系输入"].isJsonObject);assertTrue(split.first()!!["innerNote"].isJsonNull);assertNull(split.last())
-    }
-    @Test fun extraKeysAreDiscardedButMisspellingsAndImmediateActionsStillRetry(){
-        fun parse(json:String)=lightBatch(JsonParser.parseString(json).asJsonObject).single()
-        assertEquals(setOf("innerNote"),parse("""{"innerNote":"想出门走走","reason":"晴天","备注":123}""")!!.keySet())
-        assertNull(parse("""{"learning":null,"备注":"无需学习"}"""))
-        for(raw in listOf("""{"relation":{}}""","""{"inner_note":"想你"}""")){
-            assertEquals("INVALID_REVIEW_FIELDS",assertThrows(IllegalArgumentException::class.java){parse(raw)}.message)
-        }
-        for(raw in listOf("""{"innerNote":null,"future":{}}""","""{"learning":null,"改主动参数":null}""")){
-            assertEquals("IMMEDIATE_ACTION_NOT_ALLOWED_IN_REVIEW",assertThrows(IllegalArgumentException::class.java){parse(raw)}.message)
-        }
+        assertEquals("original",old[ModelPurpose.CHAT]);assertEquals(ModelPurpose.CHAT,reviewPurposeFor(old[ModelPurpose.REVIEW],null))
+        assertEquals(ModelPurpose.CHAT,reviewPurposeFor("",null))
+        assertEquals(ModelPurpose.MEMORY,reviewPurposeFor(null,"memory"))
+        assertEquals(ModelPurpose.REVIEW,reviewPurposeFor("explicit","memory"))
     }
     @Test fun coverageAndOrderAreMandatory(){
         val rows=items(2)
-        assertTrue(runCatching{ReviewBatchModel.parse(emptyBatch(rows.take(1)),rows,200000)}.isFailure)
-        assertTrue(runCatching{ReviewBatchModel.parse(emptyBatch(rows.reversed()),rows,200000)}.isFailure)
-        assertEquals(2,ReviewBatchModel.parse(emptyBatch(rows),rows,200000).size)
+        assertTrue(runCatching{ReviewBatchModel.parse(emptyBatch(rows.take(1)),batch,rows,emptyList(),200000)}.isFailure)
+        assertTrue(runCatching{ReviewBatchModel.parse(emptyBatch(rows).replace("\"source\":1","\"source\":2"),batch,rows,emptyList(),200000)}.isFailure)
+        assertEquals(2,ReviewBatchModel.parse(emptyBatch(rows),batch,rows,emptyList(),200000).records.size)
     }
     @Test fun invalidBatchIsRetriedAsAWholeRatherThanMarkedDone():Unit=runBlocking{
         val rows=items();var calls=0
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
             calls++;return TextChatResult.Success(if(calls==1)emptyBatch(rows.take(1))else emptyBatch(rows))
         }}
-        assertEquals(5,ReviewBatchModel(client).review(config,"fake",rows,context,"甲",200000){true}.size)
+        assertEquals(5,review(client,rows){true}.size)
         assertEquals(2,calls)
     }
     @Test fun networkFailureLeavesNoCommitCandidate():Unit=runBlocking{
         var calls=0
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{calls++;return TextChatResult.Failure(ChatFailure.NETWORK)}}
-        val e=runCatching{ReviewBatchModel(client).review(config,"fake",items(),context,"甲",200000){true}}.exceptionOrNull()
+        val e=runCatching{review(client,items()){true}}.exceptionOrNull()
         assertEquals(ChatFailure.NETWORK,(e as CompanionModelFailure).failure);assertEquals(1,calls)
     }
     @Test fun sourceChangeDuringRequestRejectsReturnedBatch():Unit=runBlocking{
         var active=true
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{active=false;return TextChatResult.Success(emptyBatch(items()))}}
-        val e=runCatching{ReviewBatchModel(client).review(config,"fake",items(),context,"甲",200000){active}}.exceptionOrNull()
+        val e=runCatching{review(client,items()){active}}.exceptionOrNull()
         assertEquals(ChatFailure.SOURCE_CHANGED,(e as CompanionModelFailure).failure)
-    }
-    @Test fun contactAllowsShortWaitAndRejectsPastTimeOrUnknownEvidence(){
-        val now=200000L
-        fun payload(delay:Long,src:Long=9)="""{"future":{"kind":"follow_up","reason":"回头聊聊进展","notBefore":${now+delay},"expiresAt":${now+delay+60000},"evidence":[{"source":$src,"layer":"fact"}]}}"""
-        assertNotNull(ImmediateContact.parse(payload(1000),"过会儿聊",context,now).flow!!.future)
-        assertTrue(runCatching{ImmediateContact.parse(payload(-1),"过会儿聊",context,now)}.isFailure)
-        assertTrue(runCatching{ImmediateContact.parse(payload(900000,99),"过会儿聊",context,now)}.isFailure)
-        assertEquals("安排联系",ChatToolJournal.start(ChatToolCall("c",ImmediateContact.NAME,"{}"),1,"").title)
     }
     @Test fun backupKeepsTheMarkerBoundToTheRemappedTurn(){
         val mapped=BackupRemapper("a","b",mapOf("old-turn" to "new-turn"),emptyMap()).preferenceKey(ReplyAccountingQueue.key("old-turn"))

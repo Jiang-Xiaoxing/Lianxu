@@ -23,7 +23,7 @@ class RecordRetryContextTest {
         assertEquals(messages,RecordRetryContext.resolve(messages,emptySet(),true))
     }
     @Test fun resolvesAllCurrentFailuresButNotHistoryOrOtherTools() {
-        val messages=listOf(failure("history"),failure("one"),failure("two"),failure("control").copy(name=JointControl.NAME))
+        val messages=listOf(failure("history"),failure("one"),failure("two"),failure("control").copy(name="companion_memory_control"))
         val result=RecordRetryContext.resolve(messages,setOf(1,2,3),true)
         assertEquals(messages[0],result[0]);assertEquals(messages[3],result[3])
         assertEquals(RecordRetryContext.resolved,result[1].content);assertEquals(RecordRetryContext.resolved,result[2].content)

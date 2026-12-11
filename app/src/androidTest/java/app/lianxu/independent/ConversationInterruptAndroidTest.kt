@@ -20,6 +20,53 @@ class ConversationInterruptAndroidTest {
         runBlocking{scope.cancel();scope.coroutineContext[Job]?.join()}
         vault.list().forEach{vault.delete(it.id)};store.close();context.deleteDatabase("$name.db")
     }
+    @Test fun restartedLedgerRecoversThinkingAndRetryRejectsLateChunks()=runBlocking{
+        val first=ChatLedger(store,"old-process")
+        val turn=first.begin("a","测试中断","fake")
+        first.checkpointReasoning(turn,"第一段")
+        first.checkpointReasoning(turn,"第一段第二段")
+        val fresh=ChatLedger(store,"new-process")
+        fresh.recoverInterrupted()
+        val recovered=fresh.all().single()
+        assertEquals(TurnState.INTERRUPTED,recovered.state)
+        assertEquals("第一段第二段",recovered.partialReasoning)
+        val retry=requireNotNull(fresh.retry(turn.id,"fake"))
+        first.checkpointReasoning(turn,"迟到的旧片段")
+        fresh.fail(retry.id,retry.attempt,ChatFailure.NETWORK,partialReasoning="新片段")
+        assertEquals("新片段",fresh.all().single().partialReasoning)
+        fresh.begin("a","下一轮","fake")
+        assertTrue(fresh.all().all{it.partialReasoning.isEmpty()})
+    }
+    @Test fun reasoningBurstUsesSpacedCheckpointsAndOneFinalSnapshot():Unit=runBlocking {
+        val db=store.writableDatabase
+        db.execSQL("CREATE TABLE reasoning_writes(chars INTEGER)")
+        db.execSQL("""CREATE TRIGGER count_reasoning AFTER INSERT ON preferences
+            WHEN NEW.key GLOB 'chat-partial-reasoning:*' BEGIN INSERT INTO reasoning_writes VALUES(length(NEW.value)); END""")
+        fun sizes()=db.rawQuery("SELECT chars FROM reasoning_writes ORDER BY rowid",null).use{c->
+            buildList{while(c.moveToNext())add(c.getInt(0))}
+        }
+        val client=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Failure(ChatFailure.NETWORK)
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                val start=android.os.SystemClock.elapsedRealtime()
+                repeat(750){onEvent(TextStreamEvent.Reasoning("片段"))}
+                val burst=sizes().size
+                assertTrue(burst<=(android.os.SystemClock.elapsedRealtime()-start)/1500)
+                delay(1550)
+                onEvent(TextStreamEvent.Reasoning("尾"))
+                assertEquals(1501,sizes().last())
+                onEvent(TextStreamEvent.Reasoning("声"))
+                return TextChatResult.Failure(ChatFailure.NETWORK)
+            }
+        }
+        val r=runner(client)
+        withContext(Dispatchers.Main){assertTrue(r.send("a","测试流式分片"){})}
+        until{ChatLedger(store).all().singleOrNull()?.state==TurnState.FAILED}
+        val writes=sizes()
+        assertEquals(listOf(1501,1502),writes.takeLast(2))
+        assertEquals("片段".repeat(750)+"尾声",ChatLedger(store).all().single().partialReasoning)
+        android.util.Log.i("ReasoningWrites","chunks=752 snapshotLengths=$writes")
+    }
     private fun runner(client:TextChatClient)=ConversationRunner(scope,store,vault,client,repo,
         MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{},{},displayReplies=true)
     private suspend fun until(test:suspend()->Boolean)=withTimeout(10000){while(!test())delay(10)}

@@ -15,9 +15,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -38,7 +40,7 @@ class ModelConfigTabsUiTest {
     private lateinit var state:ModelConfigState
     private lateinit var app:AppState
     private val requests=AtomicInteger()
-    private val chat=ModelConfig("tabs-chat","合成聊天配置","custom","https://example.invalid/v1","synthetic-chat")
+    private val chat=ModelConfig("tabs-chat","合成聊天配置","custom","https://example.invalid/v1","synthetic-compatible-deepseek-v4.1-flash-long-id")
     private val embedding=ModelConfig("tabs-embedding","合成向量配置","silicon-cn","https://api.siliconflow.cn/v1","BAAI/bge-m3")
     private var dark by mutableStateOf(false)
     private var width by mutableIntStateOf(411)
@@ -149,7 +151,7 @@ class ModelConfigTabsUiTest {
         ui.onNodeWithTag("purpose-clear-chat").assertIsDisplayed()
         back()
         ui.onNodeWithTag("purpose-select-memory").performScrollTo().assertTextContains("把长对话整理成长期记忆存档").performClick()
-        ui.onNodeWithTag("purpose-clear-memory").assertTextContains("沿用聊天模型")
+        ui.onNodeWithTag("purpose-clear-memory").assertTextContains("默认沿用聊天模型")
         back()
         ui.onNodeWithTag("auxiliary-vision-switch",useUnmergedTree=true).assertDoesNotExist()
         ui.waitUntil(5000){ui.activity.hasWindowFocus()}
@@ -230,7 +232,11 @@ class ModelConfigTabsUiTest {
                     assertEquals(indicator.bottom, bounds.bottom, .1f)
                     assertEquals(indicator.width, bounds.width, 1f)
                 }
-                if(saved)ui.onNodeWithTag("config-edit-${chat.id}").performScrollTo().assertIsDisplayed() else ui.onNodeWithTag("config-services-empty").assertIsDisplayed()
+                assertUnclipped(ui.onNode(hasText("聊天") and hasAnyAncestor(hasTestTag("config-tab-chat")),useUnmergedTree=true))
+                if(saved){
+                    ui.onNodeWithTag("config-edit-${chat.id}").performScrollTo().assertIsDisplayed()
+                    assertUnclipped(ui.onNodeWithText(chat.modelId,substring=true,useUnmergedTree=true))
+                }else ui.onNodeWithTag("config-services-empty").assertIsDisplayed()
                 shot("services",saved)
                 ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag("config-add-chat"))
                 ui.onNodeWithTag("config-add-chat").assertIsDisplayed()
@@ -239,6 +245,18 @@ class ModelConfigTabsUiTest {
                 purposes();ui.onNodeWithTag("purpose-select-embedding").performScrollTo().assertIsDisplayed();shot("purposes",saved)
                 ui.onNodeWithTag("auxiliary-vision-switch",useUnmergedTree=true).assertDoesNotExist()
             }
+        }
+    }
+    private fun assertUnclipped(node:SemanticsNodeInteraction) {
+        val layouts=mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult){assertTrue(it(layouts))}
+        val layout=layouts.single()
+        assertFalse(layout.didOverflowHeight)
+        assertEquals(layout.layoutInput.text.length,layout.getLineEnd(layout.lineCount-1,visibleEnd=true))
+        for(line in 0 until layout.lineCount){
+            assertFalse(layout.isLineEllipsized(line))
+            // Layout widths are integral pixels but glyph positions are fractional.
+            assertTrue(layout.getLineLeft(line)>=-1f && layout.getLineRight(line)<=layout.size.width+1f)
         }
     }
     private fun shot(page:String,saved:Boolean){

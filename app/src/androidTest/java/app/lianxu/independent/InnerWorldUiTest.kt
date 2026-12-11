@@ -75,9 +75,9 @@ class InnerWorldUiTest {
         ui.onNodeWithTag("role-inner-world-open").performScrollTo()
         shot("profile")
         ui.onNodeWithTag("role-inner-world-open").performClick()
-        awaitTag("mood-inner-note")
+        awaitTag("mood-hero")
         ui.onNodeWithTag("mood-hero").assertIsDisplayed()
-        (0..2).forEach { ui.onNodeWithTag("relationship-tab-button-$it").assertIsDisplayed() }
+        (0..1).forEach { ui.onNodeWithTag("relationship-tab-button-$it").assertIsDisplayed() }
         ui.onNodeWithTag("learning-open-search").assertDoesNotExist()
         ui.onNodeWithText("更多").assertDoesNotExist()
         shot("mood")

@@ -52,6 +52,9 @@ class OrderedVoiceRunnerTest {
                 }
             }
             store.add(listOf(Friend(role,"合成角色","仅供设备测试")),false)
+            val companion=CompanionRepository(store)
+            companion.setPolicy(role,true,"test")
+            store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
             vault.save(config,"fixture");vault.setPurpose(ModelPurpose.CHAT,config.id)
             val voice=account.refresh("mixed-fixture").single()
             account.enable(role,true);account.bind(role,voice,account.accountId())
@@ -61,7 +64,7 @@ class OrderedVoiceRunnerTest {
                     assertEquals(sendCount<2,offered)
                     return when(sendCount++){
                         0->TextChatResult.Success("不能重复显示",listOf(ChatToolCall("call","send_short_voice",
-                            """{"segments":[{"type":"text","text":"一"},{"type":"voice","text":"重复"},{"type":"text","text":"三"},{"type":"voice","text":"重复"}]}""")))
+                            """{"segments":[{"type":"text","text":"一"},{"type":"voice","text":"重复"},{"type":"text","text":"三"},{"type":"voice","text":"重复\n[[lx-followup:45]]"}]}""")))
                         else->TextChatResult.Success("一段\n\n二段")
                     }
                 }
@@ -72,7 +75,10 @@ class OrderedVoiceRunnerTest {
                 withContext(Dispatchers.Main){assertTrue(runner.send(role,input,{}))}
                 withTimeout(20000){while(runner.sending.isNotEmpty())delay(20)}
             }
+            val sentAfter=AppServices.companionClock()
             send("合成混排")
+            val followup=companion.queuedForRole(role).single{it.kind=="followup"}
+            assertTrue(followup.notBefore-45*60_000L in sentAfter..AppServices.companionClock())
             withTimeout(15000){ChatVoiceDelivery.pending.first{it.isEmpty()}}
             val persisted=Store(app,role)
             try {

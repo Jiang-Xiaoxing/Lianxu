@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 25) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 28) {
     companion object {
         internal const val DRAFT_GENERATION = "chat-draft-generation:"
         internal fun replaceDraftGeneration(db:SQLiteDatabase,role:String){
@@ -49,10 +49,12 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         db.execSQL("CREATE TABLE preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         ChatLedger.createSchema(db)
         ResearchTasks.schema(db)
+        TheaterRepository.create(db)
         ProcessingSchema.create(db)
         CompanionRepository.create(db)
         ContactFailures.migrate(db)
         dailyColumns(db)
+        ContactSchedule.schema(db)
         createReasoningSchema(db)
         DatabaseRelationSnapshots.create(db)
         ChatMemoryPills.createSchema(db)
@@ -61,6 +63,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         ReceivedChatReply.create(db)
         Stickers.create(db)
         MemoryVectorStore.create(db)
+        InnerEvents.schema(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { if(oldVersion<2)ChatLedger.createSchema(db);if(oldVersion<5)ProcessingSchema.create(db);if(oldVersion<7)CompanionRepository.create(db);if(oldVersion in 7 until 8)CompanionRepository.create(db);if(oldVersion<9)RetiredRelationshipMigration.remove(db);if(oldVersion<10)createReasoningSchema(db);if(oldVersion<11){
         db.execSQL("ALTER TABLE companion_opportunities RENAME TO relation_old_opportunities")
@@ -90,9 +93,15 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         }
         if(oldVersion<24) Stickers.create(db)
         if(oldVersion<25) ResearchTasks.schema(db)
+        if(oldVersion<26) TheaterRepository.create(db)
         if(oldVersion<23){
             MemoryVectorStore.create(db)
             db.execSQL("DELETE FROM preferences WHERE key GLOB 'memory-vectors-v1:*'")
+        }
+        if(oldVersion<27)ContactSchedule.migrate(db,AppServices.companionClock())
+        if(oldVersion<28){
+            InnerEvents.schema(db)
+            db.rawQuery("SELECT id FROM friends",null).use{c->while(c.moveToNext())InnerEvents.markLegacy(db,c.getString(0))}
         }
     }
     private fun dailyColumns(db:SQLiteDatabase){
@@ -120,7 +129,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         val reasoning=if(includeReasoning)"COALESCE(r.display_reasoning,'')" else "''"
         val sql="""SELECT m.id,m.friend_id,CASE WHEN COALESCE(s.deleted,0)=1 THEN '【已撤回】' ELSE m.body END,
             m.mine,m.created,$reasoning,r.message_id,
-            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind,${Stickers.snapshotColumns("st")},st.position
+            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind,${Stickers.snapshotColumns("st")},st.position,COALESCE(s.deleted,0)
             FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
             LEFT JOIN message_reasoning r ON r.message_id=m.id AND m.mine=0 AND COALESCE(s.deleted,0)=0
             LEFT JOIN chat_images i ON i.message_id=m.id AND COALESCE(s.deleted,0)=0
@@ -130,7 +139,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
                 val id=c.getLong(0);val role=c.getString(1)
                 val image=if(c.isNull(7))null else ChatImageRef(role,id,c.getString(7),c.getString(8),c.getString(9),
                     c.getInt(10),c.getInt(11),c.getLong(12),c.getString(13))
-                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6),Stickers.readSnapshot(c,14),c.getInt(18)))
+                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6),Stickers.readSnapshot(c,14),c.getInt(18),deleted=c.getInt(19)==1))
             }
         } }
     }

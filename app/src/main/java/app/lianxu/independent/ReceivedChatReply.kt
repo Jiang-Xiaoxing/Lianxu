@@ -15,7 +15,9 @@ internal data class ReceivedChatReply(
     val recordAccepted:Boolean,
     val replyLayout:String?=null,
     val voiceTarget:VoiceTarget?=null,
-    val sticker:StickerSnapshot?=null
+    val sticker:StickerSnapshot?=null,
+    val followMinutes:Int=0,
+    val stickerShown:Boolean=false
 ) {
     companion object {
         fun create(db:SQLiteDatabase){

@@ -1,11 +1,13 @@
 package app.lianxu.independent
 
-import android.content.res.Configuration
 import android.graphics.Bitmap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -18,17 +20,22 @@ class RoleStickerUiTest {
             syntheticCompanionStage(request)?.let { return it }
             val tool=request.tools.single { toolNameOf(it)==SendSticker.NAME }.toString()
             val pure="动图" in request.latestUserText()
-            val label=if(pure)"挥手动图" else "企鹅抱抱"
-            val candidate=Regex("""(S[1-8])[^S]{0,12}$label""").find(tool)?.groupValues?.get(1)?:error("missing $label")
+            val label=if(pure)"挥手动图" else "抱着"
+            assertFalse("抱着" in tool || "挥手动图" in tool)
+            val guide=request.messages.first()
+            assertEquals("system",guide.role)
+            val labels=org.json.JSONObject(guide.content.substringAfter("[可用表情目录]\n以下标签仅作图片说明："))
+            assertEquals(2,labels.length())
+            val candidate=labels.keys().asSequence().single { labels.getString(it)==label }
             val sticker="""{"type":"sticker","id":"$candidate"}"""
-            val parts=if(pure) sticker else """{"type":"text","text":"今天辛苦啦，抱抱你。"},$sticker"""
-            return TextChatResult.Success("",listOf(ChatToolCall("media",SendSticker.NAME,"""{"segments":[$parts]}""")))
+            val parts=if(pure) sticker else """{"type":"text","text":"今天辛苦啦，抱抱你。"},{"type":"text","text":"先歇一会儿，晚点再聊。\n[[lx-followup:60]]"},$sticker"""
+            val reasoning=if(pure) "" else "先回应对方今天的疲惫，再顺着她想要抱抱的语气发一张表情。"
+            return TextChatResult.Success("",listOf(ChatToolCall("media",SendSticker.NAME,"""{"segments":[$parts]}""")),displayReasoning=reasoning)
         }
     }})
     @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
-    private fun shot(name:String){
-        val night=inst.targetContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES
-        val file=File(inst.targetContext.getExternalFilesDir("sticker-p2"),name+"-"+(if(night)"dark"else"light")+".png")
+    private fun shot(){
+        val file=File(inst.targetContext.filesDir,"role-sticker-with-reasoning.png")
         ui.waitForIdle();inst.uiAutomation.waitForIdle(400,3000)
         val b=inst.uiAutomation.takeScreenshot()
         try{file.outputStream().use { assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it)) }}finally{b.recycle()}
@@ -39,7 +46,11 @@ class RoleStickerUiTest {
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
         ui.waitUntil(20000){vm.ready}
         val store=vm.processing.store
-        for((bytes,label) in listOf(StickerFixtures.png("🐧","抱抱",0xffece4f0.toInt()) to "企鹅抱抱",StickerFixtures.gif to "挥手动图")) {
+        runBlocking {
+            vm.companion.setPolicy("seed-lin",true,"test")
+            store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        }
+        for((bytes,label) in listOf(StickerFixtures.png("🐧","抱抱",0xffece4f0.toInt()) to "抱着",StickerFixtures.gif to "挥手动图")) {
             assertTrue(Stickers.add(store,bytes.inputStream()))
             assertTrue(Stickers.update(store.writableDatabase,Stickers.list(store.readableDatabase).first(),label))
         }
@@ -53,21 +64,48 @@ class RoleStickerUiTest {
             ui.onNodeWithTag("sticker-message-$id",true).assertIsDisplayed()
             return id
         }
-        val first=send("今天有点累，能发张企鹅抱抱的表情包吗？",1)
+        val first=send("今天有点累，想要抱抱表情包",1)
         fun rect(tag:String)=ui.onNodeWithTag(tag,true).fetchSemanticsNode().boundsInWindow
+        fun avatar(id:Long):androidx.compose.ui.geometry.Rect {
+            val tag="reply-avatar-$id"
+            ui.onAllNodes(SemanticsMatcher("reply group avatar for $id"){
+                it.config.getOrNull(SemanticsProperties.TestTag)?.let { value -> value==tag || value.startsWith("$tag-") }==true
+            },useUnmergedTree=true).assertCountEquals(1)
+            return rect(tag)
+        }
+        val timeline="timeline-node-thinking-message-$first"
+        ui.waitUntil(10000){ui.onAllNodesWithTag(timeline,true).fetchSemanticsNodes().size==1}
         val words=rect("reply-part-0")
+        val lastWords=rect("reply-part-1")
         val art=rect("sticker-message-$first")
-        val avatar1=rect("reply-avatar-$first-0")
-        val avatar2=rect("reply-avatar-$first-1")
+        val firstAvatar=avatar(first)
+        val thinking=rect(timeline)
         val dp=ui.activity.resources.displayMetrics.density
-        assertEquals(words.left,art.left,1f);assertEquals(avatar1.left,avatar2.left,1f)
-        assertEquals(art.top,avatar2.top,1f);assertEquals(12f,(art.top-words.bottom)/dp,1f)
-        shot("role-mixed")
+        assertEquals(words.left,lastWords.left,1f)
+        assertEquals(words.left,art.left,1f)
+        assertEquals(words.left,thinking.left,1f)
+        assertEquals(8f,(thinking.left-firstAvatar.right)/dp,1f)
+        assertEquals(firstAvatar.top,thinking.top,1f)
+        assertEquals(12f,(art.top-lastWords.bottom)/dp,1f)
+        ui.onNodeWithTag("thinking-toggle-message-$first").performClick()
+        ui.onNodeWithTag("thinking-text-message-$first",true).assertIsDisplayed()
+        shot()
+
+        ui.runOnIdle{vm.open("role-companion","seed-lin")}
+        ui.waitUntil(10000){ui.onAllNodesWithText("追问 1").fetchSemanticsNodes().size==1}
+        ui.onNodeWithTag("contact-pending").performScrollTo().performClick()
+        ui.onNodeWithText("短时追问").assertIsDisplayed()
+        ui.runOnIdle{vm.open("chat","seed-lin")}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().size==1}
         val second=send("再发一张挥手动图表情包吧",2)
         val gif=ui.onNodeWithTag("sticker-message-$second",true)
         gif.assertContentDescriptionEquals("表情包：挥手动图")
         ui.onNodeWithText("GIF",useUnmergedTree=true).assertDoesNotExist()
-        assertEquals(rect("reply-avatar-$second-0").top,rect("sticker-message-$second").top,1f)
+        val pureAvatar=avatar(second)
+        val pureSticker=rect("sticker-message-$second")
+        assertEquals(pureAvatar.top,pureSticker.top,1f)
+        assertEquals(8f,(pureSticker.left-pureAvatar.right)/dp,1f)
+        assertTrue(runBlocking { vm.queuedContacts("seed-lin").none { it.kind=="followup" } })
         val bounds=rect("sticker-message-$second")
         val positions=mutableSetOf<Int>()
         repeat(12) {
@@ -82,7 +120,6 @@ class RoleStickerUiTest {
             android.os.SystemClock.sleep(75)
         }
         assertTrue("GIF distinct positions $positions",positions.size>=2)
-        shot("role-sticker")
         gif.performTouchInput { longClick() }
         ui.onNodeWithTag("chat-menu-speak").assertDoesNotExist()
         ui.onNodeWithTag("chat-menu-quote").performClick()

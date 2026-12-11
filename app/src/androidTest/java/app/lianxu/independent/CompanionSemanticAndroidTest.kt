@@ -59,8 +59,8 @@ class CompanionSemanticAndroidTest {
         val t=ledger.begin("a","做陶艺杯子",config.id)
         assertTrue(ledger.finish(t.id,t.attempt,"合成回复"))
         val accounting=ReplyAccounting(store,access,reviewer(t))
-        assertTrue(accounting.drain("a"))
-        assertTrue(accounting.drain("a"))
+        assertTrue(accounting.reviewNow("a"))
+        assertTrue(accounting.reviewNow("a"))
         assertEquals(1,reviews)
         assertEquals(0,store.readableDatabase.rawQuery("SELECT COUNT(*) FROM companion_vectors",null).use { it.moveToFirst(); it.getInt(0) })
     }

@@ -34,7 +34,7 @@ class UserPersonaTest {
         val ready=CompanionPrompt.build(f,p,emptyList(),"你好",persona=persona) as PromptBuild.Ready
         val text=ready.request.messages.first().content
         assertTrue("合成同伴的背景" in text);assertTrue("与小星自然交流" in text)
-        assertTrue("合成同伴和小星是旧识" in text);assertTrue("不是已发生的聊天或现实经历的证据" in text)
+        assertTrue("合成同伴和小星是旧识" in text);assertTrue("这是你们认识时的关系起点，之后以你们真实聊过和对方最新说的为准" in text)
         assertEquals(1,Regex("\\[用户附加提示]").findAll(text).count())
         assertEquals("{{character}}和{{user}}是旧识",p.initialRelationship)
         assertEquals("{{character}}的背景",f.bio)

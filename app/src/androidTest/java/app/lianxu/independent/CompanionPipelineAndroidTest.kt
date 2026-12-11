@@ -13,15 +13,11 @@ import org.junit.Assert.*
 internal suspend fun stopRemindersThroughModel(core: CompanionRepository, ledger: ChatLedger, role: String, source: Long) {
     val request = "请别再提醒我这件事了"
     val turn = ledger.begin(role, request, "synthetic")
-    val snapshot = core.snapshot(role)
-    val arguments = JSONObject().put("action", "stop_reminding").put("authorization", "current_direct_request")
-        .put("quote", request).put("targets", JSONArray().put(source))
-    val proposal = JointControl.parse(arguments, request, core.clock(), snapshot.sources.map { it.turnId }.toSet(), null)
-    assertTrue(core.accept(turn, proposal, snapshot) { true })
-    val after = core.snapshot(role)
-    assertTrue(ledger.finishWithMemory(turn.id, turn.attempt, requireNotNull(proposal.controlReply()),
-        expectedStamp = ledger.context(turn.id).stamp, onCompleted = { core.finish(it, turn, after, proposal) }
-    ) { core.current(core.store.readableDatabase, after) })
+    for(item in core.queuedForRole(role).filter{it.source==source}){
+        val args=JSONObject().put("action","cancel").put("id","R"+requireNotNull(item.number))
+        assertEquals(true,AppointmentTool.run(ProcessingRepository(core.store),turn,args,core.clock(),{null}){true}["success"])
+    }
+    assertTrue(ledger.finish(turn.id,turn.attempt,"已取消待发提醒"))
 }
 
 /** All IDs, bodies, clocks and credentials are synthetic. No external request. */
@@ -38,6 +34,7 @@ class CompanionPipelineAndroidTest {
     @Before fun setup()=runBlocking{
         database="companion-phase1-${System.nanoTime()}.db";store=Store(context,database);core=CompanionRepository(store){now};ledger=ChatLedger(store)
         store.add(listOf(Friend("a","合成角色甲","合成设定"),Friend("b","合成角色乙","合成设定")),false)
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
         core.setPolicy("a",true,CompanionRuntime.owner)
     }
     @After fun close(){store.close();context.deleteDatabase(database)}
@@ -62,38 +59,19 @@ class CompanionPipelineAndroidTest {
         assertEquals(listOf(setOf("tone")),core.relationshipParameterReceipts("a").map{it.keys})
         assertEquals("温柔些",core.relationship("a").parameters.tone)
     }
-    @Test fun modelCanContinuePastDailyAndUnansweredLimitsThroughWorker():Unit=runBlocking{
-        core.changeRelationshipParameters("a",RelationTemplate.STEADY.parameters.copy(dailyMax=0,resendCount=0,resendDays=7.0),"合成旧限额")
-        workerScenario{first,_->
-            val day=relationshipDayStart(now);var calls=0
-            val before=RelationStorage.read(store.readableDatabase,"a").programInputs
-            AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
-                if(request.messages.first().content.contains("points"))return TextChatResult.Success("""{"points":[]}""")
-                calls++;assertEquals(listOf("system","user"),request.messages.map{it.role})
-                val prompt=request.messages.single{it.role=="system"}.content
-                assertTrue(prompt.contains("没有每天或未回复次数上限"))
-                if(calls>1)assertTrue(prompt.contains("连续联系${calls-1}"))
-                return TextChatResult.Success("""{"action":"send","reason":"想继续聊共同话题","text":"连续联系$calls","nextWhen":"1秒后"}""")
-            }}}
-            var plan=first
-            repeat(8){
-                now=plan.notBefore
-                assertEquals(androidx.work.ListenableWorker.Result.success(),worker(plan.id).doWork())
-                assertEquals("send",opportunityState(plan.id))
-                val next=core.queued().single();assertNotEquals(plan.id,next.id);assertEquals(first.source,next.source)
-                assertEquals(now+1000,next.notBefore);plan=next
-            }
-            assertEquals(day,relationshipDayStart(now));assertEquals(8,calls)
-            assertEquals(8,store.messages().count{it.text.startsWith("连续联系")})
-            assertEquals(1,store.messages().count{it.mine})
-            core.relationship("a",now+7*RelationshipProjector.DAY)
-            assertEquals(before,RelationStorage.read(store.readableDatabase,"a").programInputs)
-            // The next model may defer without sending, then choose silence; no automatic repeat.
-            AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success("""{"action":"defer","reason":"想再等一等","nextWhen":"三天后"}""")}}
-            now=plan.notBefore;worker(plan.id).doWork();assertEquals(now+3*86400000L,core.queued().single().notBefore)
-            now=core.queued().single().notBefore
-            AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success("""{"action":"silent","reason":"这次先不聊"}""")}}
-            worker(plan.id).doWork();assertTrue(core.queued().isEmpty());assertEquals(8,store.messages().count{it.text.startsWith("连续联系")})
+    @Test fun ordinaryReminderDoesNotCreateAnUnlimitedModelContinuation():Unit=runBlocking{
+        workerScenario { first,_ ->
+            var calls=0
+            AppServices.createTextClient={object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                    calls++
+                    return TextChatResult.Success("""{"action":"send","reason":"按约问候","text":"合成问候","nextWhen":"1秒后"}""")
+                }
+            }}
+            assertEquals(androidx.work.ListenableWorker.Result.success(),worker(first.id).doWork())
+            assertEquals("send",opportunityState(first.id))
+            assertEquals(1,calls);assertEquals(1,store.messages().count{it.text=="合成问候"})
+            assertTrue(core.queued().isEmpty())
         }
     }
     @Test fun continuationRemainsIdempotentUnderConcurrentClaimsAndCommits():Unit=runBlocking{
@@ -102,15 +80,14 @@ class CompanionPipelineAndroidTest {
         val claimed=coroutineScope{listOf("worker-one","worker-two").map{owner->async(Dispatchers.Default){owner to core.claim(plan.id,owner)}}.awaitAll()}.filter{it.second!=null}.single()
         val o=claimed.second!!;val snapshot=core.snapshot("a");val decision=OpportunityDecision("send","仍想再聊","唯一消息",now+1000)
         val results=coroutineScope{List(2){async(Dispatchers.Default){core.conclude(o,claimed.first,decision,snapshot){true}}}.awaitAll()}
-        assertEquals(1,results.count{it!=null});assertEquals(1,core.queued().size)
+        assertEquals(1,results.count{it!=null});assertTrue(core.queued().isEmpty())
         assertEquals(1,store.messages().count{it.text=="唯一消息"});assertTrue(core.claimNotification(results.filterNotNull().single()))
         assertFalse(core.claimNotification(results.filterNotNull().single()))
     }
     @Test fun disabledFeatureAndNewInputCancelModelContinuation():Unit=runBlocking{
         suspend fun continuation():CompanionOpportunity{
-            event("继续聊",reconsider=true);now=core.queued().single().notBefore
-            val first=core.claim(core.queued().single().id,CompanionRuntime.owner)!!
-            core.conclude(first,CompanionRuntime.owner,OpportunityDecision("send","再想想","先说一句",now+1000),core.snapshot("a")){true}
+            val turn=event("继续聊")
+            ProcessingRepository(store).tx{db->ContactSchedule.followup(db,turn,25,now)}
             return core.queued().single()
         }
         val next=continuation();now=next.notBefore
@@ -119,7 +96,7 @@ class CompanionPipelineAndroidTest {
         assertNull(core.conclude(running,CompanionRuntime.owner,OpportunityDecision("send","旧返回","不应发",now+1000),snapshot){true})
         core.setPolicy("a",true,CompanionRuntime.owner);assertTrue(core.queued().isEmpty())
         val another=continuation();ledger.begin("a","我来了",config.id)
-        now=another.notBefore;assertNull(core.claim(another.id,CompanionRuntime.owner));assertTrue(core.queued().any{it.id==another.id})
+        now=another.notBefore;assertNull(core.claim(another.id,CompanionRuntime.owner));assertTrue(core.queued().none{it.id==another.id})
         assertFalse(store.messages().any{it.text=="不应发"})
     }
     @Test fun onlyChatServiceDeclaresForegroundDataSync(){
@@ -129,10 +106,10 @@ class CompanionPipelineAndroidTest {
         if (android.os.Build.VERSION.SDK_INT >= 29) assertEquals(android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, chat.foregroundServiceType)
         assertFalse(info.services.orEmpty().any{it.name=="androidx.work.impl.foreground.SystemForegroundService"})
     }
-    @Test fun legacyExpiryDoesNotCancelAnOpportunityBeforeModelReview():Unit=runBlocking{
+    @Test fun expiredLegacyReminderIsNotClaimedForReview():Unit=runBlocking{
         event("合成已经过期的事件",reconsider=true)
         val opportunity=core.queued().single();now=opportunity.expiresAt
-        assertNotNull(core.claim(opportunity.id,CompanionRuntime.owner));assertEquals(2,store.messages().size)
+        assertNull(core.claim(opportunity.id,CompanionRuntime.owner));assertEquals(2,store.messages().size)
     }
     @Test fun newInputAtomicallyCancelsOldClaimAndItsLateModelResult():Unit=runBlocking{
         event("旧计划",reconsider=true);now+=900000
@@ -149,7 +126,7 @@ class CompanionPipelineAndroidTest {
         assertEquals(input,ledger.begin("a","新消息到了",config.id,id="new-input"))
         assertTrue(core.receipts("a").none{it.delivery=="ready"})
     }
-    @Test fun modelDeferralRequeuesOnePlanAndSilenceEndsIt():Unit=runBlocking{
+    @Test fun migratedExpiryPreventsLateDeferredAttempt():Unit=runBlocking{
         event("稍后再聊",reconsider=true);now+=900000
         val old=core.claim(core.queued().single().id,CompanionRuntime.owner)!!
         val snapshot=core.snapshot("a")
@@ -158,9 +135,8 @@ class CompanionPipelineAndroidTest {
         val queued=core.queued().single();assertEquals(old.id,queued.id);assertEquals(now+3*86400000L,queued.notBefore)
         assertNull(core.conclude(old,CompanionRuntime.owner,OpportunityDecision("send","过期结果","不该发"),snapshot){true})
         assertNull(core.claim(queued.id,CompanionRuntime.owner));now=queued.notBefore
-        val next=core.claim(queued.id,CompanionRuntime.owner)!!;assertTrue(next.attempt>old.attempt)
-        assertNull(core.conclude(next,CompanionRuntime.owner,OpportunityDecision("silent","现在不用联系"),core.snapshot("a")){true})
-        assertTrue(core.queued().isEmpty());assertNull(core.claim(next.id,CompanionRuntime.owner))
+        assertNull(core.claim(queued.id,CompanionRuntime.owner))
+        assertTrue(core.queued().isEmpty());assertEquals(2,store.messages().size)
     }
     @Test fun scoresCannotCreatePlansAndDisabledPolicyCannotReviveThem():Unit=runBlocking{
         event("没有安排的普通聊天");now+=30*86400000L
@@ -173,36 +149,6 @@ class CompanionPipelineAndroidTest {
         assertNull(core.claim(plan.id,CompanionRuntime.owner))
         core.setPolicy("a",true,CompanionRuntime.owner);core.refreshRelationshipContacts();assertTrue(core.queued().isEmpty())
         event("重新聊天后的新决定",reconsider=true);assertEquals(1,core.queued().size)
-    }
-    @Test fun firstPlanOnRetryUsesCurrentClockAfterParameterOnlyAttempt():Unit=runBlocking{
-        val t=ledger.begin("a","过会儿再聊",config.id);val source=core.sourceFor(t)
-        val parameters=RelationParameterProposal(source,mapOf("tone" to "温柔些"),"过会儿再聊",now)
-        assertTrue(core.accept(t,ExperienceProposal(parameterProposal=parameters),core.snapshot("a")){true})
-        assertTrue(core.queued().isEmpty());val oldClock=now
-        ledger.fail(t.id,t.attempt,ChatFailure.TIMEOUT);now+=3600000
-        val retry=ledger.retry(t.id,config.id)!!
-        val raw="""{"future":{"kind":"follow_up","reason":"回头聊","when":"半小时后","evidence":[{"source":${source.turnId},"layer":"fact"}]}}"""
-        val request=ImmediateContact.parse(raw,"过会儿再聊",core.roleContext("a",source),now)
-        core.contact(retry,request,core.snapshot("a"),now){true}
-        assertEquals(now+1800000,core.queued().single().notBefore)
-        assertEquals(now,core.cached(retry)!!.timingReferenceAt);assertNotEquals(oldClock,core.cached(retry)!!.timingReferenceAt)
-        core.contact(retry,request,core.snapshot("a"),now){true};assertEquals(1,core.queued().size)
-    }
-    @Test fun switchedOffRequestCannotApplyItsOldScheduleAndParametersStayPending():Unit=runBlocking{
-        val t=ledger.begin("a","回头聊",config.id);val source=core.sourceFor(t)
-        val enabledSnapshot=core.snapshot("a")
-        core.setPolicy("a",false,CompanionRuntime.owner)
-        val context=core.roleContext("a",source)
-        val future=ImmediateContact.parse("""{"future":{"kind":"follow_up","reason":"回头聊","when":"30秒后","evidence":[{"source":${source.turnId},"layer":"fact"}]}}""","回头聊",context,now)
-        try{core.contact(t,future,enabledSnapshot,now){true};fail("旧排期必须在开关关闭后失效")}catch(e:Exception){
-            assertTrue("unexpected ${e.message}",e.message in setOf("source_changed","contact_permission_disabled"))
-        }
-        try{core.contact(t,future,core.snapshot("a"),now){true};fail("关闭的开关不能接受新的排期")}catch(e:IllegalStateException){
-            assertEquals("contact_permission_disabled",e.message)
-        }
-        assertTrue(core.queued().isEmpty());assertNull(core.cached(t))
-        assertTrue(runCatching { ImmediateContact.parse("""{"改主动参数":{"消息":"${source.turnId}","参数":{"tone":"温柔些"},"她的话":"那我说得温柔些。"}}""","改主动参数",context,now,scheduling=false) }.isFailure)
-        assertNull(core.cached(t))
     }
     @Test fun unresolvedControlCannotScheduleAContact():Unit=runBlocking{
         val input="更正那件事";core.beginInput("a");val t=ledger.begin("a",input,config.id)
@@ -223,10 +169,17 @@ class CompanionPipelineAndroidTest {
     private suspend fun event(text:String,role:String="a",reconsider:Boolean=false,relation:String="none",reply:String="合成回复"):ChatTurn {
         core.beginInput(role)
         val t=ledger.begin(role,text,config.id)
+        now=maxOf(now,store.readableDatabase.rawQuery("SELECT created FROM messages WHERE id=?",arrayOf(t.userMessageId.toString())).use{it.moveToFirst();it.getLong(0)})
         val p=ExperienceProposal(quote=text,memory=text,emotion="happy",valence=1,relationship=relation,reconsider=if(reconsider)Reconsideration("合成事件结束后关心",now+900_000,now+7_200_000)else null)
         val s=core.snapshot(role);assertTrue(core.accept(t,p,s){true});assertTrue(core.accept(t,p,s){true})
         val after=core.snapshot(role)
         assertTrue(ledger.finishWithMemory(t.id,t.attempt,reply,expectedStamp=ledger.context(t.id).stamp,onCompleted={core.finish(it,t,after,p)}){core.current(store.readableDatabase,after)})
+        // Model accounting no longer schedules contacts. Exercise a migrated, source-bound reminder.
+        if(reconsider && after.policy=="enabled")ProcessingRepository(store).tx{db->
+            val old=requireNotNull(p.reconsider)
+            val id=ContactSchedule.add(db,role,"remind",old.notBefore,old.reason,ContactSchedule.allocate(db,role))
+            db.execSQL("UPDATE companion_opportunities SET source_id=?,revision=?,expires_at=? WHERE id=?",arrayOf<Any>(t.userMessageId,1,old.expiresAt,id))
+        }
         return t
     }
     @Test fun completeFlowIdempotentSourceJobMessageNotificationAndRead():Unit=runBlocking{
@@ -243,7 +196,7 @@ class CompanionPipelineAndroidTest {
             val prompt=request.messages.single{it.role=="system"}.content
             val wholeRequest=request.messages.joinToString("\n"){it.content}
             assertFalse(wholeRequest.contains("不催促"));assertFalse(wholeRequest.contains("主动交流语气"));assertFalse(wholeRequest.contains("当前关系小结"))
-            assertTrue(prompt.contains("[你答应过的回访]"));assertTrue(prompt.contains("你当时留下的原话：合成事件结束后关心"))
+            assertTrue(prompt.contains("[定时提醒] 合成事件结束后关心"))
             return TextChatResult.Success("""{"action":"send","reason":"合成面试后的有效关心","text":"合成面试结束了，想说说吗？"}""")
         }})
         val decision=model.reconsider(config,"synthetic-only",o,s,"合成角色设定",now,"没有可见回执")
@@ -377,7 +330,7 @@ class CompanionPipelineAndroidTest {
         val changes=SourceChanges(ProcessingRepository(store));changes.confirm(changes.preview("a",revised.userMessageId,"user","合成更正后",false))
         assertNull(core.claim(obsolete.id,"new-synthetic-process"))
         event("合成过期机会",reconsider=true);val expired=core.queued().single();now=expired.expiresAt
-        core.checkContinuity("third-synthetic-process");assertNotNull(core.claim(expired.id,"third-synthetic-process"));assertTrue(core.queued().isEmpty())
+        core.checkContinuity("third-synthetic-process");assertNull(core.claim(expired.id,"third-synthetic-process"));assertTrue(core.queued().isEmpty())
     }
     @Test fun cancelledAttemptAndCrossRoleSourceCannotCreateExperience():Unit=runBlocking{
         val t=ledger.begin("a","合成取消输入",config.id);val s=core.snapshot("a")

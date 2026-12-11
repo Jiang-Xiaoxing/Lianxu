@@ -19,32 +19,29 @@ class CompanionFlowUiTest {
     /** Bad private review must not prevent the already-visible reply. */
     @Volatile private var malformedRecord=false
     private val reviewCalls=java.util.concurrent.atomic.AtomicInteger()
-    private fun experience(input:String)=org.json.JSONObject().put("quote",input).put("memory",input).put("emotion","calm").put("valence",0)
-        .put("relationship","none").put("control","none").put("targets",org.json.JSONArray()).put("reconsider",org.json.JSONObject.NULL)
-        .put("claimKind","interaction").put("controlIntent","none").put("requestQuote","")
     @get:Rule(order=0) val fixture=MockChatFixture(wrapFinalReply=false,clientFactory={object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
             check(key=="synthetic-key-only")
             if(fail)return TextChatResult.Failure(ChatFailure.NETWORK)
             val system=request.messages.filter{it.role=="system"}.joinToString{it.content}
-            if(system.contains("[companion.reconsider.v1]"))return TextChatResult.Success("""{"action":"send","reason":"合成事件已经结束，可以温和关心","text":"【合成回访】事情结束了，想说说今天吗？"}""")
+            if(system.contains("[companion.reconsider.v1]"))return TextChatResult.Success("""{"action":"send","reason":"合成事件已经结束，可以温和关心","text":"【合成回访】事情结束了。\n\n想说说今天吗？"}""")
             if(system.contains(ReviewBatchModel.HEADING)){
                 reviewCalls.incrementAndGet()
                 if(malformedRecord)return TextChatResult.Success("{\"records\":[]}")
-                val rows=org.json.JSONArray(request.messages.last{it.role=="user"}.content);val records=org.json.JSONArray()
+                val rows=org.json.JSONArray(request.messages.last{it.role=="user"}.content);val records=org.json.JSONArray();val events=org.json.JSONArray()
                 for(i in 0 until rows.length()){
                     val row=rows.getJSONObject(i);val source=row.getLong("source")
-                    val payload=org.json.JSONObject(RoleModelPayload.json(source)).put("experience",experience(row.getString("用户原话")))
-                        .put("关系输入",org.json.JSONObject(RelationInputContract.example(source)))
-                    records.put(org.json.JSONObject().put("source",source).put("record",payload))
+                    records.put(org.json.JSONObject().put("source",source).put("record",org.json.JSONObject.NULL))
+                    events.put(org.json.JSONObject().put("kind","moment").put("op","set").put("line",row.getString("用户原话"))
+                        .put("evidence",org.json.JSONArray().put(org.json.JSONObject().put("source",source).put("quote",row.getString("用户原话")))))
                 }
-                return TextChatResult.Success(org.json.JSONObject().put("records",records).toString())
+                return TextChatResult.Success(org.json.JSONObject().put("records",records).put("events",events).toString())
             }
-            if(!malformedRecord&&ImmediateContact.NAME in request.tools.toString()&&request.messages.none{it.role=="tool"&&it.name==ImmediateContact.NAME}){
+            if(!malformedRecord&&AppointmentTool.NAME in request.tools.toString()&&request.messages.none{it.role=="tool"&&it.name==AppointmentTool.NAME}){
                 val source=request.currentSourceTurn()
                 val future=org.json.JSONObject().put("kind","follow_up").put("reason","合成事件结束后的关心").put("notBefore",clock+900_000L)
                     .put("evidence",org.json.JSONArray().put(org.json.JSONObject().put("source",source).put("layer","fact")))
-                return TextChatResult.Success("",listOf(ChatToolCall("contact-${System.nanoTime()}",ImmediateContact.NAME,org.json.JSONObject().put("future",future).toString())))
+                return TextChatResult.Success("",listOf(ChatToolCall("contact-${System.nanoTime()}",AppointmentTool.NAME,org.json.JSONObject().put("action","set").put("content",future.getString("reason")).put("when","15分钟后").toString())))
             }
             return TextChatResult.Success("【合成回复】我记下了，愿你今天顺利。")
         }
@@ -66,7 +63,7 @@ class CompanionFlowUiTest {
             android.os.Build.VERSION.SDK_INT<33||context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)
     }
     private fun shot(name:String){ui.waitForIdle();val automation=InstrumentationRegistry.getInstrumentation().uiAutomation;automation.waitForIdle(100,3000);Thread.sleep(350);val folder=File(context.getExternalFilesDir(null),"companion-phase1-evidence").apply{mkdirs()};automation.takeScreenshot().let{b->File(folder,"$name.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}}
-    private fun open(){ui.runOnIdle{vm().open("chat","seed-lin")}}
+    private fun open(){ui.runOnIdle{vm().open("chat","seed-lin")};ui.waitUntil(10000){vm().page=="chat" && ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().size==1};ui.mainClock.advanceTimeBy(350);ui.waitForIdle()}
     /** Toolbox chooses the role before opening that role's contact settings. */
     private fun openCompanionPage(){ui.runOnIdle{vm().open("toolbox-contact")};ui.onNodeWithTag("toolbox-contact-seed-lin").performScrollTo().performClick();ui.onNodeWithTag("companion-page").assertExists()}
     private fun waitForEnabledCompanionSwitch(){
@@ -102,7 +99,8 @@ class CompanionFlowUiTest {
         try{ui.waitUntil(20000){vm().turns.any{it.state==TurnState.COMPLETED}}}
         catch(e:Throwable){throw AssertionError("turns=${vm().turns}",e)}
         assertFalse(vm().turns.any{it.state==TurnState.FAILED})
-        ui.waitUntil(20000){reviewCalls.get()>=3}
+        runBlocking{vm().reviewNow("seed-lin")}
+        assertTrue(reviewCalls.get()>=3)
         assertTrue(runBlocking{repo.experiences("seed-lin").isEmpty()});assertTrue(runBlocking{repo.queued().isEmpty()})
         assertTrue(runBlocking{ProcessingRepository(store).memories("seed-lin").isEmpty()})
         assertTrue(vm().messages.any{it.mine&&"合成查询" in it.text});assertTrue(vm().messages.any{"【合成回复】" in it.text})
@@ -117,7 +115,7 @@ class CompanionFlowUiTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("companion-background-close").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("companion-background-close").performClick()
         open();ui.onNodeWithTag("message-input").performTextInput("【合成测试】今天做一个练习面试")
-        ui.onNodeWithTag("send-message").performClick()
+        ui.onNodeWithTag("send-message").assertIsEnabled().performClick()
         ui.waitUntil(20000){vm().turns.any{it.state==TurnState.COMPLETED}}
         val store=Store(context,fixture.database);val repo=CompanionRepository(store){clock}
         val opportunity=runBlocking{repo.queued()}.single{it.reason=="合成事件结束后的关心"}
@@ -171,13 +169,19 @@ class CompanionFlowUiTest {
         ui.runOnIdle{vm().foreground()}
         ui.waitUntil(10000){vm().messages.any{it.id==ids.last()}}
         open()
+        // The user already wrote after these proactive rows, so the page now rests at the bottom
+        // instead of dragging them back to the oldest unread message.
+        val firstIndex=chatTimeline(vm().messages.filter{it.friendId=="seed-lin"}).indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==ids.first()}}
+        val lastIndex=chatTimeline(vm().messages.filter{it.friendId=="seed-lin"}).indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==ids.last()}}
+        assertTrue(firstIndex>=0)
+        assertTrue(lastIndex>firstIndex)
+        ui.onNodeWithTag("chat-history").performScrollToIndex(firstIndex)
         ui.waitUntil(10000){runBlocking{repo.receipts("seed-lin").any{it.readAt!=null}}}
         assertNull(runBlocking{repo.receipts("seed-lin").single{it.messageId==ids.last()}.readAt})
         ui.runOnIdle{vm().open("chat","seed-an")}
         assertNull(runBlocking{repo.receipts("seed-lin").single{it.messageId==ids.last()}.readAt})
         open()
-        val targetIndex=chatTimeline(vm().messages.filter{it.friendId=="seed-lin"}).indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==ids.last()}}
-        ui.onNodeWithTag("chat-history").performScrollToIndex(targetIndex)
+        ui.onNodeWithTag("chat-history").performScrollToIndex(lastIndex)
         ui.waitUntil(10000){runBlocking{repo.receipts("seed-lin").single{it.messageId==ids.last()}.readAt!=null}}
         assertTrue(runBlocking{repo.receipts("seed-lin").any{it.readAt==null}})
         shot("05-long-message-visible-offscreen-history-unread")
@@ -201,7 +205,7 @@ class CompanionFlowUiTest {
         assertFalse(runBlocking{vm().companion.snapshot("seed-lin").overview}.contains("disabled"))
         open()
         ui.onNodeWithTag("message-input").performTextInput("【合成测试】今天做一个练习面试")
-        ui.onNodeWithTag("send-message").performClick()
+        ui.onNodeWithTag("send-message").assertIsEnabled().performClick()
         try{ui.waitUntil(20000){vm().turns.any{it.state==TurnState.COMPLETED}}}
         catch(e:Throwable){
             val folder=File(context.getExternalFilesDir(null),"companion-phase1-evidence").apply{mkdirs()}
@@ -211,11 +215,12 @@ class CompanionFlowUiTest {
         shot("01-real-chat-synthetic-model")
         openCompanionPage()
         ui.waitUntil(10000){vm().companionPolicy=="enabled"}
-        ui.waitUntil(10000){runBlocking{vm().companion.snapshot("seed-lin").overview}.contains("【合成测试】今天做一个练习面试")}
+        assertTrue(runBlocking{vm().reviewNow("seed-lin")})
+        assertTrue(runBlocking{vm().companion.innerWorld("seed-lin").traces}.any{it.line=="【合成测试】今天做一个练习面试"})
         shot("06-companion-page-after-chat")
         open()
         val store=Store(context,fixture.database);val repo=CompanionRepository(store){clock}
-        // 评估里定的回访之外，关系输入也会另排一个关系主动联系机会；这里只跑评估定的那一个。
+        // 只运行聊天中明确设定的预约。
         val opportunity=runBlocking{repo.queued()}.single{it.reason=="合成事件结束后的关心"}
         // Close the chat before a real WorkManager execution window, and advance only the injected clock.
         ui.runOnIdle{vm().home()};clock+=900_000
@@ -225,8 +230,14 @@ class CompanionFlowUiTest {
         val receipt=runBlocking{repo.receipts("seed-lin").single{it.requestedAt!=null}}
         assertNull(receipt.readAt)
         val manager=context.getSystemService(NotificationManager::class.java)
-        ui.waitUntil(10000){manager.activeNotifications.any{it.tag==CompanionNotifications.TAG&&it.id==receipt.messageId.toInt()}}
-        val active=manager.activeNotifications.single{it.tag==CompanionNotifications.TAG}
+        fun children()=manager.activeNotifications.filter{
+            MessageNotifications.isChild(it.tag,CompanionNotifications.TAG)&&MessageNotifications.messageId(it)==receipt.messageId
+        }.sortedBy{it.notification.sortKey}
+        ui.waitUntil(10000){children().size==2}
+        val active=children().last()
+        assertEquals(listOf("【合成回访】事情结束了。","想说说今天吗？"),children().map{
+            it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
+        })
         assertEquals(receipt.messageId.toInt(),active.id)
         shell("cmd statusbar expand-notifications")
         InstrumentationRegistry.getInstrumentation().uiAutomation.waitForIdle(300,5000)
@@ -238,19 +249,21 @@ class CompanionFlowUiTest {
         ui.onNodeWithTag("message-${receipt.messageId}").assertIsDisplayed()
         ui.waitUntil(10000){runBlocking{repo.receipts("seed-lin").single{it.messageId==receipt.messageId}.readAt!=null}}
         ui.waitUntil(10000){vm().companionReceipts.firstOrNull{it.messageId==receipt.messageId}?.readAt!=null}
+        ui.waitUntil(10000){children().isEmpty() && manager.activeNotifications.none{it.notification.group=="lianxu-role-seed-lin"}}
         assertNotNull(runBlocking{repo.receipts("seed-lin").single{it.messageId==receipt.messageId}.clickedAt})
         ui.onNodeWithTag("read-${receipt.messageId}").assertTextEquals("已读")
         shot("03-notification-opens-own-message-read")
         ui.runOnIdle{vm().open("chat","seed-an")};ui.activityRule.scenario.recreate()
         ui.waitUntil(10000){vm().page=="chat"&&vm().activeId=="seed-an"}
-        open();ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag("message-${receipt.messageId}"))
-        ui.onNodeWithTag("message-${receipt.messageId}").performTouchInput{longClick()}
+        val firstBubble="bubble-${receipt.messageId}-0"
+        open();ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag(firstBubble))
+        ui.onNodeWithTag(firstBubble,useUnmergedTree=true).performTouchInput{longClick()}
         ui.onNodeWithTag("chat-menu-copy").assertIsDisplayed()
         ui.onNodeWithTag("chat-menu-quote").assertIsDisplayed()
         ui.onNodeWithText("这条消息的使用方式").assertDoesNotExist()
         shot("04-message-menu")
         ui.onNodeWithTag("chat-menu-dismiss").performClick()
-        runBlocking { repo.forget("seed-lin",opportunity.source) }
+        runBlocking { repo.forget("seed-lin",store.messages().last{it.friendId=="seed-lin" && it.mine && it.text.contains("今天做一个练习面试")}.id) }
         ui.waitUntil(10000){runBlocking{!repo.snapshot("seed-lin").prompt.contains("今天做一个练习面试")}}
         assertTrue(runBlocking{store.messages().any{it.text.contains("今天做一个练习面试")}})
         ui.onNodeWithTag("companion-forget").assertDoesNotExist()

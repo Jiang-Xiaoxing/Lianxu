@@ -96,7 +96,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
             return catchUpBatches(forceFirst, needsBatch = {
                 val rules = repo.memoryRules().first
                 if (rules.adaptiveContext) return@catchUpBatches false
-                val count = repo.recentSources(friendId).size
+                val count = repo.recentSourceCount(friendId)
                 if (count > rules.recentRounds.toLong() + rules.summaryRounds) {
                     catchingUp.update { it + (friendId to true) }
                 }
@@ -110,7 +110,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
     }
 
     private suspend fun status(id:String):Triple<String,Int,String> = repo.read{db->db.rawQuery("SELECT state,attempt,error FROM memory_batches WHERE id=?",arrayOf(id)).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),if(it.isNull(2))"" else it.getString(2)) else Triple("",0,"")}}
-    suspend fun ensureRoom(friendId:String,input:String="",forceOne:Boolean=false,manualRetry:Boolean=false,historyBudget:Int?=null,singleBatch:Boolean=false):ProcessingRun = withContext(Diagnostics.context("memory")){
+    suspend fun ensureRoom(friendId:String,input:String="",forceOne:Boolean=false,manualRetry:Boolean=false,historyBudget:Int?=null,singleBatch:Boolean=false):ProcessingRun = withContext(Dispatchers.Default + Diagnostics.context("memory")){
         try{withTimeout(summaryTimeoutMillis){runSummary(friendId,input,forceOne,manualRetry,historyBudget,singleBatch)}}catch(e:CancellationException){currentCoroutineContext().ensureActive();if(e is TimeoutCancellationException||e is SummaryTimeout)ProcessingRun(false,"SUMMARY_TIMEOUT")else throw e}
     }
     private suspend fun runSummary(friendId:String,input:String,forceOne:Boolean,manualRetry:Boolean,historyBudget:Int?,singleBatch:Boolean):ProcessingRun {
@@ -144,9 +144,25 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 if(!force&&(if(rules.adaptiveContext)historyBudget==null||!AdaptiveContext.needsSummary(sources.sumOf{it.tokens},historyBudget,sources.size)else sources.size<=rules.recentRounds))return ProcessingRun(true,changed=didChange)
                 // After an invalidation the withdrawn rounds may leave nothing to summarize: that is a clean no-op.
                 if(sources.isEmpty())return if(restarts>0)ProcessingRun(true,changed=didChange) else ProcessingRun(false,"CAPACITY",didChange)
+                val previous=batches.pending(friendId)
+                val cursor=if(previous==null)repo.cursor(friendId) else 0L
+                val planned=if(rules.adaptiveContext)AdaptiveContext.summaryCount(sources.map{it.tokens},historyBudget?:sources.sumOf{it.tokens})
+                    .coerceAtLeast(if(force)1 else 0)else rules.summaryRounds
+                val retireCount=if(rules.adaptiveContext){if(historyBudget==null)1 else planned}
+                    else (sources.size-rules.recentRounds).coerceAtLeast(if(force)1 else 0)
+                val covered=sources.take(retireCount).takeWhile{it.source.coveredByCursor(cursor)}
+                if(covered.isNotEmpty()){
+                    if(!repo.retireCursorPrefix(friendId,covered,rulesState.second,::taskCurrent)){
+                        if(++restarts<=2)continue
+                        return ProcessingRun(false,"SOURCE_CHANGED",didChange)
+                    }
+                    didChange=true
+                    changed()
+                    if(forceOne||singleBatch)return ProcessingRun(true,changed=true)
+                    continue
+                }
                 val credentials=access.memoryCredential()?:return ProcessingRun(false,"NO_MEMORY_MODEL",didChange)
                 val usable=repo.read{db->repo.usableMemories(db,friendId).filter{it.category.modern}}
-                val previous=batches.pending(friendId)
                 val oldInfo=previous?.let{status(it.id)}
                 if(!manualRetry&&previous!=null&&previous.rulesVersion!=rulesState.second){batches.fail(previous,"SOURCE_CHANGED");changed();return ProcessingRun(false,"MANUAL_RETRY",didChange)}
                 if(!manualRetry&&oldInfo!=null&&((oldInfo.first=="FAILED"&&oldInfo.third!="INTERRUPTED")||oldInfo.second>=3)){
@@ -158,24 +174,25 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                     val next=repo.read{db->db.rawQuery("SELECT next_retry FROM memory_batches WHERE id=?",arrayOf(previous.id)).use{if(it.moveToFirst())it.getLong(0) else 0L}}
                     delay((next-System.currentTimeMillis()).coerceIn(0,2000))
                 }
-                sources=previous?.targets?:sources.take(if(rules.adaptiveContext)AdaptiveContext.summaryCount(sources.map{it.tokens},historyBudget?:sources.sumOf{it.tokens}).coerceAtLeast(if(force)1 else 0)else rules.summaryRounds)
+                sources=previous?.targets?:sources.take(planned).takeWhile{!it.source.coveredByCursor(cursor)}
                 if(sources.isEmpty())return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
                 var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
                 fun batchContext()=MemoryRecall.summaryContext(summaryQuery,usable,sources.map { it.source }.toSet())
                 var existing=batchContext()
-                var auxiliary=repo.recentSources(friendId).filter{r->sources.none{it.source==r.source}}.takeLast(6)
+                val sourceRefs=sources.mapTo(hashSetOf()){it.source}
+                var auxiliary=repo.recentSources(friendId).filterNot{it.source in sourceRefs}.takeLast(6)
                 while(auxiliary.sumOf{it.tokens}>2000&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
                 val applied=previous?.let{batches.appliedOperations(it)}?:emptyList()
                 val output=credentials.config.memoryOutputLimit()
                 val jsonDocument=StructuredResponsePolicy.supportsJsonObject(credentials.config)
-                fun request():TextChatRequest=makeRequest(friendId,batchId(friendId,sources),sources,existing,applied,output,core,auxiliary,jsonDocument)
+                fun request(prefix:List<SourceDialogue> = sources):TextChatRequest=makeRequest(friendId,batchId(friendId,prefix),prefix,existing,applied,output,core,auxiliary,jsonDocument)
                 while(inputCost(request())+output>credentials.config.contextTokens&&existing.isNotEmpty())existing=existing.dropLast(1)
                 while(inputCost(request())+output>credentials.config.contextTokens&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
                 // Only a not-yet-started adaptive batch may shrink. A retry keeps its original sources.
                 val requestLimit=if(rules.adaptiveContext)AdaptiveContext.inputLimit(credentials.config.contextTokens,output)-512 else credentials.config.contextTokens-output
                 if(rules.adaptiveContext&&previous==null){
                     val originalCount=sources.size
-                    while(inputCost(request())>requestLimit&&sources.size>1)sources=sources.dropLast(1)
+                    sources=sources.take(fittingPrefix(sources.size){count->inputCost(request(sources.take(count)))<=requestLimit})
                     if(sources.size!=originalCount){
                         summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
                         existing=batchContext()

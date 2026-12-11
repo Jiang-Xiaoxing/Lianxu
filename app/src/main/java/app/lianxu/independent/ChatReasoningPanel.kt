@@ -118,7 +118,7 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
 }
 
 /** [visible]: how many reply bubbles have been let out so far; the rest wait their turn (she is still typing). */
-@Composable internal fun ChatReplyDraft(preview:ChatReplyPreview?,turn:ChatTurn,modifier:Modifier=Modifier,visible:Int=Int.MAX_VALUE,viewport:androidx.compose.ui.geometry.Rect=androidx.compose.ui.geometry.Rect.Zero,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,entrance:ChatBubbleEntranceTracker?=null,onShown:(Int)->Unit={}){
+@Composable internal fun ChatReplyDraft(preview:ChatReplyPreview?,turn:ChatTurn,modifier:Modifier=Modifier,visible:Int=Int.MAX_VALUE,viewport:androidx.compose.ui.geometry.Rect=androidx.compose.ui.geometry.Rect.Zero,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,entrance:ChatBubbleEntranceTracker?=null,store:Store?=null,onShown:(Int,Boolean)->Unit={_,_->}){
     // Never display an old attempt after retry, cancellation, or a role/page switch.
     val current=preview?.takeIf{turn.state==TurnState.PENDING&&it.turnId==turn.id&&it.attempt==turn.attempt}
     val owner="${turn.id}-${turn.attempt}"
@@ -134,12 +134,17 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
         }
         val shown=current?.bubbles?.take(visible).orEmpty()
         if(shown.isNotEmpty()){
-            Column(Modifier.testTag("reply-draft-$owner").semantics(mergeDescendants=true){text=androidx.compose.ui.text.AnnotatedString(shown.joinToString("\n\n"))},verticalArrangement=Arrangement.spacedBy(5.dp)){
+            val sticker=current?.sticker
+            val stickerIndex=current?.stickerIndex
+            Column(Modifier.testTag("reply-draft-$owner").semantics(mergeDescendants=true){text=androidx.compose.ui.text.AnnotatedString(shown.joinToString("\n\n"))},verticalArrangement=Arrangement.spacedBy(12.dp)){
                 shown.forEachIndexed{index,segment->
-                    Surface(modifier=Modifier.testTag("bubble-draft-$owner-$index").onGloballyPositioned{
+                    val bubble=Modifier.testTag("bubble-draft-$owner-$index").onGloballyPositioned{
                         val bounds=androidx.compose.ui.geometry.Rect(it.localToWindow(androidx.compose.ui.geometry.Offset.Zero),androidx.compose.ui.geometry.Size(it.size.width.toFloat(),it.size.height.toFloat()))
-                        if(viewport!=androidx.compose.ui.geometry.Rect.Zero&&bounds.overlaps(viewport))onShown(index+1)
-                    }.then(bubbleEntrance(owner,index,draft=true) { entrance?.draft(owner,index)==true }),shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
+                        if(viewport!=androidx.compose.ui.geometry.Rect.Zero&&bounds.overlaps(viewport))onShown(index+1,sticker!=null)
+                    }.then(bubbleEntrance(owner,index,draft=true) { entrance?.draft(owner,index)==true && index>=(current?.visible ?: 0) })
+                    if(index==stickerIndex && sticker!=null && store!=null) {
+                        StickerArt(store,sticker.hash,"表情包：${sticker.label}",bubble.size(116.dp).clip(RoundedCornerShape(12.dp)),360)
+                    } else Surface(modifier=bubble,shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
                         Text(segment,Modifier.padding(UiSpace.bubble).clearAndSetSemantics{},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
                     }
                 }

@@ -438,7 +438,7 @@ import kotlinx.coroutines.launch
             Surface(shape = RoundedCornerShape(15.dp), color = tone(0xFFF4EFE6, 0xFF1B1815),
                 contentColor = ink, border = BorderStroke(0.5.dp, line)) {
                 Column {
-                    MaintenanceRow("记忆规则", rules?.let { "${it.recentRounds} / ${it.summaryRounds} ›" } ?: "…", muted,
+                    MaintenanceRow("记忆规则", rules?.let { if (it.adaptiveContext) "自适应 ›" else "${it.recentRounds} / ${it.summaryRounds} ›" } ?: "…", muted,
                         Modifier.testTag("memory-rules-open"), onClick = onRules)
                     HorizontalDivider(thickness = 0.5.dp, color = line)
                     MaintenanceRow("高级维护", budget?.let { "核心 ${it.used}/${it.goal} ${if (advanced) "⌄" else "›"}" } ?: "…",

@@ -124,7 +124,7 @@ class UpdateCheckUiTest {
         awaitStatus(ReleaseStatus.Available)
         noDialog()
         settings()
-        row().assertTextContains("发现新版本").assertTextContains("v1.0.9")
+        row().assertTextContains("新版本 v1.0.9")
         shot("row")
         row().performClick()
         awaitDialog()
@@ -140,28 +140,28 @@ class UpdateCheckUiTest {
         awaitStatus(ReleaseStatus.Available)
         noDialog()
         settings()
-        row().assertTextContains("发现新版本").performClick()
+        row().assertTextContains("新版本 v1.0.9").performClick()
         awaitDialog()
         ui.onNodeWithTag("new-release-dialog").assertIsDisplayed()
     }
 
     @Test fun upToDateRowIsReportedWithoutADialog() {
         settings()
-        row().assertTextContains("当前 v" + installed.versionName)
+        row().assertTextContains("v" + installed.versionName)
         noDialog()
         shot("idle")
         row().performClick()
         awaitStatus(ReleaseStatus.Latest)
-        row().assertTextContains("已是最新版本")
+        row().assertTextContains("已是最新")
         noDialog()
         shot("latest")
     }
 
     @Test fun offlineRowRetriesAndRecovers() {
         settings()
-        row().assertTextContains("当前 v" + installed.versionName).performClick()
+        row().assertTextContains("v" + installed.versionName).performClick()
         awaitStatus(ReleaseStatus.Offline)
-        row().assertTextContains("暂时连不上，点此重试")
+        row().assertTextContains("暂连不上")
         noDialog()
         shot("offline")
         online = true

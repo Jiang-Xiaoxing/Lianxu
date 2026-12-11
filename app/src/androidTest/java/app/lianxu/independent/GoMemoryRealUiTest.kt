@@ -145,7 +145,7 @@ class GoMemoryRealUiTest {
             if(captureEvidence)row.put("outputLimit",request.outputLimit).put("configContext",config.contextTokens).put("configChatOutput",config.outputTokens).put("configMemoryOutput",config.memoryOutputLimit()).put("traceLinks",JSONObject(Diagnostics.traceState.get()?.links.orEmpty()))
                 .put("inputMessages",JSONArray(request.messages.map{m->JSONObject().put("role",m.role).put("content",Diagnostics.redact(m.content,listOf(key))).put("name",m.name).put("toolCallId",m.toolCallId).put("toolCalls",JSONArray(m.toolCalls.map{JSONObject().put("id",it.id).put("name",it.name).put("arguments",Diagnostics.redact(it.arguments,listOf(key)))}))}))
             if(forgetDiagnosis)row.put("wireEvidenceComplete",false)
-            if(contactMode&&request.messages.any{it.role=="tool"&&it.name==ImmediateContact.NAME})row.put("contactStateBeforeCall",snapshot())
+            if(contactMode&&request.messages.any{it.role=="tool"&&it.name==AppointmentTool.NAME})row.put("contactStateBeforeCall",snapshot())
             if(normalSample&&row.optBoolean("reconsider"))row.put("contactStateAtReconsiderCall",snapshot())
             synchronized(lock){rows.add(row);save()}
             val real=HttpsTextChatClient(HttpsConnectionFactory{url->
@@ -315,9 +315,8 @@ class GoMemoryRealUiTest {
                     }
                     if(i==1){
                         val old=turns.getJSONObject(0).getString("originalPreferenceMemoryId")
-                        val control=turn.toolActivities.indexOfFirst{it.tool==JointControl.NAME&&it.title=="更正"&&it.state=="success"}
                         val write=turn.toolActivities.indexOfFirst{it.tool=="agent_memory_update"&&it.state=="success"&&memories.any{m->m.id==it.memoryId&&m.valid&&"茉莉白茶" in m.text&&m.evidence.any{e->e.side=="user"&&e.source.turnId==turn.userMessageId&&e.source.version==row.getLong("sourceRevision")}}}
-                        check(control>=0&&write>control&&memories.any{it.id==old&&!it.valid}){"Actual correction, subsequent new commit or old-source withdrawal was not verified"}
+                        check(write>=0&&memories.none{it.id==old&&it.valid&&"桂花乌龙" in it.text}){"Actual correction, subsequent new commit or old-source withdrawal was not verified"}
                         synchronized(lock){row.put("correctionWriteVerified",true);if(forgetDiagnosis)row.put("replacementPreferenceMemoryId",turn.toolActivities[write].memoryId);save()}
                     }
                     if(forgetDiagnosis&&i==2){
@@ -383,7 +382,7 @@ class GoMemoryRealUiTest {
                 ui.runOnIdle{ViewModelProvider(ui.activity)[AppState::class.java].home()}
                 val before=snapshot()
                 val first=turns.getJSONObject(0);val expectedId="$friendId:${first.getLong("userMessageId")}:${first.getLong("sourceRevision")}"
-                val evidence=synchronized(lock){rows.firstOrNull{r->r.optString("input")==inputs.first()&&r.optJSONArray("toolResults")?.let{a->(0 until a.length()).any{n->val t=a.getJSONObject(n);t.optString("name")==ImmediateContact.NAME&&runCatching{JSONObject(t.getString("output")).optBoolean("success")}.getOrDefault(false)}}==true}?.let{JSONObject(it.toString())}}
+                val evidence=synchronized(lock){rows.firstOrNull{r->r.optString("input")==inputs.first()&&r.optJSONArray("toolResults")?.let{a->(0 until a.length()).any{n->val t=a.getJSONObject(n);t.optString("name")==AppointmentTool.NAME&&runCatching{JSONObject(t.getString("output")).optBoolean("success")}.getOrDefault(false)}}==true}?.let{JSONObject(it.toString())}}
                 val initial=evidence?.optJSONObject("contactStateBeforeCall")?.optJSONArray("opportunities")
                 val original=(0 until (initial?.length()?:0)).map{initial!!.getJSONObject(it)}.firstOrNull{it.getString("id")==expectedId}
                 var confirmedProactiveId:Long?=null;var confirmedProactiveText:String?=null

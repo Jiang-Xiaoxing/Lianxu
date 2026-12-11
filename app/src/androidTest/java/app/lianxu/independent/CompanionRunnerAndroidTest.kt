@@ -49,11 +49,11 @@ class CompanionRunnerAndroidTest {
                 if(block){entered.complete(Unit);withContext(NonCancellable){release.await()}}
                 if(changeConfig)vault.save(config.copy(modelId="synthetic-changed"),"synthetic-only")
                 if(makeFuture&&contactCalls==0){
-                    assertTrue(ImmediateContact.NAME in request.tools.toString());contactCalls++
+                    assertTrue(AppointmentTool.NAME in request.tools.toString());contactCalls++
                     val source=request.currentSourceTurn();val earliest=clock+900_000L;clock+=12_000
                     val future=JSONObject().put("kind","shared_continuation").put("reason","继续合成共同话题")
                         .put("notBefore",earliest).put("evidence",JSONArray().put(JSONObject().put("source",source).put("layer","fact")))
-                    return TextChatResult.Success("",listOf(ChatToolCall("contact",ImmediateContact.NAME,JSONObject().put("future",future).toString())))
+                    return TextChatResult.Success("",listOf(ChatToolCall("contact",AppointmentTool.NAME,JSONObject().put("action","set").put("content",future.getString("reason")).put("when","15分钟后").toString())))
                 }
                 return TextChatResult.Success("合成正式回复")
             }
@@ -62,26 +62,23 @@ class CompanionRunnerAndroidTest {
         runner=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,access,client,{}),{}, {})
     }
     @After fun close():Unit=runBlocking{release.complete(Unit);runner.cancelAll();scope.coroutineContext[Job]?.cancelAndJoin();AppServices.companionClock=originalClock;vault.delete(config.id);store.close();context.deleteDatabase(database)}
-    private fun experience(input:String)=JSONObject().put("quote",input).put("memory",input)
-        .put("emotion","unknown").put("valence",0).put("relationship","none").put("control","none").put("targets",JSONArray())
-        .put("reconsider",JSONObject.NULL).put("claimKind","interaction").put("controlIntent","none").put("requestQuote","")
     private suspend fun review():Boolean=ReplyAccounting(store,ModelAccess(vault),object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
             reviewCalls++
             assertTrue(request.messages.any{ReviewBatchModel.HEADING in it.content})
             if(editPersonaDuringReview)store.savePersona(UserPersona("改后的用户","新称呼","新资料"))
             if(reviewCalls<=invalid)return TextChatResult.Success("{\"records\":[]}")
-            val rows=JSONArray(request.messages.last{it.role=="user"}.content);val records=JSONArray()
+            val rows=JSONArray(request.messages.last{it.role=="user"}.content);val records=JSONArray();val events=JSONArray()
             for(i in 0 until rows.length()){
                 val row=rows.getJSONObject(i);val source=row.getLong("source")
                 assertEquals("合成当前原话",row.getString("用户原话"));assertEquals("合成正式回复",row.getString("已实际说过的正文"))
-                val payload=JSONObject(RoleModelPayload.json(source)).put("experience",experience(row.getString("用户原话")))
-                    .put("关系输入",JSONObject(RelationInputContract.example(source)))
-                records.put(JSONObject().put("source",source).put("record",if(empty)JSONObject.NULL else payload))
+                records.put(JSONObject().put("source",source).put("record",JSONObject.NULL))
+                if(!empty)events.put(JSONObject().put("kind","moment").put("op","set").put("line","记下这一刻")
+                    .put("evidence",JSONArray().put(JSONObject().put("source",source).put("quote",row.getString("用户原话")))))
             }
-            return TextChatResult.Success(JSONObject().put("records",records).toString())
+            return TextChatResult.Success(JSONObject().put("records",records).put("events",events).toString())
         }
-    }).drain("a")
+    }).reviewNow("a")
     private suspend fun pending()=repo.read{ReplyAccountingQueue.pending(it,"a").map{row->row.source.turnId}}
     private suspend fun send():ChatTurn {
         withContext(Dispatchers.Main){assertTrue(runner.send("a","合成当前原话"){})}
@@ -96,7 +93,7 @@ class CompanionRunnerAndroidTest {
     private fun failReplyStorage()=store.writableDatabase.execSQL("CREATE TRIGGER synthetic_fail_c2 BEFORE INSERT ON messages WHEN NEW.mine=0 BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END")
     private fun healReplyStorage()=store.writableDatabase.execSQL("DROP TRIGGER synthetic_fail_c2")
     private suspend fun enableFuture(){makeFuture=true;AppServices.companionClock={clock};CompanionRepository(store){clock}.setPolicy("a",true,"synthetic-owner")}
-    private fun contactTool(request:TextChatRequest)=request.tools.single{toolNameOf(it)==ImmediateContact.NAME}
+    private fun contactTool(request:TextChatRequest)=request.tools.single{toolNameOf(it)==AppointmentTool.NAME}
     @Test fun disabledContactOmitsTheTool():Unit=runBlocking {
         val t=send();assertEquals(TurnState.COMPLETED,t.state)
         val request=requests.single();val whole=Gson().toJson(request)
@@ -109,30 +106,27 @@ class CompanionRunnerAndroidTest {
         assertFalse(whole.contains("对方尚未开启主动联系"))
         assertFalse(whole.contains("对方已暂停主动联系"))
         assertTrue(whole.contains(ExperiencePresentation.READ_STATE_RULE))
-        assertTrue(request.tools.none { toolNameOf(it)==ImmediateContact.NAME })
+        assertTrue(request.tools.none { toolNameOf(it)==AppointmentTool.NAME })
     }
     @Test fun enabledContactRequestStillOffersTheScheduleEntry():Unit=runBlocking {
         CompanionRepository(store){clock}.setPolicy("a",true,"synthetic-owner")
         val t=send();assertEquals(TurnState.COMPLETED,t.state)
         val encoded=Gson().toJson(contactTool(requests.single()))
-        assertTrue(encoded.contains("\"future\""))
-        assertTrue(encoded.contains("\"when\""))
-        assertFalse(encoded.contains("每轮聊天结束前"))
-        assertFalse(encoded.contains("改主动参数"))
+        assertEquals(Gson().toJson(AppointmentTool.definition),encoded)
     }
     @Test fun twoFormatFailuresRecoverBeforeNormalReplyIsPublished():Unit=runBlocking {
         invalid=2;val t=send();assertEquals(TurnState.COMPLETED,t.state);assertEquals(1,calls)
         assertEquals(0,reviewCalls);assertNull(CompanionRepository(store).cached(t));assertEquals(2,store.messages().size)
-        assertTrue(review());assertEquals(3,reviewCalls);assertNotNull(CompanionRepository(store).cached(t)!!.understanding)
+        assertTrue(review());assertEquals(3,reviewCalls);assertEquals(t.userMessageId,CompanionRepository(store).innerWorld("a").traces.single().evidence.single().ref.turnId)
         assertTrue(pending().isEmpty());assertTrue(review());assertEquals(3,reviewCalls)
-        assertEquals(1,CompanionRepository(store).experiences("a").size)
+        assertEquals(1,CompanionRepository(store).innerWorld("a").traces.size)
     }
     @Test fun exhaustedRecordAttemptsKeepTheInputAndStillPublishTheReply():Unit=runBlocking {
         invalid=3;val t=send();assertEquals(TurnState.COMPLETED,t.state);assertNull(t.failure);assertEquals(1,calls)
         assertFalse(review());assertEquals(3,reviewCalls);assertEquals(listOf(t.userMessageId),pending())
         assertEquals("合成当前原话",store.messages().single{it.mine}.text);assertEquals("合成正式回复",store.messages().single{!it.mine}.text)
         assertTrue(CompanionRepository(store).experiences("a").isEmpty());assertNull(CompanionRepository(store).cached(t))
-        assertTrue(review());assertTrue(pending().isEmpty());assertEquals(1,CompanionRepository(store).experiences("a").size)
+        assertTrue(review());assertTrue(pending().isEmpty());assertEquals(1,CompanionRepository(store).innerWorld("a").traces.size)
     }
     @Test fun validNoNewMemoryStillAllowsASuccessfulReply():Unit=runBlocking {
         empty=true;assertEquals(TurnState.COMPLETED,send().state);assertEquals(1,calls)
@@ -141,28 +135,29 @@ class CompanionRunnerAndroidTest {
     }
     @Test fun appraisalLatencyPreservesTheOriginalEarliestTime():Unit=runBlocking {
         enableFuture();val t=send();assertEquals(TurnState.COMPLETED,t.state)
-        val saved=CompanionRepository(store){clock}.cached(t)!!
-        assertEquals(1_000_000L,saved.timingReferenceAt);assertEquals(1_900_000L,saved.reconsider!!.notBefore)
-        assertEquals(Long.MAX_VALUE,saved.reconsider.expiresAt);assertEquals(1_012_000L,clock);assertEquals(2,calls)
-        assertEquals(0,reviewCalls);assertTrue(review());assertEquals(saved.reconsider,CompanionRepository(store){clock}.cached(t)!!.reconsider)
+        val before=CompanionRepository(store){clock}.queued().single()
+        assertEquals(1_900_000L,before.notBefore);assertEquals(1,before.number)
+        assertEquals(1_012_000L,clock);assertEquals(2,calls)
+        assertTrue(review());assertEquals(before.id,CompanionRepository(store){clock}.queued().single().id)
     }
     @Test fun aLaterReplyRetryReusesTheAcceptedTimingReference():Unit=runBlocking {
         enableFuture();failReplyStorage()
         val first=send();assertEquals(TurnState.FAILED,first.state);assertEquals(ChatFailure.STORAGE,first.failure)
-        val accepted=CompanionRepository(store){clock}.cached(first)!!
-        assertEquals(listOf(first.userMessageId),pending());assertTrue(review());assertEquals(0,reviewCalls);clock+=30_000;healReplyStorage()
+        val core=CompanionRepository(store){clock}
+        val accepted=core.queued().single()
+        clock+=30_000;healReplyStorage()
         val retried=retry(first);assertEquals(TurnState.COMPLETED,retried.state)
-        val saved=CompanionRepository(store){clock}.cached(retried)!!
-        assertEquals(accepted.reconsider,saved.reconsider);assertEquals(accepted.timingReferenceAt,saved.timingReferenceAt)
-        assertEquals(3,calls);assertEquals(1,contactCalls);assertEquals(1,store.messages().count{it.mine})
-        assertTrue(review());assertEquals(accepted.reconsider,CompanionRepository(store){clock}.cached(retried)!!.reconsider)
+        val saved=core.queued().single()
+        assertEquals(accepted.id,saved.id);assertEquals(accepted.notBefore,saved.notBefore)
+        assertEquals(1,store.messages().count{it.mine})
+        assertTrue(review());assertEquals(saved.id,core.queued().single().id)
     }
     @Test fun profileEditDuringAppraisalRejectsLateUnderstandingBeforeSaving():Unit=runBlocking {
         store.savePersona(UserPersona("旧用户","旧称呼","旧资料"));val t=send()
         editPersonaDuringReview=true;assertFalse(review());assertEquals(1,reviewCalls)
         assertEquals(TurnState.COMPLETED,t.state);assertNull(CompanionRepository(store).cached(t));assertEquals(2,store.messages().size)
         assertEquals(listOf(t.userMessageId),pending());editPersonaDuringReview=false
-        assertTrue(review());assertNotNull(CompanionRepository(store).cached(t));assertTrue(pending().isEmpty())
+        assertTrue(review());assertEquals(t.userMessageId,CompanionRepository(store).innerWorld("a").traces.single().evidence.single().ref.turnId);assertTrue(pending().isEmpty())
     }
     @Test fun retryAfterProfileEditReappraisesButReusesIndependentFacts():Unit=runBlocking {
         store.savePersona(UserPersona("旧用户","旧称呼","旧资料"));failReplyStorage()
@@ -172,7 +167,7 @@ class CompanionRunnerAndroidTest {
         fun shown(r:TextChatRequest)=r.messages.joinToString("\n"){it.content}
         assertTrue("旧资料" in shown(requests.first()));assertTrue("新资料" in shown(requests.last()))
         assertEquals(1,store.messages().count{it.mine});assertEquals("合成当前原话",store.messages().single{it.mine}.text)
-        assertTrue(review());assertEquals(1,reviewCalls);assertEquals(1,CompanionRepository(store).experiences("a").size)
+        assertTrue(review());assertEquals(1,reviewCalls);assertEquals(1,CompanionRepository(store).innerWorld("a").traces.size)
     }
     @Test fun aLocalCandidateContractFailureIsNotNetworkFailure():Unit=runBlocking {
         val turn=ChatLedger(store).begin("a","合成当前原话",config.id)
@@ -184,11 +179,11 @@ class CompanionRunnerAndroidTest {
         assertTrue(core.experiences("a").isEmpty());assertEquals(1,store.messages().size)
     }
     @Test fun failedC1StorageCannotBecomeNormalChat():Unit=runBlocking {
-        store.writableDatabase.execSQL("CREATE TRIGGER synthetic_fail_c1 BEFORE INSERT ON companion_sources BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END")
+        store.writableDatabase.execSQL("CREATE TRIGGER synthetic_fail_c1 BEFORE INSERT ON inner_events BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END")
         val t=send();assertEquals(TurnState.COMPLETED,t.state);assertEquals(1,calls);assertEquals(2,store.messages().size)
         assertFalse(review());assertEquals(listOf(t.userMessageId),pending());assertTrue(CompanionRepository(store).experiences("a").isEmpty())
         store.writableDatabase.execSQL("DROP TRIGGER synthetic_fail_c1")
-        assertTrue(review());assertTrue(pending().isEmpty());assertEquals(1,CompanionRepository(store).experiences("a").size)
+        assertTrue(review());assertTrue(pending().isEmpty());assertEquals(1,CompanionRepository(store).innerWorld("a").traces.size)
         assertTrue(review());assertEquals(2,reviewCalls);assertEquals(2,store.messages().size)
     }
     @Test fun failedC2StorageRetainsAcceptedInputWithoutInventingAReply():Unit=runBlocking {

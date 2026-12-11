@@ -2,6 +2,17 @@ package app.lianxu.independent
 
 import com.google.gson.Gson
 
+internal inline fun fittingPrefix(size:Int, fits:(Int)->Boolean):Int {
+    if(size<=1 || fits(size))return size
+    var low=1
+    var high=size-1
+    while(low<high){
+        val mid=low+(high-low+1)/2
+        if(fits(mid))low=mid else high=mid-1
+    }
+    return low
+}
+
 /** Local planning only. The ratios and relevance floor are conservative starting values, not learned optima. */
 internal object AdaptiveContext {
     const val TRIGGER = 0.80
@@ -37,8 +48,11 @@ internal object AdaptiveContext {
         mandatory.filter{it.sources.isNotEmpty()}.forEach{seen+=it.sources to it.text.trim()}
         var room=budget-mandatory.sumOf(::cost)
         val ranked=unique.filterNot{it.mandatory}.map{it to maxOf(it.priority,MemoryRecall.relevance(query,it.text))}
-            .filter{it.second>=MIN_RELEVANCE}.sortedWith(compareByDescending<Pair<PromptReference,Double>>{it.second}.thenBy{it.first.memoryId.ifBlank{it.first.label}})
-        return mandatory+ranked.mapNotNull{(ref,_)->
+            .filter{it.first.associated || it.second>=MIN_RELEVANCE}.sortedWith(compareByDescending<Pair<PromptReference,Double>>{it.second}.thenBy{it.first.memoryId.ifBlank{it.first.label}})
+        val direct=ranked.filterNot{it.first.associated}
+        val associated=ranked.filter{it.first.associated}.take(MemoryRecall.ASSOCIATION_SLOTS)
+        val order=direct.take(MemoryRecall.ASSOCIATION_SLOTS)+associated+direct.drop(MemoryRecall.ASSOCIATION_SLOTS)
+        return mandatory+order.mapNotNull{(ref,_)->
             val key=ref.sources to ref.text.trim()
             val size=cost(ref)
             if(size>room||ref.sources.isNotEmpty()&&key in seen)null else {room-=size;if(ref.sources.isNotEmpty())seen+=key;ref}

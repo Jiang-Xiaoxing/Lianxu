@@ -11,6 +11,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 
+@Composable private fun RelationPaper(content:@Composable ColumnScope.()->Unit){
+    Surface(Modifier.fillMaxWidth(),color=Paper,shape=RoundedCornerShape(20.dp),border=BorderStroke(.5.dp,Line)){
+        Column(Modifier.padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+    }
+}
+
 internal fun parameterTitle(name:String)=name+"想换一种方式找你"
 internal fun parameterLines(old:RelationParameters,proposal:RelationParameterProposal):List<String>{
     if(!RelationParameterRules.activeProposal(proposal.values))return emptyList()

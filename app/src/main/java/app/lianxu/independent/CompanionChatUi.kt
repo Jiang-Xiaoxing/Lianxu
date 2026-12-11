@@ -58,14 +58,21 @@ internal fun contactPolicyText(policy:String)=when(policy){
         if(vm.friends.isEmpty())Text("还没有角色，创建后可在这里设置。",style=MaterialTheme.typography.bodyMedium,color=Muted)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){
             vm.friends.forEachIndexed{index,friend->
-                Row(Modifier.fillMaxWidth().clickable(enabled=ready&&!failed){vm.open("role-companion",friend.id)}.testTag("toolbox-contact-${friend.id}").padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                    Avatar(friend);Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){Text(friend.name,style=MaterialTheme.typography.titleSmall);Text(if(ready)contactPolicyText(policies[friend.id].orEmpty())else"正在读取…",style=MaterialTheme.typography.bodySmall,color=Muted)}
+                Row(Modifier.fillMaxWidth().contactClick(ready&&!failed){vm.open("role-companion",friend.id)}.testTag("toolbox-contact-${friend.id}").padding(horizontal=18.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                    Box{Avatar(friend);Box(Modifier.align(Alignment.BottomEnd).size(11.dp).background(if(policies[friend.id]=="enabled")ContactAccent else Muted,androidx.compose.foundation.shape.CircleShape))};Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){Text(friend.name,style=MaterialTheme.typography.titleSmall);Text(if(ready)contactPolicyText(policies[friend.id].orEmpty())else"正在读取…",style=MaterialTheme.typography.bodySmall,color=Muted)}
+                    var count by remember(friend.id){mutableIntStateOf(0)}
+                    LaunchedEffect(vm.processingRevision,ready){count=vm.queuedContacts(friend.id).count{it.kind!="wake"}}
+                    if(ready){
+                        val enabled=policies[friend.id]=="enabled"
+                        ContactBadge(if(enabled)"$count 条待发" else "关闭",if(enabled && count>0)ContactTone.Sage else null)
+                    }
+                    ControlIcon("chevron",Muted,14.dp)
                 }
                 if(index<vm.friends.lastIndex)HorizontalDivider(Modifier.padding(start=72.dp,end=18.dp),color=Line)
             }
         }
-        Text("所有角色共用",style=MaterialTheme.typography.titleMedium)
-        DailyPlanCard(vm)
+        Text("唤醒节律（所有角色共用）",style=MaterialTheme.typography.titleMedium)
+        ContactGlobals(vm)
         ContactHoursSettings(vm,edit=true)
         Text("应用通知",style=MaterialTheme.typography.titleMedium)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){MessageBannerEntry(toolbox=true)}
@@ -116,15 +123,25 @@ internal object CompanionHints {
     Column(Modifier.fillMaxSize().background(Chrome).testTag("companion-page")){
         Header("主动联系",{vm.back()})
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(20.dp)){
-            Text(friend?.name?:"角色已不存在",style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("companion-role-name"))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){
-                CompanionSwitchRow("允许主动联系",CompanionHints.CONTACT,"companion-enabled",loaded&&detail?.policy=="enabled",loaded&&!saving){enabled->
+                Row(Modifier.fillMaxWidth().padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                    friend?.let{Avatar(it,48)}
+                    Column(Modifier.weight(1f)){
+                        Text(friend?.name.orEmpty(),Modifier.testTag("companion-role-name"),style=MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                            Box(Modifier.size(7.dp).background(if(detail?.policy=="enabled")ContactAccent else Muted,androidx.compose.foundation.shape.CircleShape))
+                            Text(if(detail?.policy=="enabled")"已开启 · 静候联系" else contactPolicyText(detail?.policy.orEmpty()),style=MaterialTheme.typography.bodySmall,color=Muted)
+                        }
+                    }
+                    LianxuInkSwitch(detail?.policy=="enabled",{enabled->
                     generation++;saving=true;saveError=""
                     vm.updateCompanionPermission(role,enabled){result->
                         result.onSuccess{policy->if(vm.activeId==role){detail=detail?.copy(policy=policy);if(enabled&&policy=="enabled")backgroundHint=true}}
                             .onFailure{saveError="主动联系操作未完整完成，请核对当前开关后重试。";detail=null;reload++};saving=false
                     }
+                                },Modifier.testTag("companion-enabled").semantics{contentDescription="允许主动联系"},enabled=loaded&&!saving,accentColor=ContactAccent)
                 }
+                SoftVisibility(loaded && detail?.policy=="enabled"){RhythmStrip(vm,role)}
                 val retryable=detail?.retryable?.takeIf{loaded}?:0
                 if(retryable>0){
                     HorizontalDivider(Modifier.padding(horizontal=20.dp),color=Line,thickness=.5.dp)
@@ -134,10 +151,10 @@ internal object CompanionHints {
                     }
                 }
             }
-            if(loaded && detail?.policy=="enabled")key(role){DailyPlanCard(vm,role)}
+            if(loaded)key(role){PendingContacts(vm,role)}
             ContactHoursSettings(vm,edit=false){backgroundHint=true}
             detail?.failure?.takeIf{loaded}?.let{ContactFailureCard(it)}
-            if(loaded)Text(contactPolicyText(detail?.policy.orEmpty()),style=MaterialTheme.typography.bodySmall,color=Muted,modifier=Modifier.testTag("companion-policy-status"))
+
             if(loadError)Text("读不到本地状态，返回后再试。",style=MaterialTheme.typography.bodySmall,color=Muted)
             if(saveError.isNotEmpty())Text(saveError,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
         }

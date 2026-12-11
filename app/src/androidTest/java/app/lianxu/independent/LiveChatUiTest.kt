@@ -31,19 +31,19 @@ class LiveChatUiTest {
     private fun shot(name:String){hideIme();android.os.SystemClock.sleep(600);val dir=File(context.getExternalFilesDir(null),"evidence-live-chat/ui").apply{mkdirs()};val b=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot();File(dir,"$name.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}
     @After fun closeServer(){server.close()}
     @Test fun purposesCustomPromptNewRoleAndActualHttpReply(){
+        val vector = ModelConfig("fixture-vector", "合成向量", "custom", "https://example.invalid/v1", "mock-vector", embedding = true)
+        vault.save(vector, "synthetic-key-only")
         ui.waitUntil(15000){ui.onAllNodesWithTag("tab-2").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("tab-2").performClick();ui.onNodeWithTag("settings-purposes").performClick()
         for(p in ModelPurpose.entries.filter { it != ModelPurpose.AUX_VISION }){
             ui.waitUntil(30000){ui.onAllNodes(hasTestTag("purpose-select-${p.key}") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
             ui.onNodeWithTag("purpose-select-${p.key}").performScrollTo().performClick()
-            if(p==ModelPurpose.EMBEDDING){
-                ui.onNodeWithTag("purpose-option-embedding-fixture").assertDoesNotExist()
-                ui.onNodeWithTag("purpose-unknown-embedding").performClick()
-            }
-            ui.waitUntil(30000){ui.onAllNodesWithTag("purpose-option-${p.key}-fixture").fetchSemanticsNodes().isNotEmpty()}
-            ui.onNodeWithTag("purpose-option-${p.key}-fixture").performClick();ui.waitUntil(10000){vault.purposeId(p)=="fixture"}
+            val id = if (p == ModelPurpose.EMBEDDING) vector.id else "fixture"
+            if (p == ModelPurpose.EMBEDDING) ui.onNodeWithTag("purpose-option-embedding-fixture").assertDoesNotExist()
+            ui.waitUntil(30000){ui.onAllNodesWithTag("purpose-option-${p.key}-$id").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("purpose-option-${p.key}-$id").performClick();ui.waitUntil(10000){vault.purposeId(p)==id}
         }
-        assertEquals(0,server.calls.get());assertEquals(setOf("embedding","chat","memory","review","aux-vision"),ModelPurpose.entries.map{it.key}.toSet())
+        assertEquals(0,server.calls.get());assertEquals(setOf("embedding","chat","memory","review","aux-vision","research"),ModelPurpose.entries.map{it.key}.toSet())
         // Selection is covered above; this text-chat test does not provide an embedding endpoint.
         ui.onNodeWithTag("purpose-select-embedding").performScrollTo().performClick();ui.onNodeWithTag("purpose-clear-embedding").performClick()
         ui.waitUntil(10000){vault.purposeId(ModelPurpose.EMBEDDING).isEmpty()}

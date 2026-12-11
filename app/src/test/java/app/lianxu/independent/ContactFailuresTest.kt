@@ -16,6 +16,11 @@ class ContactFailuresTest {
   assertEquals("MISSING_CONFIG: "+ChatFailure.MISSING_CONFIG.display,ContactFailures.detail(CompanionModelFailure(ChatFailure.MISSING_CONFIG)))
  }
  @Test fun response(){listOf(ChatFailure.SERVER,ChatFailure.UNAUTHORIZED,ChatFailure.STRUCTURED_FORMAT).forEach{assertEquals(ContactFailureKind.MODEL_RESPONSE,ContactFailures.classify(CompanionModelFailure(it)))}}
+ @Test fun contentFilteringIsAProviderResponseAndIsNotRetried(){
+   val error=CompanionModelFailure(ChatFailure.CONTENT_FILTERED,"finish_reason=content_filter")
+   assertEquals(ContactFailureKind.MODEL_RESPONSE,ContactFailures.classify(error))
+   assertFalse(ContactFailures.transient(error))
+ }
  @Test fun wrapped(){assertEquals(ContactFailureKind.NETWORK,ContactFailures.classify(Exception(java.net.UnknownHostException())));assertEquals(ContactFailureKind.OTHER,ContactFailures.classify(Exception(java.io.IOException())))}
  @Test fun other(){assertEquals(ContactFailureKind.OTHER,ContactFailures.classify(IllegalStateException()))}
  @Test fun backupRemappingPreservesOptionalFailureFields(){

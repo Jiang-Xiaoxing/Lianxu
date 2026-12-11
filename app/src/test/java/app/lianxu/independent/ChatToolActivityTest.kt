@@ -52,7 +52,7 @@ class ChatToolActivityTest {
     }
     @Test fun naturalToolPreambleStreamsWithoutClaimingToolSuccess(){
         val d=ChatDisplayDecoder();assertEquals("删好",d.append("删好"));assertEquals("了",d.append("了"))
-        val pending=start(JointControl.NAME,"""{"action":"forget"}""")
+        val pending=start("companion_memory_control","""{"action":"forget"}""")
         assertEquals("running",pending.state);assertEquals("遗忘",pending.label())
         val failed=ChatToolJournal.result(pending,mapOf("success" to false,"error" to "invalid_arguments"))
         assertEquals("failed",failed.state);assertEquals("遗忘",failed.label())

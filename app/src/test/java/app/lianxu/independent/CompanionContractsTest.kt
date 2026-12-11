@@ -88,4 +88,12 @@ class CompanionContractsTest {
         assertFalse(MessageVisibility.eligible(-2000f,3000f,0f,250f,0f,500f,0f,300f,true,true))
         assertFalse(MessageVisibility.eligible(450f,5450f,0f,250f,0f,500f,0f,300f,true,true))
     }
+    @Test fun slightlyScrolledOutLongBubbleStillCountsAsSeen(){
+        // The sticky top edge used to fail by a pixel for a long reply pinned to the bottom.
+        assertTrue(MessageVisibility.eligible(-20f,4000f,0f,250f,0f,500f,0f,300f,true,true))
+        // 10% of the viewport is the allowance; just past it stays hidden.
+        assertFalse(MessageVisibility.eligible(-60f,4000f,0f,250f,0f,500f,0f,300f,true,true))
+        // A short bubble that slid out of the top keeps the original strict rule.
+        assertFalse(MessageVisibility.eligible(-100f,100f,0f,250f,0f,500f,0f,300f,true,true))
+    }
 }

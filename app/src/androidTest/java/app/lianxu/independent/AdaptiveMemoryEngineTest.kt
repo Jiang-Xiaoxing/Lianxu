@@ -41,6 +41,43 @@ class AdaptiveMemoryEngineTest {
         val run=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).ensureRoom("a",historyBudget=16000)
         assertTrue(run.success);assertEquals(0,calls);assertEquals(70,repo.recentSources("a").size)
     }
+    @Test fun cursorRetiresOnlyEnoughToMeetAdaptiveBudgetWithoutUsingTheModel()=runBlocking {
+        turns(12,180)
+        val original=repo.recentSources("a")
+        val cursor=original[8].source.turnId
+        repo.tx{it.execSQL("INSERT INTO memory_progress VALUES('a',?)",arrayOf(cursor))}
+        val costs=original.map{it.tokens}
+        val budget=7000
+        val count=AdaptiveContext.summaryCount(costs,budget)
+        assertTrue(count in 1..9)
+        vault.delete("synthetic")
+        var calls=0
+        val run=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).ensureRoom("a",historyBudget=budget)
+        assertTrue(run.success);assertTrue(run.changed);assertEquals(0,calls)
+        assertEquals(original.drop(count),repo.recentSources("a"))
+        assertEquals(original,repo.sources("a"))
+        val forced=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).ensureRoom("a",forceOne=true)
+        assertTrue(forced.success);assertEquals(original.drop(count+1),repo.recentSources("a"));assertEquals(0,calls)
+    }
+    @Test fun editedSourceUnderCursorStillGoesToTheModelWithoutCoveredNeighbors()=runBlocking {
+        repo.saveMemoryRules(MemoryRules(adaptiveContext=false))
+        turns(41)
+        val original=repo.recentSources("a")
+        repo.tx{it.execSQL("INSERT INTO memory_progress VALUES('a',?)",arrayOf(original[39].source.turnId))}
+        val change=SourceChanges(repo)
+        val first=original.first().source.turnId
+        change.confirm(change.preview("a",first,"user","编辑后需要重新总结",false))
+        var calls=0
+        val run=MemoryEngine(scope,repo,ModelAccess(vault),client{request->
+            calls++
+            val dialogue=request.getJSONArray("target_dialogue")
+            assertEquals(1,dialogue.length())
+            assertEquals(first,dialogue.getJSONObject(0).getLong("turn"))
+            assertEquals(2L,dialogue.getJSONObject(0).getLong("version"))
+        },{}).catchUp("a")
+        assertTrue(run.success);assertEquals(1,calls)
+        assertEquals(original.drop(1),repo.recentSources("a"))
+    }
     @Test fun longDialogueUsesCompletePrefixBeforeFortyAndPreservesOriginals()=runBlocking {
         turns(10,300);turns(1,10,"b")
         val original=repo.sources("a");val expected=AdaptiveContext.summaryCount(original.map{it.tokens},5000)
@@ -86,7 +123,7 @@ class AdaptiveMemoryEngineTest {
         return estimateLocalMessagesTokens(messages)+ConservativeTokens.tokens(com.google.gson.Gson().toJson(request.tools))+request.outputLimit+request.messages.sumOf{it.continuation?.tokenCost?:0}
     }
     @Test fun productionRunnerKeepsSeventyShortRoundsAndRepliesWithoutForegroundAccounting()=runBlocking {
-        turns(70);val config=vault.list().single();vault.save(config.copy(contextTokens=64000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
+        turns(70,size=48);val config=vault.list().single();vault.save(config.copy(contextTokens=64000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
         val history = ChatLedger(store).completedMessages("a").map { it.id.toString() }
         assertEquals(140,history.size)
         var stages=0;var finalMessages=emptyList<String>()
@@ -116,7 +153,7 @@ class AdaptiveMemoryEngineTest {
         assertTrue(summaries>0);assertEquals(1,replies);assertTrue(repo.recentSources("a").size<11);assertEquals(22,store.messages().size)
     }
     @Test fun sameSeventyRoundsAt16kSummarizeWithoutOverflowOrStalling()=runBlocking {
-        turns(70);val config=vault.list().single();vault.save(config.copy(contextTokens=16000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
+        turns(70,size=48);val config=vault.list().single();vault.save(config.copy(contextTokens=16000),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,config.id)
         var summaries=0;var replies=0;var peak=0
         val summary=client{summaries++}
         val transport=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{

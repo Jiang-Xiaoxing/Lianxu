@@ -71,14 +71,17 @@ internal fun importRoleRows(pack:BackupArchive.Package):List<ImportRoleRow> {
                 Text(impact.orEmpty(),Modifier.testTag("archive-impact"),style=MaterialTheme.typography.bodySmall,color=Muted)
             }
         }
-        if(mode.isNotBlank()) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-            OutlinedButton(onClick=preview,enabled=enabled&&(!needsTarget||target.isNotBlank()),
-                modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("archive-preview")){Text("查看导入范围")}
-            Button(onClick=apply,enabled=enabled&&impact!=null,modifier=Modifier.weight(1.2f).heightIn(min=48.dp).testTag("archive-import"),
+        if(mode.isNotBlank()) {
+            val button=Modifier.fillMaxWidth().heightIn(min=48.dp)
+            val confirm=impact!=null
+            val overwrite=confirm&&replace
+            Button(onClick=if(confirm) apply else preview,
+                enabled=enabled&&(confirm||!needsTarget||target.isNotBlank()),
+                modifier=button.testTag(if(confirm) "archive-import" else "archive-preview"),
                 shape=RoundedCornerShape(15.dp),colors=ButtonDefaults.buttonColors(
-                    containerColor=if(replace) MaterialTheme.colorScheme.errorContainer else ConfigSuccess,
-                    contentColor=if(replace) MaterialTheme.colorScheme.onErrorContainer else Paper)) {
-                Text(if(replace)"确认覆盖导入" else "确认新增角色",textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    containerColor=if(overwrite) MaterialTheme.colorScheme.errorContainer else ConfigSuccess,
+                    contentColor=if(overwrite) MaterialTheme.colorScheme.onErrorContainer else Paper)) {
+                Text(when { !confirm->"查看导入范围";replace->"确认覆盖导入";else->"确认新增角色" })
             }
         }
     }

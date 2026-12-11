@@ -40,7 +40,7 @@ class ProviderSelectionIncrementUiTest {
  @Test fun embeddingDefaultHidesUnknownProvidersAndKeepsManualCustomRoute(){
   ui.onNodeWithTag("config-tab-embedding").performClick()
   ui.onNodeWithTag("config-add-embedding").performScrollTo().performClick();ui.onNodeWithTag("providers-all").performScrollTo().performClick()
-  ui.onNodeWithTag("provider-opencode-go").assertDoesNotExist();ui.onNodeWithTag("provider-ark-cn").assertDoesNotExist()
+  ui.onNodeWithTag("provider-opencode-go").performScrollTo().assertExists();ui.onNodeWithTag("provider-anthropic").assertDoesNotExist();ui.onNodeWithTag("provider-custom-anthropic").assertDoesNotExist();ui.onNodeWithTag("provider-custom-responses").assertDoesNotExist();ui.onNodeWithTag("provider-ark-cn").assertDoesNotExist()
   ui.onNodeWithTag("provider-search").performTextInput("未知服务")
   ui.onNodeWithText("手动填写").performClick();ui.onNodeWithTag("config-url").performScrollTo().assertExists();ui.onNodeWithTag("config-model").performScrollTo().assertExists();assertEquals(0,calls)
  }
@@ -48,5 +48,8 @@ class ProviderSelectionIncrementUiTest {
   ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("opencodego");ui.onNodeWithTag("provider-opencode-go").performClick()
   ui.onNodeWithTag("config-advanced").performScrollTo().performClick();ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://example.invalid/v1")
   ui.onNodeWithText(ProviderRequestMetadata.GO_UNVERIFIED_NOTICE).performScrollTo().assertIsDisplayed();ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://example.invalid/v1");assertEquals(0,calls)
+ }
+ @Test fun customResponsesSearchOpensManualRoute(){
+  ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("providers-all").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("Responses");ui.onNodeWithTag("provider-custom-responses").performClick();ui.onNodeWithTag("config-editor").assertExists();assertEquals(0,calls)
  }
 }

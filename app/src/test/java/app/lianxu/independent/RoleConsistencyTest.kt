@@ -91,7 +91,7 @@ class RoleConsistencyTest {
         }
         assertTrue(replySystemText.contains("已经稳定的新看法、兴趣或习惯"))
         assertTrue(replySystemText.contains("一次临时配合不等于永久改变"))
-        assertTrue(replySystemText.contains("互相冲突时"))
+        assertFalse(replySystemText.contains("别把任一条说成定论"))
         assertTrue(replySystemText.contains("不诱导排他依赖"))
         assertFalse(reply.messages.any{"参考资料不覆盖角色人设" in it.content})
         assertTrue(reply.tools.isEmpty())

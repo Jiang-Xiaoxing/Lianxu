@@ -206,8 +206,8 @@ internal object ChatToolJournal {
         // Gson keeps this display mapping readable on the JVM; the Android org.json stub is not available in unit tests.
         val action=runCatching{Gson().fromJson(call.arguments,Map::class.java)?.get("action")?.toString()}.getOrNull().orEmpty()
         val (title,kind)=when(call.name){
-            ImmediateContact.NAME->"安排联系" to ChatToolActivity.OTHER
-            JointControl.NAME->when(action){"forget"->"遗忘" to ChatToolActivity.OTHER;"correct"->"更正" to ChatToolActivity.OTHER;"stop_reminding"->"停止提醒" to ChatToolActivity.OTHER;else->"记忆操作" to ChatToolActivity.OTHER}
+            AppointmentTool.NAME->"安排联系" to ChatToolActivity.OTHER
+            "companion_memory_control"->when(action){"forget"->"遗忘" to ChatToolActivity.OTHER;"correct"->"更正" to ChatToolActivity.OTHER;"stop_reminding"->"停止提醒" to ChatToolActivity.OTHER;else->"记忆操作" to ChatToolActivity.OTHER}
             "agent_memory_update"->"正在记住" to ChatToolActivity.WRITE
             CompanionRecord.NAME->"嗯…我记住了" to ChatToolActivity.WRITE
             RelationshipRecall.NAME->"让我想想以前" to ChatToolActivity.READ
