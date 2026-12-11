@@ -90,6 +90,18 @@ internal fun stripResearchDirectiveLines(review: String): String =
             trimmed.startsWith("追查：") || trimmed.startsWith("追查:")
     }.joinToString("\n").trim()
 
+/**
+ * 查资料失败的脱敏诊断：只写后端、异常类名和已白名单化的用户文案。
+ * 原始异常消息可能带完整 URL 或密钥，绝不进日志。
+ */
+internal fun researchFailedEvent(backend: String?, error: Exception, reason: String) {
+    Diagnostics.event("research.failed", mapOf(
+        "backend" to backend,
+        "error_type" to error.javaClass.simpleName,
+        "reason" to reason
+    ))
+}
+
 internal object ResearchRuntime {
     const val TOOL="start_public_research"
     fun definition(sources:List<ResearchTarget>): Map<String,Any>? {
@@ -375,7 +387,10 @@ internal object ResearchRuntime {
                             "查资料模型未配置或已变化","资料来源已关闭","本次查询已取消或用完四步","没有查到可核对的资料","模型配置已变化"->e.message!!
                             else->"未能完成查询，可稍后重试"
                         }
+                        // 失败落库必须独立于查库与写日志：任何一步抛错都不能把任务留在 working。
+                        val backend=runCatching{ tasks.one(id)?.backend }.getOrNull()
                         tasks.finish(id,"failed",safe)
+                        runCatching{ researchFailedEvent(backend,e,safe) }
                     }
                 }
                 sourceJobs[id]=job

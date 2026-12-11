@@ -173,7 +173,8 @@ class ResponsesWireTest {
         assertEquals("系统一\n\n系统二", body.getString("instructions"))
         val input = body.getJSONArray("input")
         assertEquals("user", input.getJSONObject(0).getString("role"))
-        for (field in listOf("messages", "max_tokens", "max_completion_tokens", "response_format", "reasoning_effort", "enable_thinking", "thinking", "output_config")) {
+        // 空白 thinkingCustom 的 custom-responses 绝不注入 reasoning：gpt-4o / gpt-4.1 这类非推理模型会直接 400。
+        for (field in listOf("messages", "max_tokens", "max_completion_tokens", "response_format", "reasoning_effort", "enable_thinking", "thinking", "output_config", "reasoning")) {
             assertFalse(field, body.has(field))
         }
         val emptyInstructions = ChatWire.body(custom, plain, false)
@@ -431,9 +432,23 @@ class ResponsesWireTest {
     @Test fun thinkingEffortAndCustomProtectionFollowTheResponsesWire() {
         val high = ChatWire.body(model("opencode-go", goBase, "muse-spark-1.2-contributor", ThinkingMode.HIGH), plain, false)
         assertEquals("high", high.getJSONObject("reasoning").getString("effort"))
+        assertEquals("auto", high.getJSONObject("reasoning").getString("summary"))
         assertFalse(high.has("reasoning_effort"))
+        // 跟随默认强度也要请求思考摘要，否则 Responses 模型在聊天里永远看不到思考。
         val defaults = ChatWire.body(model("opencode-go", goBase, "muse-spark-1.2-contributor"), plain, false)
-        assertFalse(defaults.has("reasoning"))
+        val defaultReasoning = defaults.getJSONObject("reasoning")
+        assertEquals("auto", defaultReasoning.getString("summary"))
+        assertEquals(1, defaultReasoning.length())
+        assertFalse(defaults.has("reasoning_effort"))
+        // 空白 thinkingCustom 的 custom-responses 保持不写 reasoning。
+        val blankCustom = ChatWire.body(model("custom-responses", "https://relay.example.com/v1", "relay-model"), plain, false)
+        assertFalse(blankCustom.has("reasoning"))
+        // 手写 thinkingCustom 原样发送。
+        val handwritten = ChatWire.body(
+            model("custom-responses", "https://relay.example.com/v1", "relay-model").copy(thinkingCustom = """{"reasoning":{"summary":"detailed"}}"""),
+            plain, false
+        )
+        assertEquals("detailed", handwritten.getJSONObject("reasoning").getString("summary"))
         assertNull(ThinkingFields.customError("""{"reasoning":{"effort":"high"}}""", responses = true))
         assertNotNull(ThinkingFields.customError("""{"instructions":"x"}""", responses = true))
         assertNotNull(ThinkingFields.customError("""{"input":"x"}""", responses = true))

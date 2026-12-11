@@ -38,14 +38,17 @@ internal object ThinkingFields {
         val responses get() = this == RESPONSES_EFFORT
 
         fun fields(mode: ThinkingMode, maxTokens: Int = Int.MAX_VALUE): Map<String, Any> {
-            if (mode == DEFAULT) return emptyMap()
+            // Responses 模型即使强度跟随默认，也要请求可读的思考摘要，否则聊天里完全看不到思考。
+            if (mode == DEFAULT && this != RESPONSES_EFFORT) return emptyMap()
             val type = if (mode == OFF) "disabled" else if (this == ADAPTIVE) "adaptive" else "enabled"
             val effort = if (mode == OFF) "none" else mode.key
             fun thinking() = JSONObject().put("type", type)
             return when (this) {
                 NONE -> emptyMap()
                 EFFORT -> mapOf("reasoning_effort" to effort)
-                RESPONSES_EFFORT -> mapOf("reasoning" to JSONObject().put("effort", mode.key))
+                RESPONSES_EFFORT -> mapOf("reasoning" to JSONObject().put("summary", "auto").apply {
+                    if (mode != DEFAULT) put("effort", mode.key)
+                })
                 ROUTER -> mapOf("reasoning" to JSONObject().put("effort", effort))
                 THINKING, ADAPTIVE -> mapOf("thinking" to thinking())
                 ENABLE -> mapOf("enable_thinking" to (mode != OFF))
@@ -335,7 +338,17 @@ internal object ThinkingFields {
         val explanation = when {
             rule == null -> "此模型或地址的推理参数尚未适配，请求里不写思考参数，使用服务默认。"
             rule.encoding == Encoding.NONE -> "该模型在此接口未提供推理强度调节，请求里不写思考参数，使用服务默认。"
-            selected == DEFAULT -> "请求里不写思考参数，使用服务默认。"
+            selected == DEFAULT -> {
+                // 跟随默认强度也可能仍然发送字段（例如 Responses 只请求摘要），文案必须如实说明。
+                val written = rule.encoding.fields(selected, config.outputTokens)
+                if (written.isEmpty()) "请求里不写思考参数，使用服务默认。" else {
+                    val fields = written.entries.joinToString("、") { (key, value) ->
+                        "$key=${if (value is JSONObject) value.toString().replace("\"", "") else value}"
+                    }
+                    if (rule.streamingOnly) "思考强度跟随模型默认，仅在流式请求中发送 $fields 请求思考摘要。"
+                    else "思考强度跟随模型默认，会发送 $fields 请求思考摘要。"
+                }
+            }
             else -> {
                 val written = rule.encoding.fields(selected, config.outputTokens)
                 if (written.isEmpty()) "输出上限太小，放不下思考预算，请求里不写思考参数，使用服务默认。" else {

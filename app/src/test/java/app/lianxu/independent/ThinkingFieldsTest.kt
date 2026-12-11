@@ -384,14 +384,39 @@ class ThinkingFieldsTest {
             assertEquals(model, modes, ThinkingFields.options(route))
             for (mode in modes) {
                 val body = bodyOf(go(mode, model))
-                if (mode == DEFAULT) assertFalse("$model/$mode", body.has("reasoning"))
-                else assertEquals("$model/$mode", mode.key, body.getJSONObject("reasoning").getString("effort"))
+                // 每个档位都要摘要：默认档只发 summary，其余档位再追加 effort。
+                val reasoning = body.getJSONObject("reasoning")
+                assertEquals("$model/$mode", "auto", reasoning.getString("summary"))
+                if (mode == DEFAULT) {
+                    assertEquals("$model/$mode", 1, reasoning.length())
+                    assertFalse("$model/$mode", reasoning.has("effort"))
+                } else {
+                    assertEquals("$model/$mode", mode.key, reasoning.getString("effort"))
+                    assertEquals("$model/$mode", 2, reasoning.length())
+                }
                 assertFalse("$model/$mode", body.has("reasoning_effort"))
                 assertFalse("$model/$mode", body.has("thinking"))
             }
         }
         assertEquals(DEFAULT, ThinkingFields.effectiveMode(go(OFF, "muse-spark-1.2-contributor")))
         assertEquals(HIGH, ThinkingFields.effectiveMode(go(ON, "muse-spark-1.2-contributor")))
+    }
+
+    @Test fun responsesDescribeMentionsTheSummaryItActuallySends() {
+        val route = go(DEFAULT, "muse-spark-1.3-contributor")
+        assertEquals("思考强度跟随模型默认，会发送 reasoning={summary:auto} 请求思考摘要。", ThinkingFields.describe(route))
+        val medium = ThinkingFields.describe(go(MEDIUM, "muse-spark-1.3-contributor"))
+        assertTrue(medium, medium.startsWith("会发送 reasoning={"))
+        assertTrue(medium, medium.contains("summary:auto") && medium.contains("effort:medium"))
+        assertTrue(medium, medium.startsWith("会发送 "))
+        // 不适用档位回落到默认时，文案同样如实说明仍会请求摘要。
+        val fallback = ThinkingFields.describe(go(OFF, "grok-4.7"))
+        assertTrue(fallback, fallback.startsWith("原档位不适用于当前模型或地址。"))
+        assertTrue(fallback, fallback.contains("reasoning={summary:auto}"))
+        // 非 Responses 编码的默认档仍然如实说明「不写思考参数」。
+        assertTrue(ThinkingFields.describe(go(DEFAULT, "glm-5.3")).contains("请求里不写思考参数"))
+        assertTrue(ThinkingFields.describe(config("openrouter", ProviderPresets.get("openrouter").base, "openrouter/auto", DEFAULT))
+            .contains("请求里不写思考参数"))
     }
 
     @Test fun customResponsesSnippetMergesAndProtectsProgramFields() {
