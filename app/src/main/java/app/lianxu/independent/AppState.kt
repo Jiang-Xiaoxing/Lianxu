@@ -498,12 +498,17 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal suspend fun deleteChatMessages(plan:ChatDeletion,deleteMemories:Boolean)=withContext(NonCancellable){
         val removedSticker=SourceChanges(processing).confirmChatDeletion(plan,deleteMemories)
         if(removedSticker) withContext(Dispatchers.IO){runCatching{Stickers.collect(store)}}
-        val removedStickerIds=plan.bubbles.filter{it.kind=="sticker"}.mapTo(hashSetOf()){it.id}
+        val removedStickerIds = plan.bubbles.filter { it.kind == "sticker" }.mapTo(hashSetOf()) { it.id }
+        val editedNonStickerIds = plan.bubbles.filter { it.kind != "sticker" }.mapTo(hashSetOf()) { it.id }
         chatDrafts[plan.role]?.let { draft ->
-            val quote=draft.quote.value
-            val quoteRemoved=quote!=null && (quote.messageId in plan.ids || (removedSticker && quote.mediaKind=="sticker" && quote.messageId in removedStickerIds))
-            if(quoteRemoved){
-                draft.quote.value=null;draft.version.longValue++
+            val quote = draft.quote.value
+            val quoteRemoved = quote != null && (
+                quote.messageId in plan.ids ||
+                    (removedSticker && quote.mediaKind == "sticker" && quote.messageId in removedStickerIds) ||
+                    (quote.mediaKind != "sticker" && quote.messageId in editedNonStickerIds)
+                )
+            if (quoteRemoved) {
+                draft.quote.value = null; draft.version.longValue++
             }
         }
         if(notificationTarget in plan.ids)notificationTarget=null

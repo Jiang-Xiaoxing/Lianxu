@@ -301,4 +301,39 @@ class ChatDeletionUiTest {
         ui.onNodeWithText("被删的最新回复").assertDoesNotExist()
         ui.onNodeWithText("【已撤回】").assertDoesNotExist()
     }
+
+    @Test fun partialDeleteOfQuotedTextBubbleClearsDraftQuote() {
+        val (first, second) = open { ledger, _ ->
+            listOf(
+                ledger.spoken("第一轮聊聊", "单删引用这一段。\n\n单删保留另一段。"),
+                ledger.spoken("第二轮聊聊", "多选引用这一段。\n\n多选保留另一段。")
+            )
+        }
+        val firstId = requireNotNull(first.assistantMessageId)
+        val secondId = requireNotNull(second.assistantMessageId)
+
+        // Single-bubble deletion clears draft quote targeting that edited message
+        hold(firstId, segment = 0)
+        tag("chat-menu-quote").performClick()
+        tag("chat-composer-quote").assertIsDisplayed()
+        hold(firstId, segment = 0)
+        tag("chat-menu-delete").performClick()
+        ui.onNodeWithText("删除这条气泡？").assertIsDisplayed()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7000) { vm.messages.any { it.id == firstId && !it.deleted && it.text == "单删保留另一段。" } }
+        tag("chat-composer-quote").assertDoesNotExist()
+
+        // Multi-select partial bubble deletion also clears draft quote targeting that edited message
+        hold(secondId, segment = 0)
+        tag("chat-menu-quote").performClick()
+        tag("chat-composer-quote").assertIsDisplayed()
+        hold(secondId, segment = 0)
+        tag("chat-menu-select").performClick()
+        tag("chat-select-$secondId-text-0").assertIsOn()
+        tag("chat-delete-selected").performClick()
+        ui.onNodeWithText("删除所选 1 条气泡？").assertIsDisplayed()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7000) { vm.messages.any { it.id == secondId && !it.deleted && it.text == "多选保留另一段。" } }
+        tag("chat-composer-quote").assertDoesNotExist()
+    }
 }

@@ -24,18 +24,34 @@ internal fun researchPersonaBlock(
     prompts: RolePrompts = RolePrompts(),
     persona: UserPersona = UserPersona()
 ): String {
+    val budget = 1600
     val definition = UserPersona.expand(prompts.definition(friend), friend.name, persona).trim()
     val expression = UserPersona.expand(
         prompts.expression.ifBlank { CompanionPrompt.DEFAULT_EXPRESSION },
         friend.name,
         persona
     ).trim().take(350)
-    val expressionBlock = "[表达方式]\n$expression"
-    if (definition.isBlank()) return expressionBlock
+    val extra = UserPersona.expand(prompts.extra, friend.name, persona).trim().take(300)
+    val userLines = buildList {
+        if (persona.configured) {
+            val name = persona.name.trim().take(80)
+            val called = persona.calledName.trim().take(80)
+            val intro = persona.introduction.trim().take(200)
+            if (name.isNotEmpty()) add("名字：$name")
+            if (called.isNotEmpty()) add("平时称呼：$called")
+            if (intro.isNotEmpty()) add("自我介绍：$intro")
+        }
+    }
+    val priorityBlocks = buildList {
+        if (userLines.isNotEmpty()) add("[对方资料]\n" + userLines.joinToString("\n"))
+        add("[表达方式]\n$expression")
+        if (extra.isNotEmpty()) add("[用户附加提示]\n$extra")
+    }.joinToString("\n")
+    if (definition.isBlank()) return priorityBlocks
     val definitionPrefix = "[角色定义]\n"
-    val maxDef = (1200 - definitionPrefix.length - 1 - expressionBlock.length).coerceAtLeast(0)
-    return if (maxDef == 0) expressionBlock
-    else "$definitionPrefix${definition.take(maxDef)}\n$expressionBlock"
+    val maxDef = (budget - definitionPrefix.length - 1 - priorityBlocks.length).coerceAtLeast(0)
+    return if (maxDef == 0) priorityBlocks
+    else "$definitionPrefix${definition.take(maxDef)}\n$priorityBlocks"
 }
 
 internal fun researchReplyGuide(
