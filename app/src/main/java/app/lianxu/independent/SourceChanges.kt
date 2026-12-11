@@ -187,12 +187,12 @@ class SourceChanges(private val repo:ProcessingRepository){
             db.execSQL("""INSERT OR IGNORE INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
                 SELECT friend_id,source_user_id,source_version+1,batch_id FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?""",
                 arrayOf<Any>(role,id,target.sourceRevision))
-            keepUserEvidence(db,SourceRef(role,id,target.sourceRevision),userSource)
+            keepUserEvidence(db,SourceRef(role,id,target.sourceRevision),userSource,"chat-bubble-${target.id}-${target.revision+1}")
         }
         return removedSticker
     }
 
-    private fun keepUserEvidence(db:SQLiteDatabase,old:SourceRef,source:SourceDialogue?) {
+    private fun keepUserEvidence(db:SQLiteDatabase,old:SourceRef,source:SourceDialogue?,reviewPrefix:String) {
         val ids=setOf(old.turnId)
         val next=old.copy(version=old.version+1)
         fun rebind(proof:List<MemoryEvidence>):List<MemoryEvidence>? = proof.map { evidence ->
@@ -203,10 +203,15 @@ class SourceChanges(private val repo:ProcessingRepository){
             else return null
         }
         val versions=mutableMapOf<String,Int>()
+        val invalidated=mutableListOf<StoredMemory>()
         for(memory in repo.memories(db,old.characterId).filter{it.valid && it.evidence.any{e->e.touches(old.characterId,ids)}}){
             val evidence=rebind(memory.evidence)
-            repo.saveMemory(db,memory.copy(version=memory.version+1,valid=evidence!=null,evidence=evidence?:memory.evidence))
-            if(evidence!=null)versions[memory.id]=memory.version
+            if(evidence!=null){
+                repo.saveMemory(db,memory.copy(version=memory.version+1,valid=true,evidence=evidence))
+                versions[memory.id]=memory.version
+            } else {
+                invalidated+=memory
+            }
         }
         for(candidate in repo.candidates(db,old.characterId)){
             val proof=candidate.proposed.evidence
@@ -222,6 +227,7 @@ class SourceChanges(private val repo:ProcessingRepository){
             if(targetVersion!=null)json.put("targetVersion",targetVersion+1)
             db.update("memory_candidates",ContentValues().apply{put("json",json.toString())},"id=? AND friend_id=?",args)
         }
+        invalidated.forEach{memory->invalidate(db,memory,SourceMemoryChoice.KEEP,"$reviewPrefix-${memory.id}")}
     }
 
     internal suspend fun confirmChatDeletion(plan:ChatDeletion,deleteMemories:Boolean):Boolean=repo.tx{db->

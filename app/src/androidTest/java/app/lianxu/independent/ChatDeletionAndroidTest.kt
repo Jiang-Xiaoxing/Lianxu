@@ -333,4 +333,53 @@ class ChatDeletionAndroidTest {
         assertFalse(m1After.valid)
         assertEquals(MemoryLife.RETRACTED, m1After.life)
     }
+
+    @Test fun bubbleDeletionPreservesManualReviewForProtectedMemories() = runBlocking {
+        val turn = turn("今天下雨了。", "带好伞。\n\n别着凉了。")
+        val replyId = requireNotNull(turn.assistantMessageId)
+        val source = repo.sources("a").single()
+        val role = requireNotNull(source.assistant)
+        val userProof = MemoryEvidence(source.source, "user", source.user.text, source.user.text, source.user.created, source.zone)
+        val roleProof = MemoryEvidence(source.source, "assistant", "带好伞。", role.text, role.created, source.zone)
+        val lockedUser = StoredMemory(
+            "locked-user", "a", MemoryCategory.STATE_FACT, "今天下雨了。",
+            about = MemoryAbout.USER, locked = true, evidence = listOf(userProof)
+        )
+        val lockedRole = StoredMemory(
+            "locked-role", "a", MemoryCategory.STATE_FACT, "提醒带伞。",
+            about = MemoryAbout.CHARACTER, locked = true, evidence = listOf(roleProof)
+        )
+        val manualRole = StoredMemory(
+            "manual-role", "a", MemoryCategory.STATE_FACT, "嘱咐别着凉。",
+            about = MemoryAbout.CHARACTER, manual = true, evidence = listOf(roleProof)
+        )
+        val plainRole = StoredMemory(
+            "plain-role", "a", MemoryCategory.STATE_FACT, "普通回复记录。",
+            about = MemoryAbout.CHARACTER, evidence = listOf(roleProof)
+        )
+        repo.tx { db ->
+            listOf(lockedUser, lockedRole, manualRole, plainRole).forEach { repo.saveMemory(db, it) }
+            repo.candidate(db, "a", plainRole.id, plainRole, "旧候选", "stale-role-candidate")
+        }
+
+        changes.confirmChatDeletion(bubble(replyId, 0), false)
+
+        val memories = repo.memories("a").associateBy { it.id }
+        assertTrue(memories.getValue(lockedUser.id).valid)
+        assertEquals(source.source.version + 1, memories.getValue(lockedUser.id).evidence.single().source.version)
+        assertFalse(memories.getValue(lockedRole.id).valid)
+        assertEquals(MemoryLife.ACTIVE, memories.getValue(lockedRole.id).life)
+        assertFalse(memories.getValue(manualRole.id).valid)
+        assertEquals(MemoryLife.ACTIVE, memories.getValue(manualRole.id).life)
+        assertFalse(memories.getValue(plainRole.id).valid)
+
+        val candidates = repo.candidates("a")
+        val reviewByTarget = candidates.filter { it.id.startsWith("chat-bubble-") }.associateBy { it.targetId }
+        assertEquals(setOf(lockedRole.id, manualRole.id), reviewByTarget.keys)
+        assertEquals(2, reviewByTarget.getValue(lockedRole.id).targetVersion)
+        assertEquals(lockedRole.text, reviewByTarget.getValue(lockedRole.id).proposed.text)
+        assertEquals(2, reviewByTarget.getValue(manualRole.id).targetVersion)
+        assertEquals(manualRole.text, reviewByTarget.getValue(manualRole.id).proposed.text)
+        assertFalse(candidates.single { it.id == "stale-role-candidate" }.valid)
+    }
 }
