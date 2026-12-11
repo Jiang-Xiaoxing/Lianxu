@@ -59,6 +59,7 @@ class HttpsTextChatClient(
         if(ConfigRules.validate(config,key)!=null||!ModelTokenPolicy.acceptsRequest(config,request.outputLimit)){continuation.resume(TextChatResult.Failure(ChatFailure.INVALID_CONFIG));return@suspendCancellableCoroutine}
         if(ProviderRequestMetadata.blockedGoPreset(config)){continuation.resume(TextChatResult.Failure(ChatFailure.GO_ENDPOINT_UNVERIFIED));return@suspendCancellableCoroutine}
         if(!ImageWire.fits(request)){continuation.resume(TextChatResult.Failure(if(ImageWire.hasVideo(request))ChatFailure.VIDEO_PREPARATION else ChatFailure.IMAGE_LIMIT));return@suspendCancellableCoroutine}
+        if(ChatWireProtocol.of(config)==ChatWireProtocol.ANTHROPIC_MESSAGES&&request.messages.any{it.videos.isNotEmpty()}){continuation.resume(TextChatResult.Failure(ChatFailure.VIDEO_PREPARATION,detail="Anthropic Messages 协议暂不发送视频原件；本次没有发出，视频没有被删除、压缩或改写。"));return@suspendCancellableCoroutine}
         val connection=AtomicReference<HttpsURLConnection?>(null)
         val deadline=System.nanoTime()+budget*1_000_000L
         val task=workers.submit {
@@ -86,17 +87,21 @@ class HttpsTextChatClient(
             val result=try {
                 if(!continuation.isActive)return@submit
                 requestDiagnostics?.phase("prepare_body",mapOf("dns_tls_timing" to "not_exposed_by_urlconnection","server_received_bytes" to "unobservable","timeout_ms" to budget))
-                val body=ImageWire.body(config,request,onEvent!=null)
+                val protocol=ChatWireProtocol.of(config)
+                val retainContinuation=protocol==ChatWireProtocol.ANTHROPIC_MESSAGES||StructuredResponsePolicy.supportsReasoningContinuation(config)
+                val body=ChatWire.body(config,request,onEvent!=null)
                 val messages=body.getJSONArray("messages")
-                val requestBytes=ImageWire.size(body,request)
+                val requestBytes=ChatWire.size(config,body,request)
                 val requestLimit=ImageWire.requestLimit(request)
                 if(requestBytes>requestLimit)throw RequestTooLarge()
                 requestDiagnostics?.phase("open_connection_object",mapOf("planned_body_bytes" to requestBytes))
-                val active=factory.open(URL(config.baseUrl.trimEnd('/')+"/chat/completions"));c=active;connection.set(active)
+                val endpoint=ChatWire.endpoint(config)
+                val active=factory.open(URL(endpoint));c=active;connection.set(active)
                 if(!continuation.isActive)return@submit
                 val provider=ProviderPresets.get(config.providerId)
                 active.instanceFollowRedirects=false;active.connectTimeout=minOf(budget,15000);active.readTimeout=budget;active.requestMethod="POST";active.doOutput=true
-                active.setRequestProperty(provider.authHeader,if(provider.authHeader=="Authorization")"Bearer $key" else key)
+                if(protocol==ChatWireProtocol.ANTHROPIC_MESSAGES)AnthropicWire.headers(key).forEach{(name,value)->active.setRequestProperty(name,value)}
+                else active.setRequestProperty(provider.authHeader,if(provider.authHeader=="Authorization")"Bearer $key" else key)
                 ProviderRequestMetadata.headers(config,request).forEach{(name,value)->active.setRequestProperty(name,value)}
                 active.setRequestProperty("Content-Type","application/json; charset=utf-8");active.setRequestProperty("Accept",if(onEvent==null)"application/json" else "text/event-stream, application/json")
                 // ImageWire's metadata tree contains media descriptions and sizes, never the binary.
@@ -106,15 +111,16 @@ class HttpsTextChatClient(
                     Diagnostics.detail(session,"http.request.body") {
                         val summary = JSONObject()
                         body.keys().forEach { field -> if (field != "messages") summary.put(field,body.get(field)) }
-                        val visible = JSONArray()
-                        for (i in 0 until messages.length()) {
-                            val source = messages.getJSONObject(i)
-                            val item = JSONObject()
-                            source.keys().forEach { field -> if (field != "reasoning_content") item.put(field,source.get(field)) }
-                            visible.put(item)
+                        val visible = if(protocol==ChatWireProtocol.ANTHROPIC_MESSAGES) AnthropicWire.visibleMessages(messages) else JSONArray().also{ rows ->
+                            for (i in 0 until messages.length()) {
+                                val source = messages.getJSONObject(i)
+                                val item = JSONObject()
+                                source.keys().forEach { field -> if (field != "reasoning_content") item.put(field,source.get(field)) }
+                                rows.put(item)
+                            }
                         }
                         summary.put("messages",visible)
-                        mapOf("method" to "POST","endpoint" to config.baseUrl.trimEnd('/')+"/chat/completions","body" to summary.toString())
+                        mapOf("method" to "POST","endpoint" to endpoint,"body" to summary.toString())
                     }
                 } else {
                     Diagnostics.event("http.request.body",mapOf("method" to "POST","planned_body_bytes" to requestBytes),trace=diagnosticTrace)
@@ -123,7 +129,7 @@ class HttpsTextChatClient(
                 requestDiagnostics?.phase("acquire_output_stream",mapOf("connect_timeout_ms" to active.connectTimeout,"read_timeout_ms" to active.readTimeout))
                 active.outputStream.use{out->
                     requestDiagnostics?.phase("write_body")
-                    ImageWire.write(body,request,requestDiagnostics?.observe(out)?:out)
+                    ChatWire.write(config,body,request,requestDiagnostics?.observe(out)?:out)
                     requestDiagnostics?.phase("close_output_stream")
                 }
                 requestSent=true;noteBackground()
@@ -133,7 +139,7 @@ class HttpsTextChatClient(
                         if (capturedTrace?.links?.get("request_role") == "ordinary_chat") {
                             val tools = body.optJSONArray("tools")
                             put("voice_tool_provided", (0 until (tools?.length() ?: 0)).any { i ->
-                                tools?.optJSONObject(i)?.optJSONObject("function")?.optString("name") == OrderedChatReply.TOOL_NAME
+                                tools?.optJSONObject(i)?.let { tool -> tool.optJSONObject("function")?.optString("name") ?: tool.optString("name") } == OrderedChatReply.TOOL_NAME
                             })
                         }
                     }
@@ -155,7 +161,7 @@ class HttpsTextChatClient(
                             override fun read():Int{val n=`in`.read(one,0,1);if(n>0){guard.read(one,0,1)?.let{throw StreamRejected(it)};return one[0].toInt() and 0xff};return -1}
                             override fun read(b:ByteArray,off:Int,len:Int):Int{val n=`in`.read(b,off,len);if(n>0)guard.read(b,off,n)?.let{throw StreamRejected(it)};return n}
                         }
-                        val streamed=readSse(limited.bufferedReader(),onEvent,key,request.tools.map(::toolNameOf).toSet(),StructuredResponsePolicy.supportsReasoningContinuation(config),legacyContentResult,guard,observeVoice={sawVoiceCall=true},
+                        val streamed=readSse(limited.bufferedReader(),onEvent,key,request.tools.map(::toolNameOf).toSet(),retainContinuation,legacyContentResult,guard,observeVoice={sawVoiceCall=true},
                             beforeRead={
                                 noteBackground()
                                 if(!continuation.isActive)throw StreamRejected("interrupted",reason=ChatFailure.INTERRUPTED)
@@ -163,7 +169,7 @@ class HttpsTextChatClient(
                             },
                             onProgress={seen->Diagnostics.event("http.stream_progress",seen.snapshot(),trace=diagnosticTrace,secrets=listOf(key))},
                             onUsage={latestUsage=it},
-                            outputLimit=request.outputLimit)
+                            outputLimit=request.outputLimit,anthropic=protocol==ChatWireProtocol.ANTHROPIC_MESSAGES)
                         // The final content check rejects after a readable stream; name it instead of leaving a bare FORMAT.
                         if(streamed is TextChatResult.Failure)Diagnostics.event("http.stream_rejected",mapOf("reason" to streamed.reason.name,"check" to "content_check","detail" to "")+guard.snapshot(),trace=diagnosticTrace,secrets=listOf(key))
                         if(streamed is TextChatResult.Failure) {
@@ -184,7 +190,7 @@ class HttpsTextChatClient(
                         "HTTP $status\n响应正文超过本机读取上限（2 MiB）。",meta=failureMeta("read_response_body",sawBackground)) else {
                         val raw=String(response,Charsets.UTF_8)
                         latestUsage = usageCounts(JSONObject(raw))
-                        parse(raw,key,request.tools.map(::toolNameOf).toSet(),StructuredResponsePolicy.supportsReasoningContinuation(config),outputLimit=request.outputLimit){sawVoiceCall=true}.let{parsed->
+                        parse(raw,key,request.tools.map(::toolNameOf).toSet(),retainContinuation,outputLimit=request.outputLimit,anthropic=protocol==ChatWireProtocol.ANTHROPIC_MESSAGES){sawVoiceCall=true}.let{parsed->
                             if(parsed is TextChatResult.Failure&&parsed.meta==null)parsed.copy(httpStatus=status,meta=failureMeta("read_response_body",sawBackground||requestDiagnostics?.experiencedBackground==true)) else parsed
                         }.also{result->
                             if(result is TextChatResult.Success&&onEvent!=null){
@@ -295,7 +301,8 @@ class HttpsTextChatClient(
     }
 
     /** Choice zero only. Native reasoning has its own event and is never promoted to dialogue. */
-    private fun readSse(reader:BufferedReader,onEvent:(TextStreamEvent)->Unit,key:String,allowedTools:Set<String>,retainContinuation:Boolean,legacyContentResult:Boolean,guard:SseStreamGuard,observeVoice:()->Unit,beforeRead:()->Unit,onProgress:(SseStreamGuard)->Unit,onUsage:(Map<String,Long>)->Unit,outputLimit:Int?=null):TextChatResult {
+    private fun readSse(reader:BufferedReader,onEvent:(TextStreamEvent)->Unit,key:String,allowedTools:Set<String>,retainContinuation:Boolean,legacyContentResult:Boolean,guard:SseStreamGuard,observeVoice:()->Unit,beforeRead:()->Unit,onProgress:(SseStreamGuard)->Unit,onUsage:(Map<String,Long>)->Unit,outputLimit:Int?=null,anthropic:Boolean=false):TextChatResult {
+        if(anthropic)return readAnthropicSse(reader,onEvent,key,allowedTools,retainContinuation,legacyContentResult,guard,observeVoice,beforeRead,onProgress,onUsage,outputLimit)
         data class Partial(val id:StringBuilder=StringBuilder(),val name:StringBuilder=StringBuilder(),val args:StringBuilder=StringBuilder())
         val data=StringBuilder();val text=StringBuilder();val reasoning=StringBuilder();val protocolReasoning=StringBuilder();val calls=sortedMapOf<Int,Partial>()
         val visibility=StreamVisibleText();val events=TextStreamEventCoalescer(onEvent);var reasoningField:String?=null
@@ -354,6 +361,7 @@ class HttpsTextChatClient(
                 if(finished)reject("after_finish")
                 text.append(content);guard.parsed(text.length,reasoning.length)
                 if(text.length>100000)reject("content_limit","chars=${text.length}")
+                if(text.contains(key))reject("secret_leak")
                 // Typed consumers preview draft content; legacy tool streams still wait for validation.
                 // Tool arguments are a different field and never enter either display channel.
                 if(!legacyContentResult||allowedTools.isEmpty())visibility.append(content).takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))}
@@ -392,6 +400,155 @@ class HttpsTextChatClient(
         return result.copy(text=if(legacyContentResult&&allowedTools.isEmpty())"stream-complete" else result.text,
             displayReasoning=reasoning.toString(),continuation=protocolReasoning.takeIf{retainContinuation&&result.toolCalls.isNotEmpty()&&it.isNotEmpty()}?.let{ProviderContinuation(it.toString())})
     }
+    /**
+     * Anthropic Messages events. Block order, typed deltas and stop_reason are checked here, then the assembled
+     * message goes through AnthropicWire.parse, so secret, tool and length rules are the same as on the other path.
+     */
+    private fun readAnthropicSse(reader:BufferedReader,onEvent:(TextStreamEvent)->Unit,key:String,allowedTools:Set<String>,retainContinuation:Boolean,legacyContentResult:Boolean,guard:SseStreamGuard,observeVoice:()->Unit,beforeRead:()->Unit,onProgress:(SseStreamGuard)->Unit,onUsage:(Map<String,Long>)->Unit,outputLimit:Int?):TextChatResult {
+        val data=StringBuilder();val text=StringBuilder();val reasoning=StringBuilder();val blocks=ArrayList<AnthropicBlock>()
+        val visibility=StreamVisibleText();val events=TextStreamEventCoalescer(onEvent);val usage=LinkedHashMap<String,Long>()
+        var stop="";var finished=false;var done=false;var openBlock:Int?=null
+        fun reject(check:String,detail:String=""):Nothing=throw StreamRejected(check,detail)
+        fun countUsage(value:JSONObject?){
+            if(value==null)return
+            usageCounts(JSONObject().put("usage",value))?.let{usage.putAll(it);onUsage(LinkedHashMap(usage))}
+        }
+        fun block(index:Int):AnthropicBlock=blocks.getOrNull(index)?:reject("block_index")
+        fun delta(item:AnthropicBlock,kind:String,part:String){
+            when(kind){
+                "text_delta"->{
+                    if(item.type!="text")reject("delta_shape")
+                    item.text.append(part);text.append(part);guard.parsed(text.length,reasoning.length)
+                    if(text.length>100000)reject("content_limit","chars=${text.length}")
+                    if(text.contains(key))reject("secret_leak")
+                    if(!legacyContentResult||allowedTools.isEmpty())visibility.append(part).takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))}
+                }
+                "thinking_delta"->{
+                    if(item.type!="thinking")reject("delta_shape")
+                    item.thinking.append(part);reasoning.append(part);guard.parsed(text.length,reasoning.length)
+                    if(reasoning.length>256*1024)reject("reasoning_limit","chars=${reasoning.length}")
+                    if(reasoning.contains(key))reject("secret_leak")
+                    events.append(TextStreamEvent.Reasoning(part))
+                }
+                "signature_delta"->{
+                    if(item.type!="thinking")reject("delta_shape")
+                    item.signature.append(part);if(item.signature.length>64*1024)reject("reasoning_limit","signature")
+                }
+                "input_json_delta"->{
+                    if(item.type!="tool_use")reject("delta_shape")
+                    item.args.append(part);if(item.args.length>16000)reject("tool_limit")
+                }
+                else->reject("delta_type")
+            }
+        }
+        fun event(){
+            if(data.isEmpty())return
+            val raw=data.toString().removeSuffix("\n");data.clear()
+            if(done)reject("after_done")
+            val obj=runCatching{JSONObject(raw)}.getOrElse{reject("bad_json")}
+            when(obj.optString("type")){
+                "message_start"->countUsage(obj.optJSONObject("message")?.optJSONObject("usage"))
+                "content_block_start"->{
+                    if(finished)reject("after_finish")
+                    if(openBlock!=null)reject("block_unclosed")
+                    val index=obj.optInt("index",-1)
+                    if(index!=blocks.size)reject("block_index")
+                    val start=obj.optJSONObject("content_block")?:reject("block_shape")
+                    val item=AnthropicBlock(start.optString("type"))
+                    when(item.type){
+                        "text"->Unit
+                        "thinking"->item.signature.append(start.optString("signature"))
+                        "redacted_thinking"->{item.data=start.optString("data")}
+                        "tool_use"->{
+                            val name=start.optString("name");val id=start.optString("id")
+                            if(name==OrderedChatReply.TOOL_NAME)observeVoice()
+                            if(allowedTools.isEmpty())reject("tools_unavailable")
+                            if(id.length>160||name.length>160)reject("tool_limit")
+                            item.id.append(id);item.name.append(name);item.startInput=start.optJSONObject("input")
+                        }
+                        else->reject("block_type")
+                    }
+                    blocks+=item;openBlock=index
+                    start.optString("text").takeIf{it.isNotEmpty()}?.let{delta(item,"text_delta",it)}
+                    start.optString("thinking").takeIf{it.isNotEmpty()}?.let{delta(item,"thinking_delta",it)}
+                }
+                "content_block_delta"->{
+                    if(finished)reject("after_finish")
+                    val index=obj.optInt("index",-1)
+                    if(openBlock!=index)reject("block_index")
+                    val item=block(index)
+                    val part=obj.optJSONObject("delta")?:reject("delta_shape")
+                    val kind=part.optString("type")
+                    val value=when(kind){
+                        "text_delta"->part.opt("text")
+                        "thinking_delta"->part.opt("thinking")
+                        "signature_delta"->part.opt("signature")
+                        "input_json_delta"->part.opt("partial_json")
+                        else->reject("delta_type")
+                    }
+                    delta(item,kind,(value as? String)?:reject("delta_shape"))
+                }
+                "content_block_stop"->{
+                    val index=obj.optInt("index",-1)
+                    if(openBlock!=index)reject("block_index")
+                    val item=block(index)
+                    if(item.type=="tool_use"){
+                        if(item.args.isEmpty())item.args.append(item.startInput?.takeIf{it.length()>0}?.toString()?:"{}")
+                        runCatching{JSONObject(item.args.toString())}.getOrElse{reject("tool_shape")}
+                    }
+                    openBlock=null
+                }
+                "message_delta"->{
+                    if(openBlock!=null)reject("block_unclosed")
+                    countUsage(obj.optJSONObject("usage"))
+                    val reason=obj.optJSONObject("delta")?.opt("stop_reason") as? String
+                    if(reason!=null){
+                        val normalized=reason.trim()
+                        when(normalized){
+                            "end_turn","stop_sequence","tool_use"->Unit
+                            "max_tokens"->reject("finish_length",outputLimit?.let{"模型达到了当前配置的输出上限（$it token），回复未生成完。"}?:"模型达到了输出上限，回复未生成完。")
+                            "model_context_window_exceeded"->reject("finish_length","模型达到了上下文窗口上限，回复未生成完。")
+                            "refusal"->reject("finish_content_filter",AnthropicWire.refusalDetail(normalized,key))
+                            else->reject("finish_value",AnthropicWire.stopDetail(normalized,key))
+                        }
+                        if(finished)reject("after_finish")
+                        stop=normalized;finished=true
+                    }
+                }
+                "message_stop"->{
+                    if(openBlock!=null)reject("block_unclosed")
+                    done=true
+                }
+                "error"->reject("service_error")
+                else->Unit
+            }
+        }
+        var firstLine=true
+        while(!done){beforeRead();if(guard.progressDue()){onProgress(guard);guard.progressed()}
+            var line=reader.readLine()?:break
+            // A UTF-8 BOM belongs to the body, not to the first `data:` field.
+            if(firstLine){firstLine=false;if(line.isNotEmpty()&&line[0]=='\uFEFF')line=line.removePrefix("\uFEFF")}
+            guard.line(line)?.let{reject(it)}
+            if(line.isEmpty())event() else if(line.startsWith("data:")){data.append(line.substring(5).removePrefix(" ")).append('\n');if(data.length>256*1024)reject("data_limit","chars=${data.length}")}
+        }
+        event();if(done&&finished)visibility.finish().takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))};events.flush()
+        if(!done||!finished)throw StreamRejected("incomplete",reason=ChatFailure.TRUNCATED)
+        val content=JSONArray();blocks.forEach{content.put(it.json())}
+        val result=AnthropicWire.parse(JSONObject().put("content",content).put("stop_reason",stop).toString(),key,allowedTools,retainContinuation,outputLimit,observeVoice)
+        if(result !is TextChatResult.Success)return result
+        if(legacyContentResult&&allowedTools.isNotEmpty()&&result.toolCalls.isEmpty())onEvent(TextStreamEvent.Content(result.text))
+        return if(legacyContentResult&&allowedTools.isEmpty())result.copy(text="stream-complete") else result
+    }
+    /** One content block assembled from its start event and deltas; tool input stays raw JSON until the block stops. */
+    private class AnthropicBlock(val type:String){
+        val text=StringBuilder();val thinking=StringBuilder();val signature=StringBuilder();var data="";val id=StringBuilder();val name=StringBuilder();val args=StringBuilder();var startInput:JSONObject?=null
+        fun json():JSONObject=when(type){
+            "text"->JSONObject().put("type","text").put("text",text.toString())
+            "thinking"->JSONObject().put("type","thinking").put("thinking",thinking.toString()).put("signature",signature.toString())
+            "redacted_thinking"->JSONObject().put("type","redacted_thinking").put("data",data)
+            else->JSONObject().put("type","tool_use").put("id",id.toString()).put("name",name.toString()).put("input",JSONObject(args.toString().ifEmpty{"{}"}))
+        }
+    }
     internal fun explicitToolsUnsupported(raw:String):Boolean = runCatching {
         val error=JSONObject(raw).optJSONObject("error")?:return false
         val parameter=error.optString("param").lowercase()
@@ -407,7 +564,8 @@ class HttpsTextChatClient(
     private fun finishDetail(reason:String,key:String)="finish_reason=${Diagnostics.redact(reason,listOf(key)).take(64)}"
     private fun filteredDetail(reason:String,key:String)="模型服务商的内容安全审核拦截了这次回复（${finishDetail(reason,key)}）。"
 
-    internal fun parse(raw:String,key:String,allowedTools:Set<String> = emptySet(),retainContinuation:Boolean=false,outputLimit:Int?=null,observeVoice:()->Unit={}):TextChatResult {
+    internal fun parse(raw:String,key:String,allowedTools:Set<String> = emptySet(),retainContinuation:Boolean=false,outputLimit:Int?=null,anthropic:Boolean=false,observeVoice:()->Unit={}):TextChatResult {
+        if(anthropic)return AnthropicWire.parse(raw,key,allowedTools,retainContinuation,outputLimit,observeVoice)
         val choice=JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?:return TextChatResult.Failure(ChatFailure.FORMAT)
         val message=choice.optJSONObject("message")
         val calls=message?.optJSONArray("tool_calls")

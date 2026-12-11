@@ -23,9 +23,11 @@ object ProviderPresets {
         ProviderPreset("stepfun-cn","阶跃星辰 · 中国大陆","https://api.stepfun.com/v1","按量开放平台 Key；不是 Step Plan 套餐地址。本轮仅核对聊天。"),
         ProviderPreset("stepfun-intl","阶跃星辰 · 国际","https://api.stepfun.ai/v1","国际开放平台 Key；本轮仅核对聊天。"),
         ProviderPreset("moonshot-cn","Moonshot / Kimi · 中国大陆","https://api.moonshot.cn/v1","国内开放平台 Key，不与国际站或 Kimi Code 订阅混用。","models"),
-        ProviderPreset("opencode-go","OpenCode Go","https://opencode.ai/inference/go/openai/v1","Go 是面向 coding-agent 的套餐，普通聊天流量可能被监控，请自行判断。",modelsUrl="https://opencode.ai/inference/go/v1/models",openAiChatModelsOnly=true,modelsHint="目录取自官方地址，只列出 OpenAI 兼容聊天模型；套餐权限未实测。"),
+        ProviderPreset("opencode-go","OpenCode Go","https://opencode.ai/inference/go/openai/v1","Go 是面向 coding-agent 的套餐，普通聊天流量可能被监控，请自行判断。",modelsUrl="https://opencode.ai/inference/go/v1/models",openAiChatModelsOnly=true,modelsHint="目录取自官方地址，列出支持聊天与向量的兼容模型（含 OpenAI 与 Anthropic 协议）；套餐权限未实测。"),
         ProviderPreset("opendesign-go","OpenDesign Go","https://amr-link.open-design.ai/v1",
             "OpenDesign Cloud API 兼容 OpenAI Chat Completions。可用模型与额度以当前工作空间的套餐为准。",modelsPath="models"),
+        ProviderPreset("anthropic","Anthropic · Claude","https://api.anthropic.com/v1","Anthropic 官方 API Key；使用 Messages 协议。","models",authHeader="x-api-key"),
+        ProviderPreset("custom-anthropic","自定义 Anthropic 兼容","","仅 HTTPS；使用 x-api-key 与 Anthropic Messages 协议，兼容中转站与套餐端点。","models",authHeader="x-api-key"),
         ProviderPreset("custom","自定义 OpenAI 兼容","","仅 HTTPS；标准 Bearer 鉴权。可尝试 /models，不支持时请手填。","models")
     )
     fun get(id:String)=all.firstOrNull {it.id==id} ?: all.last()
@@ -62,7 +64,7 @@ internal fun validModelMetadata(config:ModelConfig)=
         && ConfigRules.validate(config,"validation-placeholder")==null
         && ThinkingMode.entries.any{it.key==config.thinkingMode}
         && config.thinkingCustom.length<=4000
-        && ThinkingFields.customError(config.thinkingCustom)==null
+        && ThinkingFields.customError(config.thinkingCustom, ChatWireProtocol.of(config) == ChatWireProtocol.ANTHROPIC_MESSAGES)==null
 
 object ConfigRules {
     fun urlError(value:String):String? = try {

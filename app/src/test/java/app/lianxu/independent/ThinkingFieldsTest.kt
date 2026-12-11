@@ -22,7 +22,12 @@ class ThinkingFieldsTest {
 
     private fun bodyOf(c:ModelConfig):JSONObject {
         val request=TextChatRequest(listOf(WireMessage("user","hi")),outputLimit=256)
-        return ImageWire.body(c,request,false)
+        return ChatWire.body(c,request,false)
+    }
+
+    private fun firstText(body:JSONObject):String {
+        val content=body.getJSONArray("messages").getJSONObject(0).get("content")
+        return if(content is org.json.JSONArray) content.getJSONObject(0).getString("text") else content as String
     }
 
     private fun assertNoThinkingFields(body:JSONObject,label:String=""){
@@ -34,7 +39,7 @@ class ThinkingFieldsTest {
         assertEquals(model,body.getString("model"))
         assertFalse(body.getBoolean("stream"))
         assertEquals(256,body.getInt(tokenLimitField))
-        assertEquals("hi",body.getJSONArray("messages").getJSONObject(0).getString("content"))
+        assertEquals("hi",firstText(body))
     }
 
     @Test fun deepSeekFlashSendsThinkingAndEffortForLowHighMax(){
@@ -172,6 +177,80 @@ class ThinkingFieldsTest {
         assertNull(ThinkingFields.customError("""{"reasoning_effort":"high"}"""))
     }
 
+    @Test fun anthropicOfficialRulesFollowTheDocumentedModelFamilies() {
+        val base = "https://api.anthropic.com/v1"
+        assertEquals(listOf(DEFAULT, OFF, ON, LOW, MEDIUM, HIGH, MAX), ThinkingFields.options(config("anthropic", base, "claude-haiku-5-5", DEFAULT)))
+        assertEquals(listOf(DEFAULT, ON, LOW, MEDIUM, HIGH, MAX), ThinkingFields.options(config("anthropic", "https://api.anthropic.com", "claude-sonnet-5-5", DEFAULT)))
+        assertEquals(listOf(DEFAULT, OFF, LOW, MEDIUM, HIGH, MAX), ThinkingFields.options(config("anthropic", base, "claude-sonnet-4-5", DEFAULT)))
+        assertEquals(listOf(DEFAULT, OFF, LOW, MEDIUM, HIGH, MAX), ThinkingFields.options(config("anthropic", base, "claude-3-7-sonnet-latest", DEFAULT)))
+        assertEquals(listOf(DEFAULT), ThinkingFields.options(config("anthropic", base, "claude-3-5-haiku-20241022", DEFAULT)))
+        assertEquals(listOf(DEFAULT), ThinkingFields.options(config("anthropic", "https://relay.example.com/v1", "claude-haiku-5-5", DEFAULT)))
+        assertEquals(listOf(DEFAULT), ThinkingFields.options(config("custom-anthropic", "https://relay.example.com", "claude-haiku-5-5", DEFAULT)))
+        assertNoThinkingFields(bodyOf(config("anthropic", base, "claude-3-5-haiku-20241022", HIGH)))
+    }
+
+    @Test fun anthropicAdaptiveAndBudgetBodiesMatchTheirDocumentedShapes() {
+        val base = "https://api.anthropic.com/v1"
+        val adaptive = bodyOf(config("anthropic", base, "claude-haiku-5-5", HIGH))
+        assertEquals("adaptive", adaptive.getJSONObject("thinking").getString("type"))
+        assertEquals("high", adaptive.getJSONObject("output_config").getString("effort"))
+        val wide = ChatWire.body(config("anthropic", base, "claude-sonnet-4-5", MEDIUM), TextChatRequest(listOf(WireMessage("user", "hi")), outputLimit = 65536), false)
+        assertEquals("enabled", wide.getJSONObject("thinking").getString("type"))
+        assertEquals(4096, wide.getJSONObject("thinking").getInt("budget_tokens"))
+        assertFalse(wide.has("output_config"))
+        val tight = ChatWire.body(config("anthropic", base, "claude-sonnet-4-5", HIGH), TextChatRequest(listOf(WireMessage("user", "hi")), outputLimit = 4096), false)
+        assertFalse(tight.has("thinking"))
+        val sonnet = config("anthropic", base, "claude-sonnet-4-5", MEDIUM).copy(outputTokens = 65536)
+        assertTrue(ThinkingFields.describe(sonnet).contains("budget_tokens"))
+        assertTrue(ThinkingFields.describe(sonnet.copy(outputTokens = 2048)).contains("输出上限太小"))
+    }
+
+    @Test fun goClaudeRouteUsesAnthropicFieldsWhileOtherGoAnthropicModelsStayDefault() {
+        val route = go(HIGH, "claude-haiku-5-5")
+        assertEquals(listOf(DEFAULT, OFF, ON, LOW, MEDIUM, HIGH, MAX), ThinkingFields.options(route))
+        val body = bodyOf(route)
+        assertEquals("adaptive", body.getJSONObject("thinking").getString("type"))
+        assertEquals("high", body.getJSONObject("output_config").getString("effort"))
+        assertFalse(body.has("reasoning_effort"))
+        assertEquals("disabled", bodyOf(go(OFF, "claude-haiku-5-5")).getJSONObject("thinking").getString("type"))
+        for (model in listOf("qwen4-max", "qwen3.7-plus", "minimax-m3")) {
+            assertEquals(model, listOf(DEFAULT), ThinkingFields.options(go(HIGH, model)))
+            assertNoThinkingFields(bodyOf(go(HIGH, model)), model)
+        }
+        assertTrue(ThinkingFields.describe(route).contains("output_config"))
+    }
+
+    @Test fun customAnthropicSnippetMergesIntoTheMessagesBodyAndProgramFieldsStayProtected() {
+        val body = bodyOf(config("custom-anthropic", "https://relay.example.com/anthropic", "relay-model", DEFAULT, """{"thinking":{"type":"disabled"},"top_k":5}"""))
+        assertEquals("disabled", body.getJSONObject("thinking").getString("type"))
+        assertEquals(5, body.getInt("top_k"))
+        assertEquals("relay-model", body.getString("model"))
+        assertEquals(256, body.getInt("max_tokens"))
+        assertNull(ThinkingFields.customError("""{"system":"x"}""", anthropic = false))
+        assertNotNull(ThinkingFields.customError("""{"system":"x"}""", anthropic = true))
+        assertTrue(validModelMetadata(config("custom", customBase, "legacy-model", DEFAULT, """{"system":"legacy"}""")))
+        assertFalse(validModelMetadata(config("custom-anthropic", "https://relay.example.com/anthropic", "relay-model", DEFAULT, """{"system":"hijack"}""")))
+        val guarded = bodyOf(config("custom-anthropic", "https://relay.example.com/anthropic", "relay-model", DEFAULT, """{"system":"hijack","top_k":1}"""))
+        assertFalse(guarded.has("system"))
+        assertFalse(guarded.has("top_k"))
+
+        // Custom enabled thinking budget must be skipped on small-output requests (e.g. sticker auto-labeling at 256 tokens).
+        val budgeted = config("custom-anthropic", "https://relay.example.com/anthropic", "relay-model", DEFAULT, """{"thinking":{"type":"enabled","budget_tokens":4096},"top_k":5}""")
+        val smallBody = ChatWire.body(budgeted, TextChatRequest(listOf(WireMessage("user", "hi")), outputLimit = 256), false)
+        assertFalse(smallBody.has("thinking"))
+        assertEquals(5, smallBody.getInt("top_k"))
+        val largeBody = ChatWire.body(budgeted, TextChatRequest(listOf(WireMessage("user", "hi")), outputLimit = 8192), false)
+        assertEquals(4096, largeBody.getJSONObject("thinking").getInt("budget_tokens"))
+
+        // Claude Sonnet 5.5 and Opus 5.5 reject thinking.type=disabled, so OFF falls back to DEFAULT.
+        for (modelId in listOf("claude-sonnet-5-5", "claude-opus-5-5")) {
+            val route = config("anthropic", "https://api.anthropic.com/v1", modelId, OFF)
+            assertFalse(OFF in ThinkingFields.options(route))
+            assertEquals(DEFAULT, ThinkingFields.effectiveMode(route))
+            assertNoThinkingFields(bodyOf(route), modelId)
+        }
+    }
+
     @Test fun unknownStoredModeFallsBackToDefault(){
         assertEquals(ThinkingMode.DEFAULT,ThinkingFields.mode("nonsense"))
         assertEquals(ThinkingMode.OFF,ThinkingFields.mode("off"))
@@ -204,7 +283,9 @@ class ThinkingFieldsTest {
             "silicon-cn" to Triple("Pro/deepseek-ai/DeepSeek-V4", OFF, """{"enable_thinking":false}"""),
             "tokenhub-cn" to Triple("hy3", OFF, """{"thinking":{"type":"disabled"}}"""),
             "tokenhub-intl" to Triple("hy4-flash", ON, """{"thinking":{"type":"enabled"}}"""),
-            "qianfan" to Triple("ernie-5.5-flash-preview", MEDIUM, """{"thinking":{"type":"enabled"},"reasoning_effort":"medium"}""")
+            "qianfan" to Triple("ernie-5.5-flash-preview", MEDIUM, """{"thinking":{"type":"enabled"},"reasoning_effort":"medium"}"""),
+            "anthropic" to Triple("claude-haiku-5-5", HIGH, """{"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}"""),
+            "custom-anthropic" to Triple("relay-model", DEFAULT, "{}")
         )
         assertEquals(ProviderPresets.all.map { it.id }.toSet() - "custom", scenarios.keys)
         scenarios.forEach { (provider, scenario) ->
@@ -239,7 +320,7 @@ class ThinkingFieldsTest {
     }
 
     @Test fun catalogTransportAndUntunableModelsDoNotAcquireEffort() {
-        for (model in listOf("gpt-6-luna", "gpt-5.6-luna", "claude-haiku-5-5", "gemini-4-argon",
+        for (model in listOf("gpt-6-luna", "gpt-5.6-luna", "gemini-4-argon",
             "mimo-v2.6-pro", "kimi-k3", "step-5", "iceman-contributor-free")) {
             val route = go(HIGH, model)
             assertEquals(model, listOf(DEFAULT), ThinkingFields.options(route))

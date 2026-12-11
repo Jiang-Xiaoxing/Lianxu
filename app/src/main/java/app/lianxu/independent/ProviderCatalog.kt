@@ -23,11 +23,15 @@ internal object ProviderCatalog {
         "gemini"->ProviderInfo("Gemini AI Studio","google 谷歌 gemini ai studio",setOf("gemini-embedding-001"))
         "qianfan"->ProviderInfo("百度千帆","baidu qianfan 文心 ernie",setOf("embedding-v1","tao-8k","bge-large-zh","bge-large-en","qwen3-embedding-0.6b","qwen3-embedding-4b"))
         "openai"->ProviderInfo("OpenAI","openai chatgpt",setOf("text-embedding-3-small","text-embedding-3-large","text-embedding-ada-002"))
-        "opencode-go"->ProviderInfo("OpenCode Go","opencode go opencodego",sessionHeader=true)
+        "opencode-go"->ProviderInfo("OpenCode Go","opencode go opencodego",setOf("text-embedding-3-small","qwen3-embedding-8b"),sessionHeader=true)
         "opendesign-go"->ProviderInfo("OpenDesign Go","opendesign opendesigngo corouter amr-link")
+        "anthropic"->ProviderInfo("Anthropic","claude anthropic")
+        "custom-anthropic"->ProviderInfo("自定义 Anthropic 兼容","custom anthropic claude 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
         "custom"->ProviderInfo("自定义服务","custom openai-compatible 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
         else->ProviderInfo(p.label.substringBefore(" · "),p.id)
     }
+    /** Free-form presets whose address and model ID are typed by the user. */
+    fun isManual(p:ProviderPreset)=p.id=="custom"||p.id=="custom-anthropic"
     fun matches(p:ProviderPreset,query:String):Boolean {
         val words=query.trim().split(Regex("\\s+")).filter{it.isNotBlank()}
         val hay="${p.label} ${p.id} ${p.base} ${info(p).aliases}"

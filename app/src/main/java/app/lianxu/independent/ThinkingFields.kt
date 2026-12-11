@@ -18,12 +18,24 @@ internal enum class ThinkingMode(val key: String, val label: String, val hint: S
 
 internal object ThinkingFields {
     private val protected = setOf("model", "messages", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens", "response_format")
+    private val anthropicProtected = protected + "system"
 
-    /** The encoding is specific to a Chat Completions route, even for the same upstream model. */
+    private fun anthropicBudget(mode: ThinkingMode): Int? = when (mode) {
+        LOW -> 1024
+        MEDIUM -> 4096
+        HIGH -> 8192
+        MAX -> 16384
+        else -> null
+    }
+
+    /** The encoding is specific to one wire: Chat Completions fields or Anthropic Messages fields. */
     private enum class Encoding {
-        NONE, EFFORT, ROUTER, THINKING, ADAPTIVE, ENABLE, THINKING_AND_EFFORT, ENABLE_AND_EFFORT, THINKING_OFF_OR_EFFORT;
+        NONE, EFFORT, ROUTER, THINKING, ADAPTIVE, ENABLE, THINKING_AND_EFFORT, ENABLE_AND_EFFORT, THINKING_OFF_OR_EFFORT,
+        ANTHROPIC_ADAPTIVE, ANTHROPIC_BUDGET;
 
-        fun fields(mode: ThinkingMode): Map<String, Any> {
+        val anthropic get() = this == ANTHROPIC_ADAPTIVE || this == ANTHROPIC_BUDGET
+
+        fun fields(mode: ThinkingMode, maxTokens: Int = Int.MAX_VALUE): Map<String, Any> {
             if (mode == DEFAULT) return emptyMap()
             val type = if (mode == OFF) "disabled" else if (this == ADAPTIVE) "adaptive" else "enabled"
             val effort = if (mode == OFF) "none" else mode.key
@@ -40,6 +52,15 @@ internal object ThinkingFields {
                     else mapOf("enable_thinking" to true, "reasoning_effort" to effort)
                 THINKING_OFF_OR_EFFORT -> if (mode == OFF) mapOf("thinking" to thinking())
                     else mapOf("reasoning_effort" to effort)
+                ANTHROPIC_ADAPTIVE -> when (mode) {
+                    OFF -> mapOf("thinking" to JSONObject().put("type", "disabled"))
+                    ON -> mapOf("thinking" to JSONObject().put("type", "adaptive"))
+                    else -> mapOf("thinking" to JSONObject().put("type", "adaptive"),
+                        "output_config" to JSONObject().put("effort", mode.key))
+                }
+                ANTHROPIC_BUDGET -> if (mode == OFF) mapOf("thinking" to JSONObject().put("type", "disabled"))
+                    else anthropicBudget(mode)?.takeIf { it in 1024 until maxTokens }
+                        ?.let { mapOf("thinking" to JSONObject().put("type", "enabled").put("budget_tokens", it)) } ?: emptyMap()
             }
         }
     }
@@ -72,6 +93,10 @@ internal object ThinkingFields {
     private val nonChatVariant = Regex("""(?:^|[./:-])(?:image|tts|embedding|audio|transcribe|realtime|instruct)(?=$|[./:-])""")
     private val routerExcluded = Regex("""openai/(?:o1-(?:mini|preview)(?:-.*)?|gpt-[56].*-(?:chat(?:-latest)?|decision))""")
 
+    private val claudeAdaptiveNoOff = modelPattern("""claude-(?:opus|sonnet)-5-5(?:-\d{8})?""")
+    private val claudeAdaptive = modelPattern("""claude-(?:opus|sonnet|haiku)-(?:4-[6-9]|[5-9](?:-\d+)?)(?:-\d{8})?""")
+    private val claudeBudget = modelPattern("""claude-(?:3-7-sonnet|sonnet-4(?:-[05])?|opus-4(?:-[015])?|haiku-4-5)(?:-latest|-\d{8})?""")
+
     // The order places narrower documented exceptions before the model families.
     private val rules = buildMap {
         put("deepseek", listOf(
@@ -88,7 +113,14 @@ internal object ThinkingFields {
             rule(ids("hy4", "hy4-flash"), Encoding.EFFORT, OFF, HIGH, textContinuation = true),
             rule(ids("mimo-v2.6-pro", "mimo-v2.6-flash", "kimi-k3", "step-5", "longcat-2.5"),
                 Encoding.NONE, textContinuation = true),
-            rule(ids("iceman-contributor-free"), Encoding.NONE)
+            rule(ids("iceman-contributor-free"), Encoding.NONE),
+            rule(claudeAdaptiveNoOff, Encoding.ANTHROPIC_ADAPTIVE, ON, LOW, MEDIUM, HIGH, MAX),
+            rule(claudeAdaptive, Encoding.ANTHROPIC_ADAPTIVE, OFF, ON, LOW, MEDIUM, HIGH, MAX)
+        ))
+        put("anthropic", listOf(
+            rule(claudeAdaptiveNoOff, Encoding.ANTHROPIC_ADAPTIVE, ON, LOW, MEDIUM, HIGH, MAX),
+            rule(claudeAdaptive, Encoding.ANTHROPIC_ADAPTIVE, OFF, ON, LOW, MEDIUM, HIGH, MAX),
+            rule(claudeBudget, Encoding.ANTHROPIC_BUDGET, OFF, LOW, MEDIUM, HIGH, MAX)
         ))
         put("opendesign-go", listOf(
             rule(ids("deepseek-v4.1-flash", "deepseek-v4.1-flash-eco", "deepseek-v4-pro", "deepseek-v4-flash",
@@ -222,7 +254,7 @@ internal object ThinkingFields {
         if (!actual.scheme.equals("https", true) || actual.port !in setOf(-1, 443) ||
             actual.rawUserInfo != null || actual.rawQuery != null || actual.rawFragment != null) return false
         val path = actual.rawPath.orEmpty().trimEnd('/')
-        if (providerId == "deepseek" && host == expected.host) return path.isEmpty() || path == "/v1"
+        if ((providerId == "deepseek" || providerId == "anthropic") && host == expected.host) return path.isEmpty() || path == "/v1"
         return path == expected.rawPath && (host == expected.host ||
             providerId == "bailian-cn" && bailianWorkspace.matches(host))
     }
@@ -250,25 +282,36 @@ internal object ThinkingFields {
     fun effectiveMode(config: ModelConfig): ThinkingMode = effectiveMode(mode(config.thinkingMode), options(config))
 
     fun apply(body: JSONObject, config: ModelConfig) {
-        if (ProviderPresets.get(config.providerId).id == "custom") {
-            if (config.thinkingCustom.isBlank() || customError(config.thinkingCustom) != null) return
+        val anthropic = ChatWireProtocol.of(config) == ChatWireProtocol.ANTHROPIC_MESSAGES
+        if (ProviderCatalog.isManual(ProviderPresets.get(config.providerId))) {
+            if (config.thinkingCustom.isBlank() || customError(config.thinkingCustom, anthropic) != null) return
             val extra = JSONObject(config.thinkingCustom.trim())
-            extra.keys().forEach { body.put(it, extra.get(it)) }
+            val maxTokens = body.optInt("max_tokens", Int.MAX_VALUE)
+            extra.keys().forEach { key ->
+                val value = extra.get(key)
+                if (anthropic && key == "thinking" && value is JSONObject && value.optString("type") == "enabled") {
+                    val budget = value.opt("budget_tokens") as? Number
+                    if (budget != null && budget.toLong() >= maxTokens.toLong()) return@forEach
+                }
+                body.put(key, value)
+            }
             return
         }
         val rule = findRule(config) ?: return
         if (rule.streamingOnly && !body.optBoolean("stream")) return
+        if (rule.encoding.anthropic != anthropic) return
         val selected = effectiveMode(mode(config.thinkingMode), rule.modes)
-        rule.encoding.fields(selected).forEach { (key, value) -> body.put(key, value) }
+        rule.encoding.fields(selected, body.optInt("max_tokens", Int.MAX_VALUE)).forEach { (key, value) -> body.put(key, value) }
     }
 
-    fun customError(raw: String): String? {
+    fun customError(raw: String, anthropic: Boolean = false): String? {
         if (raw.isBlank()) return null
         val value = raw.trim()
         if (!value.startsWith("{")) return "请填一段花括号包起来的设置，例如 {\"reasoning_effort\":\"high\"}"
         val obj = runCatching { JSONObject(value) }.getOrNull() ?: return "这段写法有问题，检查一下括号、引号和逗号。"
         if (obj.length() == 0) return "这段是空的，填上内容或者留空都可以。"
-        val blocked = obj.keys().asSequence().filter { it in protected }.toList()
+        val reserved = if (anthropic) anthropicProtected else protected
+        val blocked = obj.keys().asSequence().filter { it in reserved }.toList()
         if (blocked.isNotEmpty()) return "这里不能写 ${blocked.joinToString("、")}，这些程序自己会填。"
         return null
     }
@@ -282,11 +325,14 @@ internal object ThinkingFields {
             rule.encoding == Encoding.NONE -> "该模型在此接口未提供推理强度调节，请求里不写思考参数，使用服务默认。"
             selected == DEFAULT -> "请求里不写思考参数，使用服务默认。"
             else -> {
-                val fields = rule.encoding.fields(selected).entries.joinToString("、") { (key, value) ->
-                    "$key=${if (value is JSONObject) value.toString().replace("\"", "") else value}"
+                val written = rule.encoding.fields(selected, config.outputTokens)
+                if (written.isEmpty()) "输出上限太小，放不下思考预算，请求里不写思考参数，使用服务默认。" else {
+                    val fields = written.entries.joinToString("、") { (key, value) ->
+                        "$key=${if (value is JSONObject) value.toString().replace("\"", "") else value}"
+                    }
+                    val scope = if (rule.streamingOnly) "仅在流式请求中发送" else "会发送"
+                    "$scope $fields" + if (selected == OFF) "，尽量直接作答。" else "。"
                 }
-                val scope = if (rule.streamingOnly) "仅在流式请求中发送" else "会发送"
-                "$scope $fields" + if (selected == OFF) "，尽量直接作答。" else "。"
             }
         }
         return if (stored != DEFAULT && selected == DEFAULT) "原档位不适用于当前模型或地址。$explanation" else explanation

@@ -66,6 +66,20 @@ class ModelTokenPolicyTest {
         assertEquals(16000 to 2000,ModelTokenPolicy.liftLegacy(16000,2000,"custom","https://example.com/v1","manual"))
         assertEquals(65536 to 3000,ModelTokenPolicy.liftLegacy(65536,3000,"mimo","https://api.xiaomimimo.com/v1","mimo-v2.6-pro"))
     }
+    @Test fun goSavedDefaultsStayCompatibleAndAnthropicOfficialCapsApplyOnlyOnOfficialBase(){
+        val go="https://opencode.ai/inference/go/openai/v1"
+        assertNull(ModelTokenPolicy.capability("opencode-go",go,"claude-haiku-5-5"))
+        assertNull(ModelTokenPolicy.error(config("opencode-go",go,"claude-haiku-5-5")))
+        assertNull(ModelTokenPolicy.error(config("opencode-go",go,"qwen4-max")))
+
+        val anth="https://api.anthropic.com/v1"
+        assertEquals(ModelTokenDefaults(200000,32000,32000),ModelTokenPolicy.defaults("anthropic",anth,"claude-opus-4-1"))
+        assertNotNull(ModelTokenPolicy.error(config("anthropic",anth,"claude-opus-4-1").copy(contextTokens=200000,outputTokens=32001)))
+        assertNull(ModelTokenPolicy.error(config("anthropic",anth,"claude-opus-4-1").copy(contextTokens=200000,outputTokens=32000)))
+        assertEquals(ModelTokenDefaults(1000000,64000,32768),ModelTokenPolicy.defaults("anthropic",anth,"claude-sonnet-4-5"))
+        assertNotNull(ModelTokenPolicy.error(config("anthropic",anth,"claude-sonnet-4-5").copy(contextTokens=1000000,outputTokens=64001)))
+        assertNull(ModelTokenPolicy.capability("custom-anthropic","https://relay.example.com/v1","claude-opus-4-1"))
+    }
     @Test fun outputRequestAndValidationRejectOverflows(){
         assertTrue(runCatching{TextChatRequest(listOf(WireMessage("user","test")),outputLimit=32768)}.isSuccess)
         assertTrue(runCatching{TextChatRequest(listOf(WireMessage("user","test")),outputLimit=Int.MAX_VALUE)}.isFailure)

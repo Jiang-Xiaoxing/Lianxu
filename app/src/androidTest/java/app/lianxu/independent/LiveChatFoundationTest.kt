@@ -54,14 +54,24 @@ class LiveChatFoundationTest {
         }
     }
     @Test fun actualTlsPostAllPresetsAndAuthDifferences():Unit=runBlocking{
-        for(p in ProviderPresets.all)TextTlsMock().use{s->
-            val cfg=ModelConfig("mock","合成",p.id,if(p.id=="opencode-go")p.base else s.base,"synthetic-model")
-            assertEquals("【Mock HTTP】合成回复",((if(p.id=="opencode-go")s.routedProviderClient{} else s.client()).complete(cfg,"synthetic-key-only",request) as TextChatResult.Success).text)
-            assertTrue(s.headers.startsWith(if(p.id=="opencode-go")"POST /v1/inference/go/openai/v1/chat/completions HTTP/1.1" else "POST /v1/chat/completions HTTP/1.1"))
-            assertTrue(s.headers.contains(p.authHeader+": "+if(p.authHeader=="Authorization")"Bearer synthetic-key-only" else "synthetic-key-only",true))
-            val json=JSONObject(s.body);assertEquals("synthetic-model",json.getString("model"));assertFalse(json.getBoolean("stream"));assertFalse(json.has("tools"))
-            assertEquals("合成时间尾段",json.getJSONArray("messages").getJSONObject(2).getString("content"))
-            assertTrue(json.has(if(p.id in setOf("openai","mimo"))"max_completion_tokens" else "max_tokens"))
+        val openAiReply="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"【Mock HTTP】合成回复\",\"reasoning_content\":\"not-user-output\"}}]}"
+        val anthropicReply="{\"content\":[{\"type\":\"text\",\"text\":\"【Mock HTTP】合成回复\"}],\"stop_reason\":\"end_turn\"}"
+        for(p in ProviderPresets.all){
+            val messages=ChatWireProtocol.of(ModelConfig("mock","合成",p.id,p.base,"synthetic-model"))==ChatWireProtocol.ANTHROPIC_MESSAGES
+            TextTlsMock(response=if(messages)anthropicReply else openAiReply).use{s->
+                val cfg=ModelConfig("mock","合成",p.id,if(p.id=="opencode-go")p.base else s.base,"synthetic-model")
+                assertEquals("【Mock HTTP】合成回复",((if(p.id=="opencode-go")s.routedProviderClient{} else s.client()).complete(cfg,"synthetic-key-only",request) as TextChatResult.Success).text)
+                val path=if(p.id=="opencode-go")"/v1/inference/go/openai/v1/chat/completions" else if(messages)"/v1/messages" else "/v1/chat/completions"
+                assertTrue(s.headers.startsWith("POST $path HTTP/1.1"))
+                assertTrue(s.headers.contains(p.authHeader+": "+if(p.authHeader=="Authorization")"Bearer synthetic-key-only" else "synthetic-key-only",true))
+                val json=JSONObject(s.body);assertEquals("synthetic-model",json.getString("model"));assertFalse(json.getBoolean("stream"));assertFalse(json.has("tools"))
+                if(messages){
+                    assertEquals("合成规则",json.getString("system"))
+                    val content=json.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+                    assertEquals("合成输入",content.getJSONObject(0).getString("text"));assertEquals("合成时间尾段",content.getJSONObject(1).getString("text"))
+                }else assertEquals("合成时间尾段",json.getJSONArray("messages").getJSONObject(2).getString("content"))
+                assertTrue(json.has(if(p.id in setOf("openai","mimo"))"max_completion_tokens" else "max_tokens"))
+            }
         }
     }
     @Test fun errorsTimeoutNoThoughtOrToolSuccess():Unit=runBlocking{

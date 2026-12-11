@@ -187,7 +187,7 @@ private val chatPurposeLabels = listOf(
             title=when(screen){"purposes"->"模型分工";"providers"->if(embeddingEditor)"选择向量服务商" else "选择聊天服务商";"edit"->if(embeddingEditor)"向量模型配置" else if(original==null)"添加 ${providerName(preset)}" else "编辑配置";else->"大模型配置"},
             onBack={back()},backTag="config-back",enabled=!state.saving,
             extra={when(screen){
-                "edit"->SaveAction(!state.busy&&!sharedWithOtherPurposes(draftId)&&ThinkingFields.customError(thinkingCustom)==null){ProcessDiagnostics.action(ProcessAction.SAVE_MODEL);reveal=false;if(saveForPurpose==ModelPurpose.CHAT)state.saveChatFromCreation(savedDraft(),enteredKey(),original,originalRevision){key="";screen="overview"}else state.save(savedDraft(),enteredKey(),if(embeddingEditor)ModelPurpose.EMBEDDING else null,original,originalRevision){key="";if(returnToChatOnDone&&openedDirectlyToEdit){openedDirectlyToEdit=false;onBack()}else screen="overview"}}
+                "edit"->SaveAction(!state.busy&&!sharedWithOtherPurposes(draftId)&&ThinkingFields.customError(thinkingCustom,preset.authHeader=="x-api-key")==null){ProcessDiagnostics.action(ProcessAction.SAVE_MODEL);reveal=false;if(saveForPurpose==ModelPurpose.CHAT)state.saveChatFromCreation(savedDraft(),enteredKey(),original,originalRevision){key="";screen="overview"}else state.save(savedDraft(),enteredKey(),if(embeddingEditor)ModelPurpose.EMBEDDING else null,original,originalRevision){key="";if(returnToChatOnDone&&openedDirectlyToEdit){openedDirectlyToEdit=false;onBack()}else screen="overview"}}
                 else->Spacer(Modifier.width(48.dp))
             }}
         )
@@ -276,7 +276,7 @@ private val chatPurposeLabels = listOf(
                 if(groups.isEmpty())item{Text("没有找到，可选择自定义兼容服务。",Modifier.padding(20.dp),style=MaterialTheme.typography.bodyMedium,color=ConfigMuted);TextButton({choose(ProviderPresets.get("custom"))}){Text("手动填写")}}
                 items(groups,key={it.name}){group->val p=group.regions.first()
                     Row(Modifier.fillMaxWidth().clickable{if(group.regions.size==1)choose(p) else regionGroup=group}.testTag("provider-${p.id}").padding(horizontal=18.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
-                        ProviderMark(p);Spacer(Modifier.width(14.dp));Column(Modifier.weight(1f)){Text(group.name,style=MaterialTheme.typography.titleSmall);val detail=if(p.id=="custom")"手填地址与模型 ID" else group.regions.map{regionName(it)}.filter{it.isNotBlank()}.joinToString(" / ");if(detail.isNotBlank())Text(detail,style=MaterialTheme.typography.labelSmall,color=ConfigMuted,modifier=Modifier.padding(top=3.dp))}
+                        ProviderMark(p);Spacer(Modifier.width(14.dp));Column(Modifier.weight(1f)){Text(group.name,style=MaterialTheme.typography.titleSmall);val detail=if(ProviderCatalog.isManual(p))"手填地址与模型 ID" else group.regions.map{regionName(it)}.filter{it.isNotBlank()}.joinToString(" / ");if(detail.isNotBlank())Text(detail,style=MaterialTheme.typography.labelSmall,color=ConfigMuted,modifier=Modifier.padding(top=3.dp))}
                     };HorizontalDivider(Modifier.padding(start=72.dp,end=18.dp),color=ConfigLine)
                 }
                 if(!allProviders&&query.isBlank())item{TextButton({allProviders=true},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("providers-all")){Text("全部服务")}}
@@ -395,7 +395,7 @@ private val chatPurposeLabels = listOf(
                             TextButton(onClick={budgets=budgets.apply(provider,base,model).copy(automatic=false);changed()},enabled=!state.busy,modifier=Modifier.testTag("config-budget-apply")){Text("使用模型建议（仅填入草稿）")}
                         }else Text("尚未核对该模型容量，请按服务文档填写；保留手动输入。",Modifier.testTag("config-budget-unknown"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                         val modes=ThinkingFields.options(draft())
-                        if(preset.id!="custom"){
+                        if(!ProviderCatalog.isManual(preset)){
                             val shownMode=ThinkingFields.effectiveMode(draft())
                             Column(Modifier.fillMaxWidth().padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                                 Text("推理强度", style=MaterialTheme.typography.labelLarge)
@@ -420,8 +420,8 @@ private val chatPurposeLabels = listOf(
                                     style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                             }
                         }
-                        if(preset.id=="custom"){
-                            val customProblem=ThinkingFields.customError(thinkingCustom)
+                        if(ProviderCatalog.isManual(preset)){
+                            val customProblem=ThinkingFields.customError(thinkingCustom,preset.authHeader=="x-api-key")
                             ConfigField(thinkingCustom,{thinkingCustom=it.take(4000);changed()},"自定义思考字段（可选）","config-thinking-custom")
                             Text(customProblem?:"填一段花括号设置，原样带进请求，例如 {\"reasoning_effort\":\"high\"}。model、messages 这些关键字段不能写。",Modifier.testTag("config-thinking-custom-note"),style=MaterialTheme.typography.bodySmall,color=if(customProblem!=null)ConfigErrorColor else ConfigMuted)
                         }
@@ -560,5 +560,5 @@ private fun ModelAdvancedSettings(expanded: Boolean, onToggle: () -> Unit, conte
 @Composable private fun Notice(text:String,error:Boolean){Text(text,Modifier.fillMaxWidth().testTag("config-status"),style=MaterialTheme.typography.bodySmall,color=if(error)ConfigErrorColor else ConfigGreen)}
 @Composable private fun fieldColors()=TextFieldDefaults.colors(focusedContainerColor=Paper,unfocusedContainerColor=Paper,focusedIndicatorColor=ConfigGreen,unfocusedIndicatorColor=ConfigLine)
 @Composable private fun ConfigField(value:String,onChange:(String)->Unit,label:String,tag:String,placeholder:String="",keyboard:KeyboardType=KeyboardType.Text){TextField(value,onChange,label={Text(label)},placeholder={if(placeholder.isNotEmpty())Text(placeholder)},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=keyboard),modifier=Modifier.fillMaxWidth().testTag(tag),colors=fieldColors())}
-@Composable private fun ProviderMark(p:ProviderPreset){Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),contentAlignment=Alignment.Center){if(p.id=="custom")NavigationIcon(2,false) else Text(providerName(p).take(1),style=MaterialTheme.typography.titleMedium,color=Muted,fontWeight=FontWeight.Medium)}}
+@Composable private fun ProviderMark(p:ProviderPreset){Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),contentAlignment=Alignment.Center){if(ProviderCatalog.isManual(p))NavigationIcon(2,false) else Text(providerName(p).take(1),style=MaterialTheme.typography.titleMedium,color=Muted,fontWeight=FontWeight.Medium)}}
 @Composable private fun SaveAction(enabled:Boolean,onClick:()->Unit){CompactSaveAction(enabled,onClick)}

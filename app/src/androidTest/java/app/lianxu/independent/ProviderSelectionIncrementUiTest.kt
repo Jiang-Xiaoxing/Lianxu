@@ -40,7 +40,7 @@ class ProviderSelectionIncrementUiTest {
  @Test fun embeddingDefaultHidesUnknownProvidersAndKeepsManualCustomRoute(){
   ui.onNodeWithTag("config-tab-embedding").performClick()
   ui.onNodeWithTag("config-add-embedding").performScrollTo().performClick();ui.onNodeWithTag("providers-all").performScrollTo().performClick()
-  ui.onNodeWithTag("provider-opencode-go").assertDoesNotExist();ui.onNodeWithTag("provider-ark-cn").assertDoesNotExist()
+  ui.onNodeWithTag("provider-opencode-go").performScrollTo().assertExists();ui.onNodeWithTag("provider-anthropic").assertDoesNotExist();ui.onNodeWithTag("provider-custom-anthropic").assertDoesNotExist();ui.onNodeWithTag("provider-ark-cn").assertDoesNotExist()
   ui.onNodeWithTag("provider-search").performTextInput("未知服务")
   ui.onNodeWithText("手动填写").performClick();ui.onNodeWithTag("config-url").performScrollTo().assertExists();ui.onNodeWithTag("config-model").performScrollTo().assertExists();assertEquals(0,calls)
  }
