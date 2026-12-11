@@ -190,6 +190,9 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE friend_id=? AND user_message_id=(SELECT MAX(user_message_id) FROM chat_turns WHERE friend_id=?) AND state IN ('FAILED','CANCELLED','INTERRUPTED')",arrayOf(friendId,friendId))
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",input);put("mine",1);put("created",System.currentTimeMillis())})
         ContactSchedule.newInput(db,friendId,AppServices.companionClock())
+        // Inside this same transaction: a new user message closes every earlier proactive receipt,
+        // whether or not the message was ever scrolled into view.
+        CompanionRepository.markReadBefore(db,friendId,message,AppServices.companionClock())
         sticker?.let{Stickers.attach(db,friendId,message,it)}
         image?.let{ChatImages.put(db,friendId,message,it)}
         db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",capturedZone(java.time.ZoneId.systemDefault()))})

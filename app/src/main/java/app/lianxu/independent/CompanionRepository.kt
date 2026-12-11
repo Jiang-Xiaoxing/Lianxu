@@ -22,6 +22,10 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     private val repo=ProcessingRepository(store)
     internal val gson=Gson()
     companion object {
+        /** Same transaction as the new user message: earlier proactive receipts end immediately. */
+        fun markReadBefore(db:SQLiteDatabase,role:String,upToMessageId:Long,at:Long):Int=db.update("companion_receipts",
+            ContentValues().apply{put("read_at",at)},"role=? AND read_at IS NULL AND message_id<?",
+            arrayOf(role,upToMessageId.toString()))
         fun create(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS companion_vectors(role TEXT NOT NULL,source_id INTEGER NOT NULL,revision INTEGER NOT NULL,config_stamp TEXT NOT NULL,fingerprint TEXT NOT NULL,dimension INTEGER NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(role,source_id),FOREIGN KEY(role,source_id) REFERENCES messages(friend_id,id) ON DELETE CASCADE)")
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS messages_role_id ON messages(friend_id,id)")

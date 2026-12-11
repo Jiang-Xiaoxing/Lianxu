@@ -169,13 +169,19 @@ class CompanionFlowUiTest {
         ui.runOnIdle{vm().foreground()}
         ui.waitUntil(10000){vm().messages.any{it.id==ids.last()}}
         open()
+        // The user already wrote after these proactive rows, so the page now rests at the bottom
+        // instead of dragging them back to the oldest unread message.
+        val firstIndex=chatTimeline(vm().messages.filter{it.friendId=="seed-lin"}).indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==ids.first()}}
+        val lastIndex=chatTimeline(vm().messages.filter{it.friendId=="seed-lin"}).indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==ids.last()}}
+        assertTrue(firstIndex>=0)
+        assertTrue(lastIndex>firstIndex)
+        ui.onNodeWithTag("chat-history").performScrollToIndex(firstIndex)
         ui.waitUntil(10000){runBlocking{repo.receipts("seed-lin").any{it.readAt!=null}}}
         assertNull(runBlocking{repo.receipts("seed-lin").single{it.messageId==ids.last()}.readAt})
         ui.runOnIdle{vm().open("chat","seed-an")}
         assertNull(runBlocking{repo.receipts("seed-lin").single{it.messageId==ids.last()}.readAt})
         open()
-        val targetIndex=chatTimeline(vm().messages.filter{it.friendId=="seed-lin"}).indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==ids.last()}}
-        ui.onNodeWithTag("chat-history").performScrollToIndex(targetIndex)
+        ui.onNodeWithTag("chat-history").performScrollToIndex(lastIndex)
         ui.waitUntil(10000){runBlocking{repo.receipts("seed-lin").single{it.messageId==ids.last()}.readAt!=null}}
         assertTrue(runBlocking{repo.receipts("seed-lin").any{it.readAt==null}})
         shot("05-long-message-visible-offscreen-history-unread")

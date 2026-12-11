@@ -181,7 +181,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     private val chatBinding=ChatRunnerBinding.acquire(store,modelVault,diagnosticClient,processing,this)
     private val runner get()=chatBinding.runner
-    internal suspend fun refreshChat(){reload()}
+    /** Chat data changed: reload it and let the notification tray drop rows that just became read. */
+    internal suspend fun refreshChat(){reload();companionNotifications.reconcile()}
     internal fun chatNotice(message:String){error=message}
     var processingRevision by mutableIntStateOf(0);private set
     var turns by mutableStateOf(emptyList<ChatTurn>());private set

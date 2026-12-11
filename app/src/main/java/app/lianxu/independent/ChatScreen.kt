@@ -14,7 +14,10 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -73,7 +76,13 @@ internal val LocalChatVoiceFile = staticCompositionLocalOf<(Context, String) -> 
 
 private suspend fun LazyListState.showEndOf(index:Int){
     scrollToItem(index)
-    val info=layoutInfo
+    var info=layoutInfo
+    // On the very first frame the row may not be measured yet; wait one frame and re-read before
+    // measuring the overflow, so a long multi-bubble reply still ends flush with the bottom.
+    if(info.visibleItemsInfo.none{it.index==index}){
+        withFrameNanos{}
+        info=layoutInfo
+    }
     val item=info.visibleItemsInfo.lastOrNull{it.index==index}?:return
     val overflow=item.offset+item.size-(info.viewportEndOffset-info.afterContentPadding)
     if(overflow>0)scrollBy(overflow.toFloat())
@@ -156,9 +165,25 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val capsuleUpdate=capsuleMotion.prepare(capsuleFrames,capsuleMotionNow(),durationScale)
     SideEffect{capsuleMotion.commit(capsuleUpdate)}
     val list=rememberLazyListState()
+    // Distance still hidden below the viewport. Read before the next frame lays out, it is exactly
+    // how far the user had scrolled away when a new bubble arrived.
+    val jumpThresholdPx=with(androidx.compose.ui.platform.LocalDensity.current){24.dp.toPx()}
+    val bottomDistance by remember(list,timeline){derivedStateOf{
+        val info=list.layoutInfo
+        val last=info.visibleItemsInfo.lastOrNull()
+        // An empty conversation (or a first frame with nothing measured yet) is "at the bottom",
+        // never "infinitely far away", or the control would sit there on a blank page.
+        if(timeline.isEmpty()||last==null)0f
+        else ChatJumpBottom.distanceFromBottom(last.index,timeline.lastIndex,(last.offset+last.size).toFloat(),(info.viewportEndOffset-info.afterContentPadding).toFloat())
+    }}
+    // Declared before the scroll bookkeeping: both the entry anchor and the reading-history sync need it.
+    var lastSeen by rememberSaveable(friend.id){mutableStateOf<Long?>(null)}
     var readingOlder by remember(friend.id){mutableStateOf(false)}
     val researching=vm.researchRows.any{it.role==friend.id && it.running}
     LaunchedEffect(list,friend.id,researching){
+        // Returning to a saved scroll position is not "at the bottom" just because this effect
+        // starts with false: sync the real position once the first frame is measured.
+        if(lastSeen!=null){withFrameNanos{};readingOlder=list.canScrollForward}
         snapshotFlow{list.isScrollInProgress to list.canScrollForward}.collect{(moving,more)->if(researching || moving || !more)readingOlder=more}
     }
     val jump = remember(friend.id) { vm.memoryChatRequest.consume() }
@@ -186,7 +211,6 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var submittedVersion by draftState.submittedVersion
     var persistedVersion by draftState.persistedVersion
     var submittedAt by draftState.submittedAt
-    var lastSeen by rememberSaveable(friend.id){mutableStateOf<Long?>(null)}
     var tray by rememberSaveable(friend.id){mutableStateOf(false)}
     var followPanelResize by remember(friend.id){ mutableStateOf<Boolean?>(null) }
     var keyboardHandoff by remember(friend.id){ mutableStateOf(false) }
@@ -401,11 +425,27 @@ private suspend fun LazyListState.showEndOf(index:Int){
     LaunchedEffect(messages.lastOrNull()?.id,vm.notificationTarget){
         if(jump!=null && lastSeen==null){lastSeen=messages.lastOrNull()?.id;return@LaunchedEffect}
         val id=messages.lastOrNull()?.id
-        val target=vm.notificationTarget?:if(lastSeen==null)vm.companionReceipts.firstOrNull{r->r.readAt==null&&messages.any{it.id==r.messageId}}?.messageId else null
-        if(target!=null){val index=timeline.indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==target}};if(index>=0){list.scrollToItem(index);vm.notificationShown();lastSeen=id}}
-        else if(id!=null&&id!=lastSeen&&timeline.isNotEmpty()){
-            if(id !in researchMessages || !readingOlder || lastSeen==null) list.showEndOf(timeline.lastIndex)
-            lastSeen=id
+        val unread=if(lastSeen==null)vm.companionReceipts.filter{r->r.readAt==null&&messages.any{m->m.id==r.messageId}}.map{it.messageId} else emptyList()
+        val newestUserId=messages.lastOrNull{it.mine}?.id
+        when(val anchor=ChatEntry.anchor(vm.notificationTarget,lastSeen,unread,newestUserId)){
+            is ChatEntryAnchor.Message->{
+                val index=timeline.indexOfFirst{it is ChatRow.Group&&it.value.messages.any{m->m.id==anchor.messageId}}
+                if(index>=0){
+                    withFrameNanos{}
+                    list.scrollToItem(index)
+                    vm.notificationShown()
+                    lastSeen=id
+                }
+            }
+            ChatEntryAnchor.Bottom->if(id!=null&&id!=lastSeen&&timeline.isNotEmpty()){
+                // First open, the user's own message, or resting at the bottom: follow the newest bubble.
+                // Only history browsing is spared from being yanked away.
+                if(lastSeen==null||messages.lastOrNull()?.mine==true||!readingOlder){
+                    if(messages.lastOrNull()?.mine==true)readingOlder=false
+                    list.showEndOf(timeline.lastIndex)
+                }
+                lastSeen=id
+            }
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -434,6 +474,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
         val capsuleTextHeight=with(androidx.compose.ui.platform.LocalDensity.current){MaterialTheme.typography.labelMedium.lineHeight.toDp()}
         val capsuleClearance=16.dp+maxOf(28.dp,capsuleTextHeight+8.dp)
+        // The research capsule clips the top of the list, so a bubble hidden under it must not count
+        // as seen. Shift the read-receipt viewport by exactly the same clearance.
+        val readViewport=remember(viewport,research,capsuleClearance,density){
+            if(research==null)viewport else viewport.copy(top=viewport.top+with(density){capsuleClearance.toPx()})
+        }
 
         ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{val p=it.localToWindow(Offset.Zero);viewport=Rect(p,it.size.toSize())}){
@@ -442,7 +487,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
             // The keyboard can finish opening after the turn state changes. Lazy items outside the shrunken viewport are disposed,
             // so the list itself keeps the latest unfinished turn's status and retry/cancel control at the bottom edge.
             LaunchedEffect(openTurn?.id,openTurn?.state,openTurn?.attempt,timeline.size){
-                if(jump==null&&openTurn!=null&&timeline.isNotEmpty()){withFrameNanos{};list.showEndOf(timeline.lastIndex)}
+                // A tapped notification owns the scroll position; never steal it for a pending turn.
+                if(jump==null&&vm.notificationTarget==null&&openTurn!=null&&timeline.isNotEmpty()){withFrameNanos{};list.showEndOf(timeline.lastIndex)}
             }
             LaunchedEffect(historyHeight) {
                 if(timeline.isNotEmpty() && (followPanelResize ?: (jump==null && openTurn!=null))) {
@@ -696,7 +742,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     }
                                     }
                                     if(message.mine)RelationshipParameterCard(vm,friend,message,parameterCards)
-                                    if(!message.mine)CompanionReadMarker(vm,message,bounds,viewport,viewedImage==null&&menu==null,message.id==latestRoleMessageId)
+                                    if(!message.mine)CompanionReadMarker(vm,message,bounds,readViewport,viewedImage==null&&menu==null,message.id==latestRoleMessageId)
                                     } } }
                                 }
                                 }
@@ -728,6 +774,46 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     }
                 }}
             }
+            // Right-bottom "back to the newest reply" control. It appears only after the list really
+            // leaves the bottom edge, so the last bubble's fractional offset never flashes it.
+            val awayFromBottom=ChatJumpBottom.visible(bottomDistance,jumpThresholdPx)
+            val jumpShown=awayFromBottom&&!selecting&&viewedImage==null&&menu==null
+            // Baseline = newest non-user row already present when this page opened. Only strictly newer
+            // rows count, so deleting the newest bubble never resurrects older ids as "new".
+            var incomingBaseline by remember(friend.id){mutableStateOf<Long?>(null)}
+            LaunchedEffect(friend.id,messages.isNotEmpty()){
+                if(incomingBaseline==null&&messages.isNotEmpty())
+                    incomingBaseline=messages.filterNot{it.mine}.maxOfOrNull{it.id}
+            }
+            val latestRowIndex by rememberUpdatedState(timeline.lastIndex)
+            val savedNew=incomingBaseline?.let{base->messages.count{!it.mine&&it.id>base}}?:0
+            // The turn still streaming has no saved row yet; once it lands the saved count replaces it,
+            // so one reply is never counted twice.
+            val streamingNew=if(pacedTurn!=null&&preview!=null&&openTurn?.assistantMessageId==null)1 else 0
+            val newCount=savedNew+streamingNew
+            // Only a real return to the bottom clears the badge. Opening the menu, entering multi-select
+            // or the full-screen viewer must not wipe it, and replies arriving meanwhile still count.
+            LaunchedEffect(awayFromBottom){
+                if(!awayFromBottom)incomingBaseline=messages.filterNot{it.mine}.maxOfOrNull{it.id}
+            }
+            ChatJumpToBottom(
+                visible=jumpShown,
+                newCount=newCount,
+                bottomInset=if(notice!=null)68.dp else 14.dp,
+                onJump={
+                    incomingBaseline=messages.filterNot{it.mine}.maxOfOrNull{it.id}
+                    val info=list.layoutInfo
+                    val lastVisible=info.visibleItemsInfo.lastOrNull()?.index?:0
+                    if(timeline.isNotEmpty())imageScope.launch{
+                        // Read the newest row again inside the coroutine: a reply may land mid-scroll.
+                        val target=latestRowIndex
+                        if(ChatJumpBottom.needsTeleport(lastVisible,target)){
+                            list.scrollToItem(ChatJumpBottom.teleportTarget(target))
+                        }
+                        list.animateScrollToItem(target)
+                        list.showEndOf(target)
+                    }
+                })
             ResearchOverlayHost(research,vm,Modifier.align(Alignment.TopCenter))
             notice?.let { (_, label) ->
                 val shape = RoundedCornerShape(50)
@@ -880,4 +966,56 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
     }
     viewedImage?.let{ChatMediaViewer(it){viewedImage=null}}
+}
+
+/**
+ * Warm-paper circle that widens into a light capsule while unseen replies wait below.
+ * Entering fades and lifts from 92% scale (never from zero) and the width change is interruptible.
+ */
+@Composable private fun BoxScope.ChatJumpToBottom(visible:Boolean,newCount:Int,bottomInset:androidx.compose.ui.unit.Dp,onJump:()->Unit){
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val liftPx=with(density){8.dp.roundToPx()}
+    val interaction=remember{MutableInteractionSource()}
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(if(pressed).94f else 1f,tween(100,easing=FastOutSlowInEasing),label="chat-jump-press")
+    val shape=RoundedCornerShape(50)
+    val chevronColor=GreenText
+    androidx.compose.animation.AnimatedVisibility(
+        visible=visible,
+        enter=androidx.compose.animation.fadeIn(tween(180,easing=FastOutSlowInEasing))+
+            androidx.compose.animation.scaleIn(tween(180,easing=FastOutSlowInEasing),initialScale=.92f)+
+            androidx.compose.animation.slideInVertically(tween(180,easing=FastOutSlowInEasing)){liftPx},
+        exit=androidx.compose.animation.fadeOut(tween(150))+
+            androidx.compose.animation.scaleOut(tween(150),targetScale=.92f)+
+            androidx.compose.animation.slideOutVertically(tween(150)){liftPx},
+        modifier=Modifier.align(Alignment.BottomEnd).padding(end=16.dp,bottom=bottomInset)
+    ){
+        Row(Modifier.height(48.dp).clickable(interactionSource=interaction,indication=null,onClick=onJump)
+            .semantics{contentDescription=if(newCount>0)"查看新消息并回到底部" else "回到底部"}
+            .testTag("chat-jump-bottom")
+            .padding(vertical=4.dp).scale(pressScale),
+            verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.height(40.dp).widthIn(min=40.dp).animateContentSize()
+                .shadow(5.dp,shape).clip(shape).background(Paper).border(1.dp,Line,shape)
+                .padding(horizontal=if(newCount>0)12.dp else 0.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                if(newCount>0){
+                    Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.tertiary,CircleShape))
+                    Spacer(Modifier.width(6.dp))
+                    Text(ChatJumpBottom.label(newCount),style=MaterialTheme.typography.labelMedium,color=GreenText,maxLines=1)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Canvas(Modifier.size(24.dp)){
+                    val s=size.width/24f
+                    val stroke=1.8f*s
+                    val cap=androidx.compose.ui.graphics.StrokeCap.Round
+                    val ink=chevronColor
+                    drawLine(ink,Offset(7f*s,8f*s),Offset(12f*s,13f*s),strokeWidth=stroke,cap=cap)
+                    drawLine(ink,Offset(12f*s,13f*s),Offset(17f*s,8f*s),strokeWidth=stroke,cap=cap)
+                    drawLine(ink,Offset(7f*s,13f*s),Offset(12f*s,18f*s),strokeWidth=stroke,cap=cap)
+                    drawLine(ink,Offset(12f*s,18f*s),Offset(17f*s,13f*s),strokeWidth=stroke,cap=cap)
+                }
+            }
+        }
+    }
 }
