@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -146,6 +147,26 @@ class ChatScrollAndJumpBottomAndroidTest {
         ui.waitUntil(10000){ui.onAllNodesWithText("新消息").fetchSemanticsNodes().isNotEmpty()}
         shot("jump-bottom-newmsg")
         ui.onNodeWithTag("chat-jump-bottom").assertIsDisplayed()
+        ui.onNodeWithTag("chat-jump-bottom").performClick()
+        ui.waitUntil(15000){!jumpBottomExists()}
+    }
+
+    /** A reply the user watched arrive at the bottom must not be re-labelled as new after scrolling up. */
+    @Test fun replySeenAtTheBottomStaysOutOfTheNewMessageCapsule(){
+        openChat()
+        runBlocking{
+            store().writableDatabase.execSQL("INSERT INTO messages(friend_id,body,mine,created) VALUES(?,?,0,?)",
+                arrayOf<Any>(role,"就在底端看到的回复。",System.currentTimeMillis()))
+        }
+        runBlocking{withContextMain{vm.refreshChat()}}
+        ui.waitUntil(10000){ui.onAllNodesWithText("就在底端看到的回复。").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitForIdle()
+
+        scrollUp()
+        ui.onNodeWithTag("chat-jump-bottom").assertIsDisplayed()
+        assertTrue("已在底端看过的回复不应计入新消息",
+            ui.onAllNodesWithText("新消息").fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithTag("chat-jump-bottom").assertContentDescriptionEquals("回到底部")
         ui.onNodeWithTag("chat-jump-bottom").performClick()
         ui.waitUntil(15000){!jumpBottomExists()}
     }

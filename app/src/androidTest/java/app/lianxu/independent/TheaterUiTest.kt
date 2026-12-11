@@ -19,8 +19,8 @@ class TheaterUiTest {
     private val cancelled=AtomicBoolean()
     private val supplements=AtomicInteger()
     @get:Rule(order=0) val fixture=MockChatFixture(clientFactory={object:TextChatClient{
-        override suspend fun stream(config:ModelConfig,key:String,request:TextChatRequest,onChunk:suspend(String)->Unit):TextChatResult{
-            onChunk("流式片段")
+        override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult{
+            onEvent(TextStreamEvent.Content("流式片段"))
             return complete(config,key,request)
         }
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{

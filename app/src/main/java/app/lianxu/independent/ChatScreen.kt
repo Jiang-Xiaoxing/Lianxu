@@ -781,9 +781,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
             // Baseline = newest non-user row already present when this page opened. Only strictly newer
             // rows count, so deleting the newest bubble never resurrects older ids as "new".
             var incomingBaseline by remember(friend.id){mutableStateOf<Long?>(null)}
+            val latestIncomingId=messages.filterNot{it.mine}.maxOfOrNull{it.id}
             LaunchedEffect(friend.id,messages.isNotEmpty()){
-                if(incomingBaseline==null&&messages.isNotEmpty())
-                    incomingBaseline=messages.filterNot{it.mine}.maxOfOrNull{it.id}
+                if(incomingBaseline==null&&messages.isNotEmpty())incomingBaseline=latestIncomingId
             }
             val latestRowIndex by rememberUpdatedState(timeline.lastIndex)
             val savedNew=incomingBaseline?.let{base->messages.count{!it.mine&&it.id>base}}?:0
@@ -791,10 +791,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
             // so one reply is never counted twice.
             val streamingNew=if(pacedTurn!=null&&preview!=null&&openTurn?.assistantMessageId==null)1 else 0
             val newCount=savedNew+streamingNew
-            // Only a real return to the bottom clears the badge. Opening the menu, entering multi-select
-            // or the full-screen viewer must not wipe it, and replies arriving meanwhile still count.
-            LaunchedEffect(awayFromBottom){
-                if(!awayFromBottom)incomingBaseline=messages.filterNot{it.mine}.maxOfOrNull{it.id}
+            // Staying at the bottom keeps the baseline current: a reply the user watched arrive must not
+            // turn into "new messages" the moment the keyboard shrinks the viewport. Opening the menu,
+            // entering multi-select or the full-screen viewer still keeps the badge untouched.
+            LaunchedEffect(awayFromBottom,latestIncomingId){
+                if(!awayFromBottom)incomingBaseline=latestIncomingId
             }
             ChatJumpToBottom(
                 visible=jumpShown,

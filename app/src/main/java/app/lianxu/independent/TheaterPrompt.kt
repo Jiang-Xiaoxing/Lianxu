@@ -56,7 +56,10 @@ internal class TheaterModel(private val repo:TheaterRepository,private val acces
         val (prompts,memories)=repo.material(if(summary)session.copy(settings=session.settings.copy(useMemory=false)) else session)
         val config=credential.config
         val request=TheaterPrompt.build(friend,session,prompts,memories,history,action,input,config.contextTokens,config.outputTokens)
-        val result=if(action==TheaterAction.PLAY && config.streamReplies)client.stream(config,credential.key,request,chunk)
+        // streamEvents keeps the real reply text: the legacy stream(...) call returns the
+        // "stream-complete" placeholder for tool-less requests, which used to be saved as the scene.
+        val result=if(action==TheaterAction.PLAY && config.streamReplies)
+                client.streamEvents(config,credential.key,request){event->if(event is TextStreamEvent.Content)chunk(event.text)}
             else client.complete(config,credential.key,request)
         currentCoroutineContext().ensureActive()
         check(if(summary)access.memoryCurrent(credential.stamp) else access.current(ModelPurpose.CHAT,credential.stamp)){"模型配置已变更，请重试"}

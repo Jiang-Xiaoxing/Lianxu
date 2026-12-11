@@ -18,7 +18,8 @@ class TheaterStorageTest {
                 }
             }
             Store(context,name).use{store->
-                assertEquals(26,store.readableDatabase.version)
+                // Reopening an old database must migrate straight to the current schema version (v28).
+                assertEquals(28,store.readableDatabase.version)
                 val repo=ProcessingRepository(store)
                 val theater=TheaterRepository(repo)
                 val memory=StoredMemory("main","a",MemoryCategory.STATE_FACT,"日常资料",manual=true,about=MemoryAbout.USER)
