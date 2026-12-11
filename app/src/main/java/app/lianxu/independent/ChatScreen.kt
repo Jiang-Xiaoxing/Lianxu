@@ -399,6 +399,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
         else LaunchedEffect(selected,batches){receiptMessage=null;memoryBatch=null}
     }
     val time=remember{SimpleDateFormat("HH:mm",Locale.getDefault())}
+    // 本页会话里新落库的查资料回复逐条冒出来；页面打开时已有的历史回复直接完整显示。
+    val researchOpenedAt=remember(friend.id){System.currentTimeMillis()}
+    val researchShown=remember(friend.id){mutableStateMapOf<Long,Int>()}
+    val researchReduced=rememberReducedMotion()
     // The attempt owns delivered bubbles, so switching pages never releases an unseen tail.
     val pacedTurn=preview?.turnId
     var pacedShown by remember(friend.id,preview?.turnId,preview?.attempt,preview?.sticker){mutableIntStateOf(preview?.visible?:0)}
@@ -465,9 +469,17 @@ private suspend fun LazyListState.showEndOf(index:Int){
             if(vm.page=="chat") TheaterEntry(vm,friend)
             IconButton(onClick={vm.open("detail",friend.id)},modifier=Modifier.size(UiSpace.action).testTag("chat-role-detail").semantics{contentDescription="角色资料"}){ControlIcon("more")}
         }
-        val recentTask=visibleResearch(vm.researchRows.filterNot{it.message in deletedIds},friend.id)
+        val liveRows=remember(vm.researchRows,deletedIds){vm.researchRows.filterNot{it.message in deletedIds}}
+        val recentTask=visibleResearch(liveRows,friend.id)
         var visibleReceipt by remember(recentTask?.id,recentTask?.message){mutableStateOf(false)}
-        val research=recentTask?.takeIf{it.running || it.message==0L || (readingOlder && !visibleReceipt)}
+        val research=recentTask?.takeIf{it.running || it.failed || it.message==0L || (readingOlder && !visibleReceipt)}
+    // 气泡还在一句句冒的时候，时间戳先不出现，避免首帧闪一下。
+    fun researchPacingPending(m:Message):Boolean{
+        val total=ResearchPacing.total(m.text)
+        val shown=researchShown[m.id]
+        if(shown!=null)return shown<total
+        return total>1 && ResearchPacing.paced(researchMessages[m.id],researchOpenedAt,researchReduced,selecting)
+    }
         fun receiptBounds(id:Long):Modifier = if(recentTask?.message!=id) Modifier else Modifier.onGloballyPositioned{
             val pos=it.localToWindow(Offset.Zero)
             if(!viewport.isEmpty && Rect(pos,it.size.toSize()).overlaps(viewport))visibleReceipt=true
@@ -620,7 +632,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 Column(horizontalAlignment=Alignment.Start,verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                                     if(!receipt.isEmpty) ReceiptChip(receipt,"reply-receipt-"+single.id,
                                                         Modifier.padding(top=2.dp).widthIn(max=width).then(receiptBounds(single.id))){receiptMessage=single.id}
-                                                    if(row.showTime) Text(time.format(Date(single.created)),Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
+                                                    if(row.showTime && !researchPacingPending(single)) Text(time.format(Date(single.created)),Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
                                                 }
                                             }
                                         }
@@ -723,7 +735,16 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                         message.sticker?.let{st->StickerArt(vm.processing.store,st.hash,st.summary,Modifier.size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(st.summary,"sticker").testTag("sticker-message-"+message.id),360)}
                                         message.image?.let{ref->MessagePicture(vm,ref){data->openMedia(data,ref.mime)}}
                                         val segments=if(message.text.isBlank())emptyList()else ChatBubbleSegments.forMessage(message.text,message.mine)
-                                        segments.forEachIndexed{index,segment->
+                                        val pacedResearch=ResearchPacing.paced(researchMessages[message.id],researchOpenedAt,researchReduced,selecting)
+                                        val shownSegments=if(pacedResearch)researchShown[message.id]?:ResearchPacing.initial(segments.size) else segments.size
+                                        LaunchedEffect(pacedResearch,message.id,shownSegments,segments.size,lifecycleState){
+                                            if(!pacedResearch||segments.size<=1)return@LaunchedEffect
+                                            if(researchShown[message.id]==null)researchShown[message.id]=shownSegments
+                                            if(shownSegments>=segments.size||!vm.isReadingChat(friend.id))return@LaunchedEffect
+                                            kotlinx.coroutines.delay(ReplyPacing.waitBefore(shownSegments,segments))
+                                            researchShown[message.id]=ResearchPacing.advance(shownSegments,segments.size)
+                                        }
+                                        segments.take(shownSegments).forEachIndexed{index,segment->
                                             val face = if (replyQuote == null) {
                                                 Modifier.clip(shape).background(if (group.mine) ChatUserBubble else ChatRoleBubble)
                                                     .background(colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in highlightIds)highlightAlpha else 0f)).padding(UiSpace.bubble)
@@ -737,8 +758,17 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     }
                                     if(!message.mine) {
                                         val receipt=rememberReplyReceipt(voiceTurn?.toolActivities.orEmpty(),researchMessages[message.id],attached[message.id].orEmpty())
-                                        if(!receipt.isEmpty) ReceiptChip(receipt,"reply-receipt-"+message.id,
-                                            Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
+                                        val paced=ResearchPacing.paced(researchMessages[message.id],researchOpenedAt,researchReduced,selecting)
+                                        val total=ResearchPacing.total(message.text)
+                                        val shown=if(paced)researchShown[message.id]?:ResearchPacing.initial(total) else total
+                                        if(!receipt.isEmpty && shown>=total) {
+                                            // 只有本页新到的查资料回复才淡入；历史消息滚过去不该闪一下。
+                                            if(paced) SoftReveal(researchReduced) {
+                                                ReceiptChip(receipt,"reply-receipt-"+message.id,
+                                                    Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
+                                            } else ReceiptChip(receipt,"reply-receipt-"+message.id,
+                                                Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
+                                        }
                                     }
                                     }
                                     if(message.mine)RelationshipParameterCard(vm,friend,message,parameterCards)
@@ -746,7 +776,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     } } }
                                 }
                                 }
-                                if(row.showTime)Text(time.format(Date(group.messages.last().created)),Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
+                                if(row.showTime && !researchPacingPending(group.messages.last()))Text(time.format(Date(group.messages.last().created)),Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
                             }
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
@@ -815,7 +845,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         list.showEndOf(target)
                     }
                 })
-            ResearchOverlayHost(research,vm,Modifier.align(Alignment.TopCenter))
+            ResearchOverlayHost(research,friend.id,liveRows,vm,Modifier.align(Alignment.TopCenter))
             notice?.let { (_, label) ->
                 val shape = RoundedCornerShape(50)
                 val surface = if (Paper.luminance() < .5f) colors.surfaceContainerHigh else Paper

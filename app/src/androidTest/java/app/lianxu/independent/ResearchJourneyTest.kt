@@ -47,11 +47,12 @@ class ResearchJourneyTest {
                 check(config.id=="helper" && request.messages.size==2 && "晚饭" !in request.messages.last().content)
                 return TextChatResult.Success(finding)
             }
-            if(system.startsWith("[research.unavailable]")){
-                return if(modelOffline) TextChatResult.Failure(ChatFailure.NETWORK) else TextChatResult.Success("我刚才没能连上书店的资料，等会儿再看看。")
-            }
-            if(system.startsWith("[research.reply]")){
-                if(empty)return TextChatResult.Success("我翻了一遍，还没找到书店的营业时间。")
+            val note=request.researchNote()
+            if(note!=null){
+                if(ResearchReply.MISS in note){
+                    return if(modelOffline) TextChatResult.Failure(ChatFailure.NETWORK) else TextChatResult.Success("我刚才没能连上书店的资料，等会儿再看看。")
+                }
+                if(ResearchReply.EMPTY in note)return TextChatResult.Success("我翻了一遍，还没找到书店的营业时间。")
                 check(config.id=="fixture");if(finalFails)error("合成回复故障");return TextChatResult.Success(finding)
             }
             val input=request.latestUserText()
@@ -110,7 +111,8 @@ class ResearchJourneyTest {
         ui.onNodeWithTag("research-capsule").assertIsDisplayed();shot("02-running")
         ui.onNodeWithTag("research-capsule").performClick()
         ui.onNodeWithTag("research-process").assertIsDisplayed();shot("03-process")
-        ui.onNodeWithTag("research-capsule").performClick()
+        ui.onNodeWithTag("research-collapse").performClick()
+        ui.onNodeWithTag("research-capsule").assertIsDisplayed()
         send("晚饭吃什么好");send("那我们吃番茄炒蛋")
         assertEquals(1,vm.researchRows.count{it.role==role})
         gate.complete(Unit)
@@ -235,7 +237,7 @@ class ResearchJourneyTest {
         send(question)
         ui.waitUntil(12000){entered.isCompleted}
         ui.onNodeWithTag("research-capsule").performClick()
-        ui.onNodeWithText("取消这次查询").performClick()
+        ui.onNodeWithText("取消").performClick()
         ui.waitUntil(20000){vm.researchRows.any{it.state=="cancelled" && it.message>0}}
         ui.onNodeWithTag("research-notice-cancelled").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("已取消这次查询").assertExists()

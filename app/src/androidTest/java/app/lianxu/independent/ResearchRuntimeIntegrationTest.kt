@@ -95,9 +95,9 @@ class ResearchRuntimeIntegrationTest {
             ledger.finish(turn.id,1,"我去查一下，查到后告诉你。")
             assertTrue(ResearchRuntime.run(store,vault,id))
             val guide=capturedGuides.single()
-            assertTrue(guide.startsWith("[research.unavailable] 你是姜晚星。"))
+            assertTrue(guide.startsWith("[角色定义]"))
             assertTrue("姜晚星是住在海边的独立插画师，平时爱画速写。" in guide)
-            assertTrue("平时称呼：小星" in guide)
+            assertTrue("平时希望你叫对方：小星" in guide)
             assertTrue("轻松直爽，句尾爱带一点俏皮。" in guide)
             assertTrue("说话简洁利落，喜欢顺口关心对方。" in guide)
         } finally {
@@ -144,8 +144,8 @@ class ResearchRuntimeIntegrationTest {
             val id=tasks.submit(turn,"书展几点开门","online-source",stamp){true}
             ledger.finish(turn.id,1,"我去查一下。")
             assertTrue(ResearchRuntime.run(store,vault,id))
-            val replyGuide=capturedGuides.single { it.startsWith("[research.reply]") }
-            assertTrue("平时称呼：小星" in replyGuide)
+            val replyGuide=capturedGuides.single { !it.startsWith("[research.review]") }
+            assertTrue("平时希望你叫对方：小星" in replyGuide)
             assertTrue("口语松弛自然，喜欢分短句。" in replyGuide)
             assertTrue("聊完资料顺口问一句要不要一起去。" in replyGuide)
         } finally {
