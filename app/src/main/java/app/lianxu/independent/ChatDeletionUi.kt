@@ -42,16 +42,18 @@ internal val ChatDeleteInk:Color @Composable get() =
     Surface(color=ChatBarBackground){
         Column {
             HorizontalDivider(thickness=.5.dp,color=Line)
-            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("点任意气泡可继续增减",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=Muted)
+            // One full-width warm-red pill: no trailing hint copy, everything the bar needs is the action.
+            Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp)){
                 val red=ChatDeleteInk
-                Button(delete,Modifier.testTag("chat-delete-selected"),enabled=count>0&&!busy,
-                    colors=ButtonDefaults.buttonColors(containerColor=red.copy(alpha=.10f),contentColor=red,
+                val enabled=count>0&&!busy
+                Button(delete,Modifier.fillMaxWidth().height(42.dp).testTag("chat-delete-selected"),enabled=enabled,
+                    shape=RoundedCornerShape(50),
+                    contentPadding=PaddingValues(horizontal=16.dp),
+                    colors=ButtonDefaults.buttonColors(containerColor=red.copy(alpha=.11f),contentColor=red,
                         disabledContainerColor=Line.copy(alpha=.35f),disabledContentColor=Muted)){
-                    MenuIcon("delete",if(count>0&&!busy)red else Muted)
+                    MenuIcon("delete",if(enabled)red else Muted)
                     Spacer(Modifier.width(6.dp))
-                    Text("删除所选 ($count)")
+                    Text("删除所选 ($count)",fontWeight=FontWeight.Medium)
                 }
             }
         }
@@ -89,40 +91,72 @@ internal val ChatDeleteInk:Color @Composable get() =
 @Composable internal fun ChatDeleteDialog(plan:ChatDeletion,batch:Boolean,busy:Boolean,dismiss:()->Unit,confirm:(Boolean)->Unit){
     var deleteMemories by remember(plan.stamp){mutableStateOf(true)}
     val deletable=plan.memories.count{!it.manual&&!it.locked}
-    AlertDialog(onDismissRequest={if(!busy)dismiss()},modifier=Modifier.testTag("chat-delete-dialog"),
-        shape=RoundedCornerShape(22.dp),containerColor=Paper,titleContentColor=Ink,textContentColor=Muted,
-        title={Text(when {
-            !batch -> if(plan.hasBubbleEdits) "删除这条气泡？" else "删除这条消息？"
-            plan.hasBubbleEdits && plan.hasWholeDeletes -> "删除所选 ${plan.selectedCount} 条内容？"
-            plan.hasBubbleEdits -> "删除所选 ${plan.selectedCount} 条气泡？"
-            else -> "删除所选 ${plan.selectedCount} 条消息？"
-        },fontWeight=FontWeight.SemiBold)},
-        text={
-            if(plan.memories.isEmpty())Text("删除后无法恢复。")
-            else Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                Text("以下记忆来自这些消息：")
-                val shape=RoundedCornerShape(12.dp)
-                Column(Modifier.fillMaxWidth().heightIn(max=168.dp).clip(shape).background(Chrome).border(.5.dp,Line,shape)
-                    .verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    plan.memories.forEach { memory ->
-                        Row(horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                            Text("•",color=Muted)
-                            Column {
-                                Text(memory.text,color=Ink,style=MaterialTheme.typography.bodyMedium)
-                                if(memory.manual||memory.locked)Text(
-                                    if(memory.manual&&memory.locked)"人工锁定 · 保留" else if(memory.locked)"锁定 · 保留" else "人工 · 保留",
-                                    color=Muted,style=MaterialTheme.typography.labelSmall)
+    val title=when {
+        !batch -> if(plan.hasBubbleEdits) "删除这条气泡？" else "删除这条消息？"
+        plan.hasBubbleEdits && plan.hasWholeDeletes -> "删除所选 ${plan.selectedCount} 条内容？"
+        plan.hasBubbleEdits -> "删除所选 ${plan.selectedCount} 条气泡？"
+        else -> "删除所选 ${plan.selectedCount} 条消息？"
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest={if(!busy)dismiss()},
+        properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+        // Tight warm-paper card instead of the default Material dialog: one compact title, one
+        // optional memory block and two even pills, with no 24sp heading or button-strip padding.
+        // widthIn must come before fillMaxWidth, or fillMaxWidth pins the window width and the cap is ignored.
+        Surface(Modifier.widthIn(max=296.dp).fillMaxWidth().testTag("chat-delete-dialog"),
+            shape=RoundedCornerShape(22.dp),color=Paper,
+            border=androidx.compose.foundation.BorderStroke(1.dp,Line),shadowElevation=6.dp){
+            Column(Modifier.padding(start=20.dp,end=20.dp,top=20.dp,bottom=16.dp)){
+                Text(title,Modifier.fillMaxWidth(),style=MaterialTheme.typography.titleSmall,
+                    fontWeight=FontWeight.SemiBold,color=Ink,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                if(plan.memories.isEmpty()){
+                    Spacer(Modifier.height(8.dp))
+                    Text("删除后无法恢复。",Modifier.fillMaxWidth(),style=MaterialTheme.typography.bodySmall,
+                        color=Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                }else{
+                    Spacer(Modifier.height(10.dp))
+                    Text("以下记忆来自这些消息：",style=MaterialTheme.typography.bodySmall,color=Muted)
+                    Spacer(Modifier.height(8.dp))
+                    val cardShape=RoundedCornerShape(14.dp)
+                    Column(Modifier.fillMaxWidth().heightIn(max=156.dp).clip(cardShape).background(Chrome)
+                        .border(.5.dp,Line,cardShape).verticalScroll(rememberScrollState()).padding(12.dp),
+                        verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        plan.memories.forEach { memory ->
+                            Row(horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                                Text("•",color=Muted)
+                                Column {
+                                    Text(memory.text,color=Ink,style=MaterialTheme.typography.bodyMedium)
+                                    if(memory.manual||memory.locked)Text(
+                                        if(memory.manual&&memory.locked)"人工锁定 · 保留" else if(memory.locked)"锁定 · 保留" else "人工 · 保留",
+                                        color=Muted,style=MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    if(deletable>0)Row(Modifier.fillMaxWidth().heightIn(min=42.dp)
+                        .toggleable(deleteMemories,enabled=!busy,role=Role.Checkbox){deleteMemories=it}
+                        .testTag("chat-delete-memory-option"),verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(deleteMemories,onCheckedChange=null,enabled=!busy)
+                        Spacer(Modifier.width(9.dp))
+                        Text("同时删除这 $deletable 条相关记忆",color=Ink,style=MaterialTheme.typography.bodyMedium)
+                    }else Text("人工或锁定的记忆会保留，并留待核对。",color=Muted,style=MaterialTheme.typography.bodySmall)
                 }
-                if(deletable>0)Row(Modifier.fillMaxWidth().heightIn(min=42.dp).toggleable(deleteMemories,enabled=!busy,role=Role.Checkbox){deleteMemories=it}
-                    .testTag("chat-delete-memory-option"),verticalAlignment=Alignment.CenterVertically){
-                    Checkbox(deleteMemories,onCheckedChange=null,enabled=!busy)
-                    Spacer(Modifier.width(9.dp))
-                    Text("同时删除这 $deletable 条相关记忆",color=Ink)
-                }else Text("人工或锁定的记忆会保留，并留待核对。",color=Muted,style=MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(18.dp))
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Surface(onClick=dismiss,enabled=!busy,
+                        modifier=Modifier.weight(1f).height(42.dp).testTag("chat-delete-cancel"),
+                        shape=RoundedCornerShape(50),color=Chrome,contentColor=Ink){
+                        Box(contentAlignment=Alignment.Center){Text("取消",style=MaterialTheme.typography.bodyMedium,color=Ink)}
+                    }
+                    Surface(onClick={confirm(deletable>0&&deleteMemories)},enabled=!busy,
+                        modifier=Modifier.weight(1f).height(42.dp).testTag("chat-delete-confirm"),
+                        shape=RoundedCornerShape(50),color=ChatDeleteInk.copy(alpha=.12f),contentColor=ChatDeleteInk){
+                        Box(contentAlignment=Alignment.Center){
+                            Text("删除",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,color=ChatDeleteInk)
+                        }
+                    }
+                }
             }
-        },dismissButton={TextButton(dismiss,enabled=!busy,modifier=Modifier.testTag("chat-delete-cancel")){Text("取消",color=Muted)}},
-        confirmButton={TextButton({confirm(deletable>0&&deleteMemories)},enabled=!busy,modifier=Modifier.testTag("chat-delete-confirm")){Text("删除",color=ChatDeleteInk)}})
+        }
+    }
 }

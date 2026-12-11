@@ -158,7 +158,9 @@ class ChatDeletionUiTest {
 
         tag("chat-menu-select").performClick()
         tag("chat-selection-count").assertTextEquals("已选 1 条")
-        ui.onNodeWithText("点任意气泡可继续增减").assertIsDisplayed()
+        // The bar is a single full-width pill now; the old trailing hint is gone.
+        tag("chat-delete-selected").assertIsDisplayed()
+        ui.onAllNodesWithText("点任意气泡可继续增减").assertCountEquals(0)
         tag("chat-select-$replyId-text-1").assertIsOn()
         tag("chat-select-$replyId-text-0").assertIsOff()
         tag("chat-input-bar").assertDoesNotExist()
@@ -175,7 +177,8 @@ class ChatDeletionUiTest {
         ui.onNodeWithText("周六一起去海边散步。").assertIsDisplayed()
         ui.onNodeWithText("人工锁定 · 保留").assertIsDisplayed()
         tag("chat-delete-memory-option").assertIsOn()
-        if (captureMode == "dark") shot("confirm-memory")
+        // Captured in the same light run as the other evidence shots.
+        shot("confirm-memory")
         tag("chat-delete-memory-option").performClick().assertIsOff()
         tag("chat-delete-cancel").performClick()
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
@@ -250,7 +253,8 @@ class ChatDeletionUiTest {
         hold(plainId, segment = 1)
         tag("chat-menu-select").performClick()
         tag("chat-selection-count").assertTextEquals("已选 1 条")
-        ui.onNodeWithText("点任意气泡可继续增减").assertIsDisplayed()
+        tag("chat-delete-selected").assertIsDisplayed()
+        ui.onAllNodesWithText("点任意气泡可继续增减").assertCountEquals(0)
         tag("chat-select-$plainId-text-0").assertIsOff()
         tag("chat-select-$plainId-text-1").assertIsOn()
         tag("chat-select-$plainId-text-2").assertIsOff()
