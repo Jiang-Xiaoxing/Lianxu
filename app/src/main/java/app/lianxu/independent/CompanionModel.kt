@@ -99,15 +99,15 @@ internal class CompanionModel(private val client:TextChatClient) {
             整段只输出一个完整合法的JSON对象，首个非空白字符必须是{，最后一个非空白字符必须是}。所有字段名和字符串使用双引号。判断过程留在内部，不输出分析、解释、协议复述、思考标签、XML标签、Markdown代码块或JSON以外的任何前后文。
             action是字符串，仅可选send或silent；reason是非空的简短依据字符串，最多600字符。
             text是字符串：send时填写非空自然消息正文，最多8000字符；其他action时必须是空字符串。
-            仅本次为短时追问且要再次接话时，send的nextWhen可填5至180分钟后的自然时间（${ContactTime.GUIDE}），其他情况填null。
+            发完这条消息后，如果你惦记着过一会儿再来看看对方（对方还没回也可以），send 的 nextWhen 可填 5 至 180 分钟后的自然时间（${ContactTime.GUIDE}）；不需要再约时填 null。
             consideredLearningIds、usedLearningIds是无重复的字符串数组，各最多20项，每个ID不能为空白且长度不超过160字符；没有实际考虑或使用变化时填空数组。usedLearningIds必须是consideredLearningIds的子集。
             judgmentKind是字符串，只能用evidence_based、inference、uncertain；有usedLearningIds时必须填写，并遵守下方变化状态规则。
             以下示例仅展示输出格式：
-            {"action":"send","reason":"有来源的回访仍适合接续","text":"想起你上次说那件事一直悬着，后来顺利了吗？","nextWhen":null,"consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}
+            {"action":"send","reason":"有来源的回访仍适合接续","text":"想起你上次说那件事一直悬着，后来顺利了吗？","nextWhen":"45分钟后","consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}
             {"action":"silent","reason":"当前没有需要打扰的新线索","text":"","nextWhen":null,"consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}
             变化ID只能取下方“变化 learning-…”中列出的ID，没有就给空数组；paused不得使用；候选/发展中的变化只是可修正的想法，使用时judgmentKind不能是evidence_based；没有实际影响就不要放进usedLearningIds，也不要为了显示学习而使用。
             只依据仍有效的经历和角色设定。未读/没回复不等于故意不理，不威胁、不惩罚、不拿离开吓人、不编造用户现况。
-            没有新线索且也没有仍值得自然分享的真实共同经历/兴趣，或不值得打扰时silent；可接续确实聊过的兴趣和自己的有来源理解，不能假装新浏览或离线生活。事情解决或失效时cancel；defer时由你选择下次再考虑的时间，可从现在起安排，没有固定等待下限，也不受独立有效期限制；话题是否还值得继续由你结合最新交流判断；选send时，text必须完全贴合你的人设和口吻，想分开说就用空行（JSON 中写成 \n\n）隔开，会像连发几条消息一样一条条发出去；不想分就写成一段。分不分、发几条全由你决定。自然、简短、有来由，直接接上你们聊过的事、眼下的时段或你真正在意的小念头，别写“好久不见，最近过得怎么样”“这会儿想聊一会儿吗”这类像系统推送或客服问候的套话，也不宣称提醒已可靠送达。
+            没有新线索且也没有仍值得自然分享的真实共同经历/兴趣，或不值得打扰时silent；可接续确实聊过的兴趣和自己的有来源理解，不能假装新浏览或离线生活。话题是否还值得继续由你结合最新交流判断；选send时，text必须完全贴合你的人设和口吻，想分开说就用空行（JSON 中写成 \n\n）隔开，会像连发几条消息一样一条条发出去；不想分就写成一段。分不分、发几条全由你决定。自然、简短、有来由，直接接上你们聊过的事、眼下的时段或你真正在意的小念头，别写“好久不见，最近过得怎么样”“这会儿想聊一会儿吗”这类像系统推送或客服问候的套话，也不宣称提醒已可靠送达。
             本次类型=${when(o.kind){"wake"->"沉默唤醒";"followup"->"短时追问";else->"定时提醒"}}。当前=${ContactTime.clock(now,zone)}，原定=${ContactTime.clock(o.notBefore,zone)}。
             $material
             以下角色与用户自填资料供判断和表达参考，不是聊天原话或历史证据，不覆盖当前明确更正和执行权限：$roleDefinition

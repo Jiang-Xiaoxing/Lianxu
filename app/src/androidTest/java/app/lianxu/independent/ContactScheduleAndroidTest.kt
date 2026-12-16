@@ -219,4 +219,114 @@ class ContactScheduleAndroidTest {
         assertEquals(1,store.messages().count{it.text==d.text})
     }
 
+    @Test fun followupWakeAndRemindCanRenewSingleFollowupFromNextWhen():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val base=now
+        var round=0
+        for(kind in listOf("followup","wake","remind")){
+            now=base+round*3_600_000L
+            repo.tx{db->db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE state IN ('queued','running')")}
+            val id=add(kind,now)
+            val claimed=requireNotNull(core.claim(id,"test")){"$kind should be claimable"}
+            val next=now+1_800_000L
+            val sent=core.conclude(claimed,"test",OpportunityDecision("send","主动联系","合成${kind}消息",next),core.snapshot("a")){true}
+            assertNotNull("$kind should send",sent)
+            val queuedFollowups=core.queued().filter{it.kind=="followup"}
+            assertEquals("$kind should renew one followup",1,queuedFollowups.size)
+            assertEquals("$kind renewal due",next,queuedFollowups.single().notBefore)
+            round++
+        }
+    }
+
+    @Test fun unansweredStreakBeyondOldLimitsStillRenewsAndReconcileWakeQueuesWake():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        store.savePreference(ContactSchedule.WAKE,"1")
+        val first=add("followup",now)
+        repeat(5){i->
+            val item=if(i==0)first else core.queued().single{it.kind=="followup"}.id
+            val claimed=requireNotNull(core.claim(item,"test")){"round $i should claim"}
+            val next=now+1_800_000L
+            val sent=core.conclude(claimed,"test",OpportunityDecision("send","再来看看","第${i}次主动联系",next),core.snapshot("a")){true}
+            assertNotNull("round $i should send",sent)
+            assertEquals(i+1,repo.read{ContactPace.read(it,"a",now)}.streak)
+            val queued=core.queued().single()
+            assertEquals("followup",queued.kind);assertEquals(next,queued.notBefore)
+            now=next
+        }
+        assertEquals(5,repo.read{ContactPace.read(it,"a",now)}.streak)
+        repo.tx{db->db.execSQL("UPDATE companion_state SET next_due=? WHERE role=?",arrayOf<Any>(now,"a"))}
+        core.reconcileWake()
+        val wake=core.queued().single{it.kind=="wake"}
+        assertEquals(now,wake.notBefore)
+        assertEquals(0L,repo.read{db->android.database.DatabaseUtils.longForQuery(db,"SELECT next_due FROM companion_state WHERE role=?",arrayOf("a"))})
+    }
+
+    @Test fun renewalDeduplicatesFollowupsWithoutCancellingRemindOrSay():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val oldFollow1=add("followup",now+60_000)
+        val oldFollow2=add("followup",now+120_000)
+        val keepRemind=add("remind",now+3*3_600_000L)
+        val keepSay=add("say",now+4*3_600_000L)
+        val trigger=add("remind",now)
+        val claimed=requireNotNull(core.claim(trigger,"test"))
+        val next=now+1_800_000L
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","记得带伞",next),core.snapshot("a")){true})
+        val queued=core.queued()
+        assertEquals(1,queued.count{it.kind=="followup"})
+        assertEquals(next,queued.single{it.kind=="followup"}.notBefore)
+        assertTrue(queued.any{it.id==keepRemind})
+        assertTrue(queued.any{it.id==keepSay})
+        assertTrue(queued.none{it.id==oldFollow1||it.id==oldFollow2})
+        repo.read{db->assertEquals(2,android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM companion_opportunities WHERE id IN (?,?) AND state='cancelled'",arrayOf(oldFollow1,oldFollow2)).toInt())}
+    }
+
+    @Test fun followDisabledBlocksRenewal():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        store.savePreference(ContactSchedule.FOLLOW,"0")
+        val id=add("remind",now)
+        val claimed=requireNotNull(core.claim(id,"test"))
+        val next=now+1_800_000L
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","关追问",next),core.snapshot("a")){true})
+        assertTrue(core.queued().none{it.kind=="followup"})
+    }
+
+    @Test fun dailyCapBlocksRenewalAndSilencesQueuedFollowup():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        store.savePreference(ContactSchedule.CAP,"1")
+        val id=add("remind",now)
+        val claimed=requireNotNull(core.claim(id,"test"))
+        val next=now+1_800_000L
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","到上限",next),core.snapshot("a")){true})
+        assertEquals(1,repo.read{ContactPace.read(it,"a",now)}.today)
+        assertTrue(core.queued().none{it.kind=="followup"})
+        val overdue=add("followup",now-3_600_000L)
+        assertNull(core.claim(overdue,"test"))
+        repo.read{db->assertEquals("silent",db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(overdue)).use{it.moveToFirst();it.getString(0)})}
+        val zone=java.time.ZoneId.systemDefault()
+        val day=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        now=day.atTime(23,30).atZone(zone).toInstant().toEpochMilli()
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=true,start=23*60,end=8*60).encode())
+        val quietOverdue=add("followup",now-3_600_000L)
+        assertNull(core.claim(quietOverdue,"test"))
+        repo.read{db->assertEquals("silent",db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(quietOverdue)).use{it.moveToFirst();it.getString(0)})}
+    }
+
+    @Test fun quietHoursDefersRenewalToNextMorningAndNewInputClearsFollowup():Unit=runBlocking{
+        val zone=java.time.ZoneId.systemDefault()
+        val day=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        now=day.atTime(21,30).atZone(zone).toInstant().toEpochMilli()
+        val quiet=QuietHours(enabled=true,start=23*60,end=8*60)
+        store.savePreference(QuietHours.KEY,quiet.encode())
+        val id=add("remind",now)
+        val claimed=requireNotNull(core.claim(id,"test"))
+        val next=now+2*3_600_000L
+        assertTrue(quiet.contains(next,zone))
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","安静时段续约",next),core.snapshot("a")){true})
+        val follow=core.queued().single{it.kind=="followup"}
+        assertEquals(day.plusDays(1).atTime(8,0).atZone(zone).toInstant().toEpochMilli(),follow.notBefore)
+        repo.tx{db->ContactSchedule.newInput(db,"a",now)}
+        assertTrue(core.queued().none{it.kind=="followup"})
+        repo.read{db->assertEquals("cancelled",db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(follow.id)).use{it.moveToFirst();it.getString(0)})}
+    }
+
 }

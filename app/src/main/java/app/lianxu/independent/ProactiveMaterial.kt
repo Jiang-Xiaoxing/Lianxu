@@ -36,7 +36,7 @@ internal object ProactiveMaterial {
         }
         val own=ownReason(o)
         if(o.kind=="wake")append("[沉默唤醒] 根据近期对话，自然开启话题。\n")
-        else if(o.kind=="followup")append("[短时追问] 接续对方上一轮聊天。\n")
+        else if(o.kind=="followup")append("[短时追问] 顺着最近的对话或你刚发过的关心自然接续。\n")
         else if(o.kind=="remind")append("[定时提醒] ").append(own).append('\n')
         else if(o.id.startsWith("daily:manual:"))append("[用户留下的联系时间] ").append(own).append('\n')
         else if(o.id.startsWith("daily:"))append("[今天排下的念头] ").append(own).append('\n')

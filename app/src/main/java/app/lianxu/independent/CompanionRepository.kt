@@ -493,9 +493,8 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val due=when {
             o.kind=="history" || o.kind=="say" -> return false
             o.expiresAt>0 && at>=o.expiresAt || o.kind=="followup" && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)==0 || o.kind=="wake" && ContactSchedule.setting(db,ContactSchedule.WAKE,1)==0 -> 0L
-            pace.streak>=3 -> if(o.kind=="remind") at+ContactSchedule.GRACE else 0L
+            cap>0 && pace.today>=cap -> if(o.kind=="followup") 0L else java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             quiet.contains(at,zone) -> quiet.nextMorning(at,zone)
-            cap>0 && pace.today>=cap -> java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             o.kind=="wake" && at<pace.wakeAfter -> pace.wakeAfter
             o.kind=="wake" && db.rawQuery("""SELECT 1 FROM companion_opportunities WHERE role=? AND state IN ('queued','running')
                 AND kind IN ('remind','followup','say') AND not_before<=? LIMIT 1""",arrayOf(o.role,(at+900_000).toString())).use{it.moveToFirst()} -> at+900_000
@@ -513,7 +512,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 val role=c.getString(0);val due=c.getLong(1)
                 if(due>now())nearest=minOf(nearest?:due,due)
                 else {
-                    if(ContactPace.read(db,role,now()).streak<3)ContactSchedule.add(db,role,"wake",due,"日常近况")
+                    ContactSchedule.add(db,role,"wake",due,"日常近况")
                     db.execSQL("UPDATE companion_state SET next_due=0 WHERE role=?",arrayOf(role))
                 }
             }
@@ -570,10 +569,14 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",o.role);put("body",d.text);put("mine",0);put("created",now())})
         db.insertOrThrow("companion_receipts",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("opportunity_id",o.id);put("inner_care_event_id",s.wakeCare);put("delivery","ready")})
         db.insertOrThrow("companion_action_learning",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("considered",ProactiveLearningUse.encode(d.consideredLearningIds));put("used",ProactiveLearningUse.encode(d.usedLearningIds));put("judgment",d.judgmentKind)})
-        if(o.kind=="followup" && d.nextAt!=null && d.nextAt-decisionAt in 300000L..10800000L && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)!=0){
-            val count=db.rawQuery("""SELECT count(*) FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id
-                WHERE r.role=? AND o.kind='followup' AND r.message_id>COALESCE((SELECT MAX(id) FROM messages WHERE friend_id=? AND mine=1),0)""",arrayOf(o.role,o.role)).use{it.moveToFirst();it.getInt(0)}
-            if(count<2 && ContactPace.read(db,o.role,now()).streak<3)ContactSchedule.add(db,o.role,"followup",d.nextAt,"接着上次的话聊聊")
+        if(o.kind in setOf("followup","wake","remind") && d.nextAt!=null && d.nextAt-decisionAt in 300000L..10800000L && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)!=0){
+            val cap=ContactSchedule.setting(db,ContactSchedule.CAP,0)
+            if(cap==0 || ContactPace.read(db,o.role,now()).today<cap){
+                val quiet=QuietHours.read(db);val zone=java.time.ZoneId.systemDefault()
+                val due=if(quiet.contains(d.nextAt,zone))quiet.nextMorning(d.nextAt,zone) else d.nextAt
+                db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE role=? AND kind='followup' AND state IN ('queued','running')",arrayOf(o.role))
+                ContactSchedule.add(db,o.role,"followup",due,"接着上次的话聊聊")
+            }
         }
         message
     }
