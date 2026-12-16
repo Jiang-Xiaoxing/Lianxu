@@ -46,6 +46,7 @@ class UpdatesPageUiTest {
         ui.onNodeWithTag("updates-current-toggle").assertTextContains("v${InstalledBuild.read(context).releaseName}",substring=true)
         ui.onNodeWithTag("updates-current-toggle").assertHeightIsAtLeast(48.dp).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"已展开"))
         ui.onNodeWithTag("updates-current-content").assertIsDisplayed()
+        ui.onNodeWithText("随安装包保存在本机", substring = true).assertDoesNotExist()
         ui.onNodeWithText("本地体验改动 · 尚未正式发布").assertDoesNotExist()
         ui.onNodeWithText("以下体验改动不属于已发布的1.0.1记录。").assertDoesNotExist()
         for(i in 1..3)ui.onNodeWithTag("updates-item-$currentPrefix-$i").assertTextContains("$i、")

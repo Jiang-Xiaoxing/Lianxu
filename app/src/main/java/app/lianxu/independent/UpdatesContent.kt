@@ -33,8 +33,6 @@ import androidx.compose.ui.unit.dp
                             Modifier.background(ConfigSuccess.copy(alpha=.14f), RoundedCornerShape(50)).padding(horizontal=8.dp,vertical=3.dp),
                             style=MaterialTheme.typography.labelSmall, color=ConfigSuccess)
                     }
-                    Text(if (build?.testNumber != null) "独立测试版 · 随安装包保存在本机" else "随安装包保存在本机",
-                        style=MaterialTheme.typography.bodySmall, color=Muted)
                 }
                 Spacer(Modifier.width(8.dp));Box(Modifier.rotate(if(expanded)0f else 180f)){ControlIcon("up")}
             }
