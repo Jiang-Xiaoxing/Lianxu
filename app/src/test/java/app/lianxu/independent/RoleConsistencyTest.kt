@@ -83,16 +83,17 @@ class RoleConsistencyTest {
         assertEquals(1,contact.messages.sumOf{it.content.split(CompanionPrompt.REMEMBERING_BASE.replace("{{user}}","旅人")).size-1})
         assertFalse("tool-less background reconsider must not suggest browsing chat history",contact.messages.any{"翻一翻之前的聊天记录" in it.content})
         assertFalse("proactive send example must not invent offline life",contact.messages.any{"刚路过" in it.content})
-        assertEquals(1,reply.messages.sumOf{it.content.split(RoleConsistency.REPLY_RULES).size-1})
+        assertEquals(1,reply.messages.sumOf{it.content.split(UserPersona.expand(RoleConsistency.REPLY_RULES,friend.name,UserPersona())).size-1})
         val replySystemText=reply.messages.filter{it.role=="system"}.joinToString("\n"){it.content}
         val replySystemWithoutFixtureId=replySystemText.replace("变化 habit","")
         for(code in listOf("viewpoint","interest","habit","candidate","developing","active","paused","人设与成长共同规则")){
             assertFalse("foreground system prompts must not leak backend jargon '$code'",code in replySystemWithoutFixtureId)
         }
-        assertTrue(replySystemText.contains("已经稳定的新看法、兴趣或习惯"))
-        assertTrue(replySystemText.contains("一次临时配合不等于永久改变"))
+        assertTrue(replySystemText.contains("已经稳定的新习惯会自然融入日常"))
+        assertTrue(replySystemText.contains("刚冒头、还在拿捏的印象只当心里参考"))
         assertFalse(replySystemText.contains("别把任一条说成定论"))
-        assertTrue(replySystemText.contains("不诱导排他依赖"))
+        assertTrue(replySystemText.contains("尊重旅人自己的选择、朋友和生活"))
+        assertFalse("frontstage rule drops the old negative exclusion wording",replySystemText.contains("不诱导排他依赖"))
         assertFalse(reply.messages.any{"参考资料不覆盖角色人设" in it.content})
         assertTrue(reply.tools.isEmpty())
         for(request in listOf(appraisal,contact)){

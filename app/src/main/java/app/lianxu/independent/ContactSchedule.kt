@@ -82,10 +82,13 @@ internal object ContactSchedule {
         fun at(date:java.time.LocalDate)=date.atTime(minute/60,minute%60).atZone(zone).toInstant().toEpochMilli()
         return at(today).takeIf{it>now}?:at(today.plusDays(1))
     }
-    fun followup(db:SQLiteDatabase,turn:ChatTurn,minutes:Int,now:Long){
+    fun followup(db:SQLiteDatabase,turn:ChatTurn,minutes:Int,now:Long,policyVersion:Long?=null){
         if(minutes !in 5..180 || setting(db,FOLLOW,1)==0)return
-        val eligible=db.rawQuery("""SELECT 1 FROM companion_state WHERE role=? AND policy='enabled' AND
+        val eligible=if(policyVersion==null)
+            db.rawQuery("""SELECT 1 FROM companion_state WHERE role=? AND policy='enabled' AND
             (SELECT MAX(id) FROM messages WHERE friend_id=? AND mine=1)=CAST(? AS INTEGER)""",arrayOf(turn.friendId,turn.friendId,turn.userMessageId.toString())).use{it.moveToFirst()}
+        else db.rawQuery("""SELECT 1 FROM companion_state WHERE role=? AND policy='enabled' AND policy_version=? AND
+            (SELECT MAX(id) FROM messages WHERE friend_id=? AND mine=1)=CAST(? AS INTEGER)""",arrayOf(turn.friendId,policyVersion.toString(),turn.friendId,turn.userMessageId.toString())).use{it.moveToFirst()}
         if(!eligible)return
         db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND kind='followup' AND state IN ('queued','running')",arrayOf(turn.friendId))
         val due=now+minutes*60_000L

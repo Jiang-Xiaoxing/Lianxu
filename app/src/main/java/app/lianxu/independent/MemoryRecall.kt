@@ -48,7 +48,8 @@ internal object MemoryRecall {
     private fun dates(text:String)=date.findAll(text).map{m->m.groupValues.drop(1).map(String::toInt).joinToString("-")}.toSet()
     internal val CHINESE_STOPWORDS = setOf("我们","这个","那个","就是","还是","什么","知道","感觉","可以","没有","一个","不是","然后","但是","因为","所以","有点","觉得","其实","真的","怎么","这样","那样","你们","他们","她们","这些","那些","那种","这种","而且","不过","或者","可能","已经","如果","那么","这么","也是","还有")
     const val ASSOCIATION_SLOTS = 2
-    private val wordPattern=Regex("[a-z0-9_]+|[\\p{IsHan}]+")
+    // Android 8 的 ICU 和 JVM 都支持 sc=Han，保留基本区以外的汉字。
+    private val wordPattern=Regex("[a-z0-9_]+|[\\p{sc=Han}]+")
     private fun terms(text:String):Map<String,Int> = wordPattern.findAll(text.lowercase(Locale.ROOT)).flatMap { m ->
         val run=m.value
         when {

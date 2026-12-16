@@ -60,4 +60,60 @@ class ChatJumpBottomTest {
         assertFalse(ChatJumpBottom.visible(24f, 24f))
         assertTrue(ChatJumpBottom.visible(25f, 24f))
     }
+
+    private fun msg(id:Long,mine:Boolean=false)=Message(id,"a","m$id",mine,id)
+    private fun initial(t:ChatJumpUnreadTracker)=t.update("a",listOf(msg(1,true),msg(2)),null,0,0,true){null}
+    private fun turnKey(id:Long)=if(id==5L) "t1" to 1 else null
+
+    @Test fun zeroBubbleRequestOrThinkingPeriodNeverShowsNewMessage(){
+        val t=ChatJumpUnreadTracker();initial(t)
+        val thinking=t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,0,0,false){turnKey(it)}
+        assertEquals(0,thinking.streamingNew);assertEquals(0,thinking.newCount)
+        val stillThinking=t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,0,0,true){turnKey(it)}
+        assertEquals(0,stillThinking.streamingNew)
+    }
+
+    @Test fun twoBubblesSeenAtBottomStayQuietAndThirdWhileAwayIsOneNewReply(){
+        val t=ChatJumpUnreadTracker();initial(t)
+        val seen=t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,3,2,true){turnKey(it)}
+        assertEquals(2,seen.seenDraftBubbles);assertEquals(0,seen.streamingNew)
+        val away=t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,3,2,false){turnKey(it)}
+        assertEquals(0,away.streamingNew)
+        val third=t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,3,3,false){turnKey(it)}
+        assertEquals(1,third.streamingNew);assertEquals(1,third.newCount)
+    }
+
+    @Test fun partialDraftHandsOffToOneSavedNewWithoutFlicker(){
+        val t=ChatJumpUnreadTracker();initial(t)
+        t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,2,1,true){turnKey(it)}
+        val away=t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,2,1,false){turnKey(it)}
+        assertEquals(0,away.streamingNew)
+        val saved=t.update("a",listOf(msg(1,true),msg(2),msg(5)),null,0,0,false){turnKey(it)}
+        assertEquals(0,saved.streamingNew);assertEquals(1,saved.savedNew);assertEquals(1,saved.newCount)
+    }
+
+    @Test fun fullyWatchedDraftExemptsOnlyItsOwnSavedIdWithoutSwallowingOthers(){
+        val t=ChatJumpUnreadTracker();initial(t)
+        t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,2,2,true){turnKey(it)}
+        val away=t.update("a",listOf(msg(1,true),msg(2)),"t1" to 1,2,2,false){turnKey(it)}
+        assertEquals(0,away.streamingNew)
+        val saved=t.update("a",listOf(msg(1,true),msg(2),msg(5)),null,0,0,false){turnKey(it)}
+        assertTrue(5L in saved.exemptAssistantIds)
+        assertEquals(0,saved.savedNew);assertEquals(0,saved.newCount)
+        val other=t.update("a",listOf(msg(1,true),msg(2),msg(5),msg(9)),null,0,0,false){null}
+        assertEquals(1,other.savedNew);assertEquals(1,other.newCount)
+    }
+
+    @Test fun prepareIsPureAndOnlyCommitAdvancesTrackerState(){
+        val t=ChatJumpUnreadTracker()
+        val first=t.prepare("a",listOf(msg(1,true),msg(2)),null,0,0,true){null}
+        val cancelled=t.prepare("a",listOf(msg(1,true),msg(2)),null,0,0,true){null}
+        assertEquals(first.snapshot,cancelled.snapshot)
+        t.commit(first)
+        val added=t.prepare("a",listOf(msg(1,true),msg(2),msg(5)),null,0,0,false){null}
+        assertEquals(1,added.snapshot.savedNew)
+        assertEquals(1,added.snapshot.newCount)
+        val again=t.prepare("a",listOf(msg(1,true),msg(2),msg(5)),null,0,0,false){null}
+        assertEquals(1,again.snapshot.savedNew)
+    }
 }

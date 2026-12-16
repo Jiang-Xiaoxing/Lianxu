@@ -12,10 +12,19 @@ import java.security.cert.Certificate
 import javax.net.ssl.HttpsURLConnection
 
 class OrderedVoiceRunnerTest {
-    @Test fun oneFailedSegmentLeavesLaterDuplicatePlayableInPersistedOrder()=runBlocking {
+    @Test fun oneFailedSegmentLeavesLaterDuplicatePlayableInPersistedOrder() = runBlocking {
+        exerciseVoice(streamedLead = false)
+    }
+
+    @Test fun streamedLeadSurvivesDirectSpeechAndAnExpiredSticker() = runBlocking {
+        exerciseVoice(streamedLead = true)
+    }
+
+    private suspend fun exerciseVoice(streamedLead: Boolean) {
         val inst=InstrumentationRegistry.getInstrumentation()
         val app=inst.targetContext
         val role="mixed-"+System.nanoTime()
+        val synthetic=SyntheticBreezeAccount(app,listOf("mixed-fixture"),listOf(role))
         val store=Store(app,role)
         val vault=ModelVault(app,role,store)
         val account=BreezeVoiceAccount(app)
@@ -41,7 +50,7 @@ class OrderedVoiceRunnerTest {
                     override fun getResponseCode():Int {
                         if(!speech)return 200
                         requests+=JSONObject(data.toString("UTF-8")).getString("text")
-                        return if(requests.size==1)503 else 200
+                        return if(!streamedLead && requests.size==1)503 else 200
                     }
                     override fun getContentType()=if(speech)"audio/mpeg" else "application/json"
                     override fun getInputStream()=when(url.path){
@@ -58,6 +67,63 @@ class OrderedVoiceRunnerTest {
             vault.save(config,"fixture");vault.setPurpose(ModelPurpose.CHAT,config.id)
             val voice=account.refresh("mixed-fixture").single()
             account.enable(role,true);account.bind(role,voice,account.accountId())
+            if (streamedLead) {
+                vault.save(config.copy(streamReplies=true),"fixture")
+                assertTrue(Stickers.add(store,StickerFixtures.gif.inputStream()))
+                val entry = Stickers.list(store.readableDatabase).single()
+                assertTrue(Stickers.update(store.writableDatabase,entry,"点头"))
+                val repo = ProcessingRepository(store)
+                for (missing in listOf(false,true)) {
+                    lateinit var runner: ConversationRunner
+                    val intro = if (missing) "周末的也查到了。" else "查到了。"
+                    val answer = if (missing) "周末七点。" else "平日八点。"
+                    val tail = if (missing) listOf(ReplyPart("票还有。",false),ReplyPart(answer,true))
+                        else listOf(ReplyPart(answer,true))
+                    val expected = listOf(ReplyPart(intro,false)) + tail
+                    var calls = 0
+                    val transport = object : TextChatClient {
+                        override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest) =
+                            syntheticCompanionStage(request) ?: error("expected streaming reply")
+                        override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,
+                            onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                            syntheticCompanionStage(request)?.let { return it }
+                            assertEquals(1,++calls)
+                            assertTrue(request.tools.any { toolNameOf(it)==OrderedChatReply.TOOL_NAME })
+                            onEvent(TextStreamEvent.Content(intro+"\n\n"))
+                            withContext(Dispatchers.Main) {
+                                val preview = runner.previews.getValue(role)
+                                assertEquals(listOf(intro),preview.bubbles)
+                                runner.acknowledge(role,preview.turnId,preview.attempt,1)
+                            }
+                            withTimeout(4000) { while(withContext(Dispatchers.Main){runner.previews[role]?.visible}!=1) delay(10) }
+                            val speech=ChatToolCall("v",OrderedChatReply.TOOL_NAME,"""{"text":"$answer"}""")
+                            val batch=if(missing) {
+                                assertTrue(request.tools.any { toolNameOf(it)==SendSticker.NAME })
+                                val badge = ChatToolCall("s",SendSticker.NAME,
+                                    """{"segments":[{"type":"text","text":"票还有。"},{"type":"sticker","id":"hug"}]}""")
+                                listOf(badge,speech)
+                            } else listOf(speech)
+                            return TextChatResult.Success(intro,batch)
+                        }
+                    }
+                    runner=ConversationRunner(scope,store,vault,transport,repo,
+                        MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+                    withContext(Dispatchers.Main) { assertTrue(runner.send(role,if(missing)"周末呢" else "平日几点",{})) }
+                    withTimeout(20000) { while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()}) delay(20) }
+                    val turn=ChatLedger(store).all().last { it.friendId==role }
+                    assertEquals(turn.failure.toString()+turn.failureDetail,TurnState.COMPLETED,turn.state)
+                    val row=requireNotNull(store.message(requireNotNull(turn.assistantMessageId)))
+                    assertNull(row.sticker)
+                    assertEquals(OrderedChatReply.body(expected),row.text)
+                    assertEquals(expected,OrderedChatReply.decode(row.text,turn.replyLayout))
+                    withTimeout(15000) { ChatVoiceDelivery.pending.first { it.isEmpty() } }
+                    val output=ChatVoiceDelivery.file(app,OrderedChatReply.audioKey(turn,row.text,expected.lastIndex))
+                    assertArrayEquals(audio,output.readBytes())
+                    output.delete()
+                }
+                assertEquals(listOf("平日八点。","周末七点。"),requests)
+                return
+            }
             val client=object:TextChatClient {
                 override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
                     val offered=request.tools.any{toolNameOf(it)=="send_short_voice"}
@@ -98,7 +164,9 @@ class OrderedVoiceRunnerTest {
         } finally {
             scope.coroutineContext.job.cancelAndJoin()
             account.enable(role,false);AppServices.voiceConnections=old
+            if (streamedLead) Stickers.directory(store).deleteRecursively()
             vault.delete(config.id);store.close();app.deleteDatabase(role)
+            synthetic.close()
         }
     }
 }

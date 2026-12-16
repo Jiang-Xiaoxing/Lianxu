@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 
@@ -92,7 +93,7 @@ class ChatReplyNotificationTest {
     @Test fun backgroundStickerOnlyReplyPostsSnapshotOnce() = chat(sticker=true) { _,vm ->
         shell("input keyevent KEYCODE_HOME")
         withContext(Dispatchers.Main) { until { !vm.isReadingChat(role) } }
-        result.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}]}"""))))
+        result.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}],"sticker_only":true}"""))))
         settled(vm,TurnState.COMPLETED,"")
         until { replies().size==1 }
         val entry=replies().single()
@@ -283,44 +284,17 @@ class ChatReplyNotificationTest {
         assertEquals(vm.turns.single().assistantMessageId, vm.messages.single { it.text == reply }.id)
     }
 
+    // Revoke on the disposable device before starting the runner. A live permission
+    // revocation terminates the instrumentation process on Android 13 and higher.
     @Test fun disabledNotificationsKeepSavedReply() {
-        fun openSettings() {
-            shell("am start -a android.settings.APP_NOTIFICATION_SETTINGS --es android.provider.extra.APP_PACKAGE ${app.packageName}")
+        assumeFalse("Run separately with notifications disabled", manager.areNotificationsEnabled())
+        chat { _, vm ->
+            withContext(Dispatchers.Main) { vm.open("home") }
+            result.complete(TextChatResult.Success(reply))
+            settled(vm, TurnState.COMPLETED)
+            assertFalse(manager.areNotificationsEnabled())
+            assertTrue(replies().isEmpty())
         }
-        val original = manager.areNotificationsEnabled()
-        try {
-            openSettings()
-            runBlocking { setAppNotifications(false) }
-            shell("input keyevent KEYCODE_HOME")
-            chat { _, vm ->
-                withContext(Dispatchers.Main) { vm.open("home") }
-                result.complete(TextChatResult.Success(reply))
-                settled(vm, TurnState.COMPLETED)
-                assertTrue(replies().isEmpty())
-            }
-        } finally {
-            openSettings()
-            runBlocking { setAppNotifications(original) }
-            shell("input keyevent KEYCODE_HOME")
-        }
-    }
-
-    private suspend fun setAppNotifications(enabled: Boolean) {
-        if (manager.areNotificationsEnabled() == enabled) return
-        fun switches(node: AccessibilityNodeInfo): List<Rect> = buildList {
-            if (node.isCheckable && node.isVisibleToUser && node.isEnabled) {
-                add(Rect().also { node.getBoundsInScreen(it) })
-            }
-            for (i in 0 until node.childCount) node.getChild(i)?.let { addAll(switches(it)) }
-        }
-        var master: Rect? = null
-        until {
-            val root = inst.uiAutomation.rootInActiveWindow
-            if (root?.packageName == "com.android.settings") master = switches(root).minByOrNull { it.top }
-            master != null
-        }
-        requireNotNull(master).let { shell("input tap ${it.centerX()} ${it.centerY()}") }
-        until { manager.areNotificationsEnabled() == enabled }
     }
 
     @Test fun failureAwayDoesNotPost() = chat { _, vm ->

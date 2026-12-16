@@ -2,6 +2,8 @@ package app.lianxu.independent
 
 import kotlinx.coroutines.CompletableDeferred
 
+internal data class ReplyAcknowledgement(val visible:Int,val spoken:String,val stickerShown:Boolean,val changed:Boolean,val shownParts:List<ReplyPart>? = null)
+
 /** The transcript contains only bubbles acknowledged by the page, never a generated tail. */
 internal class ReplyDelivery {
     private val earlier = mutableListOf<String>()
@@ -40,11 +42,18 @@ internal class ReplyDelivery {
         settle()
     }
 
+    companion object {
+        fun shownPrefix(parts: List<ReplyPart>, spoken: String, stickerShown: Boolean): List<ReplyPart>? {
+            val count = (0..parts.size).firstOrNull { count ->
+                val prefix = parts.take(count)
+                prefix.any { it.sticker } == stickerShown && OrderedChatReply.body(prefix) == spoken
+            } ?: return null
+            return parts.take(count)
+        }
+    }
+
     fun restoreSticker(parts: List<ReplyPart>, spoken: String, stickerShown: Boolean) {
-        val count = (0..parts.size).firstOrNull { count ->
-            val prefix = parts.take(count)
-            OrderedChatReply.body(prefix) == spoken && prefix.any { it.sticker } == stickerShown
-        } ?: error("stored_reply_prefix_mismatch")
+        val count = shownPrefix(parts, spoken, stickerShown)?.size ?: error("stored_reply_prefix_mismatch")
         orderedParts = parts
         orderedShown = count
         finished = true
@@ -67,10 +76,12 @@ internal class ReplyDelivery {
     fun finishOrdered(parts: List<ReplyPart>, sameResponseSpoken: List<String> = emptyList(), fromSameResponse: Boolean = false): List<ReplyPart>? {
         if(stopped) return null
         val sticker=parts.firstOrNull { it.sticker }
-        val keepSpoken=sticker!=null && sameResponseSpoken.isNotEmpty() && (shown>0 || parts.size==1)
+        // 混合语音和表情时保留已展示的前缀，后面的语音仍按模型指定的顺序发送。
+        val keepSpoken=sticker!=null && parts.none { it.voice } && sameResponseSpoken.isNotEmpty() && (shown>0 || parts.size==1)
         val sameResponse=keepSpoken || (fromSameResponse && sticker!=null)
         val chosen=if(keepSpoken) sameResponseSpoken.map { ReplyPart(it,false) } + requireNotNull(sticker) else parts
-        if (!sameResponse && shown>0 && sticker!=null) nextResponse()
+        // 工具接在已显示的气泡之后，即使没有表情也要保存前缀。下方只消除前缀和工具开头的重合。
+        if (!sameResponse && shown>0) nextResponse()
         val lastTextIndex=chosen.indexOfLast { !it.sticker }
         fun matchesPublished(text:String,part:ReplyPart,index:Int):Boolean {
             if (text==part.text) return true
@@ -101,7 +112,7 @@ internal class ReplyDelivery {
         val planned=chosen.drop(repeated)
         val finalTail=if(sameResponse) published.map { ReplyPart(it,false) } + tail.drop(shown) else tail
         val finalParts=earlier.dropLast(overlap).map { ReplyPart(it,false) } + if(sameResponse) finalTail else planned
-        if(sticker!=null && OrderedChatReply.body(finalParts).length>16000)return null
+        if(OrderedChatReply.body(finalParts).length>16000)return null
         // The streamed prefix is already visible. Stickers join the same sequence at their final position.
         current=finalTail.filterNot { it.sticker }.map { it.text }
         if(sticker!=null) {
@@ -124,6 +135,24 @@ internal class ReplyDelivery {
         if(parts != null) orderedShown = maxOf(orderedShown, count.coerceIn(0,parts.size))
         else shown = maxOf(shown, (count - earlier.size).coerceIn(0, current.size))
         settle()
+    }
+    /** Pure hot-path decision: repeated, in-flight and mismatched layout calls must schedule nothing. */
+    fun shouldScheduleAcknowledgement(count: Int, ordered: Boolean, inflightVisible: Int): Boolean {
+        if(stopped || ordered != (orderedParts != null))return false
+        return count.coerceAtLeast(0) > maxOf(visible, inflightVisible)
+    }
+    /** Pure look-ahead used before durable acknowledgement: mutates neither visible nor completed. */
+    fun previewAcknowledgement(count: Int, ordered: Boolean = orderedParts != null): ReplyAcknowledgement? {
+        if (stopped || ordered != (orderedParts != null)) return null
+        val parts=orderedParts
+        val nextOrdered=if(parts!=null)maxOf(orderedShown,count.coerceIn(0,parts.size))else orderedShown
+        val nextShown=if(parts==null)maxOf(shown,(count-earlier.size).coerceIn(0,current.size))else shown
+        val before=visible
+        val hadSticker=shownParts?.any{it.sticker}==true
+        val nextVisible=if(parts!=null)nextOrdered else earlier.size+nextShown
+        val nextSpoken=if(parts!=null)OrderedChatReply.body(parts.take(nextOrdered))else (earlier+current.take(nextShown)).joinToString("\n\n")
+        val nextSticker=parts!=null&&!hadSticker&&parts.take(nextOrdered).any{it.sticker}
+        return ReplyAcknowledgement(nextVisible,nextSpoken,nextSticker,nextVisible>before,parts?.take(nextOrdered))
     }
     fun stop(): String { stopped = true; return spoken }
     private fun settle() { if (finished && visible == (orderedParts?.size ?: earlier.size + current.size)) completed.complete(Unit) }

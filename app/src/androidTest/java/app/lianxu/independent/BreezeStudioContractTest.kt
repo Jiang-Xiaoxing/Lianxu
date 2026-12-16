@@ -15,6 +15,7 @@ class BreezeStudioContractTest {
     @Test fun localImportAndPreviewLifecycleUseIsolatedTransport()=runBlocking {
         val inst=InstrumentationRegistry.getInstrumentation()
         val app=inst.targetContext
+        val synthetic=SyntheticBreezeAccount(app,listOf("local-studio-test","different-local-account"))
         val resolver=app.contentResolver
         val audio=inst.context.assets.open("voice/modulated-tone.mp3").use{it.readBytes()}
         val uri=requireNotNull(resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,ContentValues().apply{
@@ -81,6 +82,9 @@ class BreezeStudioContractTest {
             account.refresh("different-local-account")
             assertTrue(runCatching{studio.saveAs(remix,"误用旧账户")}.isFailure)
             assertEquals(1,paths.count{it.endsWith("/save")})
-        } finally {AppServices.voiceConnections=old;resolver.delete(uri,null,null)}
+        } finally {
+            AppServices.voiceConnections=old
+            try { resolver.delete(uri,null,null) } finally { synthetic.close() }
+        }
     }
 }

@@ -12,6 +12,80 @@ class ReplyDeliveryTest {
         assertEquals(layout,OrderedChatReply.decode(lines.joinToString("\n\n"),OrderedChatReply.encode(layout)))
     }
 
+    @Test fun previewAcknowledgementDoesNotCompleteOrMutateAndFailedSaveNeverAdvances() {
+        val delivery=ReplyDelivery()
+        delivery.update("一\n\n二",true)
+        val preview=requireNotNull(delivery.previewAcknowledgement(1,false))
+        assertEquals(1,preview.visible)
+        assertEquals("一",preview.spoken)
+        assertEquals(0,delivery.visible)
+        assertFalse(delivery.completed.isCompleted)
+        // A failed recordSpoken never calls acknowledge: visible and completion stay untouched.
+        assertEquals(0,delivery.visible)
+        assertFalse(delivery.completed.isCompleted)
+        delivery.acknowledge(1,false)
+        assertEquals(1,delivery.visible)
+        assertFalse(delivery.completed.isCompleted)
+    }
+
+    @Test fun repeatedInFlightAndMismatchedAcknowledgementsScheduleNothing() {
+        val delivery=ReplyDelivery()
+        delivery.update("一\n\n二",true)
+        assertFalse(delivery.shouldScheduleAcknowledgement(0,false,0))
+        assertTrue(delivery.shouldScheduleAcknowledgement(1,false,0))
+        assertFalse(delivery.shouldScheduleAcknowledgement(1,false,1))
+        assertFalse(delivery.shouldScheduleAcknowledgement(2,true,0))
+        delivery.acknowledge(1,false)
+        assertFalse(delivery.shouldScheduleAcknowledgement(1,false,0))
+        assertTrue(delivery.shouldScheduleAcknowledgement(2,false,1))
+        assertFalse(delivery.shouldScheduleAcknowledgement(2,false,2))
+    }
+
+    @Test fun withoutAStickerTheAcknowledgedLeadStillPrecedesTheToolReply() {
+        val lead = ReplyPart("查到了。", false)
+        val voice = ReplyPart("还有半小时。", true)
+        for (tail in listOf(listOf(voice), listOf(ReplyPart("七点。", false),voice))) {
+            val delivery = ReplyDelivery()
+            delivery.update(lead.text + "\n\n未显示的草稿")
+            delivery.acknowledge(1)
+            val combined = requireNotNull(delivery.finishOrdered(tail))
+            assertEquals(listOf(lead) + tail, combined)
+            assertEquals(lead.text, delivery.spoken)
+            assertEquals(1,delivery.visible)
+            assertFalse(delivery.completed.isCompleted)
+            assertEquals(combined,OrderedChatReply.decode(delivery.transcript,OrderedChatReply.encode(combined)))
+            delivery.acknowledge(combined.size)
+            assertTrue(delivery.completed.isCompleted)
+            assertEquals(combined.joinToString("\n\n") { it.text },delivery.spoken)
+        }
+    }
+
+    @Test fun noStickerReplyStillHonorsTheCombinedLimitAndAvoidsReplayingTheLead() {
+        val delivery = ReplyDelivery()
+        delivery.update("第一句\n\n已经提过\n\n还没说")
+        delivery.acknowledge(2)
+        val parts=listOf(ReplyPart("已经提过",false),ReplyPart("补一句",true))
+        assertEquals(listOf(ReplyPart("第一句",false))+parts,delivery.finishOrdered(parts))
+        assertEquals(listOf("第一句","已经提过","补一句"),delivery.bubbles)
+        assertEquals("第一句\n\n已经提过",delivery.stop())
+        val oversized = ReplyDelivery()
+        oversized.update("已经发出\n\n")
+        oversized.acknowledge(1)
+        assertNull(oversized.finishOrdered(listOf(ReplyPart("长".repeat(15995),false))))
+        assertEquals("已经发出",oversized.stop())
+    }
+
+    @Test fun streamedLeadKeepsFollowingStickerVoiceAndText() {
+        val delivery = ReplyDelivery()
+        delivery.update("查到了。\n\n还有一段未显示的草稿")
+        delivery.acknowledge(1)
+        val planned = listOf(sticker, ReplyPart("七点。", true), ReplyPart("还有半小时。", false))
+        val final = delivery.finishOrdered(planned, listOf("查到了。", "还有一段未显示的草稿"))
+        assertEquals(listOf(ReplyPart("查到了。", false)) + planned, final)
+        assertEquals(listOf("查到了。", "七点。", "还有半小时。"), delivery.bubbles)
+        assertEquals("查到了。", delivery.spoken)
+    }
+
     @Test fun naturalStickerPreservesAllTextAcrossAcknowledgementStates() {
         val body=listOf("第一句","第二句","最后一句")
         for(acknowledged in 0..body.size){

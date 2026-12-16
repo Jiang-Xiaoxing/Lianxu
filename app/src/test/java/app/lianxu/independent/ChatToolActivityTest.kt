@@ -179,4 +179,77 @@ class ChatToolActivityTest {
         assertEquals("用户改名叫小周了。",peekText(current.copy(text="用户改名叫小周了。",version=4)))
     }
     private fun peekText(saved:StoredMemory?)=when(val peek=memoryPeekOf(saved)){is ChatMemoryPeek.Saved->peek.text;ChatMemoryPeek.Deleted->"这条记忆已删除";else->"?"}
+
+    // ── 重复回查与安全边界：跳过就是跳过，不冒充命中，也不冒充失败 ──
+    @Test fun aRepeatedCallIsSkippedInsteadOfClaimingItRemembered(){
+        val read=start("agent_recall_search","""{"query":"生日"}""")
+        val duplicate=ChatToolJournal.result(read,mapOf("success" to true,"status" to "already_checked","query_duplicate" to true,
+            "note" to "本次已尝试相同调用，未再次执行"))
+        assertEquals(ChatToolActivity.SKIPPED,duplicate.state)
+        assertEquals("没有重复查",duplicate.label());assertEquals("",duplicate.detail)
+        assertFalse(duplicate.canOpenMemory)
+        assertNull("跳过的调用没有结果可打开",duplicate.recallRefs)
+        // 关系事件里的重复查询同样是跳过，不是“想起来了”。
+        val relation=ChatToolJournal.result(start(RelationshipRecall.NAME),
+            mapOf("success" to true,"status" to "duplicate_query","query_duplicate" to true))
+        assertEquals(ChatToolActivity.SKIPPED,relation.state);assertEquals("没有重复查",relation.label())
+        // 边界没有执行，也不冒充成功。
+        val stopped=ChatToolJournal.result(read,mapOf("success" to true,"recall_stopped" to true,"reason" to "PERMISSION_DENIED"))
+        assertEquals(ChatToolActivity.STOPPED,stopped.state);assertEquals("已到回查边界",stopped.label());assertEquals("",stopped.detail)
+        // 真错误仍然按失败说。
+        assertEquals("failed",ChatToolJournal.result(read,mapOf("success" to false,"error" to "invalid_arguments")).state)
+    }
+    @Test fun skippedAndStoppedReceiptsStayReadableInBackups(){
+        val rows=listOf(
+            ChatToolJournal.result(start("agent_recall_search","""{"query":"甲"}"""),mapOf("success" to true,"status" to "already_checked","query_duplicate" to true)),
+            ChatToolJournal.result(start("agent_recall_search","""{"query":"乙"}"""),mapOf("success" to true,"recall_stopped" to true)))
+        val backup=ChatToolJournal.forBackup(com.google.gson.Gson().toJson(rows),emptySet())
+        ChatToolJournal.validateBackup(backup,emptySet())
+        assertTrue(backup.contains(ChatToolActivity.SKIPPED));assertTrue(backup.contains(ChatToolActivity.STOPPED))
+        // 旧版本导出的回执没有这两个新状态也能读回。
+        ChatToolJournal.validateBackup("""[{"id":"old","attempt":1,"title":"让我想一想","state":"failed"}]""",emptySet())
+    }
+
+    // ── 暂存写入：待确认不能说成已经记住，撤回不能说成写入 ──
+    @Test fun aWriteThatNeedsConfirmationAnnouncesItUpFront(){
+        val item=start("agent_memory_update","""{"op":"add","doubt":"日期没听清"}""")
+        val staged=ChatToolJournal.result(item,mapOf("success" to true,"status" to "staged_until_reply_commit",
+            "operation" to "d1","pending_confirmation" to true))
+        assertEquals("staged",staged.state)
+        assertEquals("先记为待确认，回复保存后等你确认",staged.detail)
+        assertNull("待确认不是可打开的记录",staged.memoryId)
+        // 结算后仍然是待确认，不是“我记住了”。
+        val settled=ChatToolJournal.settleRows(listOf(staged),1,true,false,true).single()
+        assertEquals("failed",settled.state);assertEquals("没记住",settled.label())
+        assertEquals("这条还在待确认，没有写成记忆",settled.detail);assertFalse(settled.canOpenMemory)
+    }
+    @Test fun aRealRetractIsMarkedWithdrawnAndOffersNoOldLink(){
+        val call=ChatToolCall("r","agent_memory_update","""{"op":"retract","target":"M1"}""")
+        val item=ChatToolJournal.start(call,1,"")
+        assertTrue(item.retracts)
+        assertEquals("正在撤掉这条",item.label())
+        val staged=ChatToolJournal.result(item,mapOf("success" to true,"status" to "staged_until_reply_commit","operation" to "d9"))
+        assertEquals("正在撤掉这条",staged.label());assertEquals("回复保存时从记忆里撤掉，原聊天保留",staged.detail)
+        // 回复事务删掉这一行后回执按已撤回结算：没有可打开的旧链接，同批的写入照常。
+        val write=ChatToolActivity("w",1,"正在记住","staged",kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d1")
+        val settled=ChatToolJournal.settleRows(listOf(
+            staged.copy(state=ChatToolActivity.RETRACTED,detail="这条已经从记忆里撤掉，原来的聊天仍然保留"),
+            write.copy(memoryId="mem-2")),1,true,false,true)
+        assertEquals(ChatToolActivity.RETRACTED,settled[0].state)
+        assertEquals("这条不记了",settled[0].label());assertNull(settled[0].memoryId);assertFalse(settled[0].canOpenMemory)
+        assertEquals("success",settled[1].state);assertTrue(settled[1].canOpenMemory)
+        // 撤回失败或整轮取消：如实说没撤掉，原记忆不动。
+        val failed=ChatToolJournal.settleRows(listOf(staged),1,false,false,false).single()
+        assertEquals("failed",failed.state);assertEquals("没撤掉",failed.label())
+        assertEquals("回话没完成，这条没存下",failed.detail)
+    }
+    @Test fun aWithdrawnLinkCannotBeOpenedFromAnImportedBackup(){
+        val row=ChatToolActivity("r",1,"正在撤掉这条","staged",detail="",kind=ChatToolActivity.WRITE,tool="agent_memory_update",
+            operation="d9",retracts=true)
+        val raw=com.google.gson.Gson().toJson(listOf(row))
+        val backup=ChatToolJournal.forBackup(raw,emptySet())
+        ChatToolJournal.validateBackup(backup,emptySet())
+        val settled=ChatToolJournal.rows(backup).single()
+        assertEquals("failed",settled.state);assertEquals("没撤掉",settled.label());assertFalse(settled.canOpenMemory)
+    }
 }

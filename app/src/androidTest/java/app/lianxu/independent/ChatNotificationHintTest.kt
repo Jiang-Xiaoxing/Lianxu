@@ -44,7 +44,9 @@ class ChatNotificationHintTest {
         ui.runOnIdle { vm.open("chat", "seed-lin") }
         title.assertDoesNotExist()
         ui.onNodeWithTag("message-input").performTextInput("合成进度测试")
-        ui.onNodeWithTag("send-message").performClick()
+        // The IME may still be relocating the composer when the first character is inserted.
+        ui.onNodeWithTag("send-message").assertIsEnabled()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         ui.waitUntil(20000) { calls.get() == 1 && vm.foregroundChatRequest != null }
     }
 

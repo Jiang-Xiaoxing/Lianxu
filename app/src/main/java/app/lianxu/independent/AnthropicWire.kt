@@ -284,7 +284,7 @@ internal object AnthropicWire {
     internal fun refusalDetail(reason: String, key: String) = "模型服务商的内容安全审核拦截了这次回复（${stopDetail(reason, key)}）。"
 
     /** A complete Anthropic message (also the shape the stream transport assembles). */
-    fun parse(raw: String, key: String, allowedTools: Set<String>, retainContinuation: Boolean, outputLimit: Int?, observeVoice: () -> Unit): TextChatResult {
+    fun parse(raw: String, key: String, allowedTools: Set<String>, retainContinuation: Boolean, outputLimit: Int?, observeVoice: () -> Unit, allowUnknownTools: Boolean = false): TextChatResult {
         val message = JSONObject(raw)
         val reason = if (message.isNull("stop_reason")) "" else message.optString("stop_reason").trim()
         when (reason) {
@@ -346,7 +346,8 @@ internal object AnthropicWire {
             if (allowedTools.isEmpty()) return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
             if (reason != "tool_use" || calls.size > 8) return TextChatResult.Failure(ChatFailure.FORMAT)
             val idPattern = Regex("[A-Za-z0-9_-]{1,160}")
-            if (calls.any { it.name !in allowedTools || !it.id.matches(idPattern) || it.arguments.length > 16000 || it.arguments.contains(key) })
+            val multiCall = calls.size > 1 && allowUnknownTools
+            if (calls.any { (it.name.isBlank() || it.name.length > 160) || (!multiCall && it.name !in allowedTools) || !it.id.matches(idPattern) || it.arguments.length > 16000 || it.arguments.contains(key) })
                 return TextChatResult.Failure(ChatFailure.FORMAT)
             if (calls.map { it.id }.distinct().size != calls.size) return TextChatResult.Failure(ChatFailure.FORMAT)
             if (text.contains(key) || text.contains("<think>", true) || text.length > 100000) return TextChatResult.Failure(ChatFailure.FORMAT)
@@ -359,7 +360,8 @@ internal object AnthropicWire {
             return TextChatResult.Success(text, calls, continuation, displayReasoning)
         }
         if (reason == "tool_use") return TextChatResult.Failure(ChatFailure.FORMAT)
-        if (text.contains("<think>", true) || text.isBlank() || text.length > 100000 || text.contains(key)) return TextChatResult.Failure(ChatFailure.FORMAT)
+        if (text.contains("<think>", true) || text.length > 100000 || text.contains(key)) return TextChatResult.Failure(ChatFailure.FORMAT)
+        if (text.isBlank()) return TextChatResult.Failure(ChatFailure.FORMAT, emptyNormalCompletion = reason in setOf("end_turn", "stop_sequence"))
         return TextChatResult.Success(text, displayReasoning = displayReasoning)
     }
 }

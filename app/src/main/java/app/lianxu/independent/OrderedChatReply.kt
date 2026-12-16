@@ -35,7 +35,7 @@ internal object OrderedChatReply {
         fun part(rawText:String,voice:Boolean):ReplyPart {
             val (text,minutes)=FollowupTail.read(rawText)
             followMinutes=minutes
-            return ReplyPart(text,voice)
+            return ReplyPart(if(voice) foldSpoken(text) else text,voice)
         }
         val parts = if (obj.has("segments")) {
             require(!obj.has("text"))
@@ -59,6 +59,11 @@ internal object OrderedChatReply {
         Parsed(parts,explicitFollowMinutes ?: followMinutes)
     }.getOrNull()
 
+    /** 只整理新语音段的换行。历史消息与文字段保留原文。 */
+    fun foldSpoken(raw: String): String =
+        if ('\n' !in raw && '\r' !in raw) raw
+        else raw.lineSequence().map { it.trim(' ') }.filter { it.isNotEmpty() }.joinToString(" ")
+
     fun body(parts: List<ReplyPart>) = parts.filterNot { it.sticker }.joinToString("\n\n") { it.text }
 
     // Keep source text in the message only. Signed lengths recover exact boundaries and media types.
@@ -66,7 +71,7 @@ internal object OrderedChatReply {
         .put("body", stableDigest(body(parts)))
         .put("sizes", JSONArray(parts.map { if(it.sticker) 0 else if(it.voice) it.text.length else -it.text.length }))
         .apply {
-            if(parts.any { it.sticker }) put("version",2)
+            if(parts.any { it.sticker }) put("version", if (parts.any { it.voice }) 3 else 2)
             if(parts.any { it.audioOrigin!=null }) put("audio_origins",JSONArray(parts.map { it.audioOrigin ?: JSONObject.NULL }))
         }.toString()
 
@@ -78,7 +83,9 @@ internal object OrderedChatReply {
             val sizes = obj.getJSONArray("sizes")
             val audio = obj.optJSONArray("audio_origins")
             require(audio==null || audio.length()==sizes.length())
-            val media=obj.optInt("version")==2
+            val version = obj.optInt("version", 1)
+            require(version in 1..3)
+            val media = version >= 2
             require(sizes.length() in 1..(body.length+if(media) 1 else 0))
             var hasSticker=false
             var offset=0
@@ -91,12 +98,12 @@ internal object OrderedChatReply {
                     hasSticker=true
                     return@List ReplyPart("",false,true)
                 }
-                require(signed != 0 && signed != Int.MIN_VALUE && (!media || signed<0))
+                require(signed != 0 && signed != Int.MIN_VALUE && (version != 2 || signed<0))
                 if(offset>0){require(body.startsWith("\n\n",offset));offset+=2}
                 val length=kotlin.math.abs(signed)
                 require(length <= body.length-offset)
                 ReplyPart(body.substring(offset,offset+length),signed>0,audioOrigin=origin).also { offset+=length }
-            }.also { require(offset==body.length && media==hasSticker) }
+            }.also { require(offset==body.length && media==hasSticker && (version != 3 || it.any { p -> p.voice })) }
         }.getOrNull()
     }
 
@@ -105,13 +112,15 @@ internal object OrderedChatReply {
         val decoded=decode(message.text,layout)
         if(message.sticker==null) return decoded?.takeUnless { parts -> parts.any { it.sticker } }
         if(decoded?.indexOfFirst { it.sticker } == message.stickerPosition) return decoded
-        return ChatBubbleSegments.split(message.text).map { ReplyPart(it,false) }.toMutableList().apply {
+        val parts = decoded?.filterNot { it.sticker } ?: ChatBubbleSegments.split(message.text).map { ReplyPart(it,false) }
+        return parts.toMutableList().apply {
             add(message.stickerPosition.coerceIn(0,size),ReplyPart("",false,true))
         }
     }
 
     fun save(db: SQLiteDatabase, turn: String, layout: String?) {
-        if(layout!=null) db.insertOrThrow("preferences",null,ContentValues().apply {
+        // A successful retry replaces the layout of the previously acknowledged prefix.
+        if(layout!=null) db.replaceOrThrow("preferences",null,ContentValues().apply {
             put("key",PREFIX+turn);put("value",layout)
         })
     }

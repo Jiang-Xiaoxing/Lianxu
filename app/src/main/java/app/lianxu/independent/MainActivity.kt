@@ -1,9 +1,12 @@
 package app.lianxu.independent
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import android.os.Bundle
+import androidx.compose.animation.animateContentSize
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
@@ -121,7 +124,7 @@ class MainActivity:ComponentActivity(){
     val notice:@Composable ()->Unit={
         if(vm.startupFailed)Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
             Text(vm.error,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
-            TextButton(onClick=vm::retryStartup){Text("重试")}
+            SoftTextButton(onClick=vm::retryStartup){Text("重试")}
         }else if(vm.error.isNotEmpty())Text(vm.error,Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
     }
     CompositionLocalProvider(LocalRoleAvatars provides vm.roleAvatars){Surface(Modifier.fillMaxSize(),color=if(warmPage)FirstEncounterPaper else Chrome){Column(if(warmPage) Modifier else Modifier.safeDrawingPadding().imePadding()){
@@ -138,7 +141,9 @@ class MainActivity:ComponentActivity(){
             "chat"->chatState.SaveableStateProvider("chat-${vm.chatSlot(vm.activeId)}"){Chat(vm)}
             "theater"->if(vm.page=="theater")key(route.second){TheaterScreen(vm)}
             "keepsake"->KeepsakeBookScreen(vm)
+            "role-keepsake"->key(route.second){KeepsakeBookScreen(vm, route.second)}
             "detail"->Detail(vm)
+            "role-card"->key(route.second){RoleCardScreen(vm)}
             "role-prompts"->RolePromptsScreen(vm)
             "role-learning","role-relationship","processing-role"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
             "role-companion"->CompanionSettingsScreen(vm)
@@ -174,6 +179,32 @@ class MainActivity:ComponentActivity(){
         }
     }}}
 }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun AddRoleSheet(close:()->Unit,search:()->Unit,create:()->Unit) {
+    val focus = remember { FocusRequester() }
+    ModalBottomSheet(onDismissRequest=close,containerColor=Paper,
+        sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        modifier=Modifier.testTag("add-role-sheet").onPreviewKeyEvent {
+            if (it.nativeKeyEvent.keyCode==android.view.KeyEvent.KEYCODE_ESCAPE) {
+                if (it.nativeKeyEvent.action==android.view.KeyEvent.ACTION_UP) close()
+                true
+            } else false
+        }) {
+        LaunchedEffect(focus) { focus.requestFocus() }
+        Column(Modifier.fillMaxWidth().focusRequester(focus).focusable().verticalScroll(rememberScrollState()).padding(bottom=16.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start=18.dp,end=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text("添加角色", Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,color=Ink)
+                SoftIconButton(onClick=close, modifier=Modifier.semantics{contentDescription="关闭"}) {
+                    Text("×", style=MaterialTheme.typography.titleLarge,color=Muted)
+                }
+            }
+            DirectoryRow("research","寻找角色",tag="add-role-search",chevron=true,onClick=search)
+            HorizontalDivider(Modifier.padding(horizontal=18.dp),color=Line,thickness=.5.dp)
+            DirectoryRow("edit","创建角色",tag="add-role-create",chevron=true,onClick=create)
+        }
+    }
+}
+
 @Composable private fun Home(vm:AppState){
     var menu by remember{mutableStateOf(false)}
     var removal by remember{mutableStateOf<BackupRepository.RoleDeletion?>(null)}
@@ -185,14 +216,14 @@ class MainActivity:ComponentActivity(){
         onDismissRequest={if(!removing)removal=null},
         title={Text("删除「${plan.name}」？")},
         text={Text("将从聊天和通讯录同时移除这个角色，并永久删除其聊天、记忆（含历史与候选）、关系记录、提示词和已保存资源。进行中的回复和后台任务会停止。\n\n无法在应用内撤销，建议先导出备份。其他角色和全局模型配置保留。",Modifier.verticalScroll(rememberScrollState()))},
-        confirmButton={TextButton(onClick={if(!removing){removing=true;scope.launch{try{vm.deleteRole(plan,true);removal=null}catch(_:Exception){removal=null;removalError="角色删除未完成，请重新选择后重试。"}finally{removing=false}}}},enabled=!removing,modifier=Modifier.testTag("role-delete-confirm")){Text(if(removing)"正在删除…"else"删除角色",color=MaterialTheme.colorScheme.error)}},
-        dismissButton={TextButton(onClick={removal=null},enabled=!removing,modifier=Modifier.testTag("role-delete-cancel")){Text("取消")}}
+        confirmButton={SoftTextButton(onClick={if(!removing){removing=true;scope.launch{try{vm.deleteRole(plan,true);removal=null}catch(_:Exception){removal=null;removalError="角色删除未完成，请重新选择后重试。"}finally{removing=false}}}},enabled=!removing,modifier=Modifier.testTag("role-delete-confirm")){Text(if(removing)"正在删除…"else"删除角色",color=MaterialTheme.colorScheme.error)}},
+        dismissButton={SoftTextButton(onClick={removal=null},enabled=!removing,modifier=Modifier.testTag("role-delete-cancel")){Text("取消")}}
     )}
     val labels=listOf("聊天","通讯录","设置","我的")
     val time=remember{SimpleDateFormat("HH:mm",Locale.getDefault())}
     Column(Modifier.fillMaxSize()){
         if(removalError.isNotEmpty())Text(removalError,Modifier.padding(UiSpace.page).testTag("role-delete-error"),color=MaterialTheme.colorScheme.error)
-        Row(Modifier.fillMaxWidth().heightIn(min=if(vm.tab==3)64.dp else 80.dp).background(Chrome).padding(start=24.dp,end=12.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
+        if(vm.tab!=3) Row(Modifier.fillMaxWidth().heightIn(min=80.dp).background(Chrome).padding(start=24.dp,end=12.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
             Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically){
                 Text(labels[vm.tab].let{if(vm.tab==0)"恋叙" else it},Modifier.testTag("home-title"),style=BrandStyle)
                 if(vm.tab==0){Spacer(Modifier.width(2.dp));CompanionBirds(Modifier.weight(1f,fill=false).widthIn(max=104.dp))}
@@ -211,38 +242,16 @@ class MainActivity:ComponentActivity(){
             if(vm.tab==0)Box{
                 val darkMenu=Paper.luminance()<.4f
                 val iconTint=if(darkMenu) Ink else Color(0xFF4A3E33)
-                val menuBg=if(darkMenu) Color(0xFF2B2521) else Color(0xFFFFFDF9)
-                val menuBorder=if(darkMenu) Color(0xFF433933) else Color(0xFFE5DCD0)
-                val menuIcon=if(darkMenu) Muted else Color(0xFF6E5D4E)
-                val menuDivider=if(darkMenu) Color(0xFF3A322D) else Color(0xFFF0E9DF)
-                IconButton(onClick={menu=true},modifier=Modifier.size(UiSpace.action).testTag("add-menu").semantics{contentDescription="添加角色"}){
+                SoftIconButton(onClick={menu=true},modifier=Modifier.size(UiSpace.action).testTag("add-menu").semantics{contentDescription="添加角色"}){
                     Box(Modifier.size(36.dp).clip(androidx.compose.foundation.shape.CircleShape).background(SelectedBackground),contentAlignment=Alignment.Center){
                         ControlIcon("plus",iconTint,17.dp)
                     }
                 }
-                DropdownMenu(
-                    expanded=menu,
-                    onDismissRequest={menu=false},
-                    offset=androidx.compose.ui.unit.DpOffset(0.dp,6.dp),
-                    shape=RoundedCornerShape(14.dp),
-                    containerColor=menuBg,
-                    tonalElevation=0.dp,
-                    shadowElevation=if(darkMenu) 8.dp else 10.dp,
-                    border=BorderStroke(1.dp,menuBorder),
-                    modifier=Modifier.widthIn(min=136.dp)
-                ){
-                    Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clickable(role=Role.Button){menu=false;vm.startSearch()}.padding(horizontal=14.dp,vertical=10.dp),
-                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                        ControlIcon("search",menuIcon,16.dp)
-                        Text("寻找角色",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,color=Ink,maxLines=1)
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal=12.dp),thickness=0.7.dp,color=menuDivider)
-                    Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clickable(role=Role.Button){menu=false;vm.open("create")}.padding(horizontal=14.dp,vertical=10.dp),
-                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                        ControlIcon("plus",menuIcon,16.dp)
-                        Text("创建角色",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,color=Ink,maxLines=1)
-                    }
-                }
+                if(menu) AddRoleSheet(
+                    close={menu=false},
+                    search={menu=false;vm.startSearch()},
+                    create={menu=false;vm.open("create")}
+                )
             }
         }
         Box(Modifier.weight(1f).background(Paper)){SoftPage(vm.tab){tab->when(tab){
@@ -354,27 +363,64 @@ class MainActivity:ComponentActivity(){
                 onAlbum = { pickAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onReset = { vm.clearRoleAvatar(friend.id) }
             )
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(20.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){
-                // 点头像本身就能换头像，旁边不再放绿色文字链接。
-                Box(Modifier.clickable(role=androidx.compose.ui.semantics.Role.Button,enabled=!vm.busy){showAvatarPicker=true}.testTag("role-avatar").semantics{contentDescription=if(hasAvatar)"更换头像"else"给她选张头像"}){Avatar(friend,64)}
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                    Text(friend.name,style=MaterialTheme.typography.titleLarge)
-                    Text("AI 角色 · 本地创建",style=MaterialTheme.typography.bodySmall,color=Muted)
+            val card=vm.roleCards[friend.id]?:RoleCard()
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).border(.5.dp,Line,RoundedCornerShape(UiSpace.radius)).padding(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                    // 点头像本身就能换头像，旁边不再放绿色文字链接。
+                    Box(Modifier.clickable(role=androidx.compose.ui.semantics.Role.Button,enabled=!vm.busy){showAvatarPicker=true}.testTag("role-avatar").semantics{contentDescription=if(hasAvatar)"更换头像"else"给她选张头像"}){Avatar(friend,60)}
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                        Text(friend.name,style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        if(card.identity.isNotBlank())Text(card.identity,style=MaterialTheme.typography.bodySmall,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                    Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(role=androidx.compose.ui.semantics.Role.Button,enabled=!vm.busy){vm.open("role-card",friend.id)}.testTag("role-card-edit").padding(horizontal=14.dp,vertical=8.dp)){
+                        Text("编辑名片",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+                    }
+                }
+                HorizontalDivider(color=Line,thickness=.5.dp)
+                val bioText=if(card.summary.isNotBlank())card.summary else friend.bio
+                var bioExpanded by rememberSaveable(friend.id,bioText) { mutableStateOf(false) }
+                var bioOverflow by remember(friend.id,bioText) { mutableStateOf(false) }
+                @Composable fun bioBody(){
+                    if(bioText.isBlank())return
+                    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        if(bioExpanded||bioOverflow)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Spacer(Modifier.weight(1f))
+                            SoftTextButton({bioExpanded=!bioExpanded},
+                                Modifier.testTag("role-bio-expand")){Text(if(bioExpanded)"收起 ︿"else"展开 ﹀")}
+                        }
+                        Text(bioText,Modifier.fillMaxWidth().testTag("role-bio").animateContentSize(),
+                            style=MaterialTheme.typography.bodyLarge,
+                            maxLines=if(bioExpanded)Int.MAX_VALUE else 3,
+                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            onTextLayout={if(!bioExpanded)bioOverflow=it.hasVisualOverflow})
+                    }
+                }
+                if(card.isEmpty){
+                    bioBody()
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal=14.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        Text("还没整理名片，不发给 AI、只给自己看",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=Muted)
+                        Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).clickable(role=androidx.compose.ui.semantics.Role.Button,enabled=!vm.busy){vm.open("role-card",friend.id)}.testTag("role-card-organize").padding(horizontal=14.dp,vertical=8.dp)){
+                            Text("整理成名片",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
+                }else{
+                    bioBody()
+                    if(card.tags.isNotEmpty())FlowRow(Modifier.fillMaxWidth().testTag("role-card-tags"),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        card.tags.forEach{tag->
+                            Text(tag,Modifier.clip(RoundedCornerShape(50)).background(Accent).padding(horizontal=12.dp,vertical=6.dp),
+                                style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSecondaryContainer,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Text("角色介绍",style=MaterialTheme.typography.titleSmall)
-                Text(friend.bio,style=MaterialTheme.typography.bodyLarge)
-                HorizontalDivider(color=Line)
-                Text("角色提示词",style=MaterialTheme.typography.titleSmall)
-                Text(friend.prompt.ifBlank{"温柔、自然地回应，尊重用户。不要求披露内部思考。"},style=MaterialTheme.typography.bodyMedium,color=Muted)
-            }
             DirectoryGroup {
-                DirectoryRow("edit","编辑角色设定","名字、说话方式与开场白","role-prompts-open"){vm.open("role-prompts",friend.id)}
+                DirectoryRow("edit","编辑角色设定","名字、角色设定与自定义提示词","role-prompts-open",chevron=true){vm.open("role-prompts",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("chat","聊天设置","允许发语音与绑定音色","role-voice-open"){vm.open("role-voice",friend.id)}
+                DirectoryRow("chat","聊天设置","允许发语音与绑定音色","role-voice-open",chevron=true){vm.open("role-voice",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("heart","内心与记忆","心情、学习与记住的事","role-inner-world-open"){vm.open("role-relationship",friend.id)}
+                DirectoryRow("heart","内心与记忆","心情、学习与记住的事","role-inner-world-open",chevron=true){vm.open("role-relationship",friend.id)}
+                DirectoryDivider()
+                DirectoryRow("memory","纪念册","你和${friend.name}的陪伴点滴","role-keepsake-open",chevron=true){vm.open("role-keepsake",friend.id)}
             }
             PrimaryAction("发消息",modifier=Modifier.fillMaxWidth()){vm.open("chat",friend.id)}
         }
@@ -414,12 +460,12 @@ class MainActivity:ComponentActivity(){
 @Composable private fun CreationSection(title:String,summary:String,field:@Composable ()->Unit){
     var expanded by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(Paper,backupPanel)){
-        Row(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(16.dp),verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){
-                Text(title,style=MaterialTheme.typography.titleSmall)
-                if(!expanded)Text(summary.lineSequence().firstOrNull().orEmpty().ifBlank{"可选"},maxLines=1,overflow=TextOverflow.Ellipsis,color=Muted,style=MaterialTheme.typography.bodySmall)
-            }
-            ControlIcon(if(expanded)"up" else "chevron")
+        Row(Modifier.fillMaxWidth().heightIn(min=56.dp).clickable{expanded=!expanded}.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(title,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+            // 未展开时把当前值放在行尾，和批准稿的「随意自然 / 选填」同一位置。
+            Text(summary.lineSequence().firstOrNull().orEmpty().ifBlank{"选填"},
+                Modifier.widthIn(max=140.dp).padding(end=8.dp),maxLines=1,overflow=TextOverflow.Ellipsis,color=Muted,style=MaterialTheme.typography.bodyMedium)
+            ControlIcon(if(expanded)"up" else "chevron",Muted,18.dp)
         }
         androidx.compose.animation.AnimatedVisibility(expanded){Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){field()}}
     }

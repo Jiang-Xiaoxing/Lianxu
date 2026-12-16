@@ -31,12 +31,12 @@ class ChatTimeReferenceUiTest {
                 sourced.forEach{m->assertEquals(originals.getValue(m.sourceMessageId).text,m.content);assertEquals(0,m.sourcePrefix)}
             }finally{store.close()}
             val reference=request.messages.single{it.turnContext};assertEquals("system",reference.role);assertEquals(reference,request.messages.last())
-            assertTrue(reference.content.contains("不要自行给正文加时间标签"))
+            assertTrue(reference.content.contains("仅供感受时间节奏"))
             assertTrue(request.messages.last().turnContext)
             assertFalse(request.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
             assertEquals(1,request.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
             assertTrue(request.messages.last().content.contains("[思考语言]"))
-            assertTrue(request.messages.last().content.contains(CompanionPrompt.thinkingLanguage("林间")))
+            assertTrue(request.messages.last().content.contains(CompanionPrompt.thinkingLanguage("林间","旅人")))
             val index=inputs.indexOf(request.latestUserText());assertTrue(index>=0)
             assertEquals(index*2,history.size);histories+=history.size
             if(index==0&&request.tools.any{toolNameOf(it)=="agent_recall_search"}){

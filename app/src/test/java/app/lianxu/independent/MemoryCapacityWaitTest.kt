@@ -44,4 +44,7 @@ class MemoryCapacityWaitTest {
         val g=MemorySummaryGuard()
         assertTrue(awaitMemoryCapacity("a",g,25){delay(50);ProcessingRun(true)}.success)
     }
+    @Test fun summaryTimeoutMapsToMemoryFailedWithoutStacking(){
+        assertEquals(ChatFailure.MEMORY_FAILED,memoryFailureFor("SUMMARY_TIMEOUT"))
+    }
 }

@@ -33,7 +33,7 @@ internal val ChatDeleteInk:Color @Composable get() =
 @Composable internal fun ChatSelectionBar(count:Int,cancel:()->Unit){
     Box(Modifier.fillMaxWidth().heightIn(min=68.dp).background(ChatBarBackground).padding(horizontal=12.dp),
         contentAlignment=Alignment.Center){
-        TextButton(cancel,Modifier.align(Alignment.CenterStart).testTag("chat-selection-cancel")){Text("取消",color=GreenText)}
+        SoftTextButton(cancel,Modifier.align(Alignment.CenterStart).testTag("chat-selection-cancel")){Text("取消",color=GreenText)}
         Text("已选 $count 条",Modifier.testTag("chat-selection-count"),color=Ink,style=MaterialTheme.typography.titleMedium)
     }
     HorizontalDivider(thickness=.5.dp,color=Line)
@@ -47,7 +47,7 @@ internal val ChatDeleteInk:Color @Composable get() =
             Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp)){
                 val red=ChatDeleteInk
                 val enabled=count>0&&!busy
-                Button(delete,Modifier.fillMaxWidth().heightIn(min=42.dp).testTag("chat-delete-selected"),enabled=enabled,
+                SoftButton(delete,Modifier.fillMaxWidth().heightIn(min=42.dp).testTag("chat-delete-selected"),enabled=enabled,
                     shape=RoundedCornerShape(50),
                     contentPadding=PaddingValues(horizontal=16.dp,vertical=10.dp),
                     colors=ButtonDefaults.buttonColors(containerColor=red.copy(alpha=.11f),contentColor=red,

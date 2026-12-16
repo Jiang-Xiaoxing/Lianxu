@@ -251,7 +251,7 @@ class CompanionFlowUiTest {
         ui.waitUntil(10000){vm().companionReceipts.firstOrNull{it.messageId==receipt.messageId}?.readAt!=null}
         ui.waitUntil(10000){children().isEmpty() && manager.activeNotifications.none{it.notification.group=="lianxu-role-seed-lin"}}
         assertNotNull(runBlocking{repo.receipts("seed-lin").single{it.messageId==receipt.messageId}.clickedAt})
-        ui.onNodeWithTag("read-${receipt.messageId}").assertTextEquals("已读")
+        ui.onNodeWithTag("read-${receipt.messageId}").assertDoesNotExist()
         shot("03-notification-opens-own-message-read")
         ui.runOnIdle{vm().open("chat","seed-an")};ui.activityRule.scenario.recreate()
         ui.waitUntil(10000){vm().page=="chat"&&vm().activeId=="seed-an"}

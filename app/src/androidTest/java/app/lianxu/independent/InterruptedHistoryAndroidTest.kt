@@ -16,7 +16,7 @@ class InterruptedHistoryAndroidTest {
     }
     @After fun close(){store.close();context.deleteDatabase(name)}
     @Test fun visiblePrefixSurvivesFailureAndRetryAppendsToSameMessage()=runBlocking {
-        val l=ChatLedger(store);val t=l.begin("a","原话","fake");val epoch=AppMutationGate.epoch()
+        val l=ChatLedger(store);val t=l.begin("a","原话","fake");val epoch=AppMutationGate.dataEpoch()
         assertTrue(l.recordSpoken(t.id,1,"已显示",epoch));l.fail(t.id,1,ChatFailure.NETWORK)
         val savedId=l.all().single().assistantMessageId
         assertEquals("已显示",l.spoken(t.id))
@@ -29,7 +29,7 @@ class InterruptedHistoryAndroidTest {
     }
     @Test fun processRecoveryKeepsOnlyDurableDisplayedPrefix()=runBlocking {
         val before=ChatLedger(store,"old-session");val t=before.begin("a","原话","fake")
-        assertTrue(before.recordSpoken(t.id,1,"看见的部分",AppMutationGate.epoch()))
+        assertTrue(before.recordSpoken(t.id,1,"看见的部分",AppMutationGate.dataEpoch()))
         store.close();store=Store(context,name)
         val recovered=ChatLedger(store,"new-session");recovered.recoverInterrupted()
         assertEquals(TurnState.INTERRUPTED,recovered.all().single().state)
@@ -40,7 +40,7 @@ class InterruptedHistoryAndroidTest {
     }
     @Test fun failureThenNewInputMakesTheOldPartialSummarizable()=runBlocking {
         val l=ChatLedger(store);val old=l.begin("a","先前原话","fake")
-        l.recordSpoken(old.id,1,"已说",AppMutationGate.epoch());l.fail(old.id,1,ChatFailure.NETWORK)
+        l.recordSpoken(old.id,1,"已说",AppMutationGate.dataEpoch());l.fail(old.id,1,ChatFailure.NETWORK)
         val fresh=l.begin("a","追加原话","fake")
         assertEquals(listOf("先前原话","已说"),l.context(fresh.id).recent.map{it.text})
         assertEquals(TurnState.SUPERSEDED,l.all().first().state)
@@ -83,7 +83,7 @@ class InterruptedHistoryAndroidTest {
         assertEquals(1,ledger.all().size)
     }
     @Test fun delayedSaveNeverTruncatesOrCrossesResetEpoch()=runBlocking {
-        val l=ChatLedger(store);val t=l.begin("a","原话","fake");val epoch=AppMutationGate.epoch()
+        val l=ChatLedger(store);val t=l.begin("a","原话","fake");val epoch=AppMutationGate.dataEpoch()
         l.recordSpoken(t.id,1,"一\n\n二",epoch)
         l.recordSpoken(t.id,1,"一",epoch)
         assertEquals("一\n\n二",l.spoken(t.id))

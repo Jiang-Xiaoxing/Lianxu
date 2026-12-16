@@ -53,7 +53,7 @@ class LiveChatRaceUiTest(private val repetition:Int) {
         };val turn=app().turns.last()
         lateinit var oldJob:Job
         ui.runOnIdle{
-            val runner=AppState::class.java.getDeclaredField("runner").apply{isAccessible=true}.get(app())
+            val runner=AppState::class.java.getDeclaredMethod("getRunner").apply{isAccessible=true}.invoke(app())
             val jobs=ConversationRunner::class.java.getDeclaredField("jobs").apply{isAccessible=true}.get(runner) as Map<*,*>
             oldJob=requireNotNull(jobs[turn.friendId] as? Job)
         }

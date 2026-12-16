@@ -85,8 +85,17 @@ class MemoryBatchSheetUiTest {
     @Test fun tappingTheDimmedAreaDismissesTheSheet(){
         render(MemoryPillDetails.Available(listOf(BatchMemoryDetail("m",1,"合成记忆",false))))
         val i=InstrumentationRegistry.getInstrumentation()
+        // This is a real system tap. The first Compose frame can precede the dialog's input window.
+        ui.waitForIdle()
+        i.uiAutomation.waitForIdle(200, 4000)
         val screen=i.targetContext.resources.displayMetrics
-        val tap=i.uiAutomation.executeShellCommand("input tap ${screen.widthPixels/2} ${screen.heightPixels/4}")
+        val tapY = screen.heightPixels / 4
+        // Android 的活动无障碍窗口可能仍是后方 Activity。直接定位弹窗里已显示的 Compose 标题。
+        ui.onNodeWithText("合成记忆").assertIsDisplayed()
+        val title = ui.onNodeWithText("这条回复的记忆记录").fetchSemanticsNode().boundsInWindow
+        assertTrue("tap must hit the dimmed area above the title $title", title.top - 2 * title.height > tapY)
+        batchSheetShot("sheet-before-scrim-tap.png")
+        val tap=i.uiAutomation.executeShellCommand("input tap ${screen.widthPixels/2} $tapY")
         android.os.ParcelFileDescriptor.AutoCloseInputStream(tap).use { it.readBytes() }
         ui.waitUntil(5000){!shown}
         ui.onNodeWithTag("receipt-sheet").assertDoesNotExist()

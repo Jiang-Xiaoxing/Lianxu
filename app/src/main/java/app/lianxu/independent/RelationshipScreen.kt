@@ -85,7 +85,7 @@ internal object RelationMomentText {
         catch(e:CancellationException){throw e}catch(_:Exception){failed=true;false}
     }
     Column(Modifier.fillMaxSize().background(Chrome).testTag("relationship-page")){
-        if(failed)TextButton({refresh++}){Text("暂时无法读取或保存，点击重试")}
+        if(failed)SoftTextButton({refresh++}){Text("暂时无法读取或保存，点击重试")}
         if(current==null)return@Column
         LazyColumn(Modifier.weight(1f).fillMaxWidth()){
             if(!traces)item("hero"){MoodHero(current.atmosphere,sky,status?.lastReviewedAt,now,animateWeather,::edit)}
@@ -123,7 +123,7 @@ internal object RelationMomentText {
                 else Row(verticalAlignment=Alignment.CenterVertically){
                     Text(if(reviewFailed)"暂时未能整理，请检查网络或模型后重试" else "刚才有 ${pending} 轮新对话待回味 ·",
                         Modifier.weight(1f,fill=false),color=Muted,style=MaterialTheme.typography.bodySmall)
-                    TextButton({if(!reviewing){
+                    SoftTextButton({if(!reviewing){
                         reviewing=true;reviewFailed=false
                         scope.launch{
                             try{reviewFailed=!vm.reviewNow(role);status=vm.reviewStatus(role)}

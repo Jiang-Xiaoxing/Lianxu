@@ -94,7 +94,7 @@ class CloseoutAcceptanceUiTest {
         ui.onNodeWithTag("memory-birthday").performScrollTo().performTextInput("02-30")
         hideIme()
         ui.onNodeWithTag("memory-save").performClick()
-        ui.onNodeWithText("请检查标签数量、长度和日期格式。").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("年度生日请输入有效月日，格式为 MM-DD。").performScrollTo().assertIsDisplayed()
         assertTrue(runBlocking { repo.memories("annual-ui").isEmpty() })
         ui.onNodeWithTag("memory-birthday").performScrollTo().performTextReplacement("02-29")
         hideIme()
@@ -134,9 +134,7 @@ class CloseoutAcceptanceUiTest {
             state.refreshProcessing()
         }
         ui.runOnIdle { state.open("processing-role", "source-ui") }
-        ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick()
-        ui.onNodeWithTag("processing-sources").assertDoesNotExist()
-        ui.onNodeWithTag("core-budget-status").performClick()
+        ui.onNodeWithTag("memory-maintenance").performClick()
         ui.onNodeWithTag("processing-sources").performScrollTo().performClick()
         ui.onNodeWithText("编辑 / 撤回原话").performClick()
         ui.onNodeWithText("我的原话").assertIsDisplayed()

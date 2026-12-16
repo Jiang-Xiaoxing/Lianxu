@@ -79,7 +79,7 @@ internal fun reviewTimeLabel(at:Long,now:Long,zone:ZoneId):String {
                             .clickable(enabled){sources=!sources}.padding(vertical=8.dp).testTag("atmosphere-origin"),
                             maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             color=Muted,style=MaterialTheme.typography.labelSmall)
-                        TextButton({act("correct")},enabled=enabled){Text("记错了",color=Muted,style=MaterialTheme.typography.labelSmall)}
+                        SoftTextButton({act("correct")},enabled=enabled){Text("记错了",color=Muted,style=MaterialTheme.typography.labelSmall)}
                     }
                     if(sources)DiaryQuotes(entry.quotes,now)
                 }

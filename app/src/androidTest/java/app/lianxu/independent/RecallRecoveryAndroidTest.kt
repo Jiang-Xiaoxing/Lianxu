@@ -25,6 +25,41 @@ class RecallRecoveryAndroidTest {
  private fun usage(t:ChatTurn)=store.readableDatabase.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf("memory-recall-usage:${t.id}")).use{if(it.moveToFirst())it.getString(0) else ""}
  private fun reads(r:TextChatRequest)=r.tools.any{toolNameOf(it) in CompanionRecallBudget.readNames}
 
+ @Test fun retiredOriginalStaysSearchableWhenTheSummaryDidNotKeepTheFact():Unit=runBlocking {
+  val original = "隔壁那只猫叫澄子，猫牌数字是5817。"
+  val archived = source(original)
+  repo.tx { sql ->
+   sql.execSQL("INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id) VALUES(?,?,?,?)",
+    arrayOf<Any>("a",archived.source.turnId,archived.source.version,"fixture"))
+  }
+  assertTrue(ChatLedger(store).completedMessages("a").none { it.id == archived.user.id })
+  val turn = begin()
+  var step = 0
+  val result=runtime(turn).run(config,"synthetic-only",request(),client { r ->
+   when(step++){
+    0 -> ask(call("summary","agent_recall_search","""{"query":"猫牌"}"""))
+    1 -> {
+     assertEquals(0, outputs(r).last().getJSONArray("results").length())
+     ask(call("lookup","agent_history_search","""{"query":"猫牌"}"""))
+    }
+    2 -> {
+     val hit = outputs(r).last().getJSONArray("results")
+     assertEquals(1, hit.length())
+     assertTrue(hit.toString().contains("5817"))
+     ask(call("original","agent_history_read",JSONObject().put("message_id",archived.user.id.toString())
+      .put("before",0).put("after",0).toString()))
+    }
+    else -> {
+     val messages = outputs(r).last().getJSONArray("messages")
+     assertEquals(original,messages.getJSONObject(0).getString("content"))
+     TextChatResult.Success("final")
+    }
+   }
+  })
+  assertTrue(result is TextChatResult.Success)
+  assertEquals(4,step)
+ }
+
  @Test fun emptySearchCanBeFollowedByChangedKeywordHit()=runBlocking{
   source("garden source");val t=begin();var n=0
   val result=runtime(t).run(config,"synthetic-only",request(),client{r->when(n++){
@@ -114,12 +149,26 @@ class RecallRecoveryAndroidTest {
  }
  @Test fun revokedPermissionOrLeaseStopsQueuedReadBeforeItRuns()=runBlocking{
   for(revokeRules in listOf(false,true)){
-   var active=true;val t=begin();var calls=0;val tools=runtime(t){active}
-   val result=tools.run(config,"synthetic-only",request(),client{
-    calls++;if(revokeRules)repo.saveMemoryRules(MemoryRules(proactiveRecall=false))else active=false
-    ask(call("queued","agent_history_search","{\"query\":\"garden\"}"))
+   var active=true;val t=begin();var calls=0;val requests=mutableListOf<TextChatRequest>();val tools=runtime(t){active}
+   val result=tools.run(config,"synthetic-only",request(),client{r->
+    requests+=r;calls++
+    if(calls==1){
+     if(revokeRules)repo.saveMemoryRules(MemoryRules(proactiveRecall=false))else active=false
+     ask(call("queued","agent_history_search","{\"query\":\"garden\"}"))
+    }else TextChatResult.Success("synthetic reply after switch")
    })
-   assertEquals(1,calls);assertEquals(ChatFailure.SOURCE_CHANGED,(result as TextChatResult.Failure).reason);assertEquals(0,JSONObject(usage(t)).getInt("rounds"))
+   if(revokeRules){
+    // v131: closing the memory-recall switch no longer kills the whole turn; it stops only that tool call.
+    assertTrue("recall switch should not reject reply: $result",result is TextChatResult.Success)
+    assertEquals("synthetic reply after switch",(result as TextChatResult.Success).text)
+    assertEquals(2,calls)
+    assertEquals(0,JSONObject(usage(t)).getInt("rounds"))
+    assertTrue("next request must not expand/reoffer recall tools",requests.last().tools.none{toolNameOf(it) in CompanionRecallBudget.readNames})
+    val outputs=requests.last().messages.filter{it.role=="tool"}.map{JSONObject(it.content)}
+    assertTrue(outputs.any{it.optString("error")=="TOOLS_DISABLED"||it.optString("error")=="tool_unavailable"})
+   }else{
+    assertEquals(1,calls);assertEquals(ChatFailure.SOURCE_CHANGED,(result as TextChatResult.Failure).reason);assertEquals(0,JSONObject(usage(t)).getInt("rounds"))
+   }
    ChatLedger(store).finish(t.id,t.attempt,"synthetic cleanup");repo.saveMemoryRules(MemoryRules(proactiveRecall=true))
   }
  }

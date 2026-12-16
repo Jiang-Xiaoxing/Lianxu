@@ -15,10 +15,15 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Chat entry anchor, unread settlement and the back-to-bottom control, all against the real
@@ -28,11 +33,30 @@ class ChatScrollAndJumpBottomAndroidTest {
     private val role="seed-lin"
     private val reply=("今天下午风有点大，我把窗关小了一点，屋里安静下来以后反而更容易想起你说过的话。").repeat(6)
     private lateinit var vm:AppState
+    private val clientOverride=AtomicReference<TextChatClient?>(null)
+    private val switchingClient=object:TextChatClient{
+        override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+            clientOverride.get()?.let{return it.complete(config,key,request)}
+            val result=syntheticCompanionStage(request)?:TextChatResult.Success(reply)
+            return syntheticFinalReply(request,result)
+        }
+        override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+            clientOverride.get()?.let{return it.streamEvents(config,key,request,onEvent)}
+            currentCoroutineContext().ensureActive()
+            val result=complete(config,key,request)
+            currentCoroutineContext().ensureActive()
+            if(result is TextChatResult.Success){
+                if(result.displayReasoning.isNotEmpty())onEvent(TextStreamEvent.Reasoning(result.displayReasoning))
+                currentCoroutineContext().ensureActive()
+                if(result.text.isNotEmpty())onEvent(TextStreamEvent.Content(result.text))
+            }
+            currentCoroutineContext().ensureActive()
+            return result
+        }
+    }
+    @After fun clearOverride(){clientOverride.set(null)}
 
-    @get:Rule(order=0) val fixture=MockChatFixture({object:TextChatClient{
-        override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
-            syntheticCompanionStage(request) ?: TextChatResult.Success(reply)
-    }})
+    @get:Rule(order=0) val fixture=MockChatFixture({switchingClient},wrapFinalReply=false)
     @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
 
     private fun store()=vm.processing.store
@@ -169,5 +193,49 @@ class ChatScrollAndJumpBottomAndroidTest {
         ui.onNodeWithTag("chat-jump-bottom").assertContentDescriptionEquals("回到底部")
         ui.onNodeWithTag("chat-jump-bottom").performClick()
         ui.waitUntil(15000){!jumpBottomExists()}
+    }
+
+    @Test fun longThinkingScrolledAwayShowsNoBadgeUntilBubbleThenFinishesWithoutRebound(){
+        openChat()
+        val thinkingStarted=CompletableDeferred<Unit>()
+        val contentGate=CompletableDeferred<Unit>()
+        val finishGate=CompletableDeferred<Unit>()
+        val thinking=(1..80).joinToString("\n"){"很长的合成思考第 $it 行，只用于验证滚动查看时不被拉回底部。"}
+        clientOverride.set(object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=
+                syntheticCompanionStage(request)?:TextChatResult.Success("最终回复")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult{
+                syntheticCompanionStage(request)?.let{return it}
+                onEvent(TextStreamEvent.Reasoning(thinking));thinkingStarted.complete(Unit)
+                contentGate.await()
+                onEvent(TextStreamEvent.Content("第一段\n\n"))
+                finishGate.await()
+                onEvent(TextStreamEvent.Content("第二段"))
+                return TextChatResult.Success("第一段\n\n第二段",displayReasoning=thinking)
+            }
+        })
+        ui.runOnIdle{assertTrue(vm.send("请慢慢说"))}
+        ui.waitUntil(20000){thinkingStarted.isCompleted&&vm.chatPreview?.reasoning==thinking}
+        ui.waitForIdle()
+        // Zero bubbles while thinking: scrolling up shows the circle but never a new-message capsule.
+        scrollUp()
+        ui.waitUntil(10000){jumpBottomExists()}
+        assertTrue("思考期没有气泡，不应出现新消息徽标",ui.onAllNodesWithText("新消息").fetchSemanticsNodes().isEmpty())
+        assertTrue("思考增长不应把列表拉回底部",jumpBottomExists())
+
+        contentGate.complete(Unit)
+        ui.waitUntil(15000){ui.onAllNodesWithText("新消息").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("chat-jump-bottom").assertIsDisplayed()
+
+        finishGate.complete(Unit)
+        ui.waitUntil(10000){vm.chatPreview?.bubbles?.size==2}
+        ui.onNodeWithTag("chat-jump-bottom").performClick()
+        ui.waitUntil(25000){vm.turns.lastOrNull{it.friendId==role}?.state==TurnState.COMPLETED&&!vm.isReplying(role)}
+        ui.waitForIdle()
+
+        scrollUp()
+        ui.waitUntil(10000){jumpBottomExists()}
+        assertTrue("完整看过的回复落库后不应反弹成新消息",
+            ui.onAllNodesWithText("新消息").fetchSemanticsNodes().isEmpty())
     }
 }

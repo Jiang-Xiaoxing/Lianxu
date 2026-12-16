@@ -5,6 +5,31 @@ import org.junit.Test
 
 /** The stream guard must name what went wrong: a byte/line cap, a body that never framed SSE, or content checks. */
 class SseStreamGuardTest {
+    @Test fun secretCanStartAtAnyBoundaryInAStream() {
+        for (marker in listOf("m","ababab!","标记🌿123")) {
+            for (split in 0..marker.length) {
+                val prefix = "无关片段".repeat(1000)
+                val part = marker.substring(split) + "末尾"
+                val text = StringBuilder(prefix).append(marker.take(split))
+                if (split == marker.length) assertTrue(text.containsAfterAppend(marker, marker))
+                else {
+                    assertFalse(text.containsAfterAppend(marker, marker.take(split)))
+                    assertTrue(text.append(part).containsAfterAppend(marker, part))
+                }
+            }
+        }
+    }
+
+    @Test fun incrementalCheckMatchesFullScanUpToFirstHit() {
+        val marker="abababa!"
+        val text=StringBuilder()
+        for (part in listOf("x","aba","","b","aba","?","xababab","a","!x")) {
+            text.append(part)
+            assertEquals(text.toString().contains(marker),text.containsAfterAppend(marker,part))
+        }
+        assertTrue(text.endsWith(marker+"x"))
+    }
+
     private fun SseStreamGuard.feed(text:String):String?=text.toByteArray(Charsets.UTF_8).let{read(it,0,it.size)}
     private fun SseStreamGuard.feed(byte:Int):String?=byteArrayOf(byte.toByte()).let{read(it,0,it.size)}
 

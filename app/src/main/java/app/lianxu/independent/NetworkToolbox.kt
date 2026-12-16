@@ -82,7 +82,7 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
         ToolIcon(icon)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Text(title,style=MaterialTheme.typography.titleSmall,color=Ink)
-            Text(detail,style=MaterialTheme.typography.bodySmall,color=Muted)
+            if(detail.isNotBlank()) Text(detail,style=MaterialTheme.typography.bodySmall,color=Muted)
         }
         LianxuInkSwitch(checked,null,enabled=enabled,action=action)
     }
@@ -91,53 +91,22 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
 @Composable internal fun NetworkCard(content:@Composable ColumnScope.()->Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper),content=content)
 }
-@Composable private fun Example(title:String,body:String,icon:String) {
-    Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-        ToolIcon(icon)
-        Column(Modifier.weight(1f)){
-            Text(title,color=Ink,style=MaterialTheme.typography.titleSmall)
-            Text(body,color=Muted,style=MaterialTheme.typography.bodySmall)
+@Composable private fun SearchKeyRow(settings:ToolSettings?,enabled:Boolean,onClick:()->Unit) {
+    val saved = settings != null && settings.provider in settings.keyed
+    Row(Modifier.fillMaxWidth().clickable(enabled=enabled,role=Role.Button,onClick=onClick)
+        .testTag("net-search-config").padding(horizontal=14.dp,vertical=12.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        ToolIcon("globe")
+        Text("搜索服务商与密钥",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=Ink)
+        Column(horizontalAlignment=Alignment.End) {
+            settings?.let { Text(providerLabel(it.provider),style=MaterialTheme.typography.bodyMedium,color=Muted) }
+            Text(when { settings==null -> "读取中…"; saved -> "已保存"; else -> "待填写" },
+                Modifier.testTag("net-search-status"),style=MaterialTheme.typography.labelSmall,
+                color=if(saved) GreenText else Muted)
         }
     }
 }
-@Composable private fun SearchKeyHeroCard(settings:ToolSettings?,enabled:Boolean,onClick:()->Unit) {
-    val dark=Paper.luminance()<.5f
-    val shape=RoundedCornerShape(UiSpace.radius)
-    val saved=settings!=null && settings.provider in settings.keyed
-    val cardBorder=if(dark) Color(0xFF4F4338) else Color(0xFFD9C9B8)
-    val cardBg=if(dark) Brush.verticalGradient(listOf(Paper,Color(0xFF2B2520)))
-        else Brush.verticalGradient(listOf(Color(0xFFFFFDFB),Color(0xFFFAF4EC)))
-    val (badgeLabel,badgeBg,badgeFg)=when {
-        settings==null -> Triple("读取中…",Chrome,Muted)
-        saved -> if(dark) Triple("已保存",Color(0xFF243629),Color(0xFF93C7A1))
-            else Triple("已保存",Color(0xFFE4EFE6),Color(0xFF356642))
-        else -> if(dark) Triple("待填写",Color(0xFF3D2E1E),Color(0xFFE6B67E))
-            else Triple("待填写",Color(0xFFF5E6D3),Color(0xFF8A531E))
-    }
-    val subtitle=when {
-        settings==null -> "正在读取搜索服务商设置…"
-        saved -> "当前：${providerLabel(settings.provider)} · 密钥已保存，点这里切换或测试搜索"
-        else -> "当前：${providerLabel(settings.provider)} · 点这里查看官网教程并粘贴密钥"
-    }
-    Row(
-        Modifier.fillMaxWidth().clip(shape).background(cardBg).border(1.2.dp,cardBorder,shape)
-            .clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag("net-search-config")
-            .padding(horizontal=14.dp,vertical=14.dp),
-        horizontalArrangement=Arrangement.spacedBy(12.dp),
-        verticalAlignment=Alignment.CenterVertically
-    ) {
-        ToolIcon("key")
-        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text("搜索服务商与密钥",Modifier.weight(1f,fill=false),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold,color=Ink)
-                Text(badgeLabel,Modifier.clip(RoundedCornerShape(50)).background(badgeBg).testTag("net-search-status")
-                    .padding(horizontal=8.dp,vertical=2.dp),style=MaterialTheme.typography.labelSmall,fontWeight=FontWeight.Medium,color=badgeFg)
-            }
-            Text(subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)
-        }
-        ControlIcon("chevron",Muted,18.dp)
-    }
-}
+
 @Composable internal fun NetworkPage(vm:AppState) {
     val state=rememberToolSettings(vm.processing.store)
     var configure by rememberSaveable{mutableStateOf(false)}
@@ -147,16 +116,18 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
     val browserEnabled=settings?.browser==true
     val available=remember(context,browserEnabled) { browserEnabled && OnDemandBrowser.available(context) }
     ToolboxPage("联网",{vm.back()},"toolbox-network-page"){
-        Text("第一步 · 配置搜索密钥",color=Ink,style=MaterialTheme.typography.titleMedium)
-        SearchKeyHeroCard(settings,settings!=null&&!state.busy){configure=true}
-        Text("第二步 · 开启她能用的能力",color=Ink,style=MaterialTheme.typography.titleMedium)
+        Text("查资料",style=MaterialTheme.typography.labelLarge,color=Muted)
         NetworkCard {
-            NetworkSwitch("网页搜索","不用你发链接，她也能按关键词找公开资料","search",settings?.search==true,
+            NetworkSwitch("网页搜索","","search",settings?.search==true,
                 settings!=null&&!state.busy,"net-switch-search"){state.run("网页搜索设置未保存。",{setSwitch("search",it)})}
             HorizontalDivider(color=Line)
-            NetworkSwitch("读网页正文","优先直接打开链接读完整正文","document",settings?.read==true,
-                settings!=null&&!state.busy,"net-switch-read"){state.run("读网页设置未保存。",{setSwitch("read",it)})}
+            SearchKeyRow(settings,settings!=null&&!state.busy){configure=true}
             HorizontalDivider(color=Line)
+            NetworkSwitch("读网页正文","","document",settings?.read==true,
+                settings!=null&&!state.busy,"net-switch-read"){state.run("读网页设置未保存。",{setSwitch("read",it)})}
+        }
+        Text("按需浏览器",style=MaterialTheme.typography.labelLarge,color=Muted)
+        NetworkCard {
             NetworkSwitch("按需浏览器","静态正文读不到时，临时打开公开网页读取","browser",browserEnabled,
                 settings!=null&&!state.busy,"net-switch-browser"){state.run("浏览器设置未保存。",{setSwitch("browser",it)})}
             SoftVisibility(browserEnabled) {
@@ -164,18 +135,9 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
             }
         }
         if(state.error.isNotBlank()) Text(state.error,color=MaterialTheme.colorScheme.error)
-        if(settings==null&&!state.busy)TextButton({state.run("暂时读不到工具设置，请重试。",{})}){Text("重新读取")}
+        if(settings==null&&!state.busy)SoftTextButton({state.run("暂时读不到工具设置，请重试。",{})}){Text("重新读取")}
         BrowserPageStatus(pages,settings?.browserMaxPages)
-        NetworkCard {Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-            for(line in listOf("她只在需要时自己决定用不用，不会每次都开浏览器。","只读公开内容，不保存登录态和 Cookie，不点赞、不填表。","遇到登录墙、验证码、付费墙或停更的旧内核，她会告诉你哪些正文没读到。"))
-                Text("·  "+line,color=Muted,style=MaterialTheme.typography.bodySmall)
-        }}
-        Text("她会怎么用",color=Ink,style=MaterialTheme.typography.titleMedium)
-        NetworkCard {
-            Example("你发了链接","先直接读取公开网页的正文。","document");HorizontalDivider(color=Line)
-            Example("你只说了想查什么","先搜索，再挑值得读的页面。","search");HorizontalDivider(color=Line)
-            Example("页面要加载才出内容","静态正文读不到时，她可以临时打开公开网页，读取渲染后的文字。","browser")
-        }
+        Text("仅读取公开内容。浏览器按需加载，登录或付费内容可能无法读取。",color=Muted,style=MaterialTheme.typography.bodySmall)
     }
     if(configure&&settings!=null) SearchProviderSheet(state,settings){configure=false;state.clearError()}
 }
@@ -236,7 +198,7 @@ internal class ToolSettingsUi(val registry:ToolRegistry, private val scope:Corou
                 Text(if(limit!=null) "上限 $limit 页 · 关掉后立即释放内存" else "关掉后立即释放内存",
                     style=MaterialTheme.typography.bodySmall,color=Muted)
             }
-            TextButton(onClick={OnDemandBrowser.closeAll()},modifier=Modifier.testTag("net-browser-close-all"),
+            SoftTextButton(onClick={OnDemandBrowser.closeAll()},modifier=Modifier.testTag("net-browser-close-all"),
                 colors=ButtonDefaults.textButtonColors(containerColor=MaterialTheme.colorScheme.error.copy(alpha=.08f),
                     contentColor=MaterialTheme.colorScheme.error)) { Text("关闭全部网页",style=MaterialTheme.typography.labelMedium) }
         }
@@ -391,12 +353,12 @@ private fun copyProviderUrl(context:Context,label:String,url:String) {
             )
             val focus=androidx.compose.ui.platform.LocalFocusManager.current
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                Button({focus.clearFocus();state.run("密钥未保存。",{configure(settings.provider,keyText.trim())}){keyText="";feedback="密钥已保存"}},
+                SoftButton({focus.clearFocus();state.run("密钥未保存。",{configure(settings.provider,keyText.trim())}){keyText="";feedback="密钥已保存"}},
                     Modifier.testTag("net-save-key"),enabled=!state.busy&&keyText.isNotBlank()){Text("保存密钥")}
-                if(settings.provider in settings.keyed)TextButton({remove=true},Modifier.testTag("net-clear-key"),enabled=!state.busy){Text("清除密钥")}
+                if(settings.provider in settings.keyed)SoftTextButton({remove=true},Modifier.testTag("net-clear-key"),enabled=!state.busy){Text("清除密钥")}
             }
             Text(currentGuide.costNote,color=Muted,style=MaterialTheme.typography.bodySmall)
-            OutlinedButton({feedback="";var count=0
+            SoftOutlinedButton({feedback="";var count=0
                 state.run("测试未通过，请检查密钥、额度和网络。",{count=testSearch().size}){feedback="测试完成，收到 "+count+" 条搜索结果"}
             },Modifier.fillMaxWidth().testTag("net-test-search"),enabled=!state.busy&&keyText.isBlank()&&settings.provider in settings.keyed){
                 Text(if(state.busy)"处理中…" else "测试搜索")
@@ -406,6 +368,6 @@ private fun copyProviderUrl(context:Context,label:String,url:String) {
         }
     }
     if(remove) AlertDialog(onDismissRequest={remove=false},title={Text("清除"+providerLabel(settings.provider)+"的密钥？")},
-        confirmButton={TextButton({remove=false;state.run("密钥未清除。",{configure(settings.provider,"")}){feedback="已清除密钥"}}){Text("清除")}},
-        dismissButton={TextButton({remove=false}){Text("取消")}})
+        confirmButton={SoftTextButton({remove=false;state.run("密钥未清除。",{configure(settings.provider,"")}){feedback="已清除密钥"}}){Text("清除")}},
+        dismissButton={SoftTextButton({remove=false}){Text("取消")}})
 }

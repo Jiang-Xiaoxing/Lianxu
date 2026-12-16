@@ -35,7 +35,7 @@ class ReplyAccountingAndroidTest {
     }
     private suspend fun failedPrefix():ChatTurn {
         val ledger=ChatLedger(store);val t=ledger.begin("a","合成用户原话","fake")
-        assertTrue(ledger.recordSpoken(t.id,t.attempt,"已说出的第一段🙂",AppMutationGate.epoch()))
+        assertTrue(ledger.recordSpoken(t.id,t.attempt,"已说出的第一段🙂",AppMutationGate.dataEpoch()))
         ledger.fail(t.id,t.attempt,ChatFailure.NETWORK);return ledger.all().single{it.id==t.id}
     }
     private suspend fun finishRetry(t:ChatTurn):ChatTurn {
@@ -146,9 +146,9 @@ class ReplyAccountingAndroidTest {
         val rows=JsonParser.parseString(request.messages.last{it.role=="user"}.content).asJsonArray
         return """{"records":[${rows.joinToString{val id=it.asJsonObject["source"].asLong;"""{"source":$id,"record":${recorded(id)}}"""}}]}"""
     }
-    private fun processor(reply:suspend(TextChatRequest)->TextChatResult)=ReplyAccounting(store,ModelAccess(vault),object:TextChatClient{
+    private fun processor(replyWaitMillis:Long=120_000,reply:suspend(TextChatRequest)->TextChatResult)=ReplyAccounting(store,ModelAccess(vault),object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=reply(request)
-    })
+    },replyWaitMillis)
     @Test fun explicitReviewSelectionOverridesChatAndInvalidatesFallback()=runBlocking {
         val access=ModelAccess(vault)
         val original=requireNotNull(access.reviewCredential())
@@ -445,7 +445,14 @@ class ReplyAccountingAndroidTest {
         oldDb.execSQL("UPDATE preferences SET value=? WHERE key=?",arrayOf(old.toString(),ReplyAccountingQueue.batchKey("a")))
         // Materialize the v27 shape before reopening via SQLiteOpenHelper.
         oldDb.execSQL("DROP TABLE inner_evidence");oldDb.execSQL("DROP TABLE inner_events");oldDb.execSQL("DROP TABLE inner_legacy")
-        oldDb.execSQL("DROP INDEX inner_use");oldDb.execSQL("ALTER TABLE companion_receipts DROP COLUMN inner_care_event_id")
+        oldDb.execSQL("DROP INDEX inner_use")
+        oldDb.legacyTestTable("companion_receipts", """
+            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            role TEXT NOT NULL REFERENCES friends(id) ON DELETE CASCADE,opportunity_id TEXT UNIQUE,
+            delivery TEXT NOT NULL,claim_owner TEXT NOT NULL DEFAULT '',claimed_at INTEGER,
+            requested_at INTEGER,observed_at INTEGER,clicked_at INTEGER,read_at INTEGER,
+            FOREIGN KEY(role,message_id) REFERENCES messages(friend_id,id) ON DELETE CASCADE
+        """, "inner_care_event_id")
         oldDb.version=27;store.close()
         store=Store(context,"$name.db");repo=ProcessingRepository(store);core=CompanionRepository(store)
         assertEquals(28,store.readableDatabase.version)
@@ -462,5 +469,63 @@ class ReplyAccountingAndroidTest {
         android.util.Log.i("phase2a-baseline","10000 unrelated messages, 10 projections ms="+(android.os.SystemClock.elapsedRealtime()-began))
         db.execSQL("UPDATE messages SET body='换了去向' WHERE id=?",arrayOf(first.userMessageId))
         assertTrue(core.innerWorld("a").thoughts.isEmpty())
+    }
+    @Test fun reviewCommitWaitsForActiveReplySoInnerVersionsDoNotCauseSourceChanged():Unit=runBlocking {
+        closed(text="第一段原话")
+        val seed="""{"records":[{"source":1,"record":null}],"events":[
+            {"kind":"atmosphere","op":"set","line":"旧心境","evidence":[{"source":1,"quote":"第一段原话"}]},
+            {"kind":"thought","topic":"care","op":"create","line":"旧挂念","evidence":[{"source":1,"quote":"第一段原话"}]}
+        ]}"""
+        assertTrue(processor{TextChatResult.Success(seed)}.reviewNow("a"))
+        val oldAtmosphere=requireNotNull(core.innerWorld("a").atmosphere)
+        val oldThought=core.innerWorld("a").thoughts.single()
+
+        closed(text="第二段原话")
+        val modelDone=CompletableDeferred<Unit>()
+        var held=false
+        ReplyGate.enter("a");held=true
+        try {
+            val liveSnapshot=core.snapshot("a").copy(innerVersions=listOf(oldAtmosphere.id,oldThought.id))
+            assertTrue(core.current(liveSnapshot))
+            val reviewTask=async(Dispatchers.Default){
+                processor{
+                    modelDone.complete(Unit)
+                    TextChatResult.Success("""{"records":[{"source":1,"record":null}],"events":[
+                        {"kind":"atmosphere","op":"set","line":"新心境","evidence":[{"source":1,"quote":"第二段原话"}]},
+                        {"kind":"thought","topic":"care","op":"update","target":1,"line":"更新后的挂念","evidence":[{"source":1,"quote":"第二段原话"}]}
+                    ]}""")
+                }.reviewNow("a")
+            }
+            withTimeout(3000){modelDone.await()}
+            delay(150)
+            assertFalse("回话进行中，段后回味不能抢先落库",reviewTask.isCompleted)
+            assertEquals(oldAtmosphere.id,core.innerWorld("a").atmosphere?.id)
+            assertTrue("主聊天快照里的心境编号应保持有效，不能触发 SOURCE_CHANGED",core.current(liveSnapshot))
+            ReplyGate.leave("a");held=false
+            assertTrue(withTimeout(3000){reviewTask.await()})
+        } finally {
+            if(held)ReplyGate.leave("a")
+        }
+        assertEquals("新心境",core.innerWorld("a").atmosphere?.line)
+        assertEquals("更新后的挂念",core.innerWorld("a").thoughts.single().line)
+        assertTrue(repo.read{ReplyAccountingQueue.pending(it,"a").isEmpty()})
+    }
+    @Test fun reviewCommitSkipsSaveWhenReplyGateTimesOutKeepingQueueAndSnapshot():Unit=runBlocking {
+        closed(text="超时测试原话")
+        val before=core.snapshot("a")
+        ReplyGate.enter("a")
+        try {
+            val saved=withTimeout(3000){
+                processor(replyWaitMillis=120L){
+                    TextChatResult.Success(atmosphere("超时测试原话","超时兜兜心境"))
+                }.reviewNow("a")
+            }
+            assertFalse("门外等超时必须安全返回 false，不能硬写心境",saved)
+        } finally {
+            ReplyGate.leave("a")
+        }
+        assertNull("超时后不能写入新心境",core.innerWorld("a").atmosphere)
+        assertTrue("超时后队列必须保留待下次重试",repo.read{ReplyAccountingQueue.pending(it,"a").isNotEmpty()})
+        assertTrue("主聊天快照不能被破坏",core.current(before))
     }
 }

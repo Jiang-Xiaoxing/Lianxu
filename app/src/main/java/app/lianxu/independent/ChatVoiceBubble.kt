@@ -44,8 +44,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 private fun voiceDurationMs(file: File): Long {
@@ -104,6 +106,10 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
     private var player: MediaPlayer? = null
 
     private var progressJob: Job? = null
+    private var chainJob: Job? = null
+    private var chainGeneration = 0L
+    internal var chainProvider: VoiceChainProvider? = null
+    internal var chainValid: ((VoiceAnchor) -> Boolean)? = null
     private var remainingSeconds by mutableStateOf<Long?>(null)
 
     fun remainingSecondsFor(source: File) = if (file == source) remainingSeconds else null
@@ -116,8 +122,8 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
 
     fun stateFor(source: File) = if (file == source) state else VoicePlaybackState.Idle
 
-    fun release(source: File? = null) {
-        if (source != null && file != source) return
+    /** Release only the current MediaPlayer/progress; an in-flight chain job is left alone. */
+    private fun releasePlayer() {
         progressJob?.cancel()
         progressJob = null
         remainingSeconds = null
@@ -128,17 +134,44 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
         current?.release()
     }
 
+    /** Revoke every pending continuation and the current sound. */
+    fun cancelChain() {
+        chainGeneration++
+        chainJob?.cancel()
+        chainJob = null
+        releasePlayer()
+    }
+
+    fun release(source: File? = null) {
+        if (source != null && file != source) return
+        cancelChain()
+    }
+
     var onVoiceTap: (() -> Unit)? = null
-    fun toggle(source: File, durationMs: Long, onFailure: () -> Unit) {
+    fun toggle(source: File, durationMs: Long, onFailure: () -> Unit, anchor: VoiceAnchor? = null) {
         onVoiceTap?.invoke()
-        play(source, durationMs, {}, onFailure)
+        if (file == source && player != null) {
+            // Pause/resume keeps the MediaPlayer, but a tap always revokes any queued next voice.
+            chainGeneration++
+            chainJob?.cancel()
+            chainJob = null
+            start(source, durationMs, anchor, {}, onFailure)
+            return
+        }
+        cancelChain()
+        start(source, durationMs, anchor, {}, onFailure)
     }
     fun play(source: File, durationMs: Long, onComplete: () -> Unit, onFailure: () -> Unit) {
+        cancelChain()
+        start(source, durationMs, null, onComplete, onFailure)
+    }
+
+    private fun start(source: File, durationMs: Long, anchor: VoiceAnchor?, onComplete: () -> Unit, onFailure: () -> Unit) {
         fun fail() {
-            release()
+            releasePlayer()
             onFailure()
         }
-        fun start(current: MediaPlayer) {
+        fun begin(current: MediaPlayer) {
             current.start()
             state = VoicePlaybackState.Playing
             progressJob = scope.launch(Dispatchers.Main.immediate) {
@@ -150,7 +183,6 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
                         return@launch
                     }
                     if (left == 0L) break
-                    // Re-read the player at the next visible second boundary.
                     delay(((left - 1) % 1000 + 1).coerceAtLeast(50))
                 }
             }
@@ -165,12 +197,12 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
                         samplePosition(current, durationMs)
                         state = VoicePlaybackState.Paused
                     }
-                    VoicePlaybackState.Paused -> start(current)
+                    VoicePlaybackState.Paused -> begin(current)
                     else -> Unit
                 }
                 return
             }
-            release()
+            releasePlayer()
             val next = MediaPlayer()
             player = next
             file = source
@@ -178,13 +210,19 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
             next.setOnPreparedListener {
                 if (player === it) {
                     try {
-                        start(it)
+                        begin(it)
                     } catch (_: IllegalStateException) {
                         fail()
                     }
                 }
             }
-            next.setOnCompletionListener { if (player === it) { release(); onComplete() } }
+            next.setOnCompletionListener {
+                if (player === it) {
+                    releasePlayer()
+                    onComplete()
+                    if (anchor != null) scheduleChain(anchor)
+                }
+            }
             next.setOnErrorListener { failed, _, _ ->
                 if (player === failed) fail()
                 true
@@ -193,6 +231,35 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
             next.prepareAsync()
         } catch (_: Exception) {
             fail()
+        }
+    }
+
+    private fun scheduleChain(after: VoiceAnchor) {
+        val provider = chainProvider ?: return
+        val generation = chainGeneration
+        chainJob = scope.launch {
+            var cursor = after
+            while (true) {
+                if (generation != chainGeneration) return@launch
+                val candidate = provider.next(cursor) ?: return@launch
+                cursor = candidate.anchor
+                val file = candidate.file
+                if (!file.isFile) {
+                    if (candidate.id !in ChatVoiceDelivery.pending.value) continue
+                    val ready = withTimeoutOrNull(10_000) {
+                        ChatVoiceDelivery.pending.first { candidate.id !in it }
+                    } ?: return@launch
+                    if (generation != chainGeneration) return@launch
+                    if (!file.isFile) continue
+                }
+                val durationMs = withContext(Dispatchers.IO) {
+                    runCatching { voiceDurationMs(file) }.getOrDefault(0L)
+                }
+                if (generation != chainGeneration) return@launch
+                if (durationMs <= 0L || chainValid?.invoke(cursor) == false) continue
+                start(file, durationMs, cursor, {}, {})
+                return@launch
+            }
         }
     }
 }
@@ -217,12 +284,13 @@ internal fun rememberChatVoicePlayback(): ChatVoicePlayback {
 
 @Composable
 internal fun ChatVoiceBubble(file: File, original: String, playback: ChatVoicePlayback, manage: (() -> Unit)? = null,segmentIndex:Int=0,
-    observe: @Composable (VoiceStatus, VoiceReason?) -> Unit = { _, _ -> }) {
-    key(file) { VoiceBubbleContent(file, original, playback, manage, segmentIndex, observe) }
+    anchor:VoiceAnchor?=null, observe: @Composable (VoiceStatus, VoiceReason?) -> Unit = { _, _ -> }) {
+    key(file) { VoiceBubbleContent(file, original, playback, manage, segmentIndex, anchor, observe) }
 }
 
 @Composable
-private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoicePlayback, manage: (() -> Unit)?, segmentIndex:Int,observe: @Composable (VoiceStatus, VoiceReason?) -> Unit) {
+private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoicePlayback, manage: (() -> Unit)?, segmentIndex:Int,
+    anchor:VoiceAnchor?,observe: @Composable (VoiceStatus, VoiceReason?) -> Unit) {
     val duration by produceState<Long?>(null, file) {
         value = withContext(Dispatchers.IO) {
             try { voiceDurationMs(file) } catch (_: Exception) { 0L }
@@ -230,7 +298,6 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
     }
     var broken by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    DisposableEffect(playback, file) { onDispose { playback.release(file) } }
     val shape = RoundedCornerShape(50)
     val milliseconds = duration
     if (milliseconds == null) {
@@ -261,8 +328,8 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             Modifier.voiceWidth(milliseconds, labelWidth).heightIn(min = 40.dp).clip(shape).background(ChatRoleBubble).border(1.dp, Line, shape)
-                .bubbleActions(original,"voice",expanded,transcript={ expanded=!expanded },segmentIndex=segmentIndex,fallback={ expanded=true }, click={ playback.toggle(file, milliseconds) { broken = true } }
-                ).semantics {
+                .bubbleActions(original,"voice",expanded,transcript={ expanded=!expanded },segmentIndex=segmentIndex,fallback={ expanded=true }, click={ playback.toggle(file, milliseconds, { broken = true }, anchor) }, isVoiceBar=true)
+                .semantics {
                     contentDescription = if (playing || state == VoicePlaybackState.Paused) {
                         "语音，剩余${seconds}秒"
                     } else "语音，${totalSeconds}秒"

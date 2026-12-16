@@ -72,10 +72,12 @@ class UnifiedUiTest {
     }
     @Test fun keyboardRotationSendAndStoredConversation(){
         ready();val vm=app();ui.runOnIdle{vm.open("chat",showcase.id)}
-        for(tag in listOf("back","chat-attach","send-message"))ui.onNodeWithTag(tag).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        for(tag in listOf("back","chat-attach"))ui.onNodeWithTag(tag).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        ui.onNodeWithTag("send-message").assertDoesNotExist()
         val text="统一界面合成发送-${System.nanoTime()%10000}"
         ui.onNodeWithTag("message-input").performClick().performTextInput(text)
         ui.waitUntil(10000){ui.activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true}
+        ui.onNodeWithTag("send-message").assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         val view=ui.activity.window.decorView;val keyboardTop=view.height-view.rootWindowInsets.getInsets(android.view.WindowInsets.Type.ime()).bottom
         assertTrue(ui.onNodeWithTag("send-message").fetchSemanticsNode().boundsInRoot.bottom<=keyboardTop+1)
         hideKeyboard();ui.activityRule.scenario.onActivity{it.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE}
@@ -91,7 +93,7 @@ class UnifiedUiTest {
         ready();val store=Store(context);val original=runBlocking{store.preference("nickname","__absent__")}
         try{
             ui.onNodeWithTag("tab-3").performClick();ui.onNodeWithTag("nickname").performTextReplacement("合成体验者")
-            hideKeyboard();ui.onNodeWithText("保存资料").performScrollTo().performClick();ui.waitUntil(10000){!app().busy&&app().nickname=="合成体验者"}
+            hideKeyboard();ui.onNodeWithTag("profile-save").performClick();ui.waitUntil(10000){!app().busy&&app().nickname=="合成体验者"}
             ui.activityRule.scenario.recreate();ui.onNodeWithTag("nickname").assertTextContains("合成体验者")
             assertEquals("合成体验者",runBlocking{store.preference("nickname","")})
         }finally{if(original=="__absent__")store.writableDatabase.delete("preferences","key=?",arrayOf("nickname")) else runBlocking{store.setPreference("nickname",original)};store.close()}

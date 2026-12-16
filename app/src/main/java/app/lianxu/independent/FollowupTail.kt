@@ -17,7 +17,7 @@ internal class FollowupTail {
             "maximum" to 180,
             "description" to "开启短时追问时可一并填写：需稍后再找对方填 5 至 180，无需追问填 0；未填时沿用正文末行 [[lx-followup:N]]"
         )
-        const val INSTRUCTION="每轮回复结束时，完全按你当下的情绪、性格和两人语境，自己决定待会儿想不想主动再找对方：如果想过会儿惦记一下、接着聊或来哄对方，按你觉得自然的时机填 5 至 180 分钟（若对方提前发消息会自动取消，不必担心打扰）；如果此刻想给彼此空间、正在赌气、该让对方安心睡觉或觉得没必要追问，就填 0。纯文字回复末行单独写 [[lx-followup:N]]，调用 send_sticker 或 send_short_voice 时填在 followup_minutes 字段。标记会自动剥离，用户不可见。"
+        const val INSTRUCTION="每轮回复结束时，完全按你当下的情绪、性格和两人语境，自己决定待会儿想不想主动再找对方：如果想过会儿惦记一下、接着聊或来哄对方，按你觉得自然的时机填 5 至 180 分钟（若对方提前发消息会自动取消，不必担心打扰）；如果此刻想给彼此空间、正在赌气、该让对方安心睡觉或觉得没必要追问，就填 0。纯文字回复在末行单独写 [[lx-followup:N]]；这一轮调用了带 followup_minutes 字段的工具，就把分钟填在那个字段里，末行不必再写标记。标记会自动剥离，用户不可见。"
         private val INTEGER_TEXT=Regex("^[+-]?[0-9]+$")
         private fun parseIntegerString(raw:String):Int? {
             val trimmed=raw.trim()

@@ -43,7 +43,7 @@ import androidx.compose.ui.window.Dialog
                     }
                 }
                 Spacer(Modifier.height(18.dp))
-                Button(onClick = {
+                SoftButton(onClick = {
                     try {
                         if (ReleaseManifest.allowed(release.url)) {
                             uri.openUri(release.url)
@@ -59,9 +59,9 @@ import androidx.compose.ui.window.Dialog
                 if (failed) Text("暂时无法打开浏览器。", color = Muted, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = check::later, modifier = Modifier.testTag("release-later")) { Text("稍后再说", color = Muted, fontSize = 13.sp) }
+                    SoftTextButton(onClick = check::later, modifier = Modifier.testTag("release-later")) { Text("稍后再说", color = Muted, fontSize = 13.sp) }
                     Spacer(Modifier.width(1.dp).height(12.dp).background(Line))
-                    TextButton(onClick = check::skip, modifier = Modifier.testTag("release-skip")) { Text("跳过此版本", color = Muted, fontSize = 13.sp) }
+                    SoftTextButton(onClick = check::skip, modifier = Modifier.testTag("release-skip")) { Text("跳过此版本", color = Muted, fontSize = 13.sp) }
                 }
             }
         }

@@ -188,11 +188,11 @@ internal fun KeepsakeEntry(count: Int, open: () -> Unit) {
 private fun formatCount(n: Long) = if (n < 10000) "$n" else String.format(Locale.ROOT, "%.1f 万", n / 10000.0)
 
 @Composable
-internal fun KeepsakeBookScreen(vm: AppState) {
+internal fun KeepsakeBookScreen(vm: AppState, onlyRole: String? = null) {
     val zone = ZoneId.systemDefault()
     var shelf by remember { mutableStateOf<KeepsakeShelf?>(null) }
     var error by remember { mutableStateOf(false) }
-    LaunchedEffect(vm, zone, vm.processingRevision) {
+    LaunchedEffect(vm, zone, vm.processingRevision, onlyRole) {
         try {
             shelf = KeepsakeRepository.load(vm.processing, zone)
             error = false
@@ -203,9 +203,9 @@ internal fun KeepsakeBookScreen(vm: AppState) {
         }
     }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val book = shelf?.books?.find { it.friend.id == selected }
+    val book = shelf?.books?.find { it.friend.id == (onlyRole ?: selected) }
     fun back() {
-        if (selected != null) selected = null else vm.back()
+        if (onlyRole == null && selected != null) selected = null else vm.back()
     }
     BackHandler(selected != null) { back() }
     val bg = keepsakeBg
@@ -234,6 +234,7 @@ internal fun KeepsakeBookScreen(vm: AppState) {
             error -> Text("纪念册暂时无法读取", Modifier.padding(20.dp), color = keepsakeInk)
             data == null -> CircularProgressIndicator(Modifier.padding(20.dp))
             book != null -> key(book.friend.id) { BookPage(vm, book, data.books.indexOf(book) + 1, LocalDate.now(zone)) }
+            onlyRole != null -> Text("未找到这位角色的纪念册", Modifier.padding(20.dp), color = keepsakeInk)
             else -> ShelfOverview(data, zone) { selected = it }
         }
     }

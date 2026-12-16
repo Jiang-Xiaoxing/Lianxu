@@ -54,7 +54,7 @@ internal fun contactPolicyText(policy:String)=when(policy){
     }
     ToolboxPage("主动联系",{vm.back()},"toolbox-contact-page"){
         Text("单个角色",style=MaterialTheme.typography.titleMedium)
-        if(failed)Row(verticalAlignment=Alignment.CenterVertically){Text("暂时读不到联系状态。",Modifier.weight(1f),color=Muted);TextButton({reload++}){Text("重试")}}
+        if(failed)Row(verticalAlignment=Alignment.CenterVertically){Text("暂时读不到联系状态。",Modifier.weight(1f),color=Muted);SoftTextButton({reload++}){Text("重试")}}
         if(vm.friends.isEmpty())Text("还没有角色，创建后可在这里设置。",style=MaterialTheme.typography.bodyMedium,color=Muted)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){
             vm.friends.forEachIndexed{index,friend->
@@ -146,7 +146,7 @@ internal object CompanionHints {
                 if(retryable>0){
                     HorizontalDivider(Modifier.padding(horizontal=20.dp),color=Line,thickness=.5.dp)
                     Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(start=8.dp,end=16.dp),verticalAlignment=Alignment.CenterVertically){
-                        TextButton(onClick={saving=true;saveError="";vm.retryCompanionContact(role){result->result.onSuccess{count->if(vm.activeId==role)detail=detail?.copy(retryable=count)}.onFailure{saveError="重新安排未完整完成，请核对回访状态后重试。";detail=null;reload++};saving=false}},enabled=!saving,modifier=Modifier.testTag("companion-retry")){Text("重新安排未完成的回访（$retryable）",color=GreenText)}
+                        SoftTextButton(onClick={saving=true;saveError="";vm.retryCompanionContact(role){result->result.onSuccess{count->if(vm.activeId==role)detail=detail?.copy(retryable=count)}.onFailure{saveError="重新安排未完整完成，请核对回访状态后重试。";detail=null;reload++};saving=false}},enabled=!saving,modifier=Modifier.testTag("companion-retry")){Text("重新安排未完成的回访（$retryable）",color=GreenText)}
                         InfoMark("重新安排未完成的回访",CompanionHints.RETRY,"companion-retry")
                     }
                 }
@@ -194,7 +194,7 @@ internal object CompanionHints {
 @Composable private fun InfoMark(title:String,hint:String,tag:String){
     var open by remember{mutableStateOf(false)}
     Box{
-        IconButton(onClick={open=!open},modifier=Modifier.size(40.dp).testTag("$tag-info").semantics{contentDescription="${title}是什么意思"}){ControlIcon("info",Muted,18.dp)}
+        SoftIconButton(onClick={open=!open},modifier=Modifier.size(40.dp).testTag("$tag-info").semantics{contentDescription="${title}是什么意思"}){ControlIcon("info",Muted,18.dp)}
         if(open){
             val below=with(LocalDensity.current){38.dp.roundToPx()}
             Popup(alignment=Alignment.TopCenter,offset=IntOffset(0,below),onDismissRequest={open=false},properties=PopupProperties(focusable=true)){
@@ -204,7 +204,7 @@ internal object CompanionHints {
     }
 }
 
-@Composable internal fun CompanionReadMarker(vm:AppState,message:Message,bounds:Rect,viewport:Rect,enabled:Boolean,showLabel:Boolean){
+@Composable internal fun CompanionReadMarker(vm:AppState,message:Message,bounds:Rect,viewport:Rect,enabled:Boolean){
     val receipt=vm.companionReceipts.firstOrNull{it.messageId==message.id}?:return
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val focused=LocalWindowInfo.current.isWindowFocused
@@ -213,6 +213,4 @@ internal object CompanionHints {
     LaunchedEffect(message.id,visible,bounds,viewport,receipt.readAt){
         if(visible&&receipt.readAt==null){delay(600);vm.companionRead(message.friendId,message.id){currentlyVisible.value}}
     }
-    // Older messages still become read when visible; only their label is hidden.
-    if(showLabel)Text(if(receipt.readAt==null)"未读"else"已读",Modifier.testTag("read-${message.id}"),style=MaterialTheme.typography.labelSmall,color=Muted)
 }

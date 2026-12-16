@@ -394,17 +394,20 @@ class CompanionPipelineAndroidTest {
             val o=core.claim(core.queued().single().id,CompanionRuntime.owner)!!
             return core.conclude(o,CompanionRuntime.owner,OpportunityDecision("send","合成联系",words),core.snapshot("a")){true}!!
         }
-        val first=sendContact("第一条合成主动消息");val second=sendContact("第二条合成主动消息")
+        val first=sendContact("第一条合成主动消息")
         val stateBefore=core.relationship("a").state
         val unread=core.contactFacts("a",now)
-        assertTrue(unread.contains("回复 $first：未读"));assertTrue(unread.contains("回复 $second：未读"))
+        assertTrue(unread.contains("回复 $first：未读"))
         core.markRead("a",first){false};core.markRead("b",first)
         assertEquals(unread,core.contactFacts("a",now))
         core.markRead("a",first);val readAt=core.receipts("a").single{it.messageId==first}.readAt
         assertEquals(stateBefore,core.relationship("a").state)
         now+=1000;core.markRead("a",first);assertEquals(readAt,core.receipts("a").single{it.messageId==first}.readAt)
-        // A later user reply neither clears the read marker nor marks the other message read.
-        event("我回复另一件事")
+        // A same-role user turn marks previous replies read. Send the second contact
+        // afterwards and check that a reply to a different role cannot mark it.
+        val second=sendContact("第二条合成主动消息")
+        event("我回复另一件事",role="b")
+        assertEquals(readAt,core.receipts("a").single{it.messageId==first}.readAt)
         val facts=core.contactFacts("a",now)
         assertTrue(facts.contains("回复 $first：已读"));assertTrue(facts.contains("回复 $second：未读"))
         assertFalse(facts.contains("第一条合成主动消息"));assertFalse(facts.contains("不代表"))
@@ -426,7 +429,7 @@ class CompanionPipelineAndroidTest {
             assertFalse(ordinaryWithoutFacts.contains("已读"));assertFalse(ordinaryWithoutFacts.contains("未读"))
             assertEquals("当前用户原话",request.latestUserText())
             assertFalse(snapshot.proactivePrompt.contains(facts))
-            val opportunity=CompanionOpportunity("relationship:a:test","a",ledger.all().last().userMessageId,1,0,0,now,now+900000,"","running",1)
+            val opportunity=CompanionOpportunity("relationship:a:test","a",ledger.all().last{it.friendId=="a"}.userMessageId,1,0,0,now,now+900000,"","running",1)
             var calls=0
             val model=CompanionModel(object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
                 calls++;val text=request.messages.joinToString("\n"){it.content}

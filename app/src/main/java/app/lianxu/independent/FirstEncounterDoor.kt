@@ -100,14 +100,14 @@ internal val FirstEncounterSaver=listSaver<FirstEncounterState,String>(
                         Text("写下她的性格与你们的关系，\n之后的每一次相处都会慢慢留下来。",color=secondaryInk,
                             fontSize=14.sp,lineHeight=25.sp,textAlign=TextAlign.Center)
                         Spacer(Modifier.height(34.dp))
-                        Button({onChoose(FirstEncounterDestination.CREATE)},enabled=actionsEnabled,shape=pill,
+                        SoftButton({onChoose(FirstEncounterDestination.CREATE)},enabled=actionsEnabled,shape=pill,
                             colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF6B5847),contentColor=Color(0xFFFFFDF9),
                                 disabledContainerColor=Color(0xFF6B5847),disabledContentColor=Color(0xFFFFFDF9)),
                             modifier=Modifier.fillMaxWidth(.90f).height(56.dp).testTag("first-encounter-create")){
                             Text("创建角色",style=MaterialTheme.typography.titleMedium)
                         }
                         Spacer(Modifier.height(10.dp))
-                        OutlinedButton({onChoose(FirstEncounterDestination.RESTORE)},enabled=actionsEnabled,shape=pill,
+                        SoftOutlinedButton({onChoose(FirstEncounterDestination.RESTORE)},enabled=actionsEnabled,shape=pill,
                             colors=ButtonDefaults.outlinedButtonColors(containerColor=Color(0xFFFFFDF9).copy(alpha=.62f),contentColor=Color(0xFF514235),
                                 disabledContainerColor=Color(0xFFFFFDF9).copy(alpha=.62f),disabledContentColor=Color(0xFF514235)),
                             border=BorderStroke(1.dp,Color(0xFFD4C4B2)),
@@ -116,7 +116,7 @@ internal val FirstEncounterSaver=listSaver<FirstEncounterState,String>(
                         }
                     }
                 }
-                TextButton({onState(state.dismiss())},enabled=actionsEnabled,
+                SoftTextButton({onState(state.dismiss())},enabled=actionsEnabled,
                     colors=ButtonDefaults.textButtonColors(contentColor=secondaryInk,disabledContentColor=secondaryInk),
                     modifier=Modifier.graphicsLayer{alpha=if(reduced)1f else reveal.value}.testTag("first-encounter-enter-home")){
                     Text("先进入主页")

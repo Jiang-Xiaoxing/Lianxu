@@ -80,7 +80,7 @@ class SourceChanges(private val repo:ProcessingRepository){
     }
 
     private data class BubbleSnapshot(val target:DeletionTarget,val message:Message,val layout:String?) {
-        fun edit(bubbles:Collection<ChatBubbleTarget>)=removeReplyBubbles(message,target.turn!=null,layout,bubbles)
+        fun edit(bubbles:Collection<ChatBubbleTarget>)=removeReplyBubbles(message,target.turn!=null || layout!=null,layout,bubbles)
         fun stamp(bubbles:List<ChatBubbleTarget>)=stableDigest(AppMutationGate.epoch().toString()+message.friendId+
             target.copy(body=stableDigest(target.body)).toString()+layout+message.sticker+message.stickerPosition+bubbles)
     }
@@ -96,8 +96,15 @@ class SourceChanges(private val repo:ProcessingRepository){
             db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(OrderedChatReply.PREFIX+it))
                 .use{cursor->if(cursor.moveToFirst())cursor.getString(0)else null}
         }
-        return BubbleSnapshot(target,Message(id,role,target.body,target.mine,0,sticker=sticker,stickerPosition=position),layout)
+        val research = if (target.turn == null && !target.mine) researchId(db,id) else null
+        return BubbleSnapshot(target,Message(id,role,target.body,target.mine,0,sticker=sticker,stickerPosition=position),
+            layout ?: research?.let { ResearchDelivery.metadata(db,it)?.optString("layout") })
     }
+
+    private fun researchId(db:SQLiteDatabase, message:Long):String? =
+        db.rawQuery("SELECT id FROM research_tasks WHERE message_id=? AND state='done'", arrayOf(message.toString())).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
 
     private fun buildCombinedPlan(
         db:SQLiteDatabase,
@@ -181,6 +188,10 @@ class SourceChanges(private val repo:ProcessingRepository){
             if(edit.layout==null)db.delete("preferences","key=?",arrayOf(key))
             else db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,edit.layout))
         }
+        if (target.turn == null && current.layout != null) researchId(db, target.id)?.let { id ->
+            ResearchDelivery.write(db, id, edit.layout?.let { org.json.JSONObject().put("layout", it).toString() })
+            db.execSQL("UPDATE research_tasks SET answer=? WHERE id=?", arrayOf(edit.body, id))
+        }
         val ids=setOfNotNull(target.source,target.id)
         ids.forEach{db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))}
         target.source?.takeIf{it !in wholeSourceIds}?.let { id ->
@@ -230,7 +241,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         invalidated.forEach{memory->invalidate(db,memory,SourceMemoryChoice.KEEP,"$reviewPrefix-${memory.id}")}
     }
 
-    internal suspend fun confirmChatDeletion(plan:ChatDeletion,deleteMemories:Boolean):Boolean=repo.tx{db->
+    internal suspend fun confirmChatDeletion(plan:ChatDeletion,deleteMemories:Boolean):Boolean=repo.txData{db->
         val role=plan.role
         val current=buildCombinedPlan(db,role,plan.ids,plan.bubbles,plan.selectedCount)
         rejectUnless(current.plan.stamp==plan.stamp && current.plan.ids==plan.ids && current.plan.bubbles==plan.bubbles,"SOURCE_CHANGED")
@@ -273,7 +284,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         return SourceImpact(source,side,text,retract,affected,candidates,stamp)
     }
     suspend fun preview(friendId:String,turnId:Long,side:String,text:String,retract:Boolean)=repo.read{preview(it,friendId,turnId,side,text,retract)}
-    suspend fun confirm(impact:SourceImpact)=repo.tx{db->
+    suspend fun confirm(impact:SourceImpact)=repo.txData{db->
         repo.store.memorySummary.requireEditable(impact.dialogue.source.characterId)
         val old=impact.dialogue;val check=preview(db,old.source.characterId,old.source.turnId,impact.side,impact.text,impact.retract)
         rejectUnless(check.stamp==impact.stamp,"SOURCE_CHANGED")

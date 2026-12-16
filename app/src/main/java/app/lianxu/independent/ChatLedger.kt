@@ -111,6 +111,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             val attempts=buildList{while(c.moveToNext())add(c.getString(0) to c.getInt(1))}
             attempts.forEach{(id,attempt)->discardStaged(db,id,attempt)}
         }
+        // 进程被杀时，同轮查资料的临时行跟着这一轮中断一起收掉，不另发消息。
+        discardStaleInline(db)
         interrupted
     }}
     internal suspend fun waitingTurns() = withContext(Dispatchers.IO) { atomic { db ->
@@ -138,7 +140,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val payload=com.google.gson.Gson().toJson(reply)
         atomic{db->lease.guard{
             val owned=db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND attempt=? AND owner_session=? AND state='PENDING'",arrayOf(t.id,t.attempt.toString(),session)).use{it.moveToFirst()}
-            if(!owned||!current()||snapshot(db,t.id).stamp!=reply.contextStamp)return@guard false
+            if(!owned||!current()||!snapshot(db,t.id).matchesStamp(reply.contextStamp))return@guard false
             db.insertOrThrow("received_chat_replies",null,ContentValues().apply{
                 put("turn_id",t.id);put("attempt",t.attempt);put("payload",payload);put("companion_epoch",reply.companion.epoch)
             })
@@ -161,18 +163,18 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         for((t,_) in results)db.update("chat_turns",ContentValues().apply{put("owner_session",session)},"id=? AND attempt=?",arrayOf(t.id,t.attempt.toString()))
         results
     }}
-    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null,waiting:Boolean=false,previousWaitId:String?=null):ChatTurn = withContext(Dispatchers.IO){atomic{db->
-        check(expectedEpoch==null||expectedEpoch==AppMutationGate.epoch())
-        if(turn(db,id)!=null)return@atomic begin(db,friendId,input,configId,id,image,quote,sticker)
+    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null,waiting:Boolean=false,previousWaitId:String?=null,sendOriginal:Boolean=false):ChatTurn = withContext(Dispatchers.IO){atomic{db->
+        check(expectedEpoch==null||expectedEpoch==AppMutationGate.dataEpoch())
+        if(turn(db,id)!=null)return@atomic begin(db,friendId,input,configId,id,image,quote,sticker,sendOriginal)
         val key=ReplyDelay.WAIT_PREFIX+friendId
         val prior=previousWaitId?.let { ChatImages.setting(db,key).substringAfter(it+":","").toLongOrNull() }
         if(prior!=null)db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE id=? AND friend_id=? AND state='PENDING'",arrayOf(previousWaitId,friendId))
-        val t=begin(db,friendId,input,configId,id,image,quote,sticker)
+        val t=begin(db,friendId,input,configId,id,image,quote,sticker,sendOriginal)
         if(waiting)db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,t.id+":"+(prior?:t.userMessageId)))
         else db.delete("preferences","key=?",arrayOf(key))
         t
     }}
-    private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?,sticker:StickerSnapshot?=null):ChatTurn {
+    private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?,sticker:StickerSnapshot?=null,sendOriginal:Boolean=false):ChatTurn {
         require((input.isNotBlank()||image!=null||sticker!=null)&&input.length<=2000)
         turn(db,id)?.let { old ->
             val stored = readQuote(db,id)
@@ -195,6 +197,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         CompanionRepository.markReadBefore(db,friendId,message,AppServices.companionClock())
         sticker?.let{Stickers.attach(db,friendId,message,it)}
         image?.let{ChatImages.put(db,friendId,message,it)}
+        // 「发原图」按次授权：仅非视频图片、显式勾选且文件不超过 20 MB 时，在同一事务写入偏好键。
+        if(sendOriginal&&image!=null&&!VideoPolicy.isVideo(image.mime)&&image.source.size<=ImagePolicy.ORIGINAL_LIMIT.toLong())ChatImageOriginals.set(db,id)
         db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",capturedZone(java.time.ZoneId.systemDefault()))})
         quote?.takeUnless { deleted(db,it.messageId) }?.let {
             require(db.rawQuery("SELECT 1 FROM messages WHERE friend_id=? AND id=? AND mine=?",arrayOf(friendId,it.messageId.toString(),if(it.mine)"1" else "0")).use { c -> c.moveToFirst() })
@@ -207,10 +211,10 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     }
     suspend fun retry(id:String,configId:String,expectedEpoch:Long?=null,allowEmptySuperseded:Boolean=false,
                       resendArchivedText:Boolean=false,labelOnlyAttempt:Int?=null):ChatTurn?=withContext(Dispatchers.IO){atomic{db->
-        if(expectedEpoch!=null&&expectedEpoch!=AppMutationGate.epoch())return@atomic null
+        if(expectedEpoch!=null&&expectedEpoch!=AppMutationGate.dataEpoch())return@atomic null
         val old=turn(db,id)?:return@atomic null
         if(deleted(db,old.userMessageId)||old.assistantMessageId?.let{deleted(db,it)}==true)return@atomic null
-        if(labelOnlyAttempt!=null && (old.state!=TurnState.FAILED || old.attempt!=labelOnlyAttempt))return@atomic null
+        if(labelOnlyAttempt!=null && (old.state!=TurnState.FAILED || old.attempt!=labelOnlyAttempt || old.assistantMessageId!=null))return@atomic null
         if(allowEmptySuperseded){
             if(!old.canRetryUnanswered())return@atomic null
         }else if(old.state !in setOf(TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED))return@atomic null
@@ -253,9 +257,23 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val current=turn(db,id)?:return@atomic false
         if(current.state!=TurnState.PENDING||current.attempt!=attempt)return@atomic false
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
-        if(expectedStamp!=null&&snapshot(db,id).stamp!=expectedStamp)return@atomic false
+        if(expectedStamp!=null&&!snapshot(db,id).matchesStamp(expectedStamp))return@atomic false
         if(!configUnchanged())return@atomic false
-        val position=sticker?.let { requireNotNull(OrderedChatReply.decode(text,layout)).indexOfFirst { part -> part.sticker }.also { require(it>=0) } }
+        // 贴纸布局必须和正文互相印证：解码失败或正文里没有贴纸位时不落库、不丢轮，
+        // 保持 PENDING 让重试继续，只记诊断。
+        val position=sticker?.let {
+            val decoded=OrderedChatReply.decode(text,layout)
+            if(decoded==null){
+                Diagnostics.failure("chat.finish.layout_mismatch",IllegalStateException("layout_mismatch"),mapOf("turn" to id,"attempt" to attempt.toString()))
+                return@atomic false
+            }
+            val index=decoded.indexOfFirst { part -> part.sticker }
+            if(index<0){
+                Diagnostics.failure("chat.finish.sticker_missing",IllegalStateException("sticker_missing"),mapOf("turn" to id,"attempt" to attempt.toString()))
+                return@atomic false
+            }
+            index
+        }
         require(text.isNotBlank() || position!=null);require(displayReasoning.length<=256*1024)
         val message=requireNotNull(saveSpoken(db,current,text,allowEmpty=position!=null))
         if(sticker!=null) Stickers.attachAssistant(db,current.friendId,message,requireNotNull(position),sticker)
@@ -286,7 +304,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         // Same order as completion and repository/tool writes: mutation gate, then attempt.
         // Neither side can hold the attempt while waiting for the other side's mutation gate.
         val write={atomic{db->
-        if(expectedEpoch!=AppMutationGate.epoch()||!configUnchanged())return@atomic false
+        if(expectedEpoch!=AppMutationGate.dataEpoch()||!configUnchanged())return@atomic false
         val t=turn(db,id)?:return@atomic false
         if(t.attempt!=attempt||t.state !in setOf(TurnState.PENDING,TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED))return@atomic false
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
@@ -336,8 +354,24 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(message!=null)db.delete("preferences","key=?",arrayOf(PARTIAL_REASONING_PREFIX+id))
         else if(t.state==TurnState.PENDING)savePartialReasoning(db,id,partialReasoning)
         discardStaged(db,id,attempt)
+        discardInlineResearch(db,id,attempt)
         deleteError(db,id);true
     }}
+    /**
+     * 同轮查资料的临时行只活在这一轮 PENDING 的时候：这一轮没有写出回话，
+     * 它的临时任务和进度就在这里一并收掉，绝不留下没有消息的孤儿。
+     */
+    private fun discardInlineResearch(db:SQLiteDatabase,id:String,attempt:Int){
+        ResearchTasks.discardInlineTurn(db,id)
+        discardStaleInline(db)
+    }
+    /** 任何已经不在进行中的轮次都不该再挂着临时任务行；独立的查资料任务照常投递，不受影响。 */
+    private fun discardStaleInline(db:SQLiteDatabase){
+        db.rawQuery("""SELECT r.id FROM research_tasks r JOIN chat_turns t ON t.id=r.turn_id
+            WHERE r.message_id IS NULL AND r.notified=1 AND r.state IN ('queued','working') AND t.state<>'PENDING'""",null).use { c ->
+            while(c.moveToNext())ResearchTasks.discardInline(db,c.getString(0))
+        }
+    }
     /** An appointment survives an unsuccessful reply, its uncommitted memory does not. */
     private fun discardStaged(db:SQLiteDatabase,id:String,attempt:Int){
         val key="memory-tools:$id:$attempt"
@@ -351,14 +385,38 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         }
         db.delete("preferences","key=?",arrayOf(key))
     }
+    // The state update deletes the receipt. Keep just the sticker acknowledged by this
+    // attempt, using the already persisted text to identify the visible prefix.
+    private fun keepShownSticker(db: SQLiteDatabase, id: String, attempt: Int) {
+        val payload = db.rawQuery("""SELECT r.payload FROM received_chat_replies r JOIN chat_turns t
+            ON t.id=r.turn_id AND t.attempt=r.attempt
+            WHERE t.id=? AND t.attempt=? AND t.state='PENDING' AND t.owner_session=?""",
+            arrayOf(id, attempt.toString(), session)).use { if (it.moveToFirst()) it.getString(0) else null } ?: return
+        val reply = com.google.gson.Gson().fromJson(payload, ReceivedChatReply::class.java)
+        val sticker = reply.sticker?.takeIf { reply.stickerShown } ?: return
+        val t = turn(db, id) ?: return
+        if (deleted(db, t.userMessageId) || t.assistantMessageId?.let { deleted(db, it) } == true) return
+        val text = t.assistantMessageId?.let { message ->
+            db.rawQuery("SELECT body FROM messages WHERE id=? AND friend_id=? AND mine=0",
+                arrayOf(message.toString(), t.friendId)).use { if (it.moveToFirst()) it.getString(0) else return }
+        }.orEmpty()
+        val parts = OrderedChatReply.decode(reply.bubbles.joinToString("\n\n"), reply.replyLayout) ?: return
+        val prefix = ReplyDelivery.shownPrefix(parts, text, stickerShown = true) ?: return
+        val message = t.assistantMessageId ?: saveSpoken(db, t, text, allowEmpty = true) ?: return
+        Stickers.attachAssistant(db, t.friendId, message, prefix.indexOfFirst { it.sticker }, sticker)
+        OrderedChatReply.save(db, id, OrderedChatReply.encode(prefix))
+    }
+
     private suspend fun transition(id:String,attempt:Int,state:TurnState,error:ChatFailure?,detail:String="",meta:ChatFailureMeta?=null,partialReasoning:String="")=withContext(Dispatchers.IO){
         // Plain transaction, as before outside the mutation gate: status and its detail land together.
         val db=store.writableDatabase
         db.beginTransaction()
         val changed=try{
+            if (state == TurnState.FAILED) keepShownSticker(db, id, attempt)
             val moved=db.update("chat_turns",ContentValues().apply{put("state",state.name);if(error==null)putNull("error_code") else put("error_code",error.name)},"id=? AND attempt=? AND state='PENDING' AND owner_session=?",arrayOf(id,attempt.toString(),session))==1
             if(moved){
                 discardStaged(db,id,attempt)
+                discardInlineResearch(db,id,attempt)
                 savePartialReasoning(db,id,partialReasoning)
                 db.delete("preferences","key=(SELECT ?||friend_id FROM chat_turns WHERE id=?) AND value LIKE ?",arrayOf(ReplyDelay.WAIT_PREFIX,id,"$id:%"))
                 deleteError(db,id)
@@ -371,7 +429,32 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(changed)Diagnostics.event("chat.transition",mapOf("turn" to id,"attempt" to attempt,"state" to state.name,"reason" to error?.name))
         changed
     }
-    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null)
+    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp) {
+        fun matchesStamp(expected:String):Boolean=expected==stamp||expected==legacyStamp
+    }
+    /** Persisted assistant voice layouts only; never reads local audio cache files. */
+    internal fun voiceHistoryNotes(db:SQLiteDatabase,friendId:String,messages:List<Message>):Map<Long,String> {
+        val visible=messages.filter{!it.mine&&it.text.isNotBlank()}.associateBy{it.id}
+        if(visible.isEmpty())return emptyMap()
+        val layouts=linkedMapOf<Long,String>()
+        db.rawQuery("SELECT t.assistant_message_id, p.value FROM chat_turns t JOIN preferences p ON p.key=?||t.id WHERE t.friend_id=? AND t.assistant_message_id IS NOT NULL",
+            arrayOf(OrderedChatReply.PREFIX,friendId)).use{c->
+            while(c.moveToNext()){val id=c.getLong(0);if(id in visible)layouts[id]=c.getString(1)}
+        }
+        db.rawQuery("SELECT r.message_id, p.value FROM research_tasks r JOIN preferences p ON p.key=?||r.id WHERE r.friend_id=? AND r.state='done' AND r.message_id IS NOT NULL",
+            arrayOf(ResearchDelivery.PREFIX,friendId)).use{c->
+            while(c.moveToNext()){
+                val id=c.getLong(0)
+                if(id !in visible||id in layouts)continue
+                val raw=c.getString(1)
+                val layout=runCatching{org.json.JSONObject(raw).opt("layout") as? String}.getOrNull()?.takeIf{it.isNotBlank()}
+                if(layout!=null)layouts[id]=layout
+            }
+        }
+        return buildMap{
+            for((id,layout) in layouts)CompanionPrompt.voiceHistoryNote(visible.getValue(id).text,layout)?.let{put(id,it)}
+        }
+    }
     private fun readQuote(db:SQLiteDatabase,id:String)=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(ChatReplyQuote.PREFIX+id)).use {
         if(it.moveToFirst()) ChatReplyQuote.decode(it.getString(0)) else null
     }
@@ -406,12 +489,15 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val raw=listOf(friend.toString(),recent.joinToString("\u0000"),t.userMessageId.toString(),input,prompts,persona.encode(),openingEligible.toString(),image.toString(),if(image!=null||recent.any{it.image!=null})ChatImages.routeStamp(db)else "").joinToString("\u0001")
         val signed=raw+(sticker?.let{it.toString()+ChatImages.routeStamp(db)}?:"")
         val withQuotes=if(quote==null && recentQuotes.isEmpty()) signed else signed+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
-        val stamp=MessageDigest.getInstance("SHA-256").digest(withQuotes.toByteArray()).joinToString(""){"%02x".format(it)}
-        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker)
+        val recentVoiceNotes=voiceHistoryNotes(db,t.friendId,recent)
+        fun sha(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString(""){"%02x".format(it)}
+        val legacyStamp=sha(withQuotes)
+        val stamp=if(recentVoiceNotes.isEmpty())legacyStamp else sha(withQuotes+recentVoiceNotes.entries.sortedBy{it.key}.joinToString { (mid, note) -> "$mid:$note" })
+        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp)
     }
     suspend fun context(id:String):Context=withContext(Dispatchers.IO){atomic{snapshot(it,id)}}
-    private fun completed(db:SQLiteDatabase,friendId:String):List<Message> {
-        val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,${Stickers.snapshotColumns("st")} FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id LEFT JOIN message_stickers st ON st.message_id=m.id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=Stickers.readSnapshot(c,6)))}}
+    private fun completed(db:SQLiteDatabase,friendId:String,omittingSource:Long?=null):List<Message> {
+        val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,${Stickers.snapshotColumns("st")} FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id LEFT JOIN message_stickers st ON st.message_id=m.id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(c.getLong(5)!=omittingSource && CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=Stickers.readSnapshot(c,6)))}}
         val proactive=db.rawQuery(RECENT_PROACTIVE,arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
             val allowed=if(c.isNull(5)) c.getString(7) in setOf("history","say","remind","wake","followup") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
@@ -419,5 +505,9 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         return (dialogue+proactive+ResearchTasks.history(db,friendId)).sortedBy{it.id}
     }
     /** Real conversation: completed replies and the actually spoken prefix of stopped replies. */
-    suspend fun completedMessages(friendId:String):List<Message> = withContext(Dispatchers.IO){completed(store.readableDatabase,friendId)}
+    suspend fun completedMessages(friendId:String,omittingSource:Long?=null):List<Message> = withContext(Dispatchers.IO){completed(store.readableDatabase,friendId,omittingSource)}
+    suspend fun completedWithVoiceNotes(friendId:String,omittingSource:Long?=null):Pair<List<Message>,Map<Long,String>> = withContext(Dispatchers.IO){atomic{db->
+        val recent=completed(db,friendId,omittingSource)
+        recent to voiceHistoryNotes(db,friendId,recent)
+    }}
 }

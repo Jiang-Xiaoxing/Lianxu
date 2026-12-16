@@ -58,14 +58,15 @@ class LatestReadMarkerUiTest {
         val user=seed("好，我一会儿就来。",mine=true)
         refresh(user);open()
         ui.waitUntil(10000){receipts().filter{it.messageId in setOf(older,latest)}.all{it.readAt!=null}}
-        labels().assertCountEquals(1)
-        ui.onNodeWithTag("read-$latest").assertTextEquals("已读")
+        labels().assertCountEquals(0)
+        ui.onNodeWithTag("read-$latest").assertDoesNotExist()
         ui.onNodeWithTag("read-$older").assertDoesNotExist()
         ui.onNodeWithTag("read-$user").assertDoesNotExist()
+        ui.onAllNodesWithText("已读",useUnmergedTree=true).assertCountEquals(0)
+        ui.onAllNodesWithText("未读",useUnmergedTree=true).assertCountEquals(0)
         ui.onNodeWithTag("bubble-$latest-0",useUnmergedTree=true).assertIsDisplayed()
         val lastBubble=ui.onNodeWithTag("bubble-$latest-1",useUnmergedTree=true)
         lastBubble.assertIsDisplayed()
-        assertTrue(ui.onNodeWithTag("read-$latest").getUnclippedBoundsInRoot().top>=lastBubble.getUnclippedBoundsInRoot().bottom)
         shot("01-latest-split-reply-read.png")
 
         // The bubble action menu pauses visibility marking, so a newly persisted
@@ -75,15 +76,18 @@ class LatestReadMarkerUiTest {
         ui.onNodeWithTag("chat-menu-dismiss").assertExists()
         val next=seed("那我等你。")
         refresh(next)
-        labels().assertCountEquals(1)
-        ui.onNodeWithTag("read-$next").assertTextEquals("未读")
+        labels().assertCountEquals(0)
+        ui.onNodeWithTag("read-$next").assertDoesNotExist()
         ui.onNodeWithTag("read-$latest").assertDoesNotExist()
+        ui.onAllNodesWithText("已读",useUnmergedTree=true).assertCountEquals(0)
+        ui.onAllNodesWithText("未读",useUnmergedTree=true).assertCountEquals(0)
         assertNull(receipts().single{it.messageId==next}.readAt)
         ui.onNodeWithTag("chat-menu-dismiss").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         ui.waitUntil(10000){receipts().single{it.messageId==next}.readAt!=null}
-        ui.waitUntil(10000){ui.onAllNodes(hasTestTag("read-$next") and hasText("已读")).fetchSemanticsNodes().size==1}
         before.forEach{(id,at)->assertEquals(at,receipts().single{it.messageId==id}.readAt)}
-        labels().assertCountEquals(1)
+        labels().assertCountEquals(0)
+        ui.onAllNodesWithText("已读",useUnmergedTree=true).assertCountEquals(0)
+        ui.onAllNodesWithText("未读",useUnmergedTree=true).assertCountEquals(0)
         shot("02-new-reply-replaces-marker.png")
     }
     @Test fun latestReplyWithoutReceiptDoesNotBorrowOlderStatus() {

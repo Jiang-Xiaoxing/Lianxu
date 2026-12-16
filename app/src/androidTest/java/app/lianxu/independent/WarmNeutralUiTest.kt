@@ -156,7 +156,7 @@ class WarmNeutralUiTest {
         val instrument=InstrumentationRegistry.getInstrumentation()
         plus.performClick()
         for (label in listOf("寻找角色","创建角色")) {
-            val text=ui.onNode(hasText(label) and hasAnyAncestor(isPopup()),useUnmergedTree=true)
+            val text=ui.onNode(hasText(label) and hasAnyAncestor(hasTestTag("add-role-sheet")),useUnmergedTree=true)
             val layouts=mutableListOf<TextLayoutResult>()
             text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             val layout = layouts.single()
@@ -167,10 +167,10 @@ class WarmNeutralUiTest {
             assertEquals(2f,layout.layoutInput.density.fontScale,0f)
         }
         for (key in listOf(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK)) {
-            ui.onNode(isPopup()).assertExists()
+            ui.onNode(hasTestTag("add-role-sheet")).assertExists()
             ui.waitUntil(5000) { !ui.activity.hasWindowFocus() }
             instrument.sendKeyDownUpSync(key)
-            ui.onNode(isPopup()).assertDoesNotExist()
+            ui.waitUntil(5000){ui.onAllNodesWithTag("add-role-sheet").fetchSemanticsNodes().isEmpty()}
             ui.waitUntil(5000) { ui.activity.hasWindowFocus() }
             plus.assertIsDisplayed().performClick()
         }
@@ -181,7 +181,7 @@ class WarmNeutralUiTest {
             val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,outside.x,outside.y,0)
             try { instrument.sendPointerSync(event) } finally { event.recycle() }
         }
-        ui.onNode(isPopup()).assertDoesNotExist()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("add-role-sheet").fetchSemanticsNodes().isEmpty()}
         plus.assertIsDisplayed()
     }
     @Test fun emptyHomeAndSettingsAcrossThemesWidthsAndLargeText(){
@@ -195,7 +195,7 @@ class WarmNeutralUiTest {
             ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed()
             ui.onNodeWithTag("add-menu").performClick()
             ui.onNodeWithText("寻找角色").assertIsDisplayed().assertHasClickAction()
-            ui.onNode(hasText("创建角色") and hasAnyAncestor(isPopup())).assertIsDisplayed().assertHasClickAction().performClick()
+            ui.onNode(hasText("创建角色") and hasAnyAncestor(hasTestTag("add-role-sheet"))).assertIsDisplayed().assertHasClickAction().performClick()
             ui.onNodeWithTag("friend-name").assertIsDisplayed()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             ui.onNodeWithTag("tab-2").performClick()
@@ -226,7 +226,9 @@ class WarmNeutralUiTest {
             ui.onNodeWithText("合成同伴").performClick()
             ui.onNodeWithTag("chat-title").assertTextEquals("合成同伴")
             ui.onNodeWithTag("message-input").assertIsDisplayed()
-            ui.onNodeWithTag("send-message").assertHeightIsEqualTo(48.dp)
+            ui.onNodeWithTag("send-message").assertDoesNotExist()
+            ui.onNodeWithTag("chat-attach").assertHeightIsAtLeast(48.dp)
+            ui.onNodeWithTag("chat-stickers").assertHeightIsAtLeast(48.dp)
             ui.onNodeWithTag("bubble-$userMessage-0",useUnmergedTree=true).assertIsDisplayed()
             shot("chat")
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)

@@ -17,6 +17,7 @@ class MemoryPillMigrationAndroidTest {
         val db=context.openOrCreateDatabase(name,0,null)
         db.execSQL("CREATE TABLE friends(id TEXT PRIMARY KEY, name TEXT NOT NULL, bio TEXT NOT NULL, prompt TEXT NOT NULL, tone INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, friend_id TEXT NOT NULL REFERENCES friends(id), body TEXT NOT NULL, mine INTEGER NOT NULL, created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         ChatLedger.createSchema(db)
         db.execSQL("ALTER TABLE chat_turns ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 1")
         db.execSQL("ALTER TABLE chat_turns ADD COLUMN source_zone TEXT NOT NULL DEFAULT 'UTC'")

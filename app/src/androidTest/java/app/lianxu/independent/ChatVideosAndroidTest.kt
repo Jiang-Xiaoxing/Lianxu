@@ -71,7 +71,7 @@ class ChatVideosAndroidTest {
             TextTlsMock(maxRequests=1,responder={reply("合成回复")}).use{server->
                 models(server.base,false)
                 val cfg=config(base=server.base)
-                fun route()=ChatImageRoute(store,vault,server.client(15000),t,cfg,AppMutationGate.epoch()){true}
+                fun route()=ChatImageRoute(store,vault,server.client(15000),t,cfg,AppMutationGate.dataEpoch()){true}
                 assertTrue(route().complete(cfg,"synthetic-key-only",request(t,listOf(ref))) is TextChatResult.Success)
                 val parts=JSONObject(server.body).getJSONArray("messages").getJSONObject(0).getJSONArray("content")
                 assertEquals(47,parts.length())
@@ -149,7 +149,7 @@ class ChatVideosAndroidTest {
             TextTlsMock(maxRequests=if(aux)2 else 1,responder={raw->val j=JSONObject(raw);seen+=j.getString("model") to j;reply(if(j.getString("model")=="vision")"合成视频观察"else"合成回复")}).use{server->
                 models(server.base,aux);ToolboxPreferences.saveVideoMode(store,mode)
                 video().use{p->val(t,ref)=begin(p);val cfg=config(base=server.base)
-                    val route=ChatImageRoute(store,vault,server.client(15000),t,cfg,AppMutationGate.epoch()){true}
+                    val route=ChatImageRoute(store,vault,server.client(15000),t,cfg,AppMutationGate.dataEpoch()){true}
                     assertTrue(route.complete(cfg,"synthetic-key-only",request(t,listOf(ref))) is TextChatResult.Success)
                     assertEquals(if(aux)listOf("vision","chat")else listOf("chat"),seen.map{it.first})
                     val media=seen.first().second.getJSONArray("messages");val parts=buildList{for(i in 0 until media.length()){val a=media.getJSONObject(i).optJSONArray("content")?:continue;for(k in 0 until a.length())add(a.getJSONObject(k))}}
@@ -166,7 +166,7 @@ class ChatVideosAndroidTest {
     @Test fun unsupported400And413NeverChangeReceiverModeOrRetry():Unit=runBlocking{
         for(aux in listOf(false,true))for(mode in ToolboxPreferences.VideoMode.entries)for(code in listOf(400,413)){
             TextTlsMock(code,response="synthetic unsupported video or frame format").use{server->models(server.base,aux);ToolboxPreferences.saveVideoMode(store,mode)
-                video().use{p->val(t,ref)=begin(p);val cfg=config(base=server.base);val route=ChatImageRoute(store,vault,server.client(15000),t,cfg,AppMutationGate.epoch()){true}
+                video().use{p->val(t,ref)=begin(p);val cfg=config(base=server.base);val route=ChatImageRoute(store,vault,server.client(15000),t,cfg,AppMutationGate.dataEpoch()){true}
                     val result=runCatching{route.complete(cfg,"synthetic-key-only",request(t,listOf(ref)))}
                     val failure=result.exceptionOrNull() as? CompanionModelFailure
                     if(aux){assertNotNull(failure);assertTrue(failure!!.detail.contains("HTTP $code"))}else{assertTrue(result.getOrThrow() is TextChatResult.Failure);assertEquals(code,(result.getOrThrow() as TextChatResult.Failure).httpStatus)}
@@ -178,13 +178,13 @@ class ChatVideosAndroidTest {
     @Test fun modeRoundTripContextFailureAndBackupRoundTripPreserveSources():Unit=runBlocking{
         models("https://example.invalid/v1",false);video().use{p->val(t,ref)=begin(p);val cfg=config();var calls=0
             val mock=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{calls++;return TextChatResult.Success("合成")}}
-            val route=ChatImageRoute(store,vault,mock,t,cfg,AppMutationGate.epoch()){true};route.complete(cfg,"synthetic-key-only",request(t,listOf(ref)))
+            val route=ChatImageRoute(store,vault,mock,t,cfg,AppMutationGate.dataEpoch()){true};route.complete(cfg,"synthetic-key-only",request(t,listOf(ref)))
             ToolboxPreferences.saveVideoMode(store,ToolboxPreferences.VideoMode.FRAMES);ToolboxPreferences.saveVideoMode(store,ToolboxPreferences.VideoMode.ORIGINAL);assertFalse(route.current())
             ToolboxPreferences.saveVideoMode(store,ToolboxPreferences.VideoMode.FRAMES);calls=0
             val tiny=config(capacity=16384);val fits=config(capacity=32768)
-            assertTrue(ChatImageRoute(store,vault,mock,t,fits,AppMutationGate.epoch()){true}.complete(fits,"synthetic-key-only",request(t,listOf(ref))) is TextChatResult.Success)
+            assertTrue(ChatImageRoute(store,vault,mock,t,fits,AppMutationGate.dataEpoch()){true}.complete(fits,"synthetic-key-only",request(t,listOf(ref))) is TextChatResult.Success)
             calls=0
-            val blocked=ChatImageRoute(store,vault,mock,t,tiny,AppMutationGate.epoch()){true}
+            val blocked=ChatImageRoute(store,vault,mock,t,tiny,AppMutationGate.dataEpoch()){true}
             assertEquals(ChatFailure.CONTEXT_CAPACITY,(runCatching{blocked.complete(tiny,"synthetic-key-only",request(t,listOf(ref)))}.exceptionOrNull() as CompanionModelFailure).failure);assertEquals(0,calls)
             assertTrue(ledger.finish(t.id,1,"完成"));val backup=BackupRepository(store,vault);val out=backup.export("r");val restored=backup.commit(backup.preview(BackupArchive.Package(out.root,out.files,"synthetic-video"),"ADD"),true).single()
             val restoredRef=store.messages().single{it.friendId==restored&&it.mine}.image!!;assertEquals(ref.hash,restoredRef.hash);assertEquals(ref.hash,ChatImages.source(store.readableDatabase,restoredRef).hash());ChatVideos.thumbnail(ChatImages.source(store.readableDatabase,restoredRef)).recycle()
@@ -206,13 +206,13 @@ class ChatVideosAndroidTest {
                 if(round==0)firstRef=ChatImages.ref(store.readableDatabase,t.userMessageId)
                 val c=ledger.context(t.id);val built=CompanionPrompt.build(c.friend,RolePromptStore.decode(c.rawPrompts),c.recent,c.input,inputImage=c.image,currentMessageId=t.userMessageId,capacity=128000) as PromptBuild.Ready
                 assertTrue(built.request.messages.flatMap{it.imageRefs}.contains(firstRef))
-                val route=ChatImageRoute(store,vault,mock,t,config(),AppMutationGate.epoch()){true};assertTrue(route.complete(config(),"synthetic-key-only",built.request) is TextChatResult.Success)
+                val route=ChatImageRoute(store,vault,mock,t,config(),AppMutationGate.dataEpoch()){true};assertTrue(route.complete(config(),"synthetic-key-only",built.request) is TextChatResult.Success)
                 assertTrue(ledger.finishWithMemory(t.id,1,"合成回答",onCompleted={route.commit(it)}))
             }
             assertEquals(if(aux)1 else 2,mediaCalls);assertEquals(if(aux)3 else 2,count);assertEquals(if(aux)listOf("vision","chat","chat")else listOf("chat","chat"),receivers)
             CompanionRepository(store).forget(role,firstRef!!.messageId)
             val next=ledger.begin(role,"忘记来源后","chat");val c=ledger.context(next.id);assertTrue(c.recent.none{it.image==firstRef})
-            val route=ChatImageRoute(store,vault,mock,next,config(),AppMutationGate.epoch()){true};val error=runCatching{route.complete(config(),"synthetic-key-only",TextChatRequest(listOf(WireMessage("user","不许恢复来源",imageRefs=listOf(firstRef!!)))))}.exceptionOrNull()
+            val route=ChatImageRoute(store,vault,mock,next,config(),AppMutationGate.dataEpoch()){true};val error=runCatching{route.complete(config(),"synthetic-key-only",TextChatRequest(listOf(WireMessage("user","不许恢复来源",imageRefs=listOf(firstRef!!)))))}.exceptionOrNull()
             assertEquals(ChatFailure.SOURCE_CHANGED,(error as CompanionModelFailure).failure);ledger.finish(next.id,1,"完成")
         }
     }
@@ -220,7 +220,7 @@ class ChatVideosAndroidTest {
         models("https://example.invalid/v1",true);ToolboxPreferences.saveVideoMode(store,ToolboxPreferences.VideoMode.FRAMES)
         val repo=ProcessingRepository(store);video().use{p->val(t,ref)=begin(p)
             val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success("视频末尾有合成色块")}
-            val route=ChatImageRoute(store,vault,client,t,config(),AppMutationGate.epoch()){true};route.complete(config(),"synthetic-key-only",request(t,listOf(ref)));assertTrue(ledger.finishWithMemory(t.id,1,"合成回复",onCompleted={route.commit(it)}))
+            val route=ChatImageRoute(store,vault,client,t,config(),AppMutationGate.dataEpoch()){true};route.complete(config(),"synthetic-key-only",request(t,listOf(ref)));assertTrue(ledger.finishWithMemory(t.id,1,"合成回复",onCompleted={route.commit(it)}))
             val source=repo.sources("r").last();assertEquals("合成视频问题",source.user.text);val observation=source.imageObservations.single();assertEquals(ref.hash,observation.evidence.hash)
             val batch=MemoryBatchRepository(repo);val work=batch.prepare("r",listOf(source),"synthetic-config");batch.beginAttempt(work,"synthetic")
             val op=JSONObject().put("id","video_memory").put("target","new:video").put("op","ADD").put("category","EXPERIENCE_MEMORY").put("about","CHARACTER").put("text","我在分享的视频中看到了合成色块").put("core",false).put("evidence",org.json.JSONArray().put(JSONObject().put("turn",source.source.turnId).put("version",source.source.version).put("side","image").put("quote",observation.text).put("observation_id",observation.evidence.observationId)))

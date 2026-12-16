@@ -157,7 +157,7 @@ class UserAvatarUiTest {
     @Test fun narrowProfileCanEditScrollAndSave() {
         show(narrow=true)
         ui.onNodeWithTag("persona-introduction").performScrollTo().performTextReplacement("窄屏合成介绍")
-        ui.onNodeWithText("保存资料").performScrollTo().assertIsDisplayed().performClick()
+        ui.onNodeWithTag("profile-save").assertIsDisplayed().performClick()
         ui.waitUntil(15000){vm.persona.introduction=="窄屏合成介绍"}
         shot("profile-320dp")
     }
@@ -180,7 +180,9 @@ class UserAvatarUiTest {
         val mine=vm.messages.first{it.mine}.id
         ui.onNodeWithTag("self-avatar-$mine-image",true).assertIsDisplayed()
         ui.onNodeWithTag("chat-title").assertTextEquals("林间")
-        assertTrue(ui.onAllNodesWithTag("role-avatar-seed-lin").fetchSemanticsNodes().isNotEmpty())
+        val turn=vm.turns.single { it.friendId=="seed-lin" && it.userMessageId==mine }
+        val reply=requireNotNull(turn.assistantMessageId)
+        ui.onNodeWithTag("reply-avatar-$reply",true).assertIsDisplayed()
         ui.onAllNodes(SemanticsMatcher("no repeated sender"){it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.TestTag){""}.startsWith("sender-name-")},true).assertCountEquals(0)
         ui.runOnIdle{ui.activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(ui.activity.window.decorView.windowToken,0)}
         shot("chat-own-avatar")

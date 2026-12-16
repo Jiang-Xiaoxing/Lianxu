@@ -131,10 +131,10 @@ class ModelConfigTabsUiTest {
         for(tag in listOf("config-tab-chat","config-tab-embedding","config-tab-voice","config-tab-image")){
             ui.onNodeWithTag(tag).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role,Role.Tab)).assertHeightIsAtLeast(48.dp)
         }
-        ui.onNodeWithTag("config-add-chat").performScrollTo().assertTextEquals("+ 添加聊天服务商").assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithTag("config-add-chat").performScrollTo().assertTextContains("添加聊天服务商").assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithTag("provider-search").assertIsDisplayed();back()
         ui.onNodeWithTag("config-tab-chat").assertIsSelected()
-        ui.onNodeWithTag("config-tab-embedding").performClick();ui.onNodeWithTag("config-add-embedding").performScrollTo().assertTextEquals("+ 添加向量服务商").performClick()
+        ui.onNodeWithTag("config-tab-embedding").performClick();ui.onNodeWithTag("config-add-embedding").performScrollTo().assertTextContains("添加向量服务商").performClick()
         ui.onNodeWithText("选择向量服务商").assertIsDisplayed();back()
         purposes();ui.onNodeWithTag("config-add-chat").assertDoesNotExist();ui.onNodeWithTag("config-services-empty").assertDoesNotExist()
         ui.onNodeWithTag("purpose-select-chat").assertExists()

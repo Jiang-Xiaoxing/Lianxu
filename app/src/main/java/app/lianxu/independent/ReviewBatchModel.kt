@@ -76,8 +76,19 @@ internal object ReviewBatchModel {
         return learning
     }
 
+    private fun unwrapJsonFence(raw:String):String {
+        val text=raw.trim()
+        if(!text.startsWith("```") || !text.endsWith("```"))return raw
+        val newline=text.indexOf('\n')
+        if(newline<0)return raw
+        val header=text.substring(0,newline).trim()
+        if(header!="```" && !header.equals("```json",ignoreCase=true))return raw
+        val body=text.substring(newline+1,text.length-3).trim()
+        return body.ifBlank{raw}
+    }
+
     fun parse(raw:String,batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,targets:List<InnerEvent>,now:Long,allowedLearning:Set<String> = emptySet()):InnerResult {
-        val obj=JsonParser.parseString(raw).asJsonObject
+        val obj=JsonParser.parseString(unwrapJsonFence(raw)).asJsonObject
         val rows=obj.getAsJsonArray("records")
         require(rows.size()==items.size)
         val records=items.mapIndexed{i,item->

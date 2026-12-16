@@ -8,19 +8,16 @@ import org.junit.Assert.*
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.net.InetAddress
-import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.*
 import kotlin.concurrent.thread
 
 /** Bounded loopback TLS server. Reads the real POST body; never a trust-all socket. */
-class TextTlsMock(val status:Int=200,val response:String="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"【Mock HTTP】合成回复\",\"reasoning_content\":\"not-user-output\"}}]}",val delay:Long=0,val contentType:String="application/json",maxRequests:Int=1,responder:((String)->String)?=null,maxBodyBytes:Int=2*1024*1024,requestSink:((java.io.InputStream,Int)->Unit)?=null,declaredResponseBytes:Int?=null):AutoCloseable {
-    private val ks=KeyStore.getInstance("PKCS12").apply{InstrumentationRegistry.getInstrumentation().context.assets.open("localhost-test.p12").use{load(it,"synthetic-test-only".toCharArray())}}
-    private val km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply{init(ks,"synthetic-test-only".toCharArray())}
-    private val tls=SSLContext.getInstance("TLS").apply{init(km.keyManagers,null,null)}
-    private val trust=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply{init(ks)}
-    private val clientTls=SSLContext.getInstance("TLS").apply{init(null,trust.trustManagers,null)}
-    private val server=tls.serverSocketFactory.createServerSocket(0,5,InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+class TextTlsMock(val status:Int=200,val response:String="{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"【Mock HTTP】合成回复\",\"reasoning_content\":\"not-user-output\"}}]}",val delay:Long=0,val contentType:String="application/json",maxRequests:Int=1,responder:((String)->String)?=null,maxBodyBytes:Int=2*1024*1024,requestSink:((java.io.InputStream,Int)->Unit)?=null,declaredResponseBytes:Int?=null,shareTlsWith:TextTlsMock?=null):AutoCloseable {
+    // Only paired endpoints of the same test share a localhost identity.
+    private val tls:LoopbackTls=shareTlsWith?.tls ?: LoopbackTls()
+    private val clientTls=tls.client
+    private val server=tls.serverSockets.createServerSocket(0,5,InetAddress.getByName("127.0.0.1")) as SSLServerSocket
     val base="https://localhost:${server.localPort}/v1"
     val calls=AtomicInteger()
     @Volatile var headers="";private set
@@ -102,6 +99,21 @@ class LiveChatFoundationTest {
         ))TextTlsMock(response=body).use{s->assertEquals(error,(s.client().complete(ModelConfig("a","a","custom",s.base,"synthetic"),"synthetic-key-only",request) as TextChatResult.Failure).reason)}
         TextTlsMock(delay=600).use{s->assertEquals(ChatFailure.TIMEOUT,(s.client(100).complete(ModelConfig("a","a","custom",s.base,"synthetic"),"synthetic-key-only",request) as TextChatResult.Failure).reason)}
         TextTlsMock().use{s->assertEquals(ChatFailure.TLS,(HttpsTextChatClient(timeoutMillis=2000).complete(ModelConfig("a","a","custom",s.base,"synthetic"),"synthetic-key-only",request) as TextChatResult.Failure).reason)}
+    }
+    @Test fun pairedLoopbackClientRejectsAnUnrelatedTestServer():Unit=runBlocking{
+        TextTlsMock().use { vision ->
+            val client=vision.client()
+            TextTlsMock(shareTlsWith=vision).use { chat ->
+                val config=ModelConfig("a","a","custom",chat.base,"synthetic")
+                assertTrue(client.complete(config,"synthetic-key-only",request) is TextChatResult.Success)
+                assertEquals(1,chat.calls.get())
+                TextTlsMock().use { unrelated ->
+                    val result=client.complete(config.copy(baseUrl=unrelated.base),"synthetic-key-only",request)
+                    assertEquals(ChatFailure.TLS,(result as TextChatResult.Failure).reason)
+                    assertTrue(unrelated.headers.isEmpty())
+                }
+            }
+        }
     }
     @Test fun clientCancellationReturnsBeforeLateServer():Unit=runBlocking{
         TextTlsMock(delay=900).use{s->

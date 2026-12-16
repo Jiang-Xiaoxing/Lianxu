@@ -164,8 +164,20 @@ class ContactScheduleAndroidTest {
         store.close()
         SQLiteDatabase.openDatabase(context.getDatabasePath(name).path,null,SQLiteDatabase.OPEN_READWRITE).use{db->
             db.execSQL("DROP INDEX contact_request");db.execSQL("DROP INDEX contact_due")
-            for(c in listOf("kind","r_number","repeats","memory_id","local_minute","request_key"))db.execSQL("ALTER TABLE companion_opportunities DROP COLUMN "+c)
-            for(c in listOf("next_r","next_due"))db.execSQL("ALTER TABLE companion_state DROP COLUMN "+c)
+            db.legacyTestTable("companion_opportunities", """
+                id TEXT PRIMARY KEY,role TEXT NOT NULL REFERENCES friends(id) ON DELETE CASCADE,
+                source_id INTEGER,revision INTEGER NOT NULL,epoch INTEGER NOT NULL,policy_version INTEGER NOT NULL,
+                not_before INTEGER NOT NULL,expires_at INTEGER NOT NULL,reason TEXT NOT NULL,
+                state TEXT NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,owner TEXT NOT NULL DEFAULT '',
+                fail_kind TEXT,fail_at INTEGER,retry_count INTEGER NOT NULL DEFAULT 0,FOREIGN KEY(role,source_id) REFERENCES messages(friend_id,id) ON DELETE CASCADE
+            """, "kind", "r_number", "repeats", "memory_id", "local_minute", "request_key")
+            db.legacyTestTable("companion_state", """
+                role TEXT PRIMARY KEY REFERENCES friends(id) ON DELETE CASCADE,epoch INTEGER NOT NULL DEFAULT 0,
+                policy_version INTEGER NOT NULL DEFAULT 0,policy TEXT NOT NULL DEFAULT 'disabled',
+                owner TEXT NOT NULL DEFAULT '',plan_due INTEGER NOT NULL DEFAULT 0,plan_user INTEGER NOT NULL DEFAULT 0,
+                plan_retry INTEGER NOT NULL DEFAULT 0,plan_ran_at INTEGER NOT NULL DEFAULT 0,
+                plan_error TEXT NOT NULL DEFAULT '',plan_failed_at INTEGER NOT NULL DEFAULT 0
+            """, "next_r", "next_due")
             db.execSQL("INSERT INTO preferences VALUES('proactive-daily-plan-v1','0,480,3')")
             for((id,state) in listOf("daily:auto" to "queued","daily:manual:old" to "running","daily:sent" to "send")){
                 db.execSQL("INSERT INTO companion_opportunities(id,role,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?,'a',0,1,1,?,0,'旧约',?)",arrayOf<Any>(id,now+1000,state))

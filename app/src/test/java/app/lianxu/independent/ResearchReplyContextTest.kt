@@ -11,6 +11,43 @@ import org.junit.Test
  * 以及三条 wire 上的角色顺序。
  */
 class ResearchReplyContextTest {
+    @Test fun foldedSpeechAndParagraphsDoNotRepeatFactsOrSpeakMarkdown() {
+        val request = TextChatRequest(listOf(WireMessage("system","设定")), outputLimit=8192)
+        val offer = ResearchDelivery.Offer(request,null,VoiceTarget("local","voice",1))
+        fun deliver(prefix: String, segments: String): ResearchOutput {
+            val call = ChatToolCall("v",OrderedChatReply.TOOL_NAME,"""{"segments":[$segments]}""")
+            return requireNotNull(ResearchDelivery.compose(offer,TextChatResult.Success(prefix,listOf(call))))
+        }
+        val facts = "旺季门票 **60 元**。\n\n周一闭馆。"
+        val speech = deliver(facts, """{"type":"voice","text":"旺季门票 **60 元**。\n\n周一闭馆。"}""")
+        assertEquals(listOf(ReplyPart("旺季门票 60 元。 周一闭馆。",true)),speech.parts)
+        val text = deliver("提前预约。\n\n"+facts,
+            """{"type":"text","text":"旺季门票 **60 元**。\n\n周一闭馆。"},{"type":"voice","text":"记住**时间**。"}""")
+        assertEquals("提前预约。\n\n旺季门票 60 元。\n\n周一闭馆。\n\n记住时间。",text.body)
+        assertEquals(text.parts,OrderedChatReply.decode(text.body, OrderedChatReply.encode(requireNotNull(text.parts))))
+        val code = deliver("", """{"type":"text","text":"`**代码**`"}""")
+        assertEquals("`**代码**`",code.body)
+    }
+
+    @Test fun preserveSeparateFactsAndDeduplicateOnlyEqualVoiceBubbles() {
+        val req = TextChatRequest(listOf(WireMessage("system","设定")),outputLimit=8192)
+        val offer = ResearchDelivery.Offer(req,null,VoiceTarget("local","voice",1))
+        val say = ChatToolCall("v",OrderedChatReply.TOOL_NAME,"""{"text":"九点闭馆。"}""")
+        fun compose(text:String,vararg calls: ChatToolCall) =
+            ResearchDelivery.compose(offer,TextChatResult.Success(text,calls.toList()))
+        val facts = "甲".repeat(1999) + "🌱" + "乙".repeat(299)
+        assertEquals(facts,compose(facts)?.body)
+        val mixed = requireNotNull(compose(facts,say))
+        assertEquals(facts+"\n\n九点闭馆。", mixed.body)
+        assertEquals(listOf(ReplyPart(facts,false),ReplyPart("九点闭馆。",true)),mixed.parts)
+        assertEquals(mixed,compose(facts+"\n\n九点闭馆。",say))
+        assertEquals("九点闭馆。",compose("九点闭馆。",say)?.body)
+        assertEquals("周六九点闭馆。\n\n九点闭馆。",compose("周六九点闭馆。",say)?.body)
+        assertEquals(16000,compose("甲".repeat(16000))?.body?.length)
+        assertEquals(null,compose("甲".repeat(16001)))
+        assertEquals(null,compose("甲".repeat(16000),say))
+    }
+
     private val friend = Friend("role", "姜晚星", bio = "住在海边的插画师", prompt = "")
     private val evidence = listOf(
         ResearchEvidence("河边书店 · 营业时间", "https://example.invalid/bookshop", "搜索结果：周六营业到九点，周日到八点。"),
@@ -41,6 +78,13 @@ class ResearchReplyContextTest {
         assertTrue(points.first().startsWith("河边书店 · 营业时间：周六营业到九点"))
         assertFalse(points.any { "http" in it })
         assertTrue(points.none { it.length > ResearchPoints.LINE_LIMIT })
+    }
+
+    @Test fun anUnexecutedSearchPlanNeverReplacesTheAvailableFacts() {
+        val review = "补搜 Natural History Museum 官网开放时间与最后入场：site:nhm.ac.uk opening times\n- 补搜：展厅例外"
+        val points = ResearchPoints.distill(review, evidence)
+        assertEquals(ResearchPoints.distill("", evidence), points)
+        assertTrue(points.any { "周六营业到九点" in it })
     }
 
     @Test fun freshPageAfterReviewIsAppendedOnce() {
@@ -82,9 +126,10 @@ class ResearchReplyContextTest {
             PhysicsBlock, "最后一问", messages, emptyList(), capacity = 8192, outputLimit = 2048,
         ) { recent, refs -> ready(requestFor(recent), recent.size * 200, refs) }
         assertEquals(24, request.messages.size)
-        assertEquals("问1", request.messages[1].content)
+        assertEquals(PhysicsBlock, request.messages[1].content)
+        assertEquals("问1", request.messages[2].content)
         val userAt = request.messages.indexOfLast { it.role == "user" }
-        assertEquals(PhysicsBlock, request.messages[userAt - 1].content)
+        assertEquals("答10", request.messages[userAt - 1].content)
         assertEquals("最后一问", request.messages[userAt].content)
     }
 
@@ -97,8 +142,9 @@ class ResearchReplyContextTest {
         assertTrue("size=${request.messages.size}", request.messages.size in 4..42)
         assertTrue("问20" in texts && "答20" in texts)
         assertFalse("问1" in texts)
+        assertEquals(PhysicsBlock, request.messages[1].content)
         val userAt = request.messages.indexOfLast { it.role == "user" }
-        assertEquals(PhysicsBlock, request.messages[userAt - 1].content)
+        assertEquals("答20", request.messages[userAt - 1].content)
         assertEquals("最后一问", request.messages[userAt].content)
     }
 
@@ -143,7 +189,7 @@ class ResearchReplyContextTest {
         assertFalse(chatRoles.last() == "assistant")
         assertEquals("system", chatRoles.last())
         assertEquals("最后一问", chat.getJSONObject(chat.length() - 2).getString("content"))
-        assertEquals(PhysicsBlock, chat.getJSONObject(chat.length() - 3).getString("content"))
+        assertEquals(PhysicsBlock, chat.getJSONObject(1).getString("content"))
 
         val messages = ChatWire.body(anthropic, request, false).getJSONArray("messages")
         assertEquals("user", messages.getJSONObject(messages.length() - 1).getString("role"))

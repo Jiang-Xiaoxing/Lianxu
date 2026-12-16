@@ -114,7 +114,7 @@ import kotlin.coroutines.coroutineContext
                 else Column(Modifier.fillMaxWidth().padding(UiSpace.page).testTag("learning-detail-missing"),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     Text("这条学习已不在当前记录中。",style=MaterialTheme.typography.bodyLarge)
                     Text("它的来源可能已被修改或撤回。",style=MaterialTheme.typography.bodyMedium,color=Muted)
-                    TextButton({detailId=null},modifier=Modifier.heightIn(min=UiSpace.action)){Text("返回列表")}
+                    SoftTextButton({detailId=null},modifier=Modifier.heightIn(min=UiSpace.action)){Text("返回列表")}
                 }
             }
             else->{
@@ -257,8 +257,8 @@ internal val LearningRecord.evidenceNote get()=when(state.displayStatus){
     var deleting by rememberSaveable(state.id){mutableStateOf(false)}
     var expanded by rememberSaveable(state.id){mutableStateOf(false)}
     if(deleting)AlertDialog(onDismissRequest={deleting=false},title={Text("忘掉这条学习？")},text={Text("原聊天记录会完整保留。")},
-        confirmButton={TextButton({deleting=false;onControl("delete")},modifier=Modifier.testTag("learning-delete-confirm")){Text("忘掉")}},
-        dismissButton={TextButton({deleting=false}){Text("取消")}})
+        confirmButton={SoftTextButton({deleting=false;onControl("delete")},modifier=Modifier.testTag("learning-delete-confirm")){Text("忘掉")}},
+        dismissButton={SoftTextButton({deleting=false}){Text("取消")}})
     Column(Modifier.fillMaxSize().background(Chrome).testTag("learning-detail").verticalScroll(rememberScrollState())
         .padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(14.dp)){
         PaperCard{

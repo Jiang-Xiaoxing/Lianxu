@@ -77,7 +77,7 @@ class ProfileLayoutAndroidTest {
         val avatar=ui.onNodeWithTag("profile-avatar").fetchSemanticsNode().boundsInRoot
         val section=ui.onNodeWithText("聊天中的你").fetchSemanticsNode().boundsInRoot
         assertTrue(avatar.bottom < section.top)
-        ui.onNodeWithText("保存资料").assertExists()
+        ui.onNodeWithTag("profile-save").assertExists()
         shot("portrait")
         ui.onNodeWithTag("nickname").performTextReplacement("合成名字")
         ui.onNodeWithTag("persona-address").performTextReplacement("合成称呼")
@@ -91,7 +91,7 @@ class ProfileLayoutAndroidTest {
         try {
             ui.waitUntil(10000){ui.activity.resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE}
             intro.assertTextContains("合成介绍")
-            ui.onNodeWithText("保存资料").performScrollTo().assertIsDisplayed().performClick()
+            ui.onNodeWithTag("profile-save").assertIsDisplayed().performClick()
             val expected=UserPersona("合成名字","合成称呼","合成介绍")
             ui.waitUntil(15000){vm.persona==expected}
             Store(ui.activity,fixture.database).use { store -> assertEquals(expected,runBlocking{store.persona()}) }

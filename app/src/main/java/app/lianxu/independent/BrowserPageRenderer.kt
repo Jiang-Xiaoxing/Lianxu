@@ -25,7 +25,12 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.resume
 
-internal data class BrowserRenderedPage(val title: String, val url: String, val text: String)
+internal data class BrowserRenderedPage(
+    val title: String,
+    val url: String,
+    val text: String,
+    val images: List<PageImage> = emptyList(),
+)
 
 internal interface BrowserPageRenderer {
     suspend fun render(activity: Activity, url: String, isCurrent: () -> Boolean, onOpened: () -> Unit, onGone: () -> Unit): BrowserRenderedPage
@@ -304,6 +309,7 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
                 var stableHits = 0
                 var bestTitle = ""
                 var bestText = ""
+                var bestImages = emptyList<PageImage>()
                 repeat(24) {
                     if (lost) throw BrowserRendererLost()
                     if (closed || !isCurrent()) throw BrowserPageClosed()
@@ -311,6 +317,7 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
                     val json = try { JSONTokener(raw).nextValue() as? JSONObject } catch (_: org.json.JSONException) { null }
                     val text = json?.optString("text").orEmpty().trim()
                     val title = json?.optString("title").orEmpty().trim()
+                    val images = ResearchImages.browser(json?.optJSONArray("images"))
                     val wallDom = json?.optBoolean("wall", false) == true
                     if (wallDom && text.length < 160) {
                         throw BrowserReadUnavailable("网页要求登录、验证或订阅，未读取正文。")
@@ -322,11 +329,12 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
                         if (text != previous) {
                             bestText = text
                             bestTitle = title
+                            bestImages = images
                         }
                         if (text == previous) {
                             stableHits++
                             if (stableHits >= 2) {
-                                return@withTimeoutOrNull BrowserRenderedPage(bestTitle.ifBlank { landed }, landed, bestText)
+                                return@withTimeoutOrNull BrowserRenderedPage(bestTitle.ifBlank { landed }, landed, bestText, bestImages)
                             }
                         } else {
                             previous = text
@@ -336,7 +344,7 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
                     delay(250)
                 }
                 if (bestText.isNotEmpty()) {
-                    BrowserRenderedPage(bestTitle.ifBlank { landed }, landed, bestText)
+                    BrowserRenderedPage(bestTitle.ifBlank { landed }, landed, bestText, bestImages)
                 } else {
                     throw BrowserReadUnavailable("未在这个页面读到可核对的动态正文。")
                 }
@@ -432,7 +440,7 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
                 let total = 0;
                 const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
                 let node;
-                while ((node = walker.nextNode()) && total < 3500) {
+                while ((node = walker.nextNode()) && total < 12000) {
                   const value = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
                   if (!value) continue;
                   const parent = node.parentElement;
@@ -443,7 +451,7 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
                   }
                   if (bad || !isVisible(parent)) continue;
                   if (parts.length === 0 || parts[parts.length - 1] !== value) {
-                    const chunk = value.slice(0, 3500 - total);
+                    const chunk = value.slice(0, 12000 - total);
                     parts.push(chunk);
                     total += chunk.length + 1;
                   }
@@ -452,13 +460,29 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
               }
               const main = document.querySelector('main, [role="main"]');
               let text = main ? collect(main, true) : Array.from(document.querySelectorAll('article'))
-                .filter(e => !e.parentElement.closest('article')).map(e => collect(e, true)).filter(Boolean).join('\n').slice(0,3500);
+                .filter(e => !e.parentElement.closest('article')).map(e => collect(e, true)).filter(Boolean).join('\n').slice(0,12000);
               if (text.length < 40) {
                 const bodyText = collect(document.body, true);
                 if (bodyText.length > text.length) text = bodyText;
               }
+              const imgs = [];
+              const scope = main || document.body;
+              if (scope) {
+                for (const img of Array.from(scope.querySelectorAll('img'))) {
+                  if (imgs.length >= 8) break;
+                  const src = img.currentSrc || img.src || '';
+                  if (!src || src.indexOf('data:') === 0) continue;
+                  const box = img.getBoundingClientRect();
+                  if (box.width < 80 || box.height < 60) continue;
+                  const figure = img.closest('figure');
+                  const cap = figure && figure.querySelector('figcaption') ? figure.querySelector('figcaption').textContent
+                    : (img.parentElement ? img.parentElement.textContent : '');
+                  imgs.push({ url: src, alt: (img.alt || '').slice(0, 240),
+                    context: (cap || '').replace(/\s+/g, ' ').trim().slice(0, 240) });
+                }
+              }
 
-              return { title: (document.title || '').slice(0, 160), text: text, wall: wall };
+              return { title: (document.title || '').slice(0, 160), text: text, wall: wall, images: imgs };
             })()
         """
     }

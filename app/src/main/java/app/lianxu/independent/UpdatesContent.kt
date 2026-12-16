@@ -64,7 +64,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable private fun CurrentReleaseRecord(note:LocalReleaseNote){
     var open by rememberSaveable(note.code){mutableStateOf(false)}
-    TextButton(onClick={open=!open},modifier=Modifier.heightIn(min=UiSpace.action).testTag("updates-published-toggle").semantics{stateDescription=if(open)"已展开" else "已收起"}){
+    SoftTextButton(onClick={open=!open},modifier=Modifier.heightIn(min=UiSpace.action).testTag("updates-published-toggle").semantics{stateDescription=if(open)"已展开" else "已收起"}){
         Text(if(open)"收起 ${note.version} 已发布记录" else "查看 ${note.version} 已发布记录")
     }
     if(open)Column(Modifier.testTag("updates-published-content"),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -93,7 +93,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable private fun OriginalRecord(note:LocalReleaseNote,prefix:String){
     var open by rememberSaveable(note.code){mutableStateOf(false)}
-    TextButton(onClick={open=!open},modifier=Modifier.heightIn(min=UiSpace.action).testTag("updates-details-$prefix").semantics{stateDescription=if(open)"已展开" else "已收起"}){
+    SoftTextButton(onClick={open=!open},modifier=Modifier.heightIn(min=UiSpace.action).testTag("updates-details-$prefix").semantics{stateDescription=if(open)"已展开" else "已收起"}){
         Text(if(open)"收起完整记录" else "查看全部更新与注意事项 ›")
     }
     if(open)Column(Modifier.testTag("updates-original-$prefix"),verticalArrangement=Arrangement.spacedBy(12.dp)){

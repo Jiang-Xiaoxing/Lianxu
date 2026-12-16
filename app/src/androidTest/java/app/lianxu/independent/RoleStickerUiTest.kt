@@ -30,7 +30,8 @@ class RoleStickerUiTest {
             val sticker="""{"type":"sticker","id":"$candidate"}"""
             val parts=if(pure) sticker else """{"type":"text","text":"今天辛苦啦，抱抱你。"},{"type":"text","text":"先歇一会儿，晚点再聊。\n[[lx-followup:60]]"},$sticker"""
             val reasoning=if(pure) "" else "先回应对方今天的疲惫，再顺着她想要抱抱的语气发一张表情。"
-            return TextChatResult.Success("",listOf(ChatToolCall("media",SendSticker.NAME,"""{"segments":[$parts]}""")),displayReasoning=reasoning)
+            val arguments=if(pure) """{"segments":[$parts],"sticker_only":true}""" else """{"segments":[$parts]}"""
+            return TextChatResult.Success("",listOf(ChatToolCall("media",SendSticker.NAME,arguments)),displayReasoning=reasoning)
         }
     }})
     @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
@@ -66,11 +67,10 @@ class RoleStickerUiTest {
         }
         val first=send("今天有点累，想要抱抱表情包",1)
         fun rect(tag:String)=ui.onNodeWithTag(tag,true).fetchSemanticsNode().boundsInWindow
-        fun avatar(id:Long):androidx.compose.ui.geometry.Rect {
-            val tag="reply-avatar-$id"
-            ui.onAllNodes(SemanticsMatcher("reply group avatar for $id"){
-                it.config.getOrNull(SemanticsProperties.TestTag)?.let { value -> value==tag || value.startsWith("$tag-") }==true
-            },useUnmergedTree=true).assertCountEquals(1)
+        fun avatar(id:Long,index:Int=0):androidx.compose.ui.geometry.Rect {
+            val base="reply-avatar-$id"
+            val tag=if(index==0) base else "$base-$index"
+            ui.onNodeWithTag(tag,true).assertIsDisplayed()
             return rect(tag)
         }
         val timeline="timeline-node-thinking-message-$first"
@@ -78,14 +78,22 @@ class RoleStickerUiTest {
         val words=rect("reply-part-0")
         val lastWords=rect("reply-part-1")
         val art=rect("sticker-message-$first")
-        val firstAvatar=avatar(first)
+        // 微信风：每个独立气泡各带一个左侧头像；思考条在气泡上方并左缩进 40dp 与气泡左边对齐。
+        val firstAvatar=avatar(first,0)
+        val secondAvatar=avatar(first,1)
+        val thirdAvatar=avatar(first,2)
         val thinking=rect(timeline)
         val dp=ui.activity.resources.displayMetrics.density
         assertEquals(words.left,lastWords.left,1f)
         assertEquals(words.left,art.left,1f)
         assertEquals(words.left,thinking.left,1f)
-        assertEquals(8f,(thinking.left-firstAvatar.right)/dp,1f)
-        assertEquals(firstAvatar.top,thinking.top,1f)
+        assertEquals(8f,(words.left-firstAvatar.right)/dp,1f)
+        assertEquals(8f,(lastWords.left-secondAvatar.right)/dp,1f)
+        assertEquals(8f,(art.left-thirdAvatar.right)/dp,1f)
+        assertEquals(firstAvatar.top,words.top,1f)
+        assertEquals(secondAvatar.top,lastWords.top,1f)
+        assertEquals(thirdAvatar.top,art.top,1f)
+        assertTrue(thinking.top<=words.top+1f)
         assertEquals(12f,(art.top-lastWords.bottom)/dp,1f)
         ui.onNodeWithTag("thinking-toggle-message-$first").performClick()
         ui.onNodeWithTag("thinking-text-message-$first",true).assertIsDisplayed()

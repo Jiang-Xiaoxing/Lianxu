@@ -36,10 +36,14 @@ class CoreRetentionTest {
         assertEquals(boundary,current["boundary"]);assertEquals(promise,current["promise"])
         assertEquals(episode,current["episode"])
         val now=AppServices.companionClock()
+        // 回忆召回按字面相关度先过滤（MemoryRecall.MIN_RELEVANCE=0.12），探针词必须取自合成原话：
+        // 用 id "episode" 作查询会被 160 字正文稀释到约 0.013，正例与遗忘无关地恒失败；
+        // 换成正文里的“合成内容”后，正例只剩遗忘强度这一个变量（另两条同文记忆仍在列表里）。
+        val probe="合成内容"
         repo.tx{MemoryForgetting.put(it,episode,MemoryRecallState(now,0,120.0,80.0))}
-        assertTrue(repo.references("a","episode",source.user.id).valid.any{it.memoryId=="episode"})
+        assertTrue(repo.references("a",probe,source.user.id).valid.any{it.memoryId=="episode"})
         repo.tx{MemoryForgetting.put(it,episode,MemoryRecallState(now,0,120.0,10.0))}
-        assertFalse(repo.references("a","episode",source.user.id).valid.any{it.memoryId=="episode"})
+        assertFalse(repo.references("a",probe,source.user.id).valid.any{it.memoryId=="episode"})
         assertEquals(1,repo.memories("a").single{it.id=="episode"}.version)
     }
     @Test fun expiredAndDisputedCoreDoNotPushUsableEpisodesOut()=runBlocking {

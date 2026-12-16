@@ -10,8 +10,12 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * 修正版排版：两次真实工具调用产生两颗框外胶囊，思考按断点拆成三张独立卡；
- * 胶囊在聊天流里、两张卡之间，不被任何思考卡包住。后段没有文字时不补卡。
+ * 两次真实工具调用必须各留一颗回执，回执不丢、不串序。
+ *
+ * 生成中回执仍按断点插进思考流；提交结算后按现行成品排版合并为正文下方的统一回执胶囊
+ * （0a91af9 起，见 ChatScreen 的 belowReply 过滤与 ChatReceiptStrip），思考收成一张卡、
+ * 库里累积的三段原文完整保留。方法名沿用旧排版时期的测试 id（外部按类名派发，不改测试 id），
+ * 断言按现行成品次序重写：胶囊在正文下面，两条记忆按调用顺序在抽屉里各就各位。
  */
 class ToolReceiptCardBreakUiTest {
     private fun call(id: String, content: String) = ChatToolCall(id, "agent_memory_update",
@@ -57,25 +61,46 @@ class ToolReceiptCardBreakUiTest {
         val turn = requireNotNull(completedTurn())
         assertEquals("两次合成调用必须各有一颗回执", 2, turn.toolActivities.count { it.tool == "agent_memory_update" })
         val id = requireNotNull(turn.assistantMessageId)
-        // DB commit precedes AppState reload/Compose publication. Await that actual UI boundary;
-        // the following bounds assertions still verify every card and capsule's placement.
-        waitFor("thinking-card-message-$id-2")
-        ui.waitUntil(5000) { ui.onAllNodesWithText("我记住了").fetchSemanticsNodes().size == 2 }
-        assertEquals("界面必须显示两颗真实回执", 2, ui.onAllNodesWithText("我记住了").fetchSemanticsNodes().size)
-        val cards = (0..2).map { ui.onNodeWithTag("thinking-card-message-$id-$it").getUnclippedBoundsInRoot() }
-        val capsules = (0..1).map { ui.onAllNodesWithText("我记住了")[it].getUnclippedBoundsInRoot() }
+        val writes = turn.toolActivities.filter { it.tool == "agent_memory_update" }
+        // DB commit 先于 AppState 刷新与 Compose 发布；等成品回执胶囊和思考卡真正出现再读界面。
+        waitFor("reply-receipt-$id")
+        waitFor("thinking-card-message-$id")
+        // 两颗回执都必须真的结算成已保存，并各自指向按调用顺序写入的那条记忆。
+        assertEquals("两颗回执都要结算成已保存", listOf("success", "success"), writes.map { it.state })
+        val memories = runBlocking {
+            val db = Store(context, mock.database)
+            try { ProcessingRepository(db).memories(turn.friendId) } finally { db.close() }
+        }
+        assertEquals("两条记忆都要真实落库", 2, memories.size)
+        assertEquals("记忆内容必须按调用顺序对应回执", listOf("我叫小周", "我喜欢吃意大利面"),
+            writes.map { write -> memories.firstOrNull { it.id == write.memoryId }?.text })
+        // 现行成品：思考一张卡在正文上面，回执胶囊在正文下面，胶囊不能落进思考卡里。
+        val card = ui.onNodeWithTag("thinking-card-message-$id").getUnclippedBoundsInRoot()
         val body = ui.onNodeWithTag("message-$id").getUnclippedBoundsInRoot()
-        assertTrue("第一颗胶囊必须在第一张卡下面：${cards[0].bottom} / ${capsules[0].top}", capsules[0].top >= cards[0].bottom)
-        assertTrue("第一颗胶囊必须在第二张卡上面：${capsules[0].bottom} / ${cards[1].top}", capsules[0].bottom <= cards[1].top)
-        assertTrue("第二颗胶囊必须在第二张卡下面：${cards[1].bottom} / ${capsules[1].top}", capsules[1].top >= cards[1].bottom)
-        assertTrue("第二颗胶囊必须在第三张卡上面：${capsules[1].bottom} / ${cards[2].top}", capsules[1].bottom <= cards[2].top)
-        assertTrue("正文必须在最后一张思考卡下面：${cards[2].bottom} / ${body.top}", body.top >= cards[2].bottom)
-        // 胶囊不能落在任何思考卡边框里面。
-        capsules.forEachIndexed { i, capsule ->
-            cards.forEachIndexed { j, card ->
-                val inside = capsule.top >= card.top && capsule.bottom <= card.bottom
-                assertTrue("第 ${i + 1} 颗胶囊被第 ${j + 1} 张思考卡包住了", !inside)
-            }
+        val chip = ui.onNodeWithTag("reply-receipt-$id").getUnclippedBoundsInRoot()
+        assertTrue("思考卡必须在正文上面：${card.bottom} / ${body.top}", card.bottom <= body.top)
+        assertTrue("回执胶囊必须在正文下面：${body.bottom} / ${chip.top}", body.bottom <= chip.top)
+        assertTrue("回执胶囊被思考卡包住了", !(chip.top >= card.top && chip.bottom <= card.bottom))
+        // 成品不再把「我记住了」胶囊插进思考流：两颗回执只在下方胶囊与抽屉里出现。
+        assertTrue("成品不应再出现夹在思考流里的「我记住了」胶囊",
+            ui.onAllNodesWithText("我记住了").fetchSemanticsNodes().isEmpty())
+        ui.waitUntil(5000) { ui.onAllNodesWithText("记下了 2 件事").fetchSemanticsNodes().isNotEmpty() }
+        // 点开胶囊：抽屉按调用顺序列出两条真正存进库里的记忆，点开不改库。
+        ui.onNodeWithTag("reply-receipt-$id").performClick()
+        ui.waitUntil(20000) { ui.onAllNodesWithText("刚记下的事（2）").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(20000) {
+            ui.onAllNodesWithText("我叫小周").fetchSemanticsNodes().isNotEmpty() &&
+                ui.onAllNodesWithText("我喜欢吃意大利面").fetchSemanticsNodes().isNotEmpty()
+        }
+        val firstSaved = ui.onNodeWithText("我叫小周").getUnclippedBoundsInRoot()
+        val secondSaved = ui.onNodeWithText("我喜欢吃意大利面").getUnclippedBoundsInRoot()
+        assertTrue("抽屉里两条记忆必须按调用顺序排列：${firstSaved.top} / ${secondSaved.top}", firstSaved.top < secondSaved.top)
+        ui.onNodeWithTag("receipt-close").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("receipt-sheet").fetchSemanticsNodes().isEmpty() }
+        // 思考卡点开后三段完整，没有被回执吃掉任何一段。
+        ui.onNodeWithTag("thinking-toggle-message-$id").performClick()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("第一段思考。第二段思考。第三段思考。").fetchSemanticsNodes().isNotEmpty()
         }
     }
 }

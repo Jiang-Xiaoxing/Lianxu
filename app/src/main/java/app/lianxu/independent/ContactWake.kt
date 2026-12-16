@@ -15,6 +15,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.withLock
 
 internal object ContactWake {
+    internal val restoreActions:Set<String> = setOf(Intent.ACTION_BOOT_COMPLETED,Intent.ACTION_MY_PACKAGE_REPLACED,"app.lianxu.CONTACT_DUE")
     fun alarm(context:Context,next:Long?){
         val manager=context.getSystemService(AlarmManager::class.java)
         val intent=PendingIntent.getBroadcast(context,0,Intent(context,ContactWakeReceiver::class.java).setAction("app.lianxu.CONTACT_DUE"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -24,7 +25,7 @@ internal object ContactWake {
 }
 class ContactWakeReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
-        if(intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED,"app.lianxu.CONTACT_DUE"))return
+        if(intent.action !in ContactWake.restoreActions)return
         val pending=goAsync()
         try{
             val op=WorkManager.getInstance(context).enqueueUniqueWork("contact-wake-reconcile",ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<ContactWakeWorker>().build())

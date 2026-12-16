@@ -99,7 +99,7 @@ internal class CompanionModel(private val client:TextChatClient) {
             整段只输出一个完整合法的JSON对象，首个非空白字符必须是{，最后一个非空白字符必须是}。所有字段名和字符串使用双引号。判断过程留在内部，不输出分析、解释、协议复述、思考标签、XML标签、Markdown代码块或JSON以外的任何前后文。
             action是字符串，仅可选send或silent；reason是非空的简短依据字符串，最多600字符。
             text是字符串：send时填写非空自然消息正文，最多8000字符；其他action时必须是空字符串。
-            仅本次为短时追问且要再次接话时，send的nextWhen可填5至180分钟后的自然时间，其他情况填null。
+            仅本次为短时追问且要再次接话时，send的nextWhen可填5至180分钟后的自然时间（${ContactTime.GUIDE}），其他情况填null。
             consideredLearningIds、usedLearningIds是无重复的字符串数组，各最多20项，每个ID不能为空白且长度不超过160字符；没有实际考虑或使用变化时填空数组。usedLearningIds必须是consideredLearningIds的子集。
             judgmentKind是字符串，只能用evidence_based、inference、uncertain；有usedLearningIds时必须填写，并遵守下方变化状态规则。
             以下示例仅展示输出格式：

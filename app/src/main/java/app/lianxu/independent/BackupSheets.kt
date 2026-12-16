@@ -43,7 +43,7 @@ internal val backupPanel = RoundedCornerShape(16.dp)
                         if (badge != null) SheetBadge(badge)
                         if (subtitle.isNotBlank()) Text(subtitle,subtitleModifier,style=MaterialTheme.typography.bodySmall,color=Muted)
                     }
-                    IconButton(close,Modifier.size(36.dp).background(Chrome,CircleShape).semantics { contentDescription="关闭" }) {
+                    SoftIconButton(close,Modifier.size(36.dp).background(Chrome,CircleShape).semantics { contentDescription="关闭" }) {
                         Text("×",style=MaterialTheme.typography.titleLarge,color=Ink)
                     }
                 }
@@ -78,14 +78,14 @@ internal enum class BackupConfirmTone { NORMAL, OVERWRITE, PRIVACY }
         BackupConfirmTone.PRIVACY -> if(backupDark) Color(0xFF3F2724) else Color(0xFFF6E2DF)
     }
     val ink=if(tone!=BackupConfirmTone.PRIVACY) Color(0xFFFFFDF9) else if(backupDark) Color(0xFFF1B3AA) else Color(0xFF99352B)
-    Button(click,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(15.dp),
+    SoftButton(click,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(15.dp),
         colors=ButtonDefaults.buttonColors(containerColor=background,contentColor=ink)) {
         Text(label,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
     }
 }
 
 @Composable internal fun BackupCancel(close:()->Unit,modifier:Modifier=Modifier,label:String="取消",enabled:Boolean=true) {
-    OutlinedButton(close,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(13.dp),border=BorderStroke(1.dp,Line),
+    SoftOutlinedButton(close,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(13.dp),border=BorderStroke(1.dp,Line),
         colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=Ink)) { Text(label,textAlign=TextAlign.Center) }
 }
 

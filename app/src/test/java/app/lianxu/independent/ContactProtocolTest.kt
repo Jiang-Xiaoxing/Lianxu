@@ -77,10 +77,42 @@ class ContactProtocolTest {
         val at=Instant.parse("2026-03-07T14:00:00Z").toEpochMilli()
         assertEquals(Instant.parse("2026-03-08T13:00:00Z").toEpochMilli(),ContactSchedule.nextOccurrence(540,at,zone))
     }
-    @Test fun followupInstructionCoversAllReplyModesAndLeavesChoiceToCharacter(){
+    /** 追问说明只讲机制：纯文字用末行标记，工具那一轮靠自己的 followup_minutes 字段。 */
+    @Test fun followupInstructionCoversTextRepliesAndLeavesTheFieldToTheToolSchema(){
         val instruction=FollowupTail.INSTRUCTION
-        for(token in listOf("[[lx-followup:N]]","send_sticker","send_short_voice","followup_minutes","情绪、性格和两人语境","自动取消","空间","赌气","睡觉","标记会自动剥离，用户不可见")) {
+        for(token in listOf("[[lx-followup:N]]","followup_minutes","情绪、性格和两人语境","自动取消","空间","赌气","睡觉","标记会自动剥离，用户不可见")) {
             assertTrue("instruction should mention $token",token in instruction)
         }
+        // 表情、语音有没有开是每一轮才定的：说明里不点名具体工具，缺哪个都不会说错。
+        for(tool in listOf("send_sticker","send_short_voice")){
+            assertFalse("instruction must not name $tool",tool in instruction)
+        }
+    }
+    /** 没工具、只有表情、表情加语音三种情形都落回同一份追问分钟，后续合组失败也不丢。 */
+    @Test fun followupMinutesSurviveEveryToolSetAndAFailedMerge(){
+        assertEquals("晚安" to 30,FollowupTail.parse("晚安\n[[lx-followup:30]]"))
+        fun carries(schema:Map<String,Any>):Boolean{
+            val parameters=(schema["function"] as Map<*,*>)["parameters"] as Map<*,*>
+            val properties=parameters["properties"] as Map<String,Any>
+            return FollowupTail.TOOL_PARAM_NAME in properties
+        }
+        assertTrue("只有表情的目录也要能填追问",carries(SendSticker.definition(false)))
+        assertTrue("表情与语音同开时同样能填",carries(SendSticker.definition(true)))
+        assertTrue("语音整组的工具同样能填",carries(OrderedChatReply.definition))
+        assertEquals(45,FollowupTail.parseToolMinutes(45))
+        assertEquals(45,FollowupTail.parseToolMinutes(45.0))
+        val sticker=ChatToolCall("a",SendSticker.NAME,
+            """{"segments":[{"type":"text","text":"晚安"}],"followup_minutes":45}""")
+        val voice=ChatToolCall("b",OrderedChatReply.TOOL_NAME,"""{"segments":[{"type":"voice","text":"早点睡"}]}""")
+        // 模型把整组拆成多次调用：合回一组后追问分钟仍在，且只保留一次。
+        val merged=SendSticker.presentation(listOf(sticker,voice),stickers=true,voice=true)
+        assertNotNull("同一轮的表情与语音应当合回一组",merged)
+        val group=Gson().fromJson(merged!!.arguments,Map::class.java)
+        assertEquals(45,(group[FollowupTail.TOOL_PARAM_NAME] as Number).toInt())
+        assertEquals(2,(group["segments"] as List<*>).size)
+        // 两次都填了同一字段就合不了组：这轮退回纯文字末行那条路，追问照旧生效。
+        val doubled=voice.copy(arguments="""{"segments":[{"type":"voice","text":"早点睡"}],"followup_minutes":45}""")
+        assertNull("同一个字段填两次不合组",SendSticker.presentation(listOf(sticker,doubled),stickers=true,voice=true))
+        assertEquals("早点睡" to 45,FollowupTail.parse("早点睡\n[[lx-followup:45]]"))
     }
 }

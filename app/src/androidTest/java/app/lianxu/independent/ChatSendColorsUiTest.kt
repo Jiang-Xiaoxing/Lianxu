@@ -66,28 +66,27 @@ class ChatSendColorsUiTest {
         waitFor{ui.onAllNodesWithText("林间").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("林间").performClick()
         val name=if(dark)"dark"else"light"
-        val idleColor=if(dark)Color(0xFFC1B5AA)else Color(0xFF756B62)
-        val green=if(dark)Color(0xFFAFC9B5)else Color(0xFF4E7058)
-        val red=if(dark)Color(0xFFE9B6B1)else Color(0xFF915753)
-        ui.onNodeWithTag("send-message").assertIsNotEnabled();color("发送",idleColor.copy(alpha=.38f));face("$name-empty");shot("$name-empty")
+        val sendFace=if(dark)Color(0xFFD0B9A3)else Color(0xFF6B5847)
+        ui.onNodeWithTag("send-message").assertDoesNotExist()
+        ui.onNodeWithTag("chat-send-face", useUnmergedTree=true).assertDoesNotExist()
+        shot("$name-empty")
         ui.onNodeWithTag("message-input").performTextReplacement("   ")
-        ui.onNodeWithTag("send-message").assertIsNotEnabled();color("发送",idleColor.copy(alpha=.38f))
+        ui.onNodeWithTag("send-message").assertDoesNotExist()
         ui.onNodeWithTag("message-input").performTextReplacement("合成第一句")
-        ui.onNodeWithTag("send-message").assertIsEnabled();color("发送",green);face("$name-ready",if(dark)Color(0xFF35513F)else Color(0xFFD9F1DB));shot("$name-ready")
+        ui.onNodeWithTag("send-message").assertIsEnabled();face("$name-ready",sendFace);shot("$name-ready")
         ui.onNodeWithTag("send-message").performClick()
-        waitFor{calls.get()==1&&ui.onAllNodesWithText("停止").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithContentDescription("停止回复").assertIsEnabled();color("停止",red)
+        waitFor{calls.get()==1&&ui.onAllNodesWithContentDescription("停止回复").fetchSemanticsNodes().isNotEmpty()}
         face("$name-stop",if(InstrumentationRegistry.getArguments().getString("composerBaseline")=="true")null else if(dark)Color(0xFF573A38)else Color(0xFFF1D6D2));shot("$name-stop")
         ui.onNodeWithTag("message-input").performTextReplacement("生成中再发一句")
-        ui.onNodeWithTag("send-message").assertIsEnabled();color("发送",green);face("$name-generating-send",if(dark)Color(0xFF35513F)else Color(0xFFD9F1DB));shot("$name-generating-send")
+        ui.onNodeWithTag("send-message").assertIsEnabled();face("$name-generating-send",sendFace);shot("$name-generating-send")
         ui.onNodeWithTag("send-message").performClick()
-        waitFor{calls.get()==2&&cancelled.get()>=1&&ui.onAllNodesWithText("停止").fetchSemanticsNodes().isNotEmpty()}
-        color("停止",red)
+        waitFor{calls.get()==2&&cancelled.get()>=1&&ui.onAllNodesWithContentDescription("停止回复").fetchSemanticsNodes().isNotEmpty()}
         // Keep the production double-tap protection; stop only after its real guard has elapsed.
         waitFor{android.os.SystemClock.uptimeMillis()-app.chatDrafts.getValue("seed-lin").submittedAt.longValue>1000}
         ui.onNodeWithContentDescription("停止回复").performClick()
         waitFor{!app.chatSending&&cancelled.get()==2}
-        ui.onNodeWithTag("send-message").assertIsNotEnabled();color("发送",idleColor.copy(alpha=.38f));shot("$name-stopped")
+        waitFor { ui.onAllNodesWithTag("send-message").fetchSemanticsNodes().isEmpty() }
+        shot("$name-stopped")
         assertEquals(2,calls.get())
     }
     @Test fun lightColorsFollowDisplayedActionAndKeepSendInterruptStop(){exercise(false)}

@@ -9,7 +9,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 
 /**
- * 真实聊天界面：思考A → 工具胶囊 → 思考B → 正文，提交后显示已保存；
+ * 真实聊天界面：生成中思考A → 工具胶囊 → 思考B；提交后按现行成品排版（0a91af9 起）
+ * 回收执到正文下方的统一回执胶囊，思考收成一张卡且两段原文完整，记忆在抽屉里按真实行显示。
  * 退出重进与 Activity 重建后顺序和状态不变，不再出现「候选已暂存」。
  */
 class ToolReceiptFlowUiTest {
@@ -52,28 +53,36 @@ class ToolReceiptFlowUiTest {
         waitFor("message-input")
     }
     /** Scrolling can move every node between separate test API calls. Read one UI-frame snapshot. */
-    private fun tops(vararg texts:String):List<Float>{
-        val nodes=texts.map{ui.onNodeWithText(it).fetchSemanticsNode()}
+    private fun topsOfTags(vararg tags:String):List<Float>{
+        val nodes=tags.map{ui.onNodeWithTag(it).fetchSemanticsNode()}
         return ui.runOnIdle{nodes.map{it.positionInRoot.y}}
+    }
+    private fun completedTurn()=runBlocking{
+        val store=Store(context,mock.database)
+        try{ChatLedger(store).all().singleOrNull()?.takeIf{it.state==TurnState.COMPLETED}}finally{store.close()}
     }
     private fun assertOrderAndState(){
         ui.waitUntil(20000){ui.onAllNodesWithText("记下了，意面我也爱吃。").fetchSemanticsNodes().isNotEmpty()}
-        // 回执先按「暂存」出现，提交结算后同一页自动变成已保存——不用手动刷新。
-        ui.waitUntil(20000){ui.onAllNodesWithText("我记住了").fetchSemanticsNodes().isNotEmpty()}
+        // 提交结算后才会有 assistantMessageId：先等库里的 COMPLETED，再按成品排版读界面。
+        ui.waitUntil(20000){completedTurn()!=null}
+        val id=requireNotNull(completedTurn()?.assistantMessageId)
+        // 回执先按「暂存」出现，提交结算后同一页自动并入正文下方的回执胶囊——不用手动刷新。
+        ui.waitUntil(20000){ui.onAllNodesWithTag("reply-receipt-$id").fetchSemanticsNodes().isNotEmpty()}
         ui.waitUntil(20000){ui.onAllNodesWithText("候选已暂存，尚未正式保存").fetchSemanticsNodes().isEmpty()}
         val staged=ui.onAllNodesWithText("候选已暂存，尚未正式保存").fetchSemanticsNodes()
         assertTrue("提交后不能再显示暂存文案",staged.isEmpty())
         val unsaved=ui.onAllNodesWithText("回话没完成，这条没存下").fetchSemanticsNodes()
         assertTrue("提交成功后不能显示未保存",unsaved.isEmpty())
+        // 现行成品排版：思考收成一张卡，两段原文按库里累积的全文一起显示；回执只在下方胶囊里。
+        ui.waitUntil(20000){ui.onAllNodesWithTag("thinking-card-message-$id").fetchSemanticsNodes().isNotEmpty()}
+        assertTrue("成品不应再出现夹在思考流里的「我记住了」胶囊",ui.onAllNodesWithText("我记住了").fetchSemanticsNodes().isEmpty())
         val thinkingTitles = ui.onAllNodesWithText("思考内容")
-        thinkingTitles.assertCountEquals(2)
-        listOf("先想一想。","然后再说。").forEachIndexed { index, text ->
-            if (ui.onAllNodesWithText(text).fetchSemanticsNodes().isEmpty()) thinkingTitles[index].performClick()
-        }
-        val (first,capsule,second,body)=tops("先想一想。","我记住了","然后再说。","记下了，意面我也爱吃。")
-        assertTrue("思考A要在胶囊上面：$first / $capsule",first<capsule)
-        assertTrue("胶囊要在思考B上面：$capsule / $second",capsule<second)
-        assertTrue("思考B要在正文上面：$second / $body",second<body)
+        thinkingTitles.assertCountEquals(1)
+        if (ui.onAllNodesWithText("先想一想。然后再说。").fetchSemanticsNodes().isEmpty()) thinkingTitles[0].performClick()
+        ui.waitUntil(20000){ui.onAllNodesWithText("先想一想。然后再说。").fetchSemanticsNodes().isNotEmpty()}
+        val (first,body,capsule)=topsOfTags("thinking-text-message-$id","message-$id","reply-receipt-$id")
+        assertTrue("思考要在正文上面：$first / $body",first<body)
+        assertTrue("回执胶囊要在正文下面：$body / $capsule",body<capsule)
     }
 
     @Test fun thinkingReceiptAndReplyKeepTheirOrderThroughReentryAndRecreation(){

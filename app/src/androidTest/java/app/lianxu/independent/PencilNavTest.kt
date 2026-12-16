@@ -8,7 +8,8 @@ import org.junit.Test
 import java.io.File
 
 class NavigationIconTest {
-    @get:Rule val ui=createAndroidComposeRule<MainActivity>()
+    @get:Rule(order=0) val fixture=MockChatFixture()
+    @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
     @Test fun fourTabStatesAndAccessibleLabels() {
         ui.waitUntil(15000){ui.onAllNodesWithTag("tab-0").fetchSemanticsNodes().isNotEmpty()}
         val labels=listOf("聊天","通讯录","设置","我的")

@@ -47,7 +47,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         if (key.startsWith("memory-dropped:")) return key.removePrefix("memory-dropped:") in batches
         if (storedTurnKey(key,turns)) return true
         return key == RolePromptStore.key(id) || key == RelationStorage.key(id) || key == ReplyAccountingQueue.batchKey(id) ||
-            key == "role-examples:$id" || key == MemoryAssociations.key(id) || key == LearningControls.key(id) ||
+            key == "role-examples:$id" || key == RoleCardStore.key(id) || key == MemoryAssociations.key(id) || key == LearningControls.key(id) ||
             key.startsWith("memory-reference-v1:$id:")
     }
     /**
@@ -55,7 +55,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      * are recomputed from the restored data. Per-turn tool receipts (the pills shown on old rounds) cannot be
      * recomputed, so they travel with their role; only receipts whose turn belongs to no role are skipped.
      */
-    private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:")
+    // Research journals are keyed by a regenerated task id and the done receipt already carries
+    // its sources and layout, so they are rebuilt/omitted rather than exported as loose prefs.
+    private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX)
     private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
     private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
@@ -168,7 +170,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val proposedIds=tables["memory_candidates"].asJsonArray.map{JsonParser.parseString(it.asJsonObject["json"].asString).asJsonObject["proposed"].asJsonObject["id"].asString}.toSet()
             role["preferences"].asJsonObject.entrySet().forEach{(k,value)->require(roleKey(k,id,turns,batches)&&value.isJsonPrimitive&&value.asJsonPrimitive.isString);RoleArchive.parse(("{\"value\":"+value.asString+"}").toByteArray())
                 if(k.startsWith(ChatReplyQuote.PREFIX))require(ChatReplyQuote.decode(value.asString)?.messageId in messageIds){"引用消息不属于包内角色"}
+                if(k.startsWith(ChatImageOriginals.PREFIX))require(value.asString=="1"){"发原图标记无效"}
                 if(k==LearningControls.key(id))LearningControls.decode(value.asString)
+                if(k==RoleCardStore.key(id))RoleCardStore.validateBackup(value.asString)
                 if(k.startsWith(ChatToolJournal.PREFIX))ChatToolJournal.validateBackup(value.asString,memoryIds,messageIds)}
             for(table in extra+companionTables){if(!tables.has(table))continue;val schema=db.rawQuery("PRAGMA table_info($table)",null).use{c->buildMap{while(c.moveToNext())put(c.getString(1),c.getString(2))}}
                 val rows=tables[table].asJsonArray
@@ -366,8 +370,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             checkpoint()
             LocalStep.COMMIT.observe {
                 check(lease.commit{db.setTransactionSuccessful();true}){ "导入已取消" }
-                if(plan.mode=="REPLACE" && pack.all) AppMutationGate.write { db.endTransaction() }
-                else db.endTransaction()
+                AppMutationGate.writeData { db.endTransaction() }
                 committed=true
             }
             if (plan.mode=="REPLACE" && pack.all) OnDemandBrowser.closeAll()
@@ -488,7 +491,7 @@ internal fun backupPurposeSelections(json:JsonObject):Map<ModelPurpose,String> =
 
 internal class BackupRemapper(private val old:String,private val id:String,private val strings:Map<String,String>,private val messages:Map<Long,Long>,private val events:Map<String,String> = emptyMap(),private val segments:Map<String,String> = emptyMap()){
     private val numeric=setOf("message_id","question_message_id","source_user_id","user_message_id","assistant_message_id","after_message_id","user_id","assistant_id","turn","turnId","cursor","boundary","source_id","turn_source","targets","messageId","actionMessage","replyId","afterMessage")
-    private val ids=setOf("id","request","task","task_id","batch_id","batch","candidate_id","target_id","memory_id","result_id","source","target","sourceId","targetId","observation_id","memoryIds","retainedIds","opportunity_id")
+    private val ids=setOf("id","request","task","task_id","batch_id","batch","candidate_id","target_id","memory_id","result_id","source","target","sourceId","targetId","observation_id","memoryIds","writtenIds","retainedIds","opportunity_id")
     fun json(v:JsonElement,key:String=""):JsonElement=when{
         v.isJsonObject->JsonObject().apply{v.asJsonObject.entrySet().forEach{(k,x)->add(if(key in setOf("associationVersions","existingVersions","resultVersions"))strings[k]?:error("记忆版本引用缺失") else k,json(x,k))}}
         v.isJsonArray->JsonArray().apply{v.asJsonArray.forEach{add(json(it,key))}}
@@ -501,12 +504,13 @@ internal class BackupRemapper(private val old:String,private val id:String,priva
         if(key.startsWith(ReplyAccountingQueue.READ_PREFIX))return ReplyAccountingQueue.readsKey(strings[key.removePrefix(ReplyAccountingQueue.READ_PREFIX)]?:error("轮次引用缺失"))
         if(key==ReplyAccountingQueue.batchKey(old))return ReplyAccountingQueue.batchKey(id)
         if(key.startsWith(ReplyAccountingQueue.PREFIX))return ReplyAccountingQueue.key(strings[key.removePrefix(ReplyAccountingQueue.PREFIX)]?:error("轮次引用缺失"))
-        listOf("role-prompts:","role-examples:","memory-associations-v1:","learning-controls-v1:","relationship-history:").forEach{if(key==it+old)return it+id}
+        listOf("role-prompts:","role-examples:","role-card:","memory-associations-v1:","learning-controls-v1:","relationship-history:").forEach{if(key==it+old)return it+id}
         if(key.startsWith("memory-reference-v1:$old:")){val n=key.substringAfterLast(':').toLong();return "memory-reference-v1:$id:${messages[n]?:error("原话引用缺失")}"}
         if(key.startsWith("memory-recall-usage:"))return "memory-recall-usage:"+(strings[key.removePrefix("memory-recall-usage:")]?:error("轮次引用缺失"))
         if(key.startsWith("memory-dropped:"))return "memory-dropped:"+(strings[key.removePrefix("memory-dropped:")]?:error("批次引用缺失"))
         if(key.startsWith(ChatReplyQuote.PREFIX))return ChatReplyQuote.PREFIX+(strings[key.removePrefix(ChatReplyQuote.PREFIX)]?:error("引用轮次缺失"))
         if(key.startsWith(OrderedChatReply.PREFIX))return OrderedChatReply.PREFIX+(strings[key.removePrefix(OrderedChatReply.PREFIX)]?:error("轮次引用缺失"))
+        if(key.startsWith(ChatImageOriginals.PREFIX))return ChatImageOriginals.PREFIX+(strings[key.removePrefix(ChatImageOriginals.PREFIX)]?:error("轮次引用缺失"))
         if(key.startsWith(ChatToolJournal.PREFIX))return ChatToolJournal.key(strings[key.removePrefix(ChatToolJournal.PREFIX)]?:error("轮次引用缺失"))
         error("不支持的角色设置")
     }
@@ -515,7 +519,8 @@ internal class BackupRemapper(private val old:String,private val id:String,priva
 }
 
 private val turnPreferencePrefixes = listOf("memory-recall-usage:", ChatToolJournal.PREFIX,
-    ChatReplyQuote.PREFIX, OrderedChatReply.PREFIX, ReplyAccountingQueue.PREFIX, ReplyAccountingQueue.READ_PREFIX)
+    ChatReplyQuote.PREFIX, OrderedChatReply.PREFIX, ReplyAccountingQueue.PREFIX, ReplyAccountingQueue.READ_PREFIX,
+    ChatImageOriginals.PREFIX)
 internal fun storedTurnKey(key:String,turns:Set<String>)=turnPreferencePrefixes.any{prefix->key.startsWith(prefix) && key.removePrefix(prefix) in turns}
 
 internal fun transientTurnKey(key:String, turns:Set<String>):Boolean {

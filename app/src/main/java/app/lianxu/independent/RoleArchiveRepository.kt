@@ -97,6 +97,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         checkpoint();check(lease.commit{true}){"导入已取消"};id
     }.also{preview.target?.let{id->
         OnDemandBrowser.closeRole(id)
+        ResearchDepot.clearRole(id)
         ChatReplyNotifications.cancelForRole(store.applicationContext,id)
         if(preview.archive.scope=="records"){
             BreezeVoiceAccount(store.applicationContext).clearRole(id)
@@ -237,6 +238,6 @@ internal class RoleArchiveRepository(private val store:Store) {
     private fun putPreference(db:SQLiteDatabase,key:String,value:String){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",value)},SQLiteDatabase.CONFLICT_REPLACE)}
     private suspend fun <T> atomic(mutation:Boolean=false,block:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO){
         val action={val db=store.writableDatabase;db.beginTransaction();try{val result=block(db);db.setTransactionSuccessful();result}finally{db.endTransaction()}}
-        if(mutation)AppMutationGate.write(action) else AppMutationGate.read(action)
+        if(mutation)AppMutationGate.writeData(action) else AppMutationGate.read(action)
     }
 }

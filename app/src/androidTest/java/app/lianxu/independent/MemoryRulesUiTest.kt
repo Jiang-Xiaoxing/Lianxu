@@ -64,16 +64,15 @@ class MemoryRulesUiTest{
         ui.onNodeWithTag("rules-mode-adaptive").assertIsSelected()
         for (tag in listOf("rules-recent-open","rules-summary-open","rules-preset-40-30","rules-related-open"))
             ui.onNodeWithTag(tag).assertDoesNotExist()
-        ui.onNodeWithText("按剩余空间自动分配").assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithText("最多自动带入 15 条相关记忆").assertIsDisplayed().assertHasNoClickAction()
         ui.onNodeWithTag("rules-review-open").assertHasClickAction()
         shot("adaptive")
         ui.onNodeWithTag("rules-info").performClick()
-        ui.onNodeWithText("64K 或 128K",substring=true).assertIsDisplayed()
+        ui.onNodeWithText("约 64 轮",substring=true).assertIsDisplayed()
         shot("info")
         ui.onNodeWithTag("rules-info-done").performClick()
         ui.onNodeWithTag("back").performClick()
         ui.runOnIdle { app().open("processing-role","seed-lin") }
-        ui.onNodeWithText("更多",substring=true).performClick()
         ui.onNodeWithTag("memory-maintenance").performClick()
         ui.waitUntil(10000) { ui.onAllNodes(hasTestTag("memory-rules-open") and hasText("自适应 ›")).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("memory-rules-open").assertTextContains("自适应 ›")

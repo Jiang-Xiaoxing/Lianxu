@@ -58,7 +58,7 @@ class ChatSummaryGuardUiTest {
         ui.onNodeWithTag("message-input").performTextInput("草稿")
         ui.onNodeWithTag("send-message").assertIsEnabled()
         ui.onNodeWithTag("chat-summary-detail").performClick()
-        ui.onNodeWithText("总结与维护").assertIsDisplayed()
+        ui.onNodeWithText("记忆管理").assertIsDisplayed()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("待重试").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("memory-task-status").assertTextEquals("待重试")
         ui.waitUntil(10_000) { ui.onAllNodesWithText("2 / 1 ›").fetchSemanticsNodes().isNotEmpty() }
@@ -106,7 +106,7 @@ class ChatSummaryGuardUiTest {
             ui.onNodeWithTag("memory-retry").performClick()
             ui.waitUntil(15_000) { calls.get() == 1 }
             ui.waitUntil(5_000) { ui.onAllNodes(hasTestTag("memory-stop") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithTag("memory-stop").assertTextEquals("停止任务").performClick()
+            ui.onNodeWithTag("memory-stop").assertTextContains("停止本次总结",substring=true).performClick()
             ui.waitUntil(15_000) { runBlocking { vm.processing.memoryStatus(role).error == "CANCELLED" } }
             ui.waitUntil(10_000) { ui.onAllNodesWithTag("memory-retry").fetchSemanticsNodes().isNotEmpty() }
             assertEquals(3, runBlocking { vm.processing.recentSources(role).size })

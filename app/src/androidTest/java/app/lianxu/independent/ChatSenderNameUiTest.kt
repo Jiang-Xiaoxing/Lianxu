@@ -68,7 +68,7 @@ class ChatSenderNameUiTest {
         ui.onNodeWithTag("message-$id").assertTextEquals(reply)
         ui.onNodeWithTag("bubble-$id-0",useUnmergedTree=true).assertIsDisplayed()
         ui.onNodeWithTag("bubble-$id-1",useUnmergedTree=true).assertIsDisplayed()
-        assertTrue("角色头像仍显示",ui.onAllNodesWithTag("role-avatar-seed-lin").fetchSemanticsNodes().isNotEmpty())
+        ui.onNodeWithTag("reply-avatar-$id",useUnmergedTree=true).assertIsDisplayed()
         val think = ui.onAllNodes(SemanticsMatcher("thinking card") {it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.TestTag){""}.startsWith("thinking-card-message-$id")}, useUnmergedTree = true)
         val thinkCount = think.fetchSemanticsNodes().size
         assertTrue("应有思考框", thinkCount > 0)

@@ -443,4 +443,59 @@ class StickerWallUiTest {
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("message-input").assertIsDisplayed()
     }
+
+    @Test fun panelLibraryShowLabelCaptionsWithShots(){
+        lateinit var vm:AppState
+        ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
+        ui.waitUntil(20000){vm.ready}
+        val store=vm.processing.store
+        assertTrue(Stickers.add(store,StickerFixtures.png("🐱","开心",0xfff4ecd9.toInt()).inputStream()))
+        assertTrue(Stickers.add(store,StickerFixtures.gif.inputStream()))
+        assertTrue(Stickers.update(store.writableDatabase,Stickers.list(store.readableDatabase).first(),"开心"))
+        val entry=Stickers.list(store.readableDatabase).first{it.label.isNotBlank()}
+        ui.runOnIdle{vm.open("chat","seed-lin")}
+        ui.onNodeWithTag("chat-stickers").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("sticker-manage").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
+        // 选表情面板：首格“管理”、标签小字、未标注格子。
+        ui.onNodeWithText("管理").assertIsDisplayed()
+        ui.onNodeWithText("开心").assertExists()
+        ui.onAllNodesWithText("未标注",substring=false).assertCountEquals(1)
+        Thread.sleep(300)
+        shot130("sticker-panel-light")
+        // 表情管理页：首格“添加”、同名标签小字。
+        ui.onNodeWithTag("sticker-manage").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("添加").assertIsDisplayed()
+        ui.onNodeWithText("开心").assertExists()
+        Thread.sleep(300)
+        shot130("sticker-library-light")
+    }
+
+    private fun shot130(part:String){
+        ui.waitForIdle();inst.uiAutomation.waitForIdle(180,2500)
+        val dir=checkNotNull(inst.targetContext.getExternalFilesDir("research-130")).apply{mkdirs()}
+        val image=inst.uiAutomation.takeScreenshot()
+        File(dir,"$part.png").outputStream().use{assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))};image.recycle()
+    }
+
+    @Test fun panelDarkShot(){
+        lateinit var vm:AppState
+        ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
+        ui.waitUntil(20000){vm.ready}
+        val store=vm.processing.store
+        assertTrue(Stickers.add(store,StickerFixtures.png("🐱","开心",0xfff4ecd9.toInt()).inputStream()))
+        assertTrue(Stickers.update(store.writableDatabase,Stickers.list(store.readableDatabase).single(),"开心"))
+        val entry=Stickers.list(store.readableDatabase).single()
+        ui.activityRule.scenario.onActivity{ activity->
+            vm.open("chat","seed-lin")
+            activity.setContent{ LianxuTheme(dark=true){ Lianxu(vm) } }
+        }
+        ui.onNodeWithTag("chat-stickers").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("sticker-manage").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("sticker-"+entry.id).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("开心").assertExists()
+        Thread.sleep(300)
+        shot130("sticker-panel-dark")
+    }
 }

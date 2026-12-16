@@ -67,7 +67,7 @@ class ReplyAccountingWorker(context:Context,params:WorkerParameters):CoroutineWo
     }
 }
 
-internal class ReplyAccounting(private val store:Store,private val access:ModelAccess,private val client:TextChatClient){
+internal class ReplyAccounting(private val store:Store,private val access:ModelAccess,private val client:TextChatClient,private val replyWaitMillis:Long=120_000){
     private val repo=ProcessingRepository(store)
     private val companion=CompanionRepository(store,AppServices.companionClock)
     data class Status(val pendingRounds:Int,val lastReviewedAt:Long?,val idleMinutes:Int,val shortFragmentWaiting:Boolean,val effectiveModelLabel:String)
@@ -104,6 +104,21 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
         return ok
     }
 
+    /** The model call runs alongside her reply; only the final review commit waits for an active reply to land.
+     *  Gate timeout never force-writes: it bails out as not-saved and keeps the queue for next time. */
+    private suspend fun saveAfterReply(role:String,batchId:String,save:suspend()->Boolean):Boolean {
+        var timedOut=false
+        return ReplyGate.save(role,replyWaitMillis,{busy,to->
+            timedOut=to
+            if(busy)Diagnostics.event("reply.accounting.waited_for_reply",mapOf("character" to role,"batch" to batchId,"timed_out" to to))
+        }){
+            if(timedOut){
+                Diagnostics.event("reply.accounting.save_skipped_after_timeout",mapOf("character" to role,"batch" to batchId))
+                false
+            }else save()
+        }
+    }
+
     private suspend fun record(role:String,id:String):Boolean {
         val epoch=AppMutationGate.epoch()
         val (batch,items)=repo.read{db->val batch=ReplyAccountingQueue.batch(db,role)?:return@read null
@@ -114,7 +129,7 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
         val snapshot=companion.reviewSnapshot(role)
         val job=currentCoroutineContext().job
         fun unchanged()=job.isActive&&epoch==AppMutationGate.epoch()&&companion.accountingCurrent(store.readableDatabase,snapshot)&&valid.all{ReplyAccountingQueue.valid(store.readableDatabase,it)}
-        if(valid.isEmpty())return companion.finishReviewBatch(batch,items,emptyMap(),snapshot,AppServices.companionClock(),active=::unchanged)
+        if(valid.isEmpty())return saveAfterReply(role,batch.id){companion.finishReviewBatch(batch,items,emptyMap(),snapshot,AppServices.companionClock(),active=::unchanged)}
         val credential=access.reviewCredential()?:return false
         fun active()=unchanged()&&access.reviewCurrent(credential.stamp)
         val first=valid.first().source
@@ -130,7 +145,7 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
             }
             throw e
         }
-        val saved=companion.finishReviewBatch(batch,items,result.records,snapshot,now,result.events,::active)
+        val saved=saveAfterReply(role,batch.id){companion.finishReviewBatch(batch,items,result.records,snapshot,now,result.events,::active)}
         if(saved)CompanionRuntime.changed()
         return saved
     }

@@ -103,7 +103,6 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun setPolicy(role:String,enabled:Boolean,owner:String)=repo.tx{db->
         check(db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(role)).use{it.moveToFirst()}){"角色已不存在"}
         if(state(db,role).third==(if(enabled)"enabled" else "paused_by_user"))return@tx
-        bump(db,role)
         if(!enabled)db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND state IN ('queued','running','paused','failed')",arrayOf(role))
         db.execSQL("UPDATE companion_state SET policy=?,policy_version=policy_version+1,owner=? WHERE role=?",arrayOf<Any>(if(enabled)"enabled"else"paused_by_user",owner,role))
         if(enabled){
@@ -202,9 +201,14 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val profile=CompanionPrompt.profile(repo.friend(db,role),prompts,persona)
         return CompanionSnapshot(role,s.first,s.second,repo.characterStamp(db,role),refs,prompt,s.third,overview,roleState.learning,contextRefs,persona,profile,replyPrompt,selected.isNotEmpty(),proactivePrompt)
     }
+    /** Front-stage chat stays valid across proactive-contact permission toggles; background contact keeps the full check. */
+    internal fun chatCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
+        val st=state(db,s.role)
+        return st.first==s.epoch&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&contactMemoriesCurrent(db,s) && (s.innerVersions.isNullOrEmpty() || InnerEvents.view(db,s.role,InnerPurpose.CHAT,now()).current.map{it.id}.containsAll(s.innerVersions))
+    }
     internal fun current(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val st=state(db,s.role)
-        return st.first==s.epoch&&st.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&contactMemoriesCurrent(db,s) && (s.innerVersions.isNullOrEmpty() || InnerEvents.view(db,s.role,InnerPurpose.CHAT,now()).current.map{it.id}.containsAll(s.innerVersions))
+        return st.second==s.policyVersion&&chatCurrent(db,s)
     }
     private fun contactMemoriesCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val versions=s.contactMemories?:return true
@@ -219,7 +223,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun current(s:CompanionSnapshot)=repo.tx{current(it,s)}
     /** C1 is keyed by the real source revision, independent of chat retries. */
     suspend fun accept(turn:ChatTurn,proposal:ExperienceProposal,expected:CompanionSnapshot,active:()->Boolean):Boolean=repo.tx{db->
-        if(!active()||!current(db,expected))return@tx false
+        if(!active()||!chatCurrent(db,expected))return@tx false
         val revision=db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=? AND state='PENDING' AND attempt=?",arrayOf(turn.id,turn.attempt.toString())).use{if(it.moveToFirst())it.getLong(0)else return@tx false}
         saveProposal(db,turn,revision,proposal,expected,false)
     }
@@ -404,7 +408,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     }
     /** Called in ChatLedger's reply transaction (C2). */
     fun finishReply(db:SQLiteDatabase,turn:ChatTurn,s:CompanionSnapshot){
-        check(current(db,s))
+        check(chatCurrent(db,s))
         val id=db.rawQuery("SELECT assistant_message_id FROM chat_turns WHERE id=? AND state='COMPLETED'",arrayOf(turn.id)).use{check(it.moveToFirst());it.getLong(0)}
         db.insertWithOnConflict("companion_receipts",null,ContentValues().apply{put("message_id",id);put("role",turn.friendId);put("delivery","chat")},SQLiteDatabase.CONFLICT_IGNORE)
     }

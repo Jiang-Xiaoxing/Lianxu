@@ -17,6 +17,7 @@ class BreezeVoiceRunnerTest {
         val inst=InstrumentationRegistry.getInstrumentation()
         val app=inst.targetContext
         val name="voice-runner-${System.nanoTime()}"
+        val synthetic=SyntheticBreezeAccount(app,listOf("fixture-account-one","fixture-account-two"),listOf(name))
         val store=Store(app,name)
         val vault=ModelVault(app,name,store)
         val config=ModelConfig("local","本地","custom","https://example.invalid","local",128000,2048)
@@ -114,6 +115,7 @@ class BreezeVoiceRunnerTest {
             release.countDown();scope.coroutineContext.job.cancelAndJoin()
             account.enable(name,false);AppServices.voiceConnections=old
             vault.delete(config.id);store.close();app.deleteDatabase(name)
+            synthetic.close()
         }
     }
 }

@@ -11,7 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -41,7 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 
 /** 松烟青：正在查和已经查好。 */
 internal val ResearchPine: Color @Composable get() = if (Paper.luminance() < .5f) Color(0xFF9DC5A7) else Color(0xFF4E7058)
@@ -66,14 +71,21 @@ internal fun visibleResearch(rows: List<ResearchTask>, role: String): ResearchTa
     return latest?.takeIf { visible }
 }
 
-private fun researchLabel(t: ResearchTask) = when (t.state) {
-    "done" -> runCatching { ResearchEvidence.decode(t.evidence) }.getOrDefault(emptyList()).let {
-        if (it.isEmpty()) "查好了" else "查好了 · ${it.size} 条来源"
+private fun researchLabel(t: ResearchTask, progress: ResearchProgress?): String {
+    val live = progress?.takeIf { it.actions.isNotEmpty() || it.running != null }
+    return when (t.state) {
+        "done" -> runCatching { ResearchEvidence.decode(t.evidence) }.getOrDefault(emptyList()).let {
+            when {
+                it.isEmpty() -> "查好了"
+                live != null && live.pages > 0 -> "查好了 · ${it.size} 条来源"
+                else -> "查好了 · ${it.size} 条来源"
+            }
+        }
+        "failed", "tool_offline", "offline" -> "查询未完成"
+        "cancelled" -> "已取消"
+        "ready" -> "查好了 · 正在整理"
+        else -> live?.headline()?.takeIf { it.isNotBlank() } ?: "正在查资料…"
     }
-    "failed", "tool_offline", "offline" -> "查询未完成"
-    "cancelled" -> "已取消"
-    "ready" -> "查好了 · 正在整理"
-    else -> "正在查资料…"
 }
 
 /** 失败时停在真正卡住的那一步；没走过一步就停在第一步。 */
@@ -85,7 +97,8 @@ internal fun researchFailureReason(t: ResearchTask): String = when (t.state) {
     else -> t.answer.ifBlank { "查询未完成" }
 }
 
-internal fun researchRetryable(t: ResearchTask, newerAttempt: Boolean) = t.failed && t.steps < 4 && !newerAttempt
+internal fun researchRetryable(t: ResearchTask, newerAttempt: Boolean) =
+    t.failed && t.steps < ResearchTasks.budgetOf(t) && !newerAttempt
 
 @Composable
 internal fun rememberReducedMotion(): Boolean {
@@ -140,12 +153,51 @@ internal fun ResearchOverlayHost(task: ResearchTask?, role: String, rows: List<R
     }
 }
 
+/**
+ * 截图用：把真实的胶囊和卡片按指定展开状态摆出来，渲染的就是聊天里那一套组件。
+ * 只在测试里调用，不参与线上界面。
+ */
+@Composable
+internal fun ResearchProgressPreview(task: ResearchTask, expanded: Boolean, dark: Boolean = false, records: Boolean = false) {
+    LianxuTheme(dark) {
+        Box(Modifier.background(Paper).padding(10.dp)) {
+            ResearchOverlay(
+                task, expanded, {}, {}, {}, collapsible = task.running, retry = null, modifier = Modifier,
+                initialRecords = records,
+            )
+        }
+    }
+}
+
+/**
+ * 完整流程用：聊天里那一枚胶囊和同一张卡片，展开、记录、收起都由真实点击驱动。
+ * 只在测试里调用，事件与运行时写下的进度记录是同一份。
+ */
+@Composable
+internal fun ResearchFlowPreview(task: ResearchTask, dark: Boolean = false, startOpen: Boolean = false) {
+    LianxuTheme(dark) {
+        var open by remember { mutableStateOf(startOpen) }
+        Box(Modifier.fillMaxWidth().background(Paper).padding(8.dp)) {
+            ResearchOverlay(
+                task, open,
+                onToggle = { open = !open }, onCancel = {}, onClose = {},
+                collapsible = true, retry = null, modifier = Modifier,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ResearchOverlay(
     t: ResearchTask, open: Boolean, onToggle: () -> Unit, onCancel: () -> Unit,
     onClose: () -> Unit, collapsible: Boolean, retry: (() -> Unit)?, modifier: Modifier,
+    initialRecords: Boolean = false,
 ) {
     val reduced = rememberReducedMotion()
+    // 进度按任务各记一份：跟着任务的更新时间走，重进界面或重启后仍按已验证的进度显示。
+    val progress = remember(t.id, t.updated, t.steps) {
+        t.progress.takeIf { it.isNotBlank() }?.let(ResearchProgress::decode)
+    }
     val shape = if (open) RoundedCornerShape(18.dp) else RoundedCornerShape(50)
     Column(modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         // 一枚胶囊原地换成同一张卡片：同一层阴影，不叠第二条浮层。
@@ -157,8 +209,8 @@ private fun ResearchOverlay(
                 .animateContentSize(),
         ) {
             Crossfade(open, label = "查资料浮层") { expanded ->
-                if (expanded) key(t.id) { ResearchCard(t, onCancel, onClose, retry, reduced, onCollapse = onToggle.takeIf { collapsible }) }
-                else ResearchCapsuleRow(t, onToggle, onCancel, retry, reduced)
+                if (expanded) key(t.id) { ResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse = onToggle.takeIf { collapsible }, initialRecords = initialRecords) }
+                else ResearchCapsuleRow(t, progress, onToggle, onCancel, retry, reduced)
             }
         }
     }
@@ -166,7 +218,7 @@ private fun ResearchOverlay(
 
 @Composable
 private fun ResearchCapsuleRow(
-    t: ResearchTask, onToggle: () -> Unit, onCancel: () -> Unit, retry: (() -> Unit)?, reduced: Boolean,
+    t: ResearchTask, progress: ResearchProgress?, onToggle: () -> Unit, onCancel: () -> Unit, retry: (() -> Unit)?, reduced: Boolean,
 ) {
     val failed = t.failed
     Row(Modifier.heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -177,14 +229,14 @@ private fun ResearchCapsuleRow(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             when {
-                t.running -> ResearchBusyLabel(researchLabel(t))
+                t.running -> ResearchBusyLabel(researchLabel(t, progress))
                 failed -> {
                     BeadMark(ResearchOchre, Mark.Cross, 1f, 15.dp)
                     Text("查询未完成", color = Ink, style = MaterialTheme.typography.labelMedium)
                 }
                 else -> {
                     BeadMark(ResearchPine, Mark.Check, 1f, 15.dp)
-                    Text(researchLabel(t), color = Ink, style = MaterialTheme.typography.labelMedium)
+                    Text(researchLabel(t, progress), color = Ink, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -208,21 +260,38 @@ private fun ResearchCapsuleRow(
 
 @Composable
 private fun ResearchCard(
-    t: ResearchTask, onCancel: () -> Unit, onClose: () -> Unit, retry: (() -> Unit)?, reduced: Boolean,
-    onCollapse: (() -> Unit)?,
+    t: ResearchTask, progress: ResearchProgress?, onCancel: () -> Unit, onClose: () -> Unit, retry: (() -> Unit)?,
+    reduced: Boolean, onCollapse: (() -> Unit)?, initialRecords: Boolean = false,
+) {
+    val live = progress?.takeIf { it.actions.isNotEmpty() || it.running != null }
+    // 正常进行中的查资料按已批准稿显示动态进度；失败态和其他工具保持原来的界面与交互。
+    if (live != null && !t.failed) {
+        LiveResearchCard(t, live, onCancel, onCollapse, reduced, initialRecords)
+        return
+    }
+    LegacyResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse, initialRecords)
+}
+
+@Composable
+private fun LegacyResearchCard(
+    t: ResearchTask, progress: ResearchProgress?, onCancel: () -> Unit, onClose: () -> Unit, retry: (() -> Unit)?,
+    reduced: Boolean, onCollapse: (() -> Unit)?, initialRecords: Boolean = false,
 ) {
     val doneAll = t.state == "done" || t.state == "ready"
     val current = (t.steps - 1).coerceIn(0, 2)
     val failedAt = if (t.failed) researchFailedStep(t) else -1
     val tone = if (t.failed) ResearchOchre else ResearchPine
     val hint = Muted
+    // 有真实进度就按真实进度显示动作记录；别的工具仍用原来的三步样式。
+    val live = progress?.takeIf { it.actions.isNotEmpty() || it.running != null }
+    var records by remember(t.id) { mutableStateOf(t.failed || initialRecords) }
     Column(Modifier.testTag("research-process").padding(horizontal = 16.dp, vertical = 14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Canvas(Modifier.size(8.dp)) { drawCircle(tone) }
             Spacer(Modifier.width(7.dp))
             Text(
-                researchLabel(t),
-                Modifier.weight(1f, fill = false),
+                researchLabel(t, progress),
+                Modifier.weight(1f, fill = false).testTag("research-headline"),
                 color = if (t.failed) tone else Ink,
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -242,6 +311,15 @@ private fun ResearchCard(
                     }
                 }
             }
+        }
+        // 标题下面的小字：此刻的来源，以及已经读过几篇。
+        val subtitle = live?.subtitle().orEmpty()
+        if (t.running && subtitle.isNotBlank() && !records) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                subtitle, Modifier.testTag("research-subtitle"), color = Muted,
+                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
         if (t.question.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
@@ -269,15 +347,42 @@ private fun ResearchCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        ResearchSteps.forEachIndexed { index, text ->
-            val stage = when {
-                failedAt >= 0 && index == failedAt -> StepStage.FAILED
-                doneAll -> StepStage.DONE
-                index < current -> StepStage.DONE
-                index == current && t.running -> StepStage.RUNNING
-                else -> StepStage.PENDING
+        if (live != null) {
+            if (records) {
+                // 记录按实际发生的先后一行一行往下排，多了就在卡片里滚动。
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 132.dp).verticalScroll(rememberScrollState())
+                        .testTag("research-records"),
+                ) {
+                    live.legacyRecords().forEachIndexed { index, line ->
+                        RecordRow(index, line, done = true, reduced = reduced, last = index == live.legacyRecords().lastIndex && live.running == null)
+                    }
+                    live.running?.let { running ->
+                        RecordRow(
+                            live.legacyRecords().size,
+                            when (running.stage) {
+                                ResearchStage.SEARCH -> "检索「${running.detail}」"
+                                ResearchStage.RESCUE -> "补搜「${running.detail}」"
+                                ResearchStage.READ -> "读第 ${(live.pages + 1)} 篇原文"
+                                ResearchStage.REUSE -> "翻看刚才查到的资料"
+                                ResearchStage.REVIEW -> "整理回复"
+                            },
+                            done = false, reduced = reduced, last = true,
+                        )
+                    }
+                }
             }
-            ResearchStepRow(index, text, stage, connector = index < ResearchSteps.lastIndex, reduced = reduced)
+        } else {
+            ResearchSteps.forEachIndexed { index, text ->
+                val stage = when {
+                    failedAt >= 0 && index == failedAt -> StepStage.FAILED
+                    doneAll -> StepStage.DONE
+                    index < current -> StepStage.DONE
+                    index == current && t.running -> StepStage.RUNNING
+                    else -> StepStage.PENDING
+                }
+                ResearchStepRow(index, text, stage, connector = index < ResearchSteps.lastIndex, reduced = reduced)
+            }
         }
         if (t.failed) {
             Spacer(Modifier.height(4.dp))
@@ -288,7 +393,18 @@ private fun ResearchCard(
         }
         if (t.running || t.failed) {
             Spacer(Modifier.height(2.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (live != null && !t.failed) {
+                    // 底部一行：检索几次、已读几篇、记录入口。
+                    Text(
+                        live.tally(), Modifier.testTag("research-tally"), color = Muted,
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    CardAction(if (records) "收起记录" else "记录", "research-records-toggle", { records = !records }, Muted)
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 if (t.failed) {
                     CardAction("关闭", "research-close", onClose, Muted)
                     if (retry != null) CardAction("重试", "research-retry-card", retry, MaterialTheme.colorScheme.onPrimaryContainer, FontWeight.SemiBold)
@@ -296,6 +412,220 @@ private fun ResearchCard(
                     CardAction("取消", "research-cancel-card", onCancel, Muted)
                 }
             }
+        }
+    }
+}
+
+/**
+ * 正常进行中的那张卡（已批准稿）：唯一标题写出此刻在做什么，下面一行小字是来源与第几篇，
+ * 底部一行是检索次数、已读篇数、记录箭头和取消；记录里只有真实发生过的检索与阅读。
+ */
+@Composable
+private fun LiveResearchCard(
+    t: ResearchTask, live: ResearchProgress, onCancel: () -> Unit, onCollapse: (() -> Unit)?,
+    reduced: Boolean, initialRecords: Boolean,
+) {
+    var records by remember(t.id) { mutableStateOf(initialRecords) }
+    val headline = live.headline(prefix = false).ifBlank { researchLabel(t, live) }
+    val subtitle = live.subtitle()
+    Column(Modifier.testTag("research-process").padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ResearchGlyph(Glyph.Book, ResearchPine, 16.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                headline,
+                Modifier.weight(1f).testTag("research-headline"),
+                color = Ink, style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (onCollapse != null) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier.testTag("research-collapse")
+                        .clickable(role = Role.Button, onClick = onCollapse)
+                        .minimumInteractiveComponentSize(),
+                    contentAlignment = Alignment.Center,
+                ) { Chevron(up = true, color = Muted, size = 14.dp) }
+            }
+        }
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                subtitle,
+                Modifier.padding(start = 24.dp).testTag("research-subtitle"),
+                color = Muted, style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (records) {
+            Spacer(Modifier.height(8.dp))
+            ResearchHistory(live, reduced)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // 底部统计本身就是记录的展开入口：数字和箭头在同一处，收起时也不多占一行字。
+            Row(
+                Modifier.testTag("research-records-toggle")
+                    .clickable(role = Role.Button) { records = !records }
+                    .minimumInteractiveComponentSize().padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    live.tally(), Modifier.testTag("research-tally"), color = Muted,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(3.dp))
+                Chevron(up = records, color = Muted, size = 11.dp)
+            }
+            Spacer(Modifier.weight(1f))
+            CardAction("取消", "research-cancel-card", onCancel, Muted)
+        }
+    }
+}
+
+/** 记录最多露四条：高度按真实行高算整行，滚到头也停在一行的边界上。 */
+private const val HISTORY_ROWS = 4
+private val HISTORY_ROW_MIN = 32.dp
+
+@Composable
+private fun ResearchHistory(live: ResearchProgress, reduced: Boolean) {
+    val rows = live.history()
+    val running = live.running
+    val rowPx = remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    val scroll = rememberScrollState()
+    val limit = if (rowPx.value > 0) with(density) { (rowPx.value * HISTORY_ROWS).toDp() } else HISTORY_ROW_MIN * HISTORY_ROWS
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = limit).verticalScroll(scroll).testTag("research-records"),
+    ) {
+        rows.forEachIndexed { index, row ->
+            HistoryRow(index, row, running = false, reduced = reduced, onMeasured = if (index == 0) { height -> rowPx.value = height } else null)
+        }
+        if (running != null) {
+            HistoryRow(
+                rows.size,
+                live.runningRecord() ?: ResearchRecord(running.stage, "整理回复", ""),
+                running = true, reduced = reduced,
+                onMeasured = if (rows.isEmpty()) { height -> rowPx.value = height } else null,
+            )
+        }
+    }
+    // 滚动停下来时对齐到整行，底部露出的记录不会只露半条。
+    LaunchedEffect(scroll, rowPx.value) {
+        if (rowPx.value <= 0) return@LaunchedEffect
+        snapshotFlow { scroll.isScrollInProgress }.collect { moving ->
+            if (moving) return@collect
+            val step = rowPx.value
+            val target = ((scroll.value + step / 2) / step) * step
+            if (target != scroll.value) scroll.animateScrollTo(target.coerceIn(0, scroll.maxValue))
+        }
+    }
+}
+
+/** 历史里的一行：左边是检索词或网页标题，右边是结果数或站点；只有一条细线图标，没有时间线。 */
+@Composable
+private fun HistoryRow(index: Int, row: ResearchRecord, running: Boolean, reduced: Boolean, onMeasured: ((Int) -> Unit)?) {
+    val glyph = when (row.stage) {
+        ResearchStage.SEARCH, ResearchStage.RESCUE -> Glyph.Search
+        else -> Glyph.Book
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = HISTORY_ROW_MIN)
+            .onGloballyPositioned { if (onMeasured != null) onMeasured(it.size.height) }
+            .semantics(mergeDescendants = true) {}
+            .testTag("research-history-$index"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ResearchGlyph(glyph, Muted.copy(alpha = .8f), 12.dp)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (running) StepText(row.text, StepStage.RUNNING, reduced)
+            else Text(
+                row.text, color = Ink, style = MaterialTheme.typography.labelMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (row.meta.isNotBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                row.meta, color = Muted, style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private enum class Glyph { Book, Search }
+
+/** 线稿小图标：读原文是打开的书，检索与补搜是放大镜。 */
+@Composable
+private fun ResearchGlyph(kind: Glyph, color: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val stroke = (size.toPx() / 14f).coerceAtLeast(1f)
+        if (kind == Glyph.Book) {
+            val top = this.size.height * .18f
+            val bottom = this.size.height * .82f
+            val mid = this.size.width * .5f
+            drawLine(color, Offset(mid, top + stroke), Offset(mid, bottom - stroke), stroke, StrokeCap.Round)
+            for (left in listOf(true, false)) {
+                val x0 = if (left) this.size.width * .12f else mid
+                val x1 = if (left) mid - stroke * .4f else this.size.width * .88f
+                val path = Path().apply {
+                    moveTo(x0, top + stroke)
+                    lineTo(x1, top)
+                    lineTo(x1, bottom - stroke)
+                    lineTo(x0, bottom)
+                    close()
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        } else {
+            val radius = this.size.minDimension * .30f
+            val center = Offset(this.size.width * .42f, this.size.height * .42f)
+            drawCircle(color, radius, center, style = Stroke(stroke))
+            drawLine(
+                color, Offset(center.x + radius * .72f, center.y + radius * .72f),
+                Offset(this.size.width * .94f, this.size.height * .94f), stroke, StrokeCap.Round,
+            )
+        }
+    }
+}
+
+/** 展开箭头：朝上表示记录已展开，朝下表示收起。 */
+@Composable
+private fun Chevron(up: Boolean, color: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val stroke = 1.3.dp.toPx()
+        val y1 = if (up) this.size.height * .34f else this.size.height * .62f
+        val y2 = if (up) this.size.height * .62f else this.size.height * .34f
+        drawLine(color, Offset(this.size.width * .22f, y2), Offset(this.size.width * .5f, y1), stroke, StrokeCap.Round)
+        drawLine(color, Offset(this.size.width * .78f, y2), Offset(this.size.width * .5f, y1), stroke, StrokeCap.Round)
+    }
+}
+
+/** 记录里的一行：做完的打勾，正在做的走流光，先后顺序就是发生顺序。 */
+@Composable
+private fun RecordRow(index: Int, text: String, done: Boolean, reduced: Boolean, last: Boolean) {
+    val pine = ResearchPine
+    val paper = Paper.copy(alpha = .96f)
+    Row(Modifier.fillMaxWidth()) {
+        Column(Modifier.width(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Canvas(Modifier.testTag("research-step-$index").size(18.dp)) {
+                if (done) {
+                    drawCircle(pine, 7.4.dp.toPx())
+                    drawMark(Mark.Check, paper, 1f)
+                } else {
+                    drawRipple(pine, .35f)
+                }
+            }
+            if (!last) {
+                Box(Modifier.width(1.4.dp).height(18.dp).background(Line.copy(alpha = .55f), RoundedCornerShape(50)))
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.height(18.dp), contentAlignment = Alignment.CenterStart) {
+            StepText(text, if (done) StepStage.DONE else StepStage.RUNNING, reduced)
         }
     }
 }

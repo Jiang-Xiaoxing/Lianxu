@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
             Row(Modifier.fillMaxWidth().padding(horizontal = UiSpace.page).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("更换头像", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Ink)
-                if (hasAvatar) TextButton(onClick = { onDismiss(); onReset() },
+                if (hasAvatar) SoftTextButton(onClick = { onDismiss(); onReset() },
                     modifier = Modifier.testTag("avatar-reset-default")) { Text("恢复默认", color = Muted) }
             }
             SlidingPageTabs(tabs, labels, listOf("avatar-tab-girl", "avatar-tab-boy"), "avatar-tab-indicator")
@@ -58,7 +58,7 @@ import kotlinx.coroutines.withContext
             Column(Modifier.padding(horizontal = UiSpace.page, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 HorizontalDivider(color = Line)
-                OutlinedButton(onClick = { onDismiss(); onAlbum() },
+                SoftOutlinedButton(onClick = { onDismiss(); onAlbum() },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("avatar-pick-album"),
                     shape = RoundedCornerShape(15.dp)) { Text("从手机相册选择", color = Ink) }
             }

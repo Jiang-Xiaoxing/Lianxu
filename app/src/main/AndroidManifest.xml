@@ -16,7 +16,10 @@
         <service android:name="androidx.work.impl.foreground.SystemForegroundService" tools:node="remove"/>
         <service android:name=".ChatRequestService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <receiver android:name=".ContactWakeReceiver" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
         </receiver>
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>

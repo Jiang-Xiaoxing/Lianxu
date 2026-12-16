@@ -34,10 +34,11 @@ class StickerIntegrationTest {
     private fun client(answer:(TextChatRequest)->String)=object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success(answer(request))
     }
-    private fun stickerCall(id:String="sticker",choice:String="S1",text:String?="我在。",followMinutes:Int?=null):ChatToolCall {
+    private fun stickerCall(id:String="sticker",choice:String="S1",text:String?="我在。",followMinutes:Int?=null,stickerOnly:Boolean=false):ChatToolCall {
         val sticker="""{"type":"sticker","id":"$choice"}"""
         val segments=if(text==null)sticker else """{"type":"text","text":${JSONObject.quote(text)}},$sticker"""
-        val extra=followMinutes?.let { ""","followup_minutes":$it""" }.orEmpty()
+        val extra=(followMinutes?.let { ""","followup_minutes":$it""" }.orEmpty())+
+            (if(stickerOnly) ""","sticker_only":true""" else "")
         return ChatToolCall(id,SendSticker.NAME,"""{"segments":[$segments]$extra}""")
     }
     private fun writeCall(quote:String)=ChatToolCall("write","agent_memory_update",JSONObject()
@@ -129,7 +130,8 @@ class StickerIntegrationTest {
                 val stable=wire.getJSONArray("messages").getJSONObject(0).toString() to wire.getJSONArray("tools").toString()
                 prefix?.let{previous->assertEquals(previous,stable)}
                 prefix=stable
-                return if(offered) TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[$segments]}""")))
+                val extra=if(segments==art) ""","sticker_only":true""" else ""
+                return if(offered) TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[$segments]$extra}""")))
                 else TextChatResult.Success("普通回复")
             }
         }
@@ -388,7 +390,7 @@ class StickerIntegrationTest {
         val turn=parallelReply(repo,input){request->
             assertEquals(1,++requests)
             assertTrue(request.tools.map(::toolNameOf).containsAll(listOf("agent_memory_update",SendSticker.NAME)))
-            TextChatResult.Success(preamble,listOf(writeCall(input),stickerCall(text=body)))
+            TextChatResult.Success(preamble,listOf(writeCall(input),stickerCall(text=body,stickerOnly=body==null)))
         }
         assertEquals(1,requests)
         assertStickerReply(turn,entry,body.orEmpty(),if(body==null)0 else 1)
@@ -559,16 +561,14 @@ class StickerIntegrationTest {
         val ledger=ChatLedger(store)
         val research=ResearchTarget("search","搜索","test")
         val batches=listOf(
-            listOf(write,stickerCall(),ChatToolCall("unknown","unknown_tool","{}")) to ChatFailure.TOOLS_UNAVAILABLE,
             (listOf(stickerCall())+(1..8).map{write.copy(id="write-$it")}) to ChatFailure.TOOLS_UNAVAILABLE,
-            listOf(write,stickerCall(),ChatToolCall("research",ResearchRuntime.TOOL,"""{"question":"明天天气"}""")) to ChatFailure.TOOLS_UNAVAILABLE,
             listOf(write,stickerCall(),ChatToolCall("voice",OrderedChatReply.TOOL_NAME,"{}")) to ChatFailure.REPLY_TEXT_INVALID
         )
         for((calls,failure) in batches){
             val turn=ledger.begin(role.id,input,config.id)
             val offer=requireNotNull(StickerCandidates.load(store))
             val tools=MemoryTools(repo,turn,input,repo.references(role.id,input,turn.userMessageId),
-                stickerOffer=offer,researchTargets={listOf(research)},research={_,_->error("invalid batch dispatched")},
+                stickerOffer=offer,researchTargets={listOf(research)},research={_,_,_->error("invalid batch dispatched")},
                 voiceEligibility={VoiceEligibility(VoiceTarget("local","voc_1",1),null)}){true}
             val transport=object:TextChatClient {
                 override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
@@ -584,6 +584,57 @@ class StickerIntegrationTest {
             assertNull(preferenceText(store.readableDatabase,"memory-tools:${turn.id}:${turn.attempt}"))
             assertTrue(ledger.cancel(turn.id,turn.attempt))
         }
+    }
+
+    /** 写记忆 + 表情 + 查资料同批：逐调用原序回执，记忆随最终回复提交，查询结果交回下一跳。 */
+    @Test fun memoryWriteStickerAndResearchInOneBatchCommitTogether():Unit=runBlocking {
+        item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val ledger=ChatLedger(store)
+        val input="我喜欢吃意大利面"
+        val research=ResearchTarget("search","搜索","test")
+        val tasks=ResearchTasks(store)
+        val offer=requireNotNull(StickerCandidates.load(store))
+        val turn=ledger.begin(role.id,input,config.id)
+        val write=writeCall(input)
+        val sticker=stickerCall()
+        val lookup=ChatToolCall("lookup",ResearchRuntime.TOOL,"""{"question":"明天天气","source":"search"}""")
+        val batch=listOf(write,sticker,lookup)
+        var researched=0
+        val tools=MemoryTools(repo,turn,input,repo.references(role.id,input,turn.userMessageId),
+            stickerOffer=offer,researchTargets={listOf(research)},research={q,target,_->
+                researched++
+                val id=requireNotNull(tasks.submitInline(turn,q,target.id,"stamp","test-owner"){true})
+                ResearchInlineResult(id,target.id,"stamp",q,input,"ok",queries=listOf(q),fresh=true,
+                    sources=listOf(ResearchInlineSource("天气","https://weather.example/today","明天晴。")),
+                    evidence=listOf(ResearchEvidence("天气","https://weather.example/today","明天晴。")),
+                    material="[刚查到的公开资料]\n明天晴。")
+            },voiceEligibility={VoiceEligibility(null,null)}){true}
+        var requests=0
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                requests++
+                if(requests==1)assertTrue(request.tools.map(::toolNameOf).containsAll(listOf(write.name,SendSticker.NAME,ResearchRuntime.TOOL)))
+                if(requests==1)return TextChatResult.Success("",batch)
+                val exchange=request.messages.dropWhile{it.toolCalls!=batch}
+                assertTrue("保留唯一一条原始 assistant 工具调用",exchange.isNotEmpty())
+                val results=exchange.drop(1).takeWhile{it.role=="tool"}
+                assertEquals("每个 call.id 恰好一条按原序回执",batch.map{it.id to it.name},results.map{it.toolCallId to it.name})
+                val outputs=results.map{JSONObject(it.content)}
+                assertTrue(outputs[0].getBoolean("success"));assertEquals("staged_until_reply_commit",outputs[0].getString("status"))
+                assertTrue(outputs[2].getBoolean("success"));assertEquals("ok",outputs[2].getString("status"))
+                return TextChatResult.Success("记住啦，也查到明天晴。")
+            }
+        }
+        val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=128),transport) as TextChatResult.Success
+        assertEquals(2,requests);assertEquals(1,researched)
+        assertEquals("我在。\n\n记住啦，也查到明天晴。",result.text)
+        assertEquals(snap(requireNotNull(Stickers.list(store.readableDatabase).firstOrNull())),tools.selectedSticker)
+        assertTrue(ledger.finishWithMemory(turn.id,turn.attempt,result.text,onCompleted={db->tools.commit(db)},displayReasoning=""){true})
+        val stored=repo.memories(role.id).single()
+        assertEquals(input,stored.text)
+        assertEquals("done",tasks.list().single().state)
     }
 
     @Test fun labelOnlyRetryCommitsTheFailedAttemptAndStickerTogether():Unit=runBlocking {
@@ -657,7 +708,7 @@ class StickerIntegrationTest {
         val route=ChatImageRoute(store,vault,client{request->
             assertEquals(listOf(a.userMessageId,b.userMessageId),request.messages.filter{it.images.isNotEmpty()}.map{it.sourceMessageId.toLong()})
             "收到"
-        },c,config,AppMutationGate.epoch(),first){true}
+        },c,config,AppMutationGate.dataEpoch(),first){true}
         assertTrue(route.complete(config,"synthetic-key-only",prompt.request) is TextChatResult.Success)
     }
 
@@ -702,7 +753,7 @@ class StickerIntegrationTest {
                 if(c.recent.isNotEmpty())assertTrue(req.messages.any{"移动圆点" in it.content})
                 if(aux && e.label.isEmpty())assertTrue(req.messages.any{"画面内容未知" in it.content})
                 "收到"
-            },t,chat,AppMutationGate.epoch()){true}
+            },t,chat,AppMutationGate.dataEpoch()){true}
             assertTrue(route.complete(chat,"synthetic-key-only",prompt.request) is TextChatResult.Success)
             assertEquals(1,calls)
             assertTrue(ledger.finish(t.id,t.attempt,"收到"))
@@ -722,7 +773,7 @@ class StickerIntegrationTest {
         val small=config.copy(contextTokens=2048,outputTokens=128)
         val request=TextChatRequest(listOf(WireMessage("user","这句附文留下",sourceMessageId=turn.userMessageId.toString())),outputLimit=128)
         var sent=0
-        val route=ChatImageRoute(store,vault,client{sent++;"意外调用"},turn,small,AppMutationGate.epoch()){true}
+        val route=ChatImageRoute(store,vault,client{sent++;"意外调用"},turn,small,AppMutationGate.dataEpoch()){true}
         val failure=runCatching{route.complete(small,"mock",request)}.exceptionOrNull() as CompanionModelFailure
         assertEquals(ChatFailure.CONTEXT_CAPACITY,failure.failure);assertEquals(0,sent)
         val message=requireNotNull(store.message(turn.userMessageId))
@@ -1109,5 +1160,136 @@ class StickerIntegrationTest {
         assertEquals("已经记下啦\n\n[抱抱]",message.text)
         assertNull(message.sticker)
         assertEquals(input,repo.memories(role.id).single().text)
+    }
+
+    /** 搜前的表情失效：查询照旧真的执行，回答和真实来源落在同一条回话上，存档回读仍是一条。 */
+    @Test fun invalidLeadStickerKeepsTheQueryAndTheAnswerSurvivesArchive():Unit=runBlocking {
+        item("关门")
+        val repo=ProcessingRepository(store)
+        val ledger=ChatLedger(store)
+        val tasks=ResearchTasks(store)
+        val available=requireNotNull(StickerCandidates.load(store))
+        val source=ResearchTarget("search","搜索","test")
+        val question="什么时候闭馆"
+        val answer="九点闭馆。"
+        val evidence=ResearchEvidence("公告","https://example.invalid/news",answer)
+        val turn=ledger.begin(role.id,question,config.id)
+        val request=TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",question)),outputLimit=4096)
+        val lookup=ChatToolCall("q",ResearchRuntime.TOOL,"""{"question":"什么时候闭馆","source":"search"}""")
+        var researched=0
+        val tools=MemoryTools(repo,turn,question,repo.references(role.id,question,turn.userMessageId),
+            stickerOffer=available,researchTargets={listOf(source)},research={q,target,_->
+                researched++
+                val id=requireNotNull(tasks.submitInline(turn,q,target.id,"stamp","test-owner"){true})
+                ResearchInlineResult(id,target.id,"stamp",q,question,"ok",queries=listOf(q),fresh=true,
+                    sources=listOf(ResearchInlineSource(evidence.title,evidence.url,evidence.excerpt)),
+                    evidence=listOf(evidence),material="[刚查到的公开资料]\n"+answer)
+            },voiceEligibility={VoiceEligibility(null,null)}){true}
+        var requests=0
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                requests++
+                return if(requests==1)TextChatResult.Success("",listOf(stickerCall(choice="S99",text=null),lookup))
+                else TextChatResult.Success(answer)
+            }
+        }
+        val result=tools.run(config,"mock",request,transport) as TextChatResult.Success
+        // 角色真的看过结果再自己回答：一次查询、两次请求，失效的表情不留在这一轮。
+        assertEquals(1,researched)
+        assertEquals(2,requests)
+        assertNull(tools.selectedSticker)
+        assertNull(tools.orderedReply)
+        assertEquals(answer,result.text)
+        assertTrue(result.toolCalls.isEmpty())
+        var message:Long?=null
+        assertTrue(ledger.finishWithMemory(turn.id,turn.attempt,result.text,
+            onCompleted={ db -> message=db.rawQuery("SELECT assistant_message_id FROM chat_turns WHERE id=?",arrayOf(turn.id))
+                .use{if(it.moveToFirst())it.getLong(0)else null};tools.commit(db) },
+            displayReasoning=""){true})
+        val row=tasks.list().single()
+        assertEquals("done",row.state)
+        assertEquals(message,row.message)
+        val stored=ResearchEvidence.decode(row.evidence).single()
+        assertEquals(evidence.url,stored.url)
+        assertEquals(evidence.excerpt,stored.excerpt)
+        val saved=requireNotNull(store.message(row.message))
+        assertEquals(answer,saved.text)
+        assertNull(saved.sticker)
+        // 一条消息一份回执：历史里不会多出一条独立的搜索结果。
+        assertEquals(1,store.messagesFor(role.id).count{!it.mine && it.text==answer})
+        val backup=BackupRepository(store,vault)
+        backup.export(role.id).use { export ->
+            val zip=ByteArrayOutputStream().also { BackupArchive.write(export.root,export.files,it) }
+            BackupArchive.read(zip.toByteArray().inputStream(),app.cacheDir).use { pack ->
+                val restored=backup.commit(backup.preview(pack,"ADD")).single()
+                val again=tasks.list().single{it.role==restored}
+                assertEquals("done",again.state)
+                assertEquals(answer,store.message(again.message)?.text)
+                assertEquals(evidence.url,ResearchEvidence.decode(again.evidence).single().url)
+            }
+        }
+    }
+
+    /** 搜前的表情和语音按角色写下的顺序留在同一条消息里，查完的回答接在后面，一起提交。 */
+    @Test fun openingStickerAndVoiceKeepTheirOrderWithTheSameTurnAnswer():Unit=runBlocking {
+        val entry=item("出发")
+        val repo=ProcessingRepository(store)
+        val ledger=ChatLedger(store)
+        val tasks=ResearchTasks(store)
+        val available=requireNotNull(StickerCandidates.load(store))
+        val voice=VoiceTarget("local","voc_1",1)
+        val source=ResearchTarget("search","搜索","test")
+        val question="几点关门"
+        val answer="九点关门。\n\n八点半停止入场。"
+        val request=TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",question)),outputLimit=128)
+        val lookup=ChatToolCall("find",ResearchRuntime.TOOL,"""{"question":"几点关门","source":"search"}""")
+        val opening=ChatToolCall("wave",SendSticker.NAME,
+            """{"segments":[{"type":"sticker","id":"S1"},{"type":"voice","text":"我来看看。"}]}""")
+        val separateSticker=ChatToolCall("pic",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}]}""")
+        val separateVoice=ChatToolCall("voice",OrderedChatReply.TOOL_NAME,
+            """{"segments":[{"type":"voice","text":"我来看看。"}]}""")
+        for(split in listOf(false,true)){
+            val turn=ledger.begin(role.id,question,config.id)
+            val tools=MemoryTools(repo,turn,question,repo.references(role.id,question,turn.userMessageId),
+                stickerOffer=available,researchTargets={listOf(source)},research={q,target,_->
+                    val id=requireNotNull(tasks.submitInline(turn,q,target.id,"stamp","test-owner"){true})
+                    ResearchInlineResult(id,target.id,"stamp",q,question,"ok",queries=listOf(q),fresh=true,
+                        sources=listOf(ResearchInlineSource("公告","https://example.invalid/hours","九点关门。")),
+                        evidence=listOf(ResearchEvidence("公告","https://example.invalid/hours","九点关门。")),
+                        material="[刚查到的公开资料]\n"+answer)
+                },voiceEligibility={VoiceEligibility(voice,null)}){true}
+            var requests=0
+            val transport=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                    requests++
+                    if(requests>2)error("这一轮不该再多问一次")
+                    return if(requests==1)
+                        TextChatResult.Success("",(if(split)listOf(separateSticker,separateVoice)else listOf(opening))+lookup)
+                    else TextChatResult.Success(answer)
+                }
+            }
+            val result=tools.run(config,"mock",request,transport) as TextChatResult.Success
+            assertEquals(2,requests)
+            assertEquals(snap(entry),tools.selectedSticker)
+            assertEquals(voice,tools.spokenReply?.target)
+            // 开场那一段原样在前，回答紧接着，既不丢也不重复。
+            val parts=requireNotNull(tools.orderedReply?.parts)
+            assertEquals(listOf(false,true,false,false),parts.map{it.voice})
+            assertEquals("我来看看。",parts[1].text)
+            assertEquals("我来看看。\n\n九点关门。\n\n八点半停止入场。",result.text)
+            val layout=OrderedChatReply.encode(parts)
+            var message:Long?=null
+            assertTrue(ledger.finishWithMemory(turn.id,turn.attempt,result.text,
+                onCompleted={ db ->
+                    message=db.rawQuery("SELECT assistant_message_id FROM chat_turns WHERE id=?",arrayOf(turn.id))
+                        .use{if(it.moveToFirst())it.getLong(0)else null}
+                    OrderedChatReply.save(db,turn.id,layout);tools.commit(db)
+                },displayReasoning="",sticker=tools.selectedSticker,layout=layout){true})
+            val stored=requireNotNull(store.message(requireNotNull(message)))
+            assertEquals(snap(entry),stored.sticker)
+            assertEquals(parts,OrderedChatReply.decode(stored.text,ledger.all().single{it.id==turn.id}.replyLayout))
+            assertEquals(message,tasks.list().single{it.turn==turn.id}.message)
+        }
+        // 备份恢复这条链路由 ResearchSameTurnAndroidTest.roleSearchesTwiceThenAnswersInsideOneTurn 覆盖。
     }
 }

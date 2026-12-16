@@ -40,11 +40,15 @@ class ReceivedChatColdProcessTest {
                 val entry=Stickers.list(store.readableDatabase).single()
                 Stickers.update(store.writableDatabase,entry,"挥手")
                 val parts=listOf(ReplyPart("第一段",false),ReplyPart("",false,true),ReplyPart("第二段",false))
-                assertTrue(l.recordSpoken(t.id,t.attempt,"第一段",AppMutationGate.epoch()))
+                assertTrue(l.recordSpoken(t.id,t.attempt,"第一段",AppMutationGate.dataEpoch()))
                 r.copy(replyLayout=OrderedChatReply.encode(parts),sticker=StickerSnapshot(entry.hash,"挥手","manual"))
             }else r
+            repo.tx { db ->
+                ChatToolJournal.put(db, t.id, ChatToolActivity("pending", t.attempt, "我记住了", "staged",
+                    kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = "unlinked"))
+            }
             assertTrue(l.saveReceived(t,receipt,ChatAttemptLease()){true})
-            if(withSticker)assertTrue(l.recordSpoken(t.id,t.attempt,"第一段",AppMutationGate.epoch(),stickerShown=true))
+            if(withSticker)assertTrue(l.recordSpoken(t.id,t.attempt,"第一段",AppMutationGate.dataEpoch(),stickerShown=true))
             if(innerMode=="corrected")assertTrue(companion.editInner("a","proof","correct"))
             if(withSticker) Stickers.remove(store,Stickers.list(store.readableDatabase).map { it.id }.toSet())
             store.savePreference("proof-pid",android.os.Process.myPid().toString())
@@ -61,8 +65,13 @@ class ReceivedChatColdProcessTest {
                 override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult { attempts++;error("unexpected network") }
             }
             try{
-                val runner=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{},{},displayReplies=true)
-                val ledger=ChatLedger(store);ledger.recoverInterrupted()
+                val ledger = ChatLedger(store)
+                val restored = CompletableDeferred<ChatTurn>()
+                val runner=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{
+                    ledger.all().lastOrNull()?.takeIf { it.state == TurnState.COMPLETED && it.toolActivities.any { a -> a.id == "pending" } }
+                        ?.let { restored.complete(it) }
+                },{},displayReplies=true)
+                ledger.recoverInterrupted()
                 CompanionRepository(store).checkContinuity(CompanionRuntime.owner)
                 withContext(Dispatchers.Main.immediate){
                     runner.restoreReceived()
@@ -78,12 +87,32 @@ class ReceivedChatColdProcessTest {
                     withTimeout(12000){while("a" in runner.sending)delay(20)}
                 }
                 if(innerMode=="corrected"){
-                    assertEquals(ChatFailure.SOURCE_CHANGED,ledger.all().last().failure)
-                    assertEquals(listOf("听你说"),store.messages().filter{!it.mine}.map{it.text})
+                    val failed = ledger.all().last()
+                    assertEquals(TurnState.FAILED, failed.state)
+                    assertEquals(ChatFailure.SOURCE_CHANGED, failed.failure)
+                    val delivered = store.messages().filterNot { it.mine }
+                    if (withSticker) {
+                        assertEquals(listOf("听你说", "第一段"), delivered.map { it.text })
+                        val visible = delivered.last()
+                        assertEquals("挥手", visible.sticker?.label)
+                        assertEquals(1, visible.stickerPosition)
+                        assertTrue(Stickers.file(store, requireNotNull(visible.sticker).hash).isFile)
+                        assertEquals(listOf(ReplyPart("第一段", false), ReplyPart("", false, true)),
+                            OrderedChatReply.decode(visible.text, failed.replyLayout))
+                    } else {
+                        assertEquals(listOf("听你说"), delivered.map { it.text })
+                        assertNull(failed.assistantMessageId)
+                    }
+                    assertTrue(repo.memories("a").isEmpty())
+                    assertTrue(ledger.claimReceived().isEmpty())
                     assertEquals(0,attempts)
                     return@use
                 }
                 assertEquals(TurnState.COMPLETED,ledger.all().last().state)
+                val unlinked = withTimeout(12000) { restored.await() }.toolActivities.single { it.id == "pending" }
+                assertEquals("failed", unlinked.state)
+                assertNull(unlinked.memoryId)
+                assertFalse(unlinked.canOpenMemory)
                 assertEquals(listOfNotNull("听你说".takeIf{innerMode!=null},"第一段\n\n第二段"),store.messages().filter{!it.mine}.map{it.text})
                 if(withSticker) {
                     val message=store.messages().single{!it.mine}

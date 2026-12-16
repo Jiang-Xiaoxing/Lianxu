@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -22,7 +23,9 @@ class LegacyRoleEditorUiTest {
     }
     @get:Rule(order=1)val ui=createAndroidComposeRule<ComponentActivity>()
     @Before fun show(){
-        ui.runOnUiThread{vm=ViewModelProvider(ui.activity,object:ViewModelProvider.Factory{
+        ui.runOnUiThread{
+            ui.activity.enableEdgeToEdge()
+            vm=ViewModelProvider(ui.activity,object:ViewModelProvider.Factory{
             @Suppress("UNCHECKED_CAST")override fun <T:androidx.lifecycle.ViewModel> create(modelClass:Class<T>):T=
                 AppState(ui.activity.application,object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=error("No network allowed")},"no-vault-$database") as T
         })[AppState::class.java]}
@@ -116,7 +119,10 @@ class LegacyRoleEditorUiTest {
             val placeholder=ui.onNodeWithText(hint,useUnmergedTree=true)
             if(value.isEmpty()) placeholder.assertIsDisplayed() else placeholder.assertDoesNotExist()
             assertEquals(value,field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)
-            ui.onNodeWithText("${value.length} / 8000").performScrollTo().assertIsDisplayed()
+            val count = ui.onNodeWithText("${value.length} / 8000")
+            // 切页和键盘调整视口时，等待实际可见再截图。
+            ui.waitUntil(5_000) { count.performScrollTo().isDisplayed() }
+            count.assertIsDisplayed()
             shot(if(value.isEmpty()) "agreement-empty" else "agreement-filled")
             ui.onNodeWithTag("config-save").performClick()
             ui.waitUntil(10000){!vm.busy && vm.page=="detail"}
@@ -140,6 +146,7 @@ class LegacyRoleEditorUiTest {
         open(first,RolePrompts(extra="原有聊天约定",initialRelationship="在书店相识"))
         shot("role")
         ui.onNodeWithTag("role-name").performTextReplacement("新名字")
+        ui.waitForIdle()
         ui.onNodeWithTag("tab-panel-0").performTouchInput { swipeLeft(startX=width*.8f,endX=width*.2f) }
         ui.onNodeWithTag("role-tab-1").assertIsSelected()
         val field=ui.onNodeWithTag("role-thinking")

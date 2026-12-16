@@ -15,6 +15,8 @@ internal class ChatDraftState(text:String="",version:Long=0){
     val quote=mutableStateOf<ChatReplyQuote?>(null)
     val image=mutableStateOf<PendingChatImage?>(null)
     val importing=mutableStateOf(false)
+    /** 按次「发原图」勾选：每次新选图、移除或发送后复位，不做全局常开开关。 */
+    val sendOriginal=mutableStateOf(false)
     val text=mutableStateOf(text)
     val version=mutableLongStateOf(version)
     val submittedVersion=mutableLongStateOf(-1)
@@ -29,7 +31,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private fun clearChatDraft(role:String){
         if(imagePickerRole==role)imagePickerRole=null
         chatDrafts.remove(role)?.apply{
-            text.value="";quote.value=null;image.value?.close();image.value=null
+            text.value="";quote.value=null;image.value?.close();image.value=null;sendOriginal.value=false
             importing.value=false;version.longValue++
         }
     }
@@ -44,6 +46,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val backup=BackupRepository(store,modelVault)
     internal val modelAccess=ModelAccess(modelVault)
     internal val creationPolisher=RoleCreationPolish(viewModelScope,diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
+    internal val roleCardSummarizer=RoleCardSummarizer(viewModelScope,diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
     internal val processing=ProcessingRepository(store)
     internal val theater=TheaterRepository(processing)
     internal val theaterModel=TheaterModel(theater,modelAccess,diagnosticClient)
@@ -215,6 +218,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val gate = SearchGate()
     private var searchJob: Job? = null
     var friends by mutableStateOf(emptyList<Friend>()); private set
+    internal var roleCards by mutableStateOf(emptyMap<String,RoleCard>()); private set
     var messages by mutableStateOf(emptyList<Message>()); private set
     /** One row per committed memory batch; placed in the chat where that batch finished. */
     internal var memoryPills by mutableStateOf(emptyList<MemoryPill>()); private set
@@ -306,7 +310,12 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
 
     internal var researchRows by mutableStateOf(emptyList<ResearchTask>())
         private set
-    internal fun cancelResearch(id:String) { viewModelScope.launch { ResearchRuntime.cancel(store,modelVault,id) } }
+    internal fun cancelResearch(id:String) { viewModelScope.launch {
+        // 同轮查询正在主聊天那一轮里跑：先停掉那一轮的回复，再收掉查询进度。
+        val tasks=ResearchTasks(store)
+        if(tasks.inlineTurn(id)) tasks.one(id)?.let{ runner.stop(it.role,"user_stop") }
+        ResearchRuntime.cancel(store,modelVault,id)
+    } }
     internal fun retryResearch(id:String) {
         val role=activeId
         viewModelScope.launch {
@@ -318,7 +327,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val avatarCache=RoleAvatarCache()
     private var messagePrints=emptyMap<String,MessageFingerprint>()
     init {viewModelScope.launch{CompanionRuntime.revision.collect{if(ready)reload()}}}
-    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val generations=store.draftGenerations();val research=ResearchTasks(store).list();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};loadAvatars(f)
+    private suspend fun reload() {val id=++reloadSerial;val f=store.friends();val generations=store.draftGenerations();val research=ResearchTasks(store).list();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val cards=store.roleCards();loadAvatars(f)
         val rules = processing.memoryRules().first
         val batches = MemoryBatchRepository(processing)
         val turnCounts = t.groupingBy { it.friendId }.eachCount()
@@ -358,7 +367,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             watermarks = saved.mapValues { (role, value) -> maxOf(value,readingAdvances[role] ?: 0L) }
             unreadCounts = watermarks.mapValues { (role, value) -> ChatUnread.count(settled[role].orEmpty(), value) }
             if (isReadingChat(activeId)) markChatRead(activeId)
-            researchRows=research;draftGenerations=generations;summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatarCache.snapshot();processingRevision++}}
+            researchRows=research;draftGenerations=generations;summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleCards=cards;roleAvatars=avatarCache.snapshot();processingRevision++}}
     private suspend fun loadMessages():Pair<List<Message>,Map<String,MessageFingerprint>>{
         // A discarded reload must not publish fingerprints for rows the UI never received.
         // Capture the accepted pair before suspension; publish the new pair together in reload.
@@ -405,6 +414,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     // A chat attempt belongs to its role, not to the currently visible page.
     fun open(page: String, id: String = "") {
         if(this.page=="chat" && (page!="chat" || activeId!=id))leaveChat(activeId)
+        if(this.page=="role-card" && page!="role-card")roleCardSummarizer.cancel()
         goingBack=false
         ProcessDiagnostics.action(if(page=="models") ProcessAction.OPEN_MODELS else ProcessAction.OPEN)
         if (page == "detail") detailReturn = this.page
@@ -424,6 +434,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(page=="chat")leaveChat(activeId)
         goingBack=true
         if(page=="theater"){page="chat";return}
+        if(page=="role-keepsake"){page="detail";error="";return}
+        if(page=="role-card"){page="detail";roleCardSummarizer.cancel();error="";return}
         if(page=="role-voice" && voiceGuideNotice!=null){open("chat",activeId);goingBack=true;return}
         if(page=="models" && !modelsReturnChatId.isNullOrBlank()){
             val returnChat=modelsReturnChatId!!
@@ -463,19 +475,19 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val f=Friend(UUID.randomUUID().toString(),name.trim(),bio.trim(),prompt.trim())
         save { store.add(listOf(f),demoGreeting=false); reload(); open("chat",f.id) }
     }
-    internal fun sendSticker(sticker:StickerSnapshot):Boolean {
+    internal fun sendSticker(sticker:StickerSnapshot,quote:ChatReplyQuote?=null,onPersisted:()->Unit={},onFailed:()->Unit={}):Boolean {
         if(saving||friends.none{it.id==activeId}||summaryGuard(activeId,false).sendBlocked)return false
-        return runner.sendSticker(activeId,sticker)
+        return runner.sendSticker(activeId,sticker,quote,onPersisted,onFailed)
     }
     internal fun retryStickerLabel(turn:ChatTurn) {
-        if (turn.friendId == activeId && !summaryGuard(activeId,false).sendBlocked) {
+        if (turn.assistantMessageId==null && turn.friendId == activeId && !summaryGuard(activeId,false).sendBlocked) {
             runner.retry(turn, useStickerLabel=true)
         }
     }
     fun send(text:String,onPersisted:()->Unit={}):Boolean=sendImage(text,null,onPersisted=onPersisted)
-    fun sendImage(text:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,onPersisted:()->Unit={}):Boolean {
+    fun sendImage(text:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,sendOriginal:Boolean=false,onPersisted:()->Unit={}):Boolean {
         if(saving||friends.none{it.id==activeId}||summaryGuard(activeId, false).sendBlocked)return false
-        return runner.sendImage(activeId,text,image,quote,onPersisted)
+        return runner.sendImage(activeId,text,image,quote,sendOriginal,onPersisted=onPersisted)
     }
     fun resendMessage(message:Message):Boolean {
         if(saving || message.friendId!=activeId ||
@@ -555,6 +567,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         try{reload();check(friends.any{it.id==id});open("chat",id);savedCreationId=null}
         catch(e:CancellationException){throw e}
         catch(e:Exception){error="角色已保存，打开未完成，请重试。"}
+    }
+    internal fun saveRoleCard(id:String,card:RoleCard){
+        save{store.saveRoleCard(id,card);reload();back()}
     }
     fun saveCharacter(id:String,name:String,definition:String,expression:String,opening:String,extra:String,initialRelationship:String,thinkingPrompt:String){
         if(name.isBlank()||definition.isBlank()){error="请填写名字和角色设定。";return}

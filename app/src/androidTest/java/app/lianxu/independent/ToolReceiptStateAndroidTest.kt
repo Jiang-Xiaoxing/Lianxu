@@ -26,13 +26,13 @@ class ToolReceiptStateAndroidTest {
     }
     @After fun close(){runBlocking{scope.cancel();scope.coroutineContext[Job]?.join()};vault.list().forEach{vault.delete(it.id)};store.close();context.deleteDatabase("$name.db")}
 
-    private fun runner(reply:suspend(TextChatRequest)->TextChatResult):ConversationRunner{
+    private fun runner(onSettled: suspend () -> Unit = {}, reply:suspend(TextChatRequest)->TextChatResult):ConversationRunner{
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
             syntheticCompanionStage(request)?.let{return it}
             replyCalls.incrementAndGet()
             return reply(request)
         }}
-        return ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{},{})
+        return ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{},{}, settled = onSettled)
     }
     private fun toolRoundSeen(request:TextChatRequest)=request.messages.any{it.role=="tool"}
     private fun writeCall(id:String)=ChatToolCall(id,"agent_memory_update",
@@ -55,11 +55,24 @@ class ToolReceiptStateAndroidTest {
         assertFalse(done().toolActivities.toString().contains("[思考语言]"))
     }
     @Test fun aCommittedWriteShowsSavedAndKeepsItsThinkingOffset()=runBlocking{
-        val r=runner{request->
+        // Read the committed turn before the runner releases the role lock.
+        val firstCommit = CompletableDeferred<ChatTurn>()
+        val r=runner(onSettled = {
+            ChatLedger(store).all().lastOrNull()?.takeIf { it.state == TurnState.COMPLETED }
+                ?.let { firstCommit.complete(it) }
+        }) { request ->
             if(!toolRoundSeen(request))TextChatResult.Success("",listOf(writeCall("stage")),displayReasoning="先想一想。")
             else TextChatResult.Success("记下了，意面我也爱吃。",displayReasoning="然后再说。")
         }
-        assertTrue(r.send("a","那你记一下，我喜欢吃意大利面"){});idle(r);val turn=done()
+        assertTrue(r.send("a","那你记一下，我喜欢吃意大利面"){})
+        val first = withTimeout(15000) { firstCommit.await() }
+        val firstWrite = first.toolActivities.single { it.tool == "agent_memory_update" }
+        assertEquals("success", firstWrite.state)
+        assertNotNull(firstWrite.memoryId)
+        idle(r)
+        val turn=done()
+        assertEquals(first.id, turn.id)
+        assertEquals(firstWrite, turn.toolActivities.single { it.tool == "agent_memory_update" })
         assertEquals(TurnState.COMPLETED,turn.state)
         val activity=turn.toolActivities.single{it.tool=="agent_memory_update"}
         assertEquals("success",activity.state);assertEquals("",activity.detail)

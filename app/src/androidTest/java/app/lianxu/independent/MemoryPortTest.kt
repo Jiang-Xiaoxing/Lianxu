@@ -69,7 +69,8 @@ class MemoryPortTest {
             val before=r.messages.take(user).takeLastWhile{it.role=="system"}
             assertEquals(6,r.tools.size)
             assertFalse(r.tools.any{toolNameOf(it)=="agent_memory_read"})
-            assertEquals(1,before.size)
+            assertEquals(0,before.size)
+            assertTrue("示例" in r.messages[1].content)
             assertFalse(r.messages.any{"S1 ->" in it.content})
             android.util.Log.i("SlimMetrics","tools=${r.tools.size} json=${com.google.gson.Gson().toJson(r.tools).length} history=${ctx.recent.size} before=${before.size}/${before.sumOf{it.content.length}} tail=${r.messages.last().content.length}")
             TextChatResult.Success("好")
@@ -170,7 +171,8 @@ class MemoryPortTest {
             if(calls++==0)TextChatResult.Success("visible",listOf(ChatToolCall("one","agent_memory_update",args().toString()))) else TextChatResult.Failure(ChatFailure.UNSUPPORTED_TOOLS)
         })
         assertEquals(2,calls);assertEquals(ChatFailure.UNSUPPORTED_TOOLS,(result as TextChatResult.Failure).reason)
-        repo.saveMemoryRules(MemoryRules())
+        // v131: a core rule change (recent rounds) still rejects the commit; only the two tool switches are exempt.
+        repo.saveMemoryRules(MemoryRules(recentRounds=39,summaryRounds=30,immediateWrite=true))
         assertTrue(runCatching{commit(t,tools)}.isFailure)
         assertTrue(repo.memories("a").isEmpty())
     }

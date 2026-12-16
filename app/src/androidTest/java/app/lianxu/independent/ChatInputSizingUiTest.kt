@@ -52,22 +52,28 @@ class ChatInputSizingUiTest {
     private fun measure(label:String,fontScale:Float):Float {
         val density=ui.density.density
         val field=ui.onNodeWithTag("message-input").fetchSemanticsNode().boundsInRoot
-        val face=ui.onNodeWithTag("chat-send-face",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
-        val hit=ui.onNodeWithTag("send-message").fetchSemanticsNode().boundsInRoot
+        val face=ui.onAllNodesWithTag("chat-send-face",useUnmergedTree=true).fetchSemanticsNodes().singleOrNull()?.boundsInRoot
+        val hit=ui.onAllNodesWithTag("send-message").fetchSemanticsNodes().singleOrNull()?.boundsInRoot
         val bar=ui.onNodeWithTag("chat-input-bar").fetchSemanticsNode().boundsInRoot
         val layouts=mutableListOf<TextLayoutResult>()
         ui.onNodeWithTag("message-input").performSemanticsAction(SemanticsActions.GetTextLayoutResult){it(layouts)}
         val scroll=ui.onNodeWithTag("message-input").fetchSemanticsNode().config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
         records.put(JSONObject().put("case",label).put("fontScale",fontScale)
-            .put("fieldHeightDp",field.height/density).put("faceHeightDp",face.height/density)
-            .put("sendHitHeightDp",hit.height/density).put("barHeightDp",bar.height/density)
+            .put("fieldHeightDp",field.height/density)
+            .put("sendVisible",hit!=null)
+            .put("faceHeightDp",face?.let{it.height/density}?:JSONObject.NULL)
+            .put("sendHitHeightDp",hit?.let{it.height/density}?:JSONObject.NULL).put("barHeightDp",bar.height/density)
             .put("fieldWidthDp",field.width/density).put("lineCount",layouts.single().lineCount)
             .put("scrollPx",scroll?.value()).put("scrollMaxPx",scroll?.maxValue())
             .put("text",layouts.single().layoutInput.text.text).put("didOverflowWidth",layouts.single().didOverflowWidth))
         File(folder(),"measurements.json").writeText(records.toString(2))
         val image=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
         File(folder(),"$label.png").outputStream().use{image.compress(Bitmap.CompressFormat.PNG,100,it)};image.recycle()
-        assertTrue("Send click region must retain 48dp",hit.height/density>=47.5f)
+        if(hit!=null)assertTrue("Send click region must retain 48dp",hit.height/density>=47.5f)
+        if(hit!=null&&face!=null){
+            assertTrue("Send face stays within its click region",face.height<=hit.height+1)
+            assertEquals("Send face is a compact 36dp circle",36f,face.height/density,1f)
+        }
         assertFalse("Chinese text must not overflow horizontally",layouts.single().didOverflowWidth)
         return field.height/density
     }
@@ -92,18 +98,22 @@ class ChatInputSizingUiTest {
         ui.onNodeWithTag("tab-0").performClick()
         ui.waitUntil(15000){ui.onAllNodesWithText("林间").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("林间").performClick()
-        ui.onNodeWithTag("send-message").assertIsNotEnabled()
+        // 空闲且没有内容时右下角不出现按钮。
+        ui.onNodeWithTag("send-message").assertDoesNotExist()
+        ui.onNodeWithTag("chat-send-face",useUnmergedTree=true).assertDoesNotExist()
         val empty=measure("$name-empty",fontScale)
         ui.onNodeWithTag("message-input").performTextReplacement("中文")
+        ui.waitUntil(5000){runCatching{ui.onNodeWithTag("send-message").assertExists()}.isSuccess}
         val single=measure("$name-single",fontScale)
         assertEquals("Empty and one-line input keep the same height",empty,single,1f)
         if(compact&&fontScale==1f){
             val field=ui.onNodeWithTag("message-input").fetchSemanticsNode().boundsInRoot
             val faceBounds=ui.onNodeWithTag("chat-send-face",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
             val face=faceBounds.height/density
-            assertEquals("Single-line visual height matches send face",face,single,1f)
-            assertEquals("Top edges align",field.top/density,faceBounds.top/density,1f)
-            assertEquals("Bottom edges align",field.bottom/density,faceBounds.bottom/density,1f)
+            assertEquals("Visual send face is a 36dp circle",36f,face,1f)
+            val hitBounds=ui.onNodeWithTag("send-message").fetchSemanticsNode().boundsInRoot
+            assertEquals("Visual face is centered in its 48dp hit region",(hitBounds.top+hitBounds.bottom)/2,(faceBounds.top+faceBounds.bottom)/2,1f)
+            assertEquals("Single-line fixed field keeps 48dp",48f,single,1f)
             assertTrue("Outer bar is compact",ui.onNodeWithTag("chat-input-bar").fetchSemanticsNode().boundsInRoot.height/density<=58f)
         }
         ui.onNodeWithTag("message-input").performTextReplacement("一行\n二行\n三行\n四行")
@@ -143,24 +153,29 @@ class ChatInputSizingUiTest {
         ui.onNodeWithTag("message-input").assertExists()
         ui.onNodeWithTag("message-input").performTextReplacement("键盘发送")
         ui.onNodeWithTag("message-input").performImeAction()
-        ui.waitUntil(15000){app.messages.any{it.mine&&it.text=="键盘发送"}&&ui.onAllNodesWithText("停止").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(15000){app.messages.any{it.mine&&it.text=="键盘发送"}&&ui.onAllNodesWithContentDescription("停止回复").fetchSemanticsNodes().isNotEmpty()}
         val message=app.messages.single{it.mine&&it.text=="键盘发送"}
         ui.onNodeWithTag("message-${message.id}").assertTextEquals("键盘发送")
-        val title = ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
-        val titleLayouts = mutableListOf<TextLayoutResult>()
-        title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(titleLayouts) }
-        val titleLayout = titleLayouts.single()
-        val lastLine = titleLayout.lineCount - 1
-        assertEquals(18.sp, titleLayout.layoutInput.style.fontSize)
-        assertFalse(titleLayout.isLineEllipsized(lastLine))
-        assertEquals(titleLayout.layoutInput.text.length, titleLayout.getLineEnd(lastLine, visibleEnd = true))
-        val titleBounds = title.fetchSemanticsNode().boundsInRoot
-        assertTrue(titleBounds.left >= ui.onNodeWithTag("back").fetchSemanticsNode().boundsInRoot.right)
-        assertTrue(titleBounds.right <= ui.onNodeWithTag("chat-role-detail").fetchSemanticsNode().boundsInRoot.left)
-        val labelLayouts=mutableListOf<TextLayoutResult>()
-        ui.onNodeWithText("停止",useUnmergedTree=true).performSemanticsAction(SemanticsActions.GetTextLayoutResult){it(labelLayouts)}
-        val face=ui.onNodeWithTag("chat-send-face",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
-        assertTrue("Large-font Stop label fits its face",labelLayouts.single().size.height<=face.height+1)
+        // 名字一直在，输入中只是多了一行状态；两处都不许被截断。
+        val name=ui.onNodeWithTag("chat-title").assertTextEquals("林间")
+        val nameLayouts=mutableListOf<TextLayoutResult>()
+        name.performSemanticsAction(SemanticsActions.GetTextLayoutResult){it(nameLayouts)}
+        val nameLayout=nameLayouts.single()
+        assertTrue("Name keeps its large size",nameLayout.layoutInput.style.fontSize.value>=20f)
+        assertFalse(nameLayout.isLineEllipsized(nameLayout.lineCount-1))
+        val status=ui.onNodeWithTag("chat-status").assertTextEquals("对方正在输入…")
+        val statusLayouts=mutableListOf<TextLayoutResult>()
+        status.performSemanticsAction(SemanticsActions.GetTextLayoutResult){it(statusLayouts)}
+        assertFalse(statusLayouts.single().isLineEllipsized(0))
+        val nameBounds=name.fetchSemanticsNode().boundsInRoot
+        val statusBounds=status.fetchSemanticsNode().boundsInRoot
+        assertTrue("Status sits under the name",statusBounds.top>=nameBounds.bottom-1)
+        val roleRegion=ui.onNodeWithTag("chat-role-detail").fetchSemanticsNode().boundsInRoot
+        assertTrue("Name and status open the role together",roleRegion.left<=nameBounds.left+1&&roleRegion.right>=nameBounds.right-1&&roleRegion.bottom>=statusBounds.bottom-1)
+        assertTrue(nameBounds.left>=ui.onNodeWithTag("back").fetchSemanticsNode().boundsInRoot.right)
+        assertTrue(nameBounds.right<=ui.onNodeWithTag("chat-header-actions").fetchSemanticsNode().boundsInRoot.left)
+        val stopFace=ui.onNodeWithTag("chat-send-face",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        assertEquals("Stop face uses the same compact size",36f,stopFace.height/density,1f)
         val image=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
         File(folder(),"$name-large-stop.png").outputStream().use{image.compress(Bitmap.CompressFormat.PNG,100,it)};image.recycle()
         ui.waitUntil(3000){android.os.SystemClock.uptimeMillis()-app.chatDrafts.getValue("seed-lin").submittedAt.longValue>1000}

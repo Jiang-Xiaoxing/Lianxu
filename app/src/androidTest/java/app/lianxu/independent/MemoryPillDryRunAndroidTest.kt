@@ -43,6 +43,22 @@ class MemoryPillDryRunAndroidTest {
         assertEquals("RUNNING",state())
     }
 
+    @Test fun failedOperationKeepsEarlierTrialRowsUntilTheOuterPreviewEnds()=runBlocking {
+        val protected=JSONObject(op.toString()).put("id","protected").put("locked",true)
+        val changed=JSONObject(op.toString()).put("text","另一条内容")
+        val ops=listOf(op,protected,changed)
+        val issues=batches.check(work,ops,ops,ops.size,work.id){true}
+
+        // The third operation reuses the first ID. Its conflict proves the first trial survived.
+        assertEquals(listOf("protected" to "PROTECTED", "one" to "OPERATION_CHANGED"),
+            issues.map { it.operation to it.code })
+        assertEquals("RUNNING",state())
+        assertEquals(0,operationRows())
+        assertTrue(repo.memories("a").isEmpty())
+        assertTrue(pills().isEmpty())
+        assertTrue(batches.check(work,listOf(op),listOf(op),1,work.id){true}.isEmpty())
+    }
+
     @Test fun aSemanticPreviewRollsBackAndOnlyARealCommitAddsOnePill()=runBlocking{
         val snapshot=batches.previewSemantic(work,listOf(op)){true}
         assertTrue(snapshot.base.isEmpty())

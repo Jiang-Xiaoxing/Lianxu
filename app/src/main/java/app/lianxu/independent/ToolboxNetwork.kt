@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.Document
 import com.prof18.klead.Klead
 import com.prof18.klead.KleadOptions
 import com.prof18.klead.KleadOutput
@@ -32,9 +33,9 @@ internal class ToolboxNetwork(
         require(key.isNotBlank() && key.length <= 4096 && key.all { it.code in 33..126 }) { "请检查服务商密钥" }
         val body = JSONObject().put("query",query)
         val target = when (provider) {
-            "bocha" -> { body.put("summary",true).put("count",3); bocha }
+            "bocha" -> { body.put("summary",true).put("count",ResearchProgress.CANDIDATES); bocha }
             "tavily" -> {
-                body.put("search_depth","basic").put("auto_parameters",false).put("max_results",3)
+                body.put("search_depth","basic").put("auto_parameters",false).put("max_results",ResearchProgress.CANDIDATES)
                     .put("include_answer",false).put("include_raw_content",false)
                 tavily
             }
@@ -56,7 +57,7 @@ internal class ToolboxNetwork(
                 publicEvidence(row.text(if(provider=="bocha") "name" else "title"),row.text("url"),text,"搜索结果")?.let {
                     if (evidence.none { old -> old.url == it.url }) evidence.add(it)
                 }
-                if (evidence.size == 3) break
+                if (evidence.size == ResearchProgress.CANDIDATES) break
             }
             evidence
         }
@@ -119,14 +120,17 @@ internal class ToolboxNetwork(
             if (body.isEmpty() || body == parsed.metadata.title ||
                 Regex("""^(please enable javascript|you need to enable javascript|请开启\s*javascript|请启用\s*javascript).{0,100}$""",RegexOption.IGNORE_CASE).matches(body))
                 return emptyList()
-            val text = if (body.length >= EVIDENCE_LIMIT) body else
-                restoreArticleLists(html, parsed.content.requireHtml(), body)
-            return listOfNotNull(publicEvidence(parsed.metadata.title.orEmpty().ifBlank { PublicWeb.url(url).host },url,text,"网页正文"))
+            // 先取配图，再清理列表中的导航和隐藏元素。两个步骤共用同一棵文档树。
+            val document by lazy(LazyThreadSafetyMode.NONE) { Ksoup.parse(html) }
+            val images = if (html.contains("<img", ignoreCase = true))
+                ResearchImages.candidates(document, url) else emptyList()
+            val text = if (body.length < BODY_LIMIT && (html.contains("<ul", true) || html.contains("<ol", true)))
+                restoreArticleLists(document, parsed.content.requireHtml(), body) else body
+            return listOfNotNull(publicEvidence(parsed.metadata.title.orEmpty().ifBlank { PublicWeb.url(url).host },url,text,"网页正文",images))
         }
 
         // A link-heavy reference list can be removed as “related links” even inside the article.
-        private fun restoreArticleLists(html: String, extractedHtml: String, markdown: String): String {
-            val document = Ksoup.parse(html)
+        private fun restoreArticleLists(document: Document, extractedHtml: String, markdown: String): String {
             document.select("nav, aside, header, footer, script, style, template, noscript, form, [hidden], [inert], [aria-hidden=true], [role=navigation], .breadcrumb, .breadcrumbs, .toc, .navigation, .menu").remove()
             val invisible = Regex("""(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b""", RegexOption.IGNORE_CASE)
             document.select("[style]").filter { invisible.containsMatchIn(it.attr("style")) }.forEach { it.remove() }
@@ -141,13 +145,13 @@ internal class ToolboxNetwork(
             return buildString {
                 append(markdown)
                 for (list in lists) {
-                    if (length >= EVIDENCE_LIMIT) break
+                    if (length >= BODY_LIMIT) break
                     if (list.closest(section) !in articles) continue
                     val heading = list.previousElementSibling() ?: continue
                     if (heading.normalName() !in setOf("h2", "h3", "h4", "h5", "h6")) continue
                     val label = heading.text()
                     for (item in list.children()) {
-                        if (length >= EVIDENCE_LIMIT) break
+                        if (length >= BODY_LIMIT) break
                         if (item.normalName() != "li") continue
                         val text = item.text()
                         if (text.isBlank() || text in retained || contains(text)) continue
@@ -163,9 +167,25 @@ internal class ToolboxNetwork(
 internal fun JSONObject.text(key: String) = (opt(key) as? String)?.trim().orEmpty()
 
 private const val EVIDENCE_LIMIT = 1200
+/** 原文在内存里留到这么多字，卡片摘录仍只用 [EVIDENCE_LIMIT]。 */
+private const val BODY_LIMIT = ResearchArticle.MAX_TEXT
 
-internal fun publicEvidence(title: String, url: String, text: String, provenance: String): ResearchEvidence? {
+internal fun publicEvidence(
+    title: String,
+    url: String,
+    text: String,
+    provenance: String,
+    images: List<PageImage> = emptyList(),
+): ResearchEvidence? {
     if (title.isBlank() || text.isBlank()) return null
     val href = try { PublicWeb.url(url).toString() } catch (_: IOException) { return null }
-    return ResearchEvidence(title.trim().take(160),href,(provenance+"："+text.trim()).take(EVIDENCE_LIMIT))
+    val body = ResearchArticle.normalize(text).take(BODY_LIMIT)
+    return ResearchEvidence(
+        title.trim().take(160),
+        href,
+        (provenance+"："+text.trim()).take(EVIDENCE_LIMIT),
+        body = body,
+        layer = provenance,
+        images = images.take(ResearchImages.MAX_CANDIDATES),
+    )
 }

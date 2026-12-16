@@ -23,6 +23,14 @@ class ResearchPacingTest {
         assertFalse(ResearchPacing.paced(null, opened, reduced = false, selecting = false))
     }
 
+    @Test fun repliesOwnedByAChatTurnAreNeverPacedAgain() {
+        val opened = 1_000_000L
+        assertFalse(ResearchPacing.paced(task("done", opened + 50), opened, reduced = false, selecting = false, ownedByChatTurn = true))
+        assertFalse(ResearchPacing.paced(task("tool_offline", opened + 50), opened, reduced = false, selecting = false, ownedByChatTurn = true))
+        assertTrue(ResearchPacing.paced(task("done", opened + 50), opened, reduced = false, selecting = false, ownedByChatTurn = false))
+        assertTrue(ResearchPacing.paced(task("tool_offline", opened + 50), opened, reduced = false, selecting = false, ownedByChatTurn = false))
+    }
+
     @Test fun bubblesGrowOneAtATimeAndStopAtTheEnd() {
         val text = "第一句\n\n第二句\n\n第三句"
         assertEquals(3, ResearchPacing.total(text))

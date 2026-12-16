@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
     val context=LocalActivity.current?:LocalContext.current
     val reveal=remember(turn.id){BringIntoViewRequester()}
     val latest=vm.turns.lastOrNull{it.friendId==turn.friendId}?.id==turn.id
+    val hasReply=turn.assistantMessageId!=null
     var reason by remember(turn.id,turn.attempt){mutableStateOf(false)}
     LaunchedEffect(turn.id,turn.attempt,turn.state,latest){
         if(latest&&turn.state==TurnState.FAILED){
@@ -38,7 +39,9 @@ import androidx.compose.ui.unit.dp
         }
     }
     Column(Modifier.widthIn(max=292.dp).bringIntoViewRequester(reveal).testTag("turn-state-${turn.id}")){
-        if(turn.state==TurnState.FAILED)Text("没发出去，点这里看原因",Modifier.heightIn(min=32.dp).clickable{reason=true}.padding(vertical=6.dp).testTag("turn-failure-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+        if(turn.state==TurnState.FAILED)
+            Text(if(hasReply)"回复未完成，点这里看原因" else "没发出去，点这里看原因",Modifier.heightIn(min=32.dp).clickable{reason=true}.padding(vertical=6.dp).testTag("turn-failure-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=if(hasReply)Muted else MaterialTheme.colorScheme.error)
+        else if(hasReply) Text("回复未完成，点这里看原因",Modifier.heightIn(min=32.dp).clickable{reason=true}.padding(vertical=6.dp).testTag("turn-failure-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
         else Text(ChatFailure.INTERRUPTED.display,style=MaterialTheme.typography.bodySmall,color=Muted)
         if(reason){
             val background=remember(turn.id,turn.attempt,reason){DiagnosticEnvironment.backgroundState(context)}
@@ -73,17 +76,17 @@ import androidx.compose.ui.unit.dp
             val retryInk=if(dark)Color(0xFF9ED0B0) else ContactAccent
             val canRetry=!vm.chatSending
             FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                OutlinedButton(onClick={vm.retryChat(turn)},enabled=canRetry,shape=CircleShape,
+                SoftOutlinedButton(onClick={vm.retryChat(turn)},enabled=canRetry,shape=CircleShape,
                     modifier=Modifier.heightIn(min=48.dp).testTag("retry-turn-${turn.id}"),
                     border=BorderStroke(1.dp,if(canRetry)retryBorder else Line),
                     colors=ButtonDefaults.outlinedButtonColors(containerColor=retryFill,contentColor=retryInk,
                         disabledContainerColor=retryFill.copy(alpha=.45f),disabledContentColor=Muted),
                     contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp)){
-                    Text("重试",fontWeight=FontWeight.SemiBold)
+                    Text(if(hasReply)"续答" else "重试",fontWeight=FontWeight.SemiBold)
                 }
-                if(turn.state==TurnState.FAILED && sticker!=null && sticker.label.isNotBlank() && !sticker.textOnly){
+                if(turn.state==TurnState.FAILED && !hasReply && sticker!=null && sticker.label.isNotBlank() && !sticker.textOnly){
                     val labelFill=if(dark)MaterialTheme.colorScheme.surfaceContainerHigh else Paper
-                    OutlinedButton(onClick={vm.retryStickerLabel(turn)},enabled=canRetry && !sendBlocked,shape=CircleShape,
+                    SoftOutlinedButton(onClick={vm.retryStickerLabel(turn)},enabled=canRetry && !sendBlocked,shape=CircleShape,
                         modifier=Modifier.heightIn(min=48.dp).testTag("retry-sticker-label-${turn.id}"),
                         border=BorderStroke(1.dp,Line),
                         colors=ButtonDefaults.outlinedButtonColors(containerColor=labelFill,contentColor=Ink,

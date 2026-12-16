@@ -41,7 +41,7 @@ class MoonLayoutUiTest {
         ui.onNodeWithTag("nickname").performTextReplacement("合成用户")
         ui.onNodeWithTag("persona-address").performScrollTo().performTextReplacement("小星")
         ui.onNodeWithTag("persona-introduction").performScrollTo().performTextReplacement("合成自我介绍")
-        ui.onNodeWithText("保存资料").performScrollTo().performClick()
+        ui.onNodeWithTag("profile-save").performClick()
         ui.waitUntil(10000){!vm.busy&&vm.persona.address=="小星"}
         assertEquals(UserPersona("合成用户","小星","合成自我介绍"),runBlocking{vm.processing.store.persona()})
     }

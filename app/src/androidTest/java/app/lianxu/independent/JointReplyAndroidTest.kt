@@ -116,7 +116,7 @@ class JointReplyAndroidTest {
         val joined=requests.first().messages.joinToString("\n"){it.content}
         assertTrue("当前权限与交流边界" in joined)
         assertEquals(1,Regex(Regex.escape("只属于角色设定的简介")).findAll(joined).count())
-        assertEquals(1,Regex(Regex.escape("[人设与相处]")).findAll(joined).count())
+        assertEquals(1,Regex(Regex.escape("[人设与成长]")).findAll(joined).count())
         assertFalse("人设与成长共同规则" in joined)
         assertFalse("viewpoint" in joined)
         assertEquals(1,store.messages().count{it.text=="合成自然回复"})
@@ -299,8 +299,8 @@ class JointReplyAndroidTest {
         val current=messages.indexOfLast{it.role=="user"}
         assertFalse(CompanionPrompt.REMEMBERING_EMPTY in messages.first().content)
         assertEquals("哎",messages[current].content)
-        assertEquals("system",messages[current-1].role)
-        assertTrue(CompanionPrompt.REMEMBERING_EMPTY in messages[current-1].content)
+        assertEquals("assistant",messages[current-1].role)
+        assertEquals(1,messages.indexOfFirst{CompanionPrompt.REMEMBERING_EMPTY in it.content})
         assertFalse(messages.any{"[手机保存的经历]" in it.content})
     }
 
@@ -310,6 +310,28 @@ class JointReplyAndroidTest {
         val tools=MemoryTools(repo,turn,"合成原话",refs,recordTool={mapOf("success" to false,"error" to "reserve_only")},recordNeedsExperience=true,active={true})
         val guide=ConservativeTokens.tokens(com.google.gson.Gson().toJson(CompanionRecord.definition(turn.userMessageId,true)))
         assertTrue("the reserved budget must cover the definition the request actually carries",tools.reservedTokens()>=guide)
+    }
+
+    @Test fun firstPacketCheckIncludesFollowGuideWithoutInnerCandidates(){
+        runBlocking {
+        CompanionRepository(store).setPolicy("a",true,"test")
+        val ledger=ChatLedger(store);val turn=ledger.begin("a","合成问候","synthetic")
+        val refs=repo.references("a","合成问候",turn.userMessageId)
+        val tools=MemoryTools(repo,turn,"合成问候",refs){true}
+        val base=(CompanionPrompt.build(Friend("a","合成甲","只属于角色设定的简介"),RolePrompts(),emptyList(),"合成问候",
+            refs.valid,currentMessageId=turn.userMessageId) as PromptBuild.Ready).request
+        val cfg=vault.list().single()
+        // 无段后回味候选时，首包容量检查也要计入追问说明：找到刚好装下裸包的窗口。
+        var lo=0;var hi=4_000_000
+        while(lo<hi){val mid=(lo+hi)/2;if(tools.initialCapacityFailure(cfg.copy(contextTokens=mid),base)==null)hi=mid else lo=mid+1}
+        val tight=cfg.copy(contextTokens=lo)
+        assertNull(tools.initialCapacityFailure(tight,base))
+        val guided=CompanionPrompt.withFollowGuide(base,true)
+        assertEquals(CompanionPrompt.dynamicInsertIndex(base.messages),guided.messages.indexOfFirst{it.content==FollowupTail.INSTRUCTION})
+        assertNotNull("追问说明撑包必须被首包检查拦住",tools.initialCapacityFailure(tight,guided))
+        assertNull(tools.initialCapacityFailure(tight.copy(contextTokens=lo+ConservativeTokens.tokens(FollowupTail.INSTRUCTION)+8192),guided))
+        ledger.cancel(turn.id,turn.attempt)
+        }
     }
 
     @Test fun adaptiveReplyAlsoDropsTheToneReference()=runBlocking {        repo.saveMemoryRules(MemoryRules(adaptiveContext=true))

@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -182,6 +183,36 @@ class ReplyAccountingTest {
         assertTrue(runCatching{ReviewBatchModel.parse(emptyBatch(rows.take(1)),batch,rows,emptyList(),200000)}.isFailure)
         assertTrue(runCatching{ReviewBatchModel.parse(emptyBatch(rows).replace("\"source\":1","\"source\":2"),batch,rows,emptyList(),200000)}.isFailure)
         assertEquals(2,ReviewBatchModel.parse(emptyBatch(rows),batch,rows,emptyList(),200000).records.size)
+    }
+    @Test fun markdownJsonFenceIsUnwrappedWhileMalformedJsonStillFailsSyntax():Unit=runBlocking{
+        val rows=items(2)
+        val valid=emptyBatch(rows)
+        assertEquals(2,ReviewBatchModel.parse("```json\n$valid\n```",batch,rows,emptyList(),200000).records.size)
+        assertEquals(2,ReviewBatchModel.parse("```JSON\r\n$valid\r\n```",batch,rows,emptyList(),200000).records.size)
+        assertEquals(2,ReviewBatchModel.parse("```\n$valid\n```",batch,rows,emptyList(),200000).records.size)
+        for(bad in listOf(
+            "```json\n$valid",
+            "结果如下：\n```json\n$valid\n```",
+            "```json\n```",
+            "```json\n{\"records\":[{\"source\":1,\"record\":null},{\"source\":2,\"record\":{\"learning\":{\"id\":\"x\"}}\n```",
+        )){
+            assertThrows(JsonParseException::class.java){ReviewBatchModel.parse(bad,batch,rows,emptyList(),200000)}
+        }
+        var calls=0
+        val fencedOnce=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+            calls++;return TextChatResult.Success("```json\n$valid\n```")
+        }}
+        assertEquals(2,review(fencedOnce,rows){true}.size)
+        assertEquals(1,calls)
+        var recoveryCalls=0
+        var sawSyntaxFeedback=false
+        val recoverFenced=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+            recoveryCalls++
+            if(recoveryCalls==2)sawSyntaxFeedback=request.messages.any{"JSON_SYNTAX" in it.content}
+            return TextChatResult.Success(if(recoveryCalls==1)"{\"records\":[{\"source\":1,\"record\":null},{\"source\":2,\"record\":{\"learning\":{\"id\":\"x\"}}]}" else "```json\n$valid\n```")
+        }}
+        assertEquals(2,review(recoverFenced,rows){true}.size)
+        assertEquals(2,recoveryCalls);assertTrue(sawSyntaxFeedback)
     }
     @Test fun invalidBatchIsRetriedAsAWholeRatherThanMarkedDone():Unit=runBlocking{
         val rows=items();var calls=0

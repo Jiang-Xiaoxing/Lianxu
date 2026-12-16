@@ -103,6 +103,10 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     internal fun matchesCached(config:ModelConfig):Boolean=AppMutationGate.read {
         ModelVaultCache.peek(namespace,directory.canonicalPath)?.configs?.any{it==config}==true
     }
+    /** Non-decrypting snapshot peek (null when the cache was invalidated). */
+    internal fun cachedConfigs():List<ModelConfig>?=AppMutationGate.read {
+        ModelVaultCache.peek(namespace,directory.canonicalPath)?.configs
+    }
     fun list():List<ModelConfig> = AppMutationGate.read { snapshot().configs.toList() }
     internal fun hasReadError():Boolean = AppMutationGate.read { snapshot().readError }
     fun secret(id:String)=AppMutationGate.read { snapshot().secrets[id]?.also{Diagnostics.registerSecret(it)} ?: read(id).getString("key").also{Diagnostics.registerSecret(it)} }
@@ -110,9 +114,12 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         Diagnostics.registerSecret(secret)
         require(ConfigRules.validate(config,secret)==null)
         writeAt(directory,config,secret)
+        ModelVaultCache.configChanged(namespace,config.id)
         ModelVaultCache.invalidate(namespace)
         // New configurations require an explicit purpose selection; an embedding must not become chat by saving it.
     }
+    /** Per-config edit/stamp generation; editing or switching an unrelated config never changes it. */
+    fun configVersion(id:String):Long = AppMutationGate.read { ModelVaultCache.configVersion(namespace,id) }
     private fun writeAt(destination:File,config:ModelConfig,secret:String){
         Diagnostics.registerSecret(secret)
         destination.mkdirs()
@@ -126,6 +133,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         keyStore.deleteEntry(alias(id)); AtomicFile(file(id)).delete()
         val selections=ModelPurpose.entries.associateWith{purposeId(it)}
         selections.filterValues{it==id}.keys.forEach{setPurpose(it, "")}
+        ModelVaultCache.configChanged(namespace,id)
         ModelVaultCache.invalidate(namespace)
     }
     // Existing default-id is read as the chat purpose until first explicit purpose write.
@@ -197,6 +205,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     internal fun finishRestore(prepared:Prepared){
         check(isActive(prepared)==true){"密钥记录尚未完成切换"}
+        ModelVaultCache.allConfigsChanged(namespace)
         ModelVaultCache.invalidate(namespace)
         // Cleanup is best-effort after publication. Failure cannot turn a successful restore into failure.
         runCatching{

@@ -70,4 +70,39 @@ class RecallReceiptGroupTest {
         assertEquals("batch",ChatToolJournal.start(call.copy(name="agent_history_search"),2,"","batch").recallGroup)
         assertNull(ChatToolJournal.start(call.copy(name="agent_history_read"),2,"","batch").recallGroup)
     }
+    @Test fun aSkippedRepeatNeverPollutesTheRealHitOfTheSameGroup(){
+        val hit=row("hit")
+        val skipped=ChatToolJournal.result(row("dup",state="running"),mapOf("success" to true,"status" to "already_checked","query_duplicate" to true))
+        assertEquals(ChatToolActivity.SKIPPED,skipped.state)
+        val group=recallReceiptGroups(listOf(hit,skipped)).getValue("hit")
+        assertEquals("想起来了",group.label())
+        assertTrue("同组真实命中仍然算成功",group.succeeded);assertFalse(group.hasFailure)
+        // 只有跳过时照实说跳过，不冒充成功。
+        val alone=recallReceiptGroups(listOf(skipped)).getValue("dup")
+        assertEquals("没有重复查",alone.label());assertFalse(alone.succeeded);assertFalse(alone.hasFailure)
+        assertEquals(RecallDisplayOutcome.SKIPPED,skipped.recallOutcome())
+        assertEquals("",skipped.detail)
+    }
+    @Test fun aStoppedCallIsReportedAsTheBoundaryAndKeepsTheRealHit(){
+        val stopped=ChatToolJournal.result(row("stop",state="running"),mapOf("success" to true,"recall_stopped" to true,"reason" to "PERMISSION_DENIED"))
+        assertEquals(ChatToolActivity.STOPPED,stopped.state)
+        assertEquals("已到回查边界",recallReceiptGroups(listOf(stopped)).getValue("stop").label())
+        val mixed=recallReceiptGroups(listOf(row("hit"),stopped)).getValue("hit")
+        assertEquals("想起来了",mixed.label());assertTrue(mixed.succeeded)
+        // 边界与真失败同时存在时，只把真失败算作失败，结论按真实读到的说。
+        val realFailure=row("bad",state="failed")
+        val mixedFailure=recallReceiptGroups(listOf(realFailure,stopped)).getValue("bad")
+        assertEquals("没找到",mixedFailure.label());assertTrue(mixedFailure.hasFailure)
+        assertEquals(RecallDisplayOutcome.NOT_FOUND,realFailure.recallOutcome())
+    }
+    @Test fun aWithdrawnMemoryReceiptIsNotACountOfNewWrites(){
+        val withdrawn=ChatToolActivity("w",1,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="这条已经从记忆里撤掉，原来的聊天仍然保留",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d1",retracts=true,reasoningAt=10,reasoningKnown=true)
+        assertFalse(withdrawn.canOpenMemory)
+        assertEquals("这条不记了",withdrawn.label())
+        assertTrue("撤回后仍在回复下方如实显示",withdrawn.belowReply())
+        val receipt=ReplyReceipt(emptyList(),listOf(withdrawn),emptyList(),emptyList())
+        assertEquals("这条不记了",receipt.summary)
+        assertEquals(0,receipt.saved)
+    }
 }

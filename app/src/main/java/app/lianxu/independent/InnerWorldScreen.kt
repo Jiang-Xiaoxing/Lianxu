@@ -47,7 +47,6 @@ internal class LearningNavigation(
 internal class MemoryNavigation(
     val detailId: MutableState<String?>,
     val mode: MutableState<String>,
-    val maintenanceOpen: MutableState<Boolean>,
     val directMaintenance: Boolean
 ) {
     val inDetail get() = detailId.value != null || mode.value != "browse"
@@ -59,9 +58,8 @@ internal class MemoryNavigation(
 @Composable private fun rememberMemoryNavigation(openMaintenance: Boolean): MemoryNavigation {
     val direct = rememberSaveable { openMaintenance }
     val detail = rememberSaveable { mutableStateOf<String?>(null) }
-    val mode = rememberSaveable { mutableStateOf("browse") }
-    val maintenance = rememberSaveable { mutableStateOf(direct) }
-    return remember { MemoryNavigation(detail, mode, maintenance, direct) }
+    val mode = rememberSaveable { mutableStateOf(if (direct) "manage" else "browse") }
+    return remember { MemoryNavigation(detail, mode, direct) }
 }
 
 @Composable internal fun InnerWorldScreen(vm: AppState, entryPage: String = vm.page) {
@@ -111,7 +109,7 @@ internal class MemoryNavigation(
                                 else if(LocalWeatherSky.granted(context))setWeather(true)
                                 else permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
                             }}
-                            1 -> IconButton({
+                            1 -> SoftIconButton({
                                 learning.searching.value = !learning.searching.value
                                 if (!learning.searching.value) learning.query.value = ""
                             }, Modifier.testTag("learning-open-search").semantics { contentDescription = "搜索学习" }) {
@@ -124,7 +122,7 @@ internal class MemoryNavigation(
                 WorldTabs(tabs)
             }
         }
-        PageTabContent(tabs, enabled = !detail && !memory.maintenanceOpen.value, retainedNeighbours = 2) { page ->
+        PageTabContent(tabs, enabled = !detail, retainedNeighbours = 2) { page ->
             when (page) {
                 0 -> key(friend.id){RelationshipScreen(vm,weather?.sky,animateWeather=canShow)}
                 1 -> LearningRecordsScreen(vm, learning)
@@ -156,22 +154,9 @@ internal class MemoryNavigation(
 }
 
 @Composable private fun MemoryMenu(memory: MemoryNavigation) {
-    var open by remember { mutableStateOf(false) }
-    val attention = memory.reviews.value.any { !it.acknowledged } || memory.budget.value?.overGoal == true
-    Box {
-        TextButton({ open = true }) { Text(if (attention) "更多 •" else "更多") }
-        DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text("总结记忆与维护") }, {
-                open = false
-                memory.maintenanceOpen.value = true
-            }, modifier = Modifier.testTag("memory-maintenance"))
-            if (memory.candidates.value.isNotEmpty()) {
-                DropdownMenuItem({ Text("待核对 ${memory.candidates.value.size} 条") }, {
-                    open = false
-                    memory.mode.value = "candidates"
-                }, modifier = Modifier.testTag("memory-candidates"))
-            }
-        }
+    val attention = memory.reviews.value.any { !it.acknowledged } || memory.budget.value?.overGoal == true || memory.candidates.value.isNotEmpty()
+    SoftTextButton(onClick = { memory.mode.value = "manage" }, modifier = Modifier.testTag("memory-maintenance")) {
+        Text(if (attention) "管理 •" else "管理")
     }
 }
 
@@ -183,7 +168,7 @@ internal class MemoryNavigation(
     LaunchedEffect(role,revision){cutoff=vm.companion.visibleLegacyCutoff(role)}
     val scope=rememberCoroutineScope()
     Box{
-        IconButton({open=true},Modifier.testTag("mood-menu").semantics{contentDescription="心情选项"}){Text("···",color=Muted)}
+        SoftIconButton({open=true},Modifier.testTag("mood-menu").semantics{contentDescription="心情选项"}){Text("···",color=Muted)}
         DropdownMenu(open,{open=false}){
             DropdownMenuItem(text={Text("同步当地天气")}, trailingIcon={LianxuInkSwitch(enabled,null)},
                 onClick={open=false;toggle()},modifier=Modifier.testTag("mood-weather-toggle"))
@@ -206,8 +191,8 @@ internal class MemoryNavigation(
                     legacy.state.moments.forEach{Text(RelationMomentText.sentence(it,null),style=MaterialTheme.typography.bodySmall)}
                     if(legacy.attributionIncomplete)Text(RelationshipPrompt.UNVERIFIED_STATUS,color=Muted)
                 }
-            },confirmButton={TextButton({show=false}){Text("关闭")}},dismissButton={
-                TextButton({scope.launch{vm.companion.hideLegacyInner(role,true);cutoff=null;show=false}}){Text("隐藏旧档")}
+            },confirmButton={SoftTextButton({show=false}){Text("关闭")}},dismissButton={
+                SoftTextButton({scope.launch{vm.companion.hideLegacyInner(role,true);cutoff=null;show=false}}){Text("隐藏旧档")}
             })
         }
     }

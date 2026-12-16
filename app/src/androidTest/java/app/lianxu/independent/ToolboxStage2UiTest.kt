@@ -64,9 +64,9 @@ class ToolboxStage2UiTest {
         ui.onNodeWithTag("net-switch-read").performClick()
         ui.waitUntil(5000){registry.snapshot().read!=wasRead}
         shot("02-network")
-        ui.onNodeWithText("她会怎么用").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("静态正文读不到时，她可以临时打开公开网页，读取渲染后的文字。").performScrollTo().assertIsDisplayed()
-        shot("03-examples")
+        ui.onNodeWithText("静态正文读不到时，临时打开公开网页读取").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("仅读取公开内容",substring=true).performScrollTo().assertIsDisplayed()
+        shot("03-browser-scope")
         ui.onNodeWithTag("net-search-config").performScrollTo().performClick()
         for(provider in listOf("bocha","tavily")){
             ui.onNodeWithTag("net-provider-"+provider).performClick()
@@ -197,16 +197,16 @@ class ToolboxStage2UiTest {
         waitEnabled("net-search-config")
         waitEnabled("net-switch-search")
 
-        ui.onNodeWithText("第一步 · 配置搜索密钥").assertIsDisplayed()
-        ui.onNodeWithText("第二步 · 开启她能用的能力").assertIsDisplayed()
-        ui.onNodeWithText("优先直接打开链接读完整正文").assertIsDisplayed()
+        ui.onNodeWithText("查资料").assertIsDisplayed()
+        ui.onNodeWithTag("net-switch-browser").assertIsDisplayed()
+        ui.onNodeWithTag("net-switch-read").assertIsDisplayed()
         ui.onNodeWithText("未读原文",substring=true).assertDoesNotExist()
         ui.onNodeWithTag("net-search-status",useUnmergedTree=true).assertTextEquals("待填写")
 
         val keyBounds=ui.onNodeWithTag("net-search-config").getUnclippedBoundsInRoot()
         val switchBounds=ui.onNodeWithTag("net-switch-search").getUnclippedBoundsInRoot()
-        assertTrue("net-search-config ($keyBounds) must appear above net-switch-search ($switchBounds)",
-            keyBounds.bottom <= switchBounds.top)
+        assertTrue("net-search-config ($keyBounds) should be immediately below net-switch-search ($switchBounds)",
+            switchBounds.bottom <= keyBounds.top && keyBounds.bottom <= ui.onNodeWithTag("net-switch-read").getUnclippedBoundsInRoot().top)
         captureFullScreen("network-page-top-key")
 
         ui.onNodeWithTag("net-search-config").performClick()

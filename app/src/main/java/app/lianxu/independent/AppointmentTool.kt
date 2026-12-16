@@ -30,10 +30,11 @@ internal object AppointmentTool {
         invalid(if(e.message=="CONTACT_TIME_IN_PAST") "when 不能早于当前时间" else "when 格式无效，请填写明确的未来时间，如 10分钟后")
     }
 
-    suspend fun run(repo:ProcessingRepository,turn:ChatTurn,args:JSONObject,time:Long,resolve:(String)->String?,stagedIds:Collection<String> = emptySet(),active:()->Boolean):Map<String,Any> =repo.tx{db->
+    suspend fun run(repo:ProcessingRepository,turn:ChatTurn,args:JSONObject,time:Long,resolve:(String)->String?,stagedIds:Collection<String> = emptySet(),policyVersion:Long?=null,active:()->Boolean):Map<String,Any> =repo.tx{db->
         check(active())
         val role=turn.friendId
-        check(db.rawQuery("SELECT 1 FROM companion_state WHERE role=? AND policy='enabled'",arrayOf(role)).use{it.moveToFirst()})
+        if(policyVersion==null)check(db.rawQuery("SELECT 1 FROM companion_state WHERE role=? AND policy='enabled'",arrayOf(role)).use{it.moveToFirst()})
+        else check(db.rawQuery("SELECT 1 FROM companion_state WHERE role=? AND policy='enabled' AND policy_version=?",arrayOf(role,policyVersion.toString())).use{it.moveToFirst()})
         val action=args.optString("action")
         val pending="role=? AND state IN ('queued','running','failed') AND r_number IS NOT NULL"
         if(action=="list"){

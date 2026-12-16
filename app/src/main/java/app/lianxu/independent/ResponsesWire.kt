@@ -244,7 +244,7 @@ internal object ResponsesWire {
     }
 
     /** A complete Responses object (also the shape the stream transport assembles from its terminal event). */
-    fun parse(raw: String, key: String, allowedTools: Set<String>, retainContinuation: Boolean, outputLimit: Int?, observeVoice: () -> Unit): TextChatResult {
+    fun parse(raw: String, key: String, allowedTools: Set<String>, retainContinuation: Boolean, outputLimit: Int?, observeVoice: () -> Unit, allowUnknownTools: Boolean = false): TextChatResult {
         val response = JSONObject(raw)
         val status = if (response.isNull("status")) "" else response.optString("status").trim()
         when (status) {
@@ -336,7 +336,8 @@ internal object ResponsesWire {
             if (allowedTools.isEmpty()) return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
             if (calls.size > 8) return TextChatResult.Failure(ChatFailure.FORMAT)
             val idPattern = Regex("[A-Za-z0-9_-]{1,160}")
-            if (calls.any { it.name !in allowedTools || !it.id.matches(idPattern) || it.arguments.length > 16000 || it.arguments.contains(key) || runCatching { JSONObject(it.arguments) }.isFailure })
+            val multiCall = calls.size > 1 && allowUnknownTools
+            if (calls.any { (it.name.isBlank() || it.name.length > 160) || (!multiCall && it.name !in allowedTools) || !it.id.matches(idPattern) || it.arguments.length > 16000 || it.arguments.contains(key) || runCatching { JSONObject(it.arguments) }.isFailure })
                 return TextChatResult.Failure(ChatFailure.FORMAT)
             if (calls.map { it.id }.distinct().size != calls.size) return TextChatResult.Failure(ChatFailure.FORMAT)
             if (text.contains(key) || text.contains("<think>", true) || text.length > 100000) return TextChatResult.Failure(ChatFailure.FORMAT)
@@ -347,7 +348,8 @@ internal object ResponsesWire {
             } else null
             return TextChatResult.Success(text, calls, continuation, displayReasoning)
         }
-        if (text.contains("<think>", true) || text.isBlank() || text.length > 100000 || text.contains(key)) return TextChatResult.Failure(ChatFailure.FORMAT)
+        if (text.contains("<think>", true) || text.length > 100000 || text.contains(key)) return TextChatResult.Failure(ChatFailure.FORMAT)
+        if (text.isBlank()) return TextChatResult.Failure(ChatFailure.FORMAT, emptyNormalCompletion = status == "completed")
         return TextChatResult.Success(text, displayReasoning = displayReasoning)
     }
 }

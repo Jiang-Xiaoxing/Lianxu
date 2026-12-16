@@ -107,7 +107,16 @@ class ChatReplyStreamingUiTest {
         File(dir,"$name.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
         bitmap.recycle()
     }
-    @After fun release(){allowBody.complete(Unit);finish.complete(Unit)}
+    @After fun release() {
+        // Let the last writes finish before MockChatFixture removes this test's database.
+        ui.mainClock.autoAdvance = true
+        allowBody.complete(Unit)
+        finish.complete(Unit)
+        val job = if (streamingJob.isCompleted) kotlinx.coroutines.runBlocking { streamingJob.await() } else null
+        if (::vm.isInitialized) ui.waitUntil(20000) {
+            (job == null || job.isCompleted) && vm.friends.none { vm.isReplying(it.id) }
+        }
+    }
     private fun returnToList() {
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("friend-row-seed-lin").assert(hasAnyDescendant(hasText("对方正在输入")) or hasText("对方正在输入"))
@@ -157,7 +166,7 @@ class ChatReplyStreamingUiTest {
             assertTrue("字形内需要多个真实中间帧",glyphSamples.size>=6)
         } finally { ui.mainClock.autoAdvance=true }
         ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        ui.onNodeWithTag("chat-title").assertTextContains("对方正在输入",substring=true)
+        assertTypingHeader("seed-lin")
         allowBody.complete(Unit);finish.complete(Unit)
         ui.waitUntil(20000){!vm.chatSending}
         ui.onNodeWithTag("back").performClick()
@@ -168,10 +177,11 @@ class ChatReplyStreamingUiTest {
     @Test fun listTypingRestoresNameOnFailure() {
         failReply=true; start(); returnToList()
         ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
+        assertTypingHeader("seed-lin")
         allowBody.complete(Unit)
         ui.waitUntil(20000){!vm.isReplying("seed-lin")}
         assertRoleTitle("seed-lin")
+        ui.onNodeWithTag("chat-status").assertDoesNotExist()
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("replying-label",useUnmergedTree=true).assertDoesNotExist()
     }
@@ -192,6 +202,11 @@ class ChatReplyStreamingUiTest {
     private fun assertRoleTitle(role: String) {
         val title = ui.onNodeWithTag("chat-title").assertTextEquals(vm.friends.first { it.id == role }.name)
         verifyTextSize(title, 22)
+    }
+
+    private fun assertTypingHeader(role: String) {
+        assertRoleTitle(role)
+        ui.onNodeWithTag("chat-status").assertTextEquals("对方正在输入…")
     }
 
     private fun verifySweep(node: SemanticsNodeInteraction, surface: String) {
@@ -242,9 +257,10 @@ class ChatReplyStreamingUiTest {
             verifySweep(listLabel, "list")
             ui.runOnUiThread { vm.open("chat", "seed-lin") }
             ui.mainClock.advanceTimeBy(pageSettleMs)
-            val title = ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
-            verifyTextSize(title, 18)
-            verifySweep(title, "header")
+            assertTypingHeader("seed-lin")
+            val status = ui.onNodeWithTag("chat-status")
+            verifyTextSize(status, 12)
+            verifySweep(status, "header")
         } finally { ui.mainClock.autoAdvance = true }
         allowBody.complete(Unit)
         finish.complete(Unit)
@@ -259,7 +275,7 @@ class ChatReplyStreamingUiTest {
         assertRoleTitle(other)
         ui.runOnIdle { assertTrue(vm.send("第二段合成对话")) }
         ui.waitUntil(10000) { vm.activeId == other && vm.chatReplyStarted }
-        ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
+        assertTypingHeader(other)
         ui.onNodeWithTag("back").performClick()
         ui.onAllNodesWithTag("replying-label",useUnmergedTree=true).assertCountEquals(2)
         ui.runOnIdle { vm.stopReply("seed-lin") }
@@ -269,7 +285,7 @@ class ChatReplyStreamingUiTest {
         assertRoleTitle("seed-lin")
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("friend-row-$other").performClick()
-        ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
+        assertTypingHeader(other)
         ui.runOnIdle { vm.stopReply(other) }
         ui.waitUntil(15000){vm.turns.filter{it.friendId in setOf(other,"seed-lin")}.all{it.state==TurnState.SUPERSEDED}}
         assertRoleTitle(other)
@@ -282,6 +298,7 @@ class ChatReplyStreamingUiTest {
         ui.onNodeWithTag("friend-row-seed-lin").performClick()
         ui.runOnIdle { vm.stopReply("seed-lin") }
         assertRoleTitle("seed-lin")
+        ui.onNodeWithTag("chat-status").assertDoesNotExist()
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("replying-label",useUnmergedTree=true).assertDoesNotExist()
     }

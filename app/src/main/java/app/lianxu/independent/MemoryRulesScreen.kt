@@ -99,9 +99,9 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
     MaterialTheme(colorScheme=colors){
         Column(Modifier.fillMaxSize().background(colors.background).testTag("memory-rules-page")){
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
-                IconButton({vm.back()},modifier=Modifier.testTag("back").semantics{contentDescription="返回"}){ControlIcon("back",colors.onSurface)}
+                SoftIconButton({vm.back()},modifier=Modifier.testTag("back").semantics{contentDescription="返回"}){ControlIcon("back",colors.onSurface)}
                 Text("记忆规则",Modifier.weight(1f),color=colors.onSurface,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                IconButton({help=true},modifier=Modifier.testTag("rules-info").semantics{contentDescription="规则说明"}){
+                SoftIconButton({help=true},modifier=Modifier.testTag("rules-info").semantics{contentDescription="规则说明"}){
                     Box(Modifier.size(30.dp).border(1.dp,colors.outlineVariant,CircleShape),contentAlignment=Alignment.Center){Text("i",color=colors.onSurfaceVariant)}
                 }
             }
@@ -142,7 +142,7 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                         Row(Modifier.fillMaxWidth().heightIn(min=52.dp).padding(horizontal=15.dp),
                             verticalAlignment=Alignment.CenterVertically) {
                             Text(CountField.Related.title, Modifier.weight(1f), color=colors.onSurface, fontSize=15.sp)
-                            Text("按剩余空间自动分配", color=colors.onSurfaceVariant, fontSize=13.sp)
+                            Text("最多自动带入 15 条相关记忆", color=colors.onSurfaceVariant, fontSize=13.sp)
                         }
                     } else CountRow(CountField.Related,r,!busy){failure="";editor=it}
                     RuleDivider()
@@ -163,7 +163,7 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                     .testTag(if(showHelp)"rules-info-sheet" else "rules-${field?.key}-sheet"),verticalArrangement=Arrangement.spacedBy(16.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Text(if(showHelp)"规则说明" else field?.title.orEmpty(),Modifier.weight(1f),color=colors.onSurface,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                        IconButton({close()},enabled=!busy,modifier=Modifier.testTag("rules-close").semantics{contentDescription="关闭"}){
+                        SoftIconButton({close()},enabled=!busy,modifier=Modifier.testTag("rules-close").semantics{contentDescription="关闭"}){
                             Box(Modifier.size(32.dp).background(colors.background,CircleShape),contentAlignment=Alignment.Center){Text("×",fontSize=20.sp,color=colors.onSurface)}
                         }
                     }
@@ -171,7 +171,7 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                         Text("所有角色共用这套规则，各自的记忆独立保存。修改立即生效，无需联网。",color=colors.onSurfaceVariant)
                         Text("总结只将原话移出近期上下文，聊天记录随时可看。",color=colors.onSurfaceVariant)
                         Text("固定轮数按你设定的轮数分批总结。容量不足时会提示，核心记忆会完整保留。",color=colors.onSurfaceVariant)
-                        Text("切换为「自适应容量」后，短消息能保留更多轮。近期对话占到模型可用空间的 80% 时，会自动整理回 60%。若模型单价较高，可在模型设置里将上下文上限设为 64K 或 128K。",color=colors.onSurfaceVariant)
+                        Text("切换为「自适应容量」后，短消息能保留更多轮。自适应最多自动带入 15 条相关记忆；近期对话达到约 64 轮或活跃上限 80% 时，后台会自动整理回约 48 轮、60%，模型其余空间留给长文与查资料。",color=colors.onSurfaceVariant)
                         Text("心情与关系回顾按停聊时间和对话份量自动整理，也可以设为仅手动，在心情页点「现在整理」。",color=colors.onSurfaceVariant)
                         RuleButton("知道了",true,Modifier.testTag("rules-info-done")){close()}
                     } else if(field!=null && rules!=null) CountEditor(field,rules,busy,failure,::save)
@@ -321,7 +321,7 @@ private fun ramp(t: Float, start: Float, end: Float) = rulesEasing.transform(((t
 }
 @Composable private fun RuleButton(label:String,enabled:Boolean,modifier:Modifier,onClick:()->Unit){
     val green=if(Paper.luminance()<0.5f)Color(0xFF496F53) else MaterialTheme.colorScheme.primary
-    Button(onClick,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(14.dp),
+    SoftButton(onClick,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(14.dp),
         colors=ButtonDefaults.buttonColors(containerColor=green,contentColor=Color(0xFFFFFDF9))){Text(label)}
 }
 @Composable private fun CountEditor(field:CountField,r:MemoryRules,busy:Boolean,failure:String,save:(MemoryRules)->Unit){

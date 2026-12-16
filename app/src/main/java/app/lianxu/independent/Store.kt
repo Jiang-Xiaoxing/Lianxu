@@ -8,7 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 28) {
+class Store(context: Context, name: String = AppServices.databaseName) :
+    SQLiteOpenHelper(context, name, null, 28), java.io.Closeable {
     companion object {
         internal const val DRAFT_GENERATION = "chat-draft-generation:"
         internal fun replaceDraftGeneration(db:SQLiteDatabase,role:String){
@@ -246,6 +247,50 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             seedOpening(db,id,p.opening);db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }}
+    internal suspend fun roleCards(): Map<String, RoleCard> = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery("SELECT key,value FROM preferences WHERE key GLOB 'role-card:*'", null).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0).removePrefix(RoleCardStore.PREFIX), RoleCardStore.decode(c.getString(1))) }
+        }
+    }
+    /**
+     * 名片落库：先把老角色的旧 bio 迁入 characterDefinition（用户原人设 100% 不变），
+     * 再写名片；简介非空时同步 friends.bio，保证首页列表与单角色导出一致。
+     */
+    internal suspend fun saveRoleCard(id: String, card: RoleCard) = withContext(Dispatchers.IO) { AppMutationGate.read {
+        val db = writableDatabase; db.beginTransaction()
+        try {
+            val (bio, legacyPrompt) = db.rawQuery("SELECT bio, prompt FROM friends WHERE id=?", arrayOf(id)).use {
+                if (it.moveToFirst()) it.getString(0) to it.getString(1) else null to null
+            }.let { pair ->
+                if (pair.first == null) error("角色已不存在，请返回列表。")
+                pair.first.orEmpty() to pair.second.orEmpty()
+            }
+            val promptsKey = RolePromptStore.key(id)
+            val prompts = db.rawQuery("SELECT value FROM preferences WHERE key=?", arrayOf(promptsKey)).use {
+                if (it.moveToFirst()) RolePromptStore.decode(it.getString(0)) else RolePrompts()
+            }
+            val migrating = prompts.characterDefinition.isBlank() && (bio.isNotBlank() || legacyPrompt.isNotBlank())
+            val adopted = if (migrating) RoleCardStore.adoptLegacyBio(bio, prompts, legacyPrompt) else prompts
+            // 合并超限：只保存名片本身，保留旧 bio 与旧 prompt，绝不覆盖破坏原人设。
+            val migrationOverflow = migrating && adopted == prompts
+            if (!migrationOverflow) db.insertWithOnConflict("preferences", null, ContentValues().apply {
+                put("key", promptsKey); put("value", RolePromptStore.encode(adopted))
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            val normalized = card.normalized()
+            val key = RoleCardStore.key(id)
+            if (normalized.isEmpty) db.delete("preferences", "key=?", arrayOf(key))
+            else db.insertWithOnConflict("preferences", null, ContentValues().apply {
+                put("key", key); put("value", RoleCardStore.encode(normalized))
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            if (normalized.summary.isNotBlank() && !migrationOverflow) {
+                db.compileStatement("UPDATE friends SET bio=? WHERE id=?").use { statement ->
+                    statement.bindAllArgsAsStrings(arrayOf(normalized.summary, id))
+                    check(statement.executeUpdateDelete() == 1)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    } }
     suspend fun setPreference(key: String, value: String) = withContext(Dispatchers.IO) {
         writableDatabase.insertWithOnConflict("preferences",null,ContentValues().apply { put("key",key); put("value",value) },SQLiteDatabase.CONFLICT_REPLACE)
     }

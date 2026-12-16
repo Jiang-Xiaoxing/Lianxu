@@ -123,7 +123,11 @@ class OrderedChatReplyTest {
         assertEquals(result.text,fromPreviousRound.spoken)
         val conflicted=ReplyDelivery()
         conflicted.update("已经发表\n\n待定");conflicted.acknowledge(1)
-        assertNull(conflicted.finishOrdered(parts));assertEquals("已经发表",conflicted.stop())
+        val kept = listOf(text("已经发表")) + parts
+        assertEquals(kept,conflicted.finishOrdered(parts))
+        assertEquals(kept.map { it.text },conflicted.bubbles)
+        assertEquals(1,conflicted.visible)
+        assertEquals("已经发表",conflicted.stop())
     }
     @Test fun repeatedTextHasIndependentAudioAndPlainReplyStillSplitsNormally(){
         val turn=ChatTurn("t","r",1,2,TurnState.COMPLETED,1,"m",null)
@@ -134,5 +138,30 @@ class OrderedChatReplyTest {
         val delivery=ReplyDelivery().also{it.update(raw,final=true)}
         assertEquals(ChatBubbleSegments.forMessage(raw,false),delivery.bubbles)
         assertEquals(segments,delivery.bubbles)
+    }
+
+    @Test fun spokenLineBreaksFoldToOneSpaceButTextKeepsThemAndDecodeStaysExact() {
+        assertEquals(OrderedChatReply.Parsed(listOf(voice("第一句 第二句")),null),
+            OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"第一句\n第二句"}]}"""))
+        assertEquals(OrderedChatReply.Parsed(listOf(voice("甲 乙")),null),
+            OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"甲\r\n\r\n  乙"}]}"""))
+        assertEquals(OrderedChatReply.Parsed(listOf(text("甲\n乙"),voice("丙 丁")),null),
+            OrderedChatReply.parse("""{"segments":[{"type":"text","text":"甲\n乙"},{"type":"voice","text":"丙\n丁"}]}"""))
+        assertEquals(OrderedChatReply.Parsed(listOf(voice("甲 乙")),45),
+            OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"甲\n乙\n[[lx-followup:45]]"}]}"""))
+        val folded=requireNotNull(OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"甲\n乙"}]}""")).parts
+        assertEquals(listOf(voice("甲 乙")),folded)
+        assertEquals(folded,OrderedChatReply.decode(OrderedChatReply.body(folded),OrderedChatReply.encode(folded)))
+    }
+
+    @Test fun spokenFoldStillRejectsOtherControlsBlankAndOverLongText() {
+        for(raw in listOf(
+            """{"segments":[{"type":"voice","text":"甲\t乙"}]}""",
+            """{"segments":[{"type":"voice","text":"甲\u0000乙"}]}""",
+            """{"segments":[{"type":"voice","text":"\n"}]}""",
+            """{"segments":[{"type":"voice","text":"${"长".repeat(150)}\n${"长".repeat(151)}"}]}"""
+        )) assertNull("spoken contract must still hold: $raw",OrderedChatReply.parse(raw))
+        assertEquals(OrderedChatReply.Parsed(listOf(voice("${"长".repeat(149)} ${"长".repeat(150)}")),null),
+            OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"${"长".repeat(149)}\n${"长".repeat(150)}"}]}"""))
     }
 }

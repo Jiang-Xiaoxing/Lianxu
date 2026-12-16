@@ -30,15 +30,15 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 
-@Composable internal fun TheaterEntry(vm:AppState,friend:Friend){
+@Composable internal fun TheaterEntry(vm:AppState,friend:Friend,modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit={Text("剧场")}){
     val enabled by produceState(false,vm.processing.store,friend.id,vm.page,vm.processingRevision){value=ToolboxPreferences.theaterEnabled(vm.processing.store)}
     if(!enabled)return
     val scope=rememberCoroutineScope()
     var opening by remember{mutableStateOf(false)}
     var readFailed by remember{mutableStateOf(false)}
-    if(readFailed)AlertDialog(onDismissRequest={readFailed=false},text={Text("暂时读不到戏台，请重试")},confirmButton={TextButton({readFailed=false}){Text("知道了")}})
+    if(readFailed)AlertDialog(onDismissRequest={readFailed=false},text={Text("暂时读不到戏台，请重试")},confirmButton={SoftTextButton({readFailed=false}){Text("知道了")}})
     var setup by rememberSaveable{mutableStateOf(false)}
-    TextButton({
+    ChatHeaderButton(onClick = {
         opening=true
         scope.launch{
             try{if(vm.theater.session(friend.id)==null)setup=true else vm.open("theater",friend.id)}
@@ -46,7 +46,7 @@ import java.util.UUID
             catch(_:Exception){readFailed=true}
             finally{opening=false}
         }
-    },enabled=!opening,modifier=Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp)){Text("剧场")}
+    }, enabled = !opening, modifier = modifier, content = content)
     if(setup) TheaterSetup(vm,friend,null,{setup=false}){setup=false;vm.open("theater",friend.id)}
 }
 
@@ -100,7 +100,7 @@ import java.util.UUID
         }
     }
     TheaterSheet("小剧场",{if(!saving)dismiss()},footer={
-        Button({
+        SoftButton({
             saving=true
             scope.launch{
                 try{saved(vm.theater.save(friend.id,TheaterSettings(story,persona,memory),existing))}
@@ -112,12 +112,12 @@ import java.util.UUID
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("故事设定",Modifier.weight(1f))
             when {
-                generating!=null->TextButton({generating?.cancel()}){Text("取消")}
+                generating!=null->SoftTextButton({generating?.cancel()}){Text("取消")}
                 original!=null->{
-                    TextButton({story=original.orEmpty();original=null},enabled=!saving){Text("还原")}
-                    TextButton(::extend,enabled=!saving){Text("换一版")}
+                    SoftTextButton({story=original.orEmpty();original=null},enabled=!saving){Text("还原")}
+                    SoftTextButton(::extend,enabled=!saving){Text("换一版")}
                 }
-                else->TextButton(::extend,enabled=!saving){Text("让"+friend.name+"补充")}
+                else->SoftTextButton(::extend,enabled=!saving){Text("让"+friend.name+"补充")}
             }
         }
         TheaterField(story,{story=it},"故事设定",enabled=generating==null && !saving)
@@ -186,12 +186,12 @@ import java.util.UUID
     LaunchedEffect(turns.size,partial){if(turns.isNotEmpty())list.scrollToItem(turns.lastIndex)}
     Column(Modifier.fillMaxSize().background(ChatPageBackground)){
         Row(Modifier.fillMaxWidth().heightIn(min=68.dp).background(ChatBarBackground).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            IconButton(::leave,enabled=!leaving,modifier=Modifier.semantics{contentDescription="返回日常"}){ControlIcon("back",Ink)}
+            SoftIconButton(::leave,enabled=!leaving,modifier=Modifier.semantics{contentDescription="返回日常"}){ControlIcon("back",Ink)}
             Column(Modifier.weight(1f).clickable(enabled=session!=null && job==null && !leaving){sheet="setup"}){
                 Text(friend.name,style=MaterialTheme.typography.titleLarge)
                 Text("小剧场 · 轻点改设定",color=Muted,fontSize=11.sp)
             }
-            TextButton({sheet="end"},enabled=session!=null && job==null && !leaving){Text("结束")}
+            SoftTextButton({sheet="end"},enabled=session!=null && job==null && !leaving){Text("结束")}
         }
         HorizontalDivider(thickness=.5.dp,color=ChatInputBorder)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -214,9 +214,9 @@ import java.util.UUID
                         disabledContainerColor=Paper,cursorColor=ChatSendButton,focusedIndicatorColor=Color.Transparent,
                         unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
                 when{
-                    job!=null->TextButton({job?.cancel()}){Text("停止")}
-                    turns.lastOrNull()?.answer==null && turns.isNotEmpty() && draft.isNullOrBlank()->TextButton({send(turns.last())},enabled=!leaving){Text("重试")}
-                    else->TextButton({send(null)},enabled=session!=null && !draft.isNullOrBlank() && !leaving,colors=ButtonDefaults.textButtonColors(contentColor=ChatSendButton)){Text("发送")}
+                    job!=null->SoftTextButton({job?.cancel()}){Text("停止")}
+                    turns.lastOrNull()?.answer==null && turns.isNotEmpty() && draft.isNullOrBlank()->SoftTextButton({send(turns.last())},enabled=!leaving){Text("重试")}
+                    else->SoftTextButton({send(null)},enabled=session!=null && !draft.isNullOrBlank() && !leaving,colors=ButtonDefaults.textButtonColors(contentColor=ChatSendButton)){Text("发送")}
                 }
             }
         }
@@ -251,14 +251,14 @@ import java.util.UUID
     }
     TheaterSheet("结束小剧场",{if(!saving)dismiss()},footer={
         Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-            OutlinedButton({finish(false)},Modifier.weight(1f),enabled=!saving && summary==null){Text("直接结束")}
-            Button({finish(true)},Modifier.weight(1f),enabled=!saving && summary==null){Text("保存并结束")}
+            SoftOutlinedButton({finish(false)},Modifier.weight(1f),enabled=!saving && summary==null){Text("直接结束")}
+            SoftButton({finish(true)},Modifier.weight(1f),enabled=!saving && summary==null){Text("保存并结束")}
         }
     }){
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("留作回忆（选填）",Modifier.weight(1f))
-            if(summary!=null)TextButton({summary?.cancel()}){Text("取消")}
-            else TextButton({
+            if(summary!=null)SoftTextButton({summary?.cancel()}){Text("取消")}
+            else SoftTextButton({
                 summary=scope.launch{
                     try{error="";note=vm.theaterModel.generate(friend,session,TheaterAction.SUMMARY,"请总结设定和最近可容纳的完整对话片段。",turns)}
                     catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"总结失败，请重试"}finally{summary=null}

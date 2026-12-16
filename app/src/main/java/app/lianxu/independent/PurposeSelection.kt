@@ -28,22 +28,27 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+/**
+ * 模型用途：清单 34、35。
+ * 一页只回答“哪份配置负责哪件事”，聊天气泡样的配置列表只回显结果。
+ * 分组沿用批准稿：聊天与陪伴四项一组，向量模型单列在「更多能力」。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun PurposeSelection(state: ModelConfigState, only: ModelPurpose? = null) {
     var selecting by remember { mutableStateOf<ModelPurpose?>(null) }
     val groups = if (only != null) listOf(listOf(only)) else listOf(
-        listOf(ModelPurpose.CHAT, ModelPurpose.RESEARCH),
-        listOf(ModelPurpose.MEMORY, ModelPurpose.REVIEW),
+        listOf(ModelPurpose.CHAT, ModelPurpose.MEMORY, ModelPurpose.REVIEW, ModelPurpose.RESEARCH),
         listOf(ModelPurpose.EMBEDDING)
     )
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (only == null) Text("所有角色共用下方分工；未单独指定的项会自动顺着上级沿用。",
-            style = MaterialTheme.typography.bodySmall, color = Muted)
+            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = Muted)
         if (only == ModelPurpose.AUX_VISION) {
             val action=remember { InkAction() }
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)
                 .toggleable(state.auxiliaryVision,enabled=!state.busy,role=Role.Switch){action.change(it,state::changeAuxiliaryVision)}
                 .testTag("auxiliary-vision-switch").padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 ToolIcon("eye")
@@ -54,55 +59,13 @@ import androidx.compose.ui.unit.dp
                 LianxuInkSwitch(state.auxiliaryVision,null,enabled=!state.busy,action=action)
             }
         }
-        groups.forEach { group ->
-            val shape=RoundedCornerShape(16.dp)
-            Column(Modifier.fillMaxWidth().clip(shape).background(Paper).border(.5.dp,Line,shape)){
-                group.forEachIndexed { index,purpose ->
-                    if(index>0)HorizontalDivider(Modifier.padding(horizontal=16.dp),thickness=.5.dp,color=Line)
-                    val chosen=state.configs.firstOrNull{it.id==state.purposes[purpose]}
-                    val inheritedFrom=when(purpose){
-                        ModelPurpose.RESEARCH,ModelPurpose.MEMORY->ModelPurpose.CHAT
-                        ModelPurpose.REVIEW->reviewPurposeFor(null,state.purposes[ModelPurpose.MEMORY])
-                        else->null
-                    }
-                    val inherited = if (state.purposes[purpose].isNullOrBlank() && inheritedFrom != null) {
-                        state.configs.firstOrNull { it.id == state.purposes[inheritedFrom] }
-                    } else null
-                    val effective=chosen?:inherited
-                    val sage = ContactTone.Sage.ink
-                    val line = when {
-                        chosen != null -> sage
-                        inherited != null -> sage.copy(alpha = .45f)
-                        else -> Line
-                    }
-                    Row(Modifier.fillMaxWidth().then(if(inherited!=null)Modifier.background(Chrome.copy(alpha=.45f)) else Modifier)
-                        .clickable(enabled=!state.busy,role=Role.Button){selecting=purpose}.testTag("purpose-select-${purpose.key}")
-                        .padding(horizontal=16.dp,vertical=12.dp).height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically){
-                        Spacer(Modifier.width(2.dp).fillMaxHeight().background(line))
-                        Column(Modifier.weight(1f).padding(horizontal=10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                            Text(purpose.rowTitle(),color=Ink,style=MaterialTheme.typography.titleSmall)
-                            Text(when(purpose){
-                                ModelPurpose.CHAT->"日常对话与主动发消息"
-                                ModelPurpose.RESEARCH->"后台搜索与阅读网页"
-                                ModelPurpose.MEMORY->"把长对话整理成长期记忆存档"
-                                ModelPurpose.REVIEW->"停聊后后台回味心境与默契"
-                                ModelPurpose.EMBEDDING->"帮助更准确地翻找旧记忆，不配也能正常用"
-                                ModelPurpose.AUX_VISION->if(state.auxiliaryVision)"用辅助模型看图，再交聊天模型" else "直接把图片发给聊天模型"
-                            },color=Muted,style=MaterialTheme.typography.bodySmall)
-                            if(effective==null)Text("未选择",color=Muted,style=MaterialTheme.typography.bodySmall)
-                            else FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),itemVerticalAlignment=Alignment.CenterVertically){
-                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                                    if(chosen!=null)Spacer(Modifier.size(6.dp).background(sage, CircleShape).testTag("purpose-dot-${purpose.key}"))
-                                    Text(chosen?.name?:if(inheritedFrom==ModelPurpose.MEMORY)"↳ 沿用记忆" else "↳ 沿用聊天",
-                                        color=if(chosen!=null)Ink else sage,fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodySmall)
-                                }
-                                Text(effective.modelId,color=Muted,fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        Text("›",color=Muted)
-                    }
-                }
+        if (only == null) {
+            listOf("聊天与陪伴", "更多能力").forEachIndexed { index, label ->
+                ModelSectionHeader(label)
+                PurposeGroupCard(state, groups[index], selecting = { selecting = it })
             }
+        } else {
+            PurposeGroupCard(state, groups.first(), selecting = { selecting = it })
         }
         if(only==ModelPurpose.AUX_VISION)ToolNotes("聊天模型看不了图时，可以指定辅助视觉模型。","此页即时保存，视频理解也沿用这里的配置。")
     }
@@ -116,10 +79,10 @@ import androidx.compose.ui.unit.dp
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).testTag("purpose-sheet")) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(purpose.rowTitle(), Modifier.weight(1f), color = Ink,
+                    Text(purpose.sheetTitle(), Modifier.weight(1f), color = Ink,
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     val closeInk = Ink
-                    IconButton(onClick = { selecting = null }, modifier = Modifier.size(UiSpace.action)
+                    SoftIconButton(onClick = { selecting = null }, modifier = Modifier.size(UiSpace.action)
                         .testTag("purpose-sheet-close").semantics { contentDescription = "关闭" }) {
                         Box(Modifier.size(32.dp).background(
                             if (dark) Color(0xFF312B25) else Color(0xFFEFE9DF), CircleShape
@@ -163,11 +126,82 @@ import androidx.compose.ui.unit.dp
     }
 }
 
-private fun ModelPurpose.rowTitle()=when(this){
+@Composable private fun PurposeGroupCard(
+    state: ModelConfigState, purposes: List<ModelPurpose>, selecting: (ModelPurpose) -> Unit
+) {
+    val shape = RoundedCornerShape(UiSpace.radius)
+    Column(Modifier.fillMaxWidth().clip(shape).background(Paper).border(.5.dp, Line, shape)) {
+        purposes.forEachIndexed { index, purpose ->
+            if (index > 0) ModelCardDivider(start = 16)
+            PurposeRow(state, purpose) { selecting(purpose) }
+        }
+    }
+}
+
+@Composable private fun PurposeRow(state: ModelConfigState, purpose: ModelPurpose, onOpen: () -> Unit) {
+    val chosen = state.configs.firstOrNull { it.id == state.purposes[purpose] }
+    val inheritedFrom = when (purpose) {
+        ModelPurpose.RESEARCH, ModelPurpose.MEMORY -> ModelPurpose.CHAT
+        ModelPurpose.REVIEW -> reviewPurposeFor(null, state.purposes[ModelPurpose.MEMORY])
+        else -> null
+    }
+    val inherited = if (state.purposes[purpose].isNullOrBlank() && inheritedFrom != null) {
+        state.configs.firstOrNull { it.id == state.purposes[inheritedFrom] }
+    } else null
+    val effective = chosen ?: inherited
+    val value = when {
+        chosen != null -> chosen.name
+        inherited != null -> if (inheritedFrom == ModelPurpose.MEMORY) "↳ 沿用记忆" else "↳ 沿用聊天"
+        else -> "未选择"
+    }
+    val detail = when (purpose) {
+        ModelPurpose.CHAT -> "日常对话与主动发消息"
+        ModelPurpose.RESEARCH -> "后台搜索与阅读网页"
+        ModelPurpose.MEMORY -> "把长对话整理成长期记忆存档"
+        ModelPurpose.REVIEW -> "停聊后后台回味心境与默契"
+        ModelPurpose.EMBEDDING -> "帮助更准确地翻找旧记忆，不配也能正常用"
+        ModelPurpose.AUX_VISION -> if (state.auxiliaryVision) "用辅助模型看图，再交聊天模型" else "直接把图片发给聊天模型"
+    }
+    Row(Modifier.fillMaxWidth()
+        .clickable(enabled = !state.busy, role = Role.Button, onClick = onOpen)
+        .testTag("purpose-select-${purpose.key}").padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        DirectoryBadge(purpose.badge())
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(purpose.rowTitle(), color = Ink, style = MaterialTheme.typography.titleSmall)
+            Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (effective != null && effective.modelId.isNotBlank()) {
+                Text(effective.modelId, color = Muted, fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text(value, Modifier.widthIn(max = 132.dp),
+            color = if (chosen != null) Ink else Muted,
+            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (chosen != null) Spacer(Modifier.size(6.dp).background(ContactTone.Sage.ink, CircleShape).testTag("purpose-dot-${purpose.key}"))
+    }
+}
+
+private fun ModelPurpose.badge()=when(this){
+    ModelPurpose.CHAT->"chat"
+    ModelPurpose.MEMORY->"memory"
+    ModelPurpose.REVIEW->"review"
+    ModelPurpose.RESEARCH->"research"
+    ModelPurpose.EMBEDDING->"embedding"
+    ModelPurpose.AUX_VISION->"purposes"
+}
+
+internal fun ModelPurpose.rowTitle()=when(this){
     ModelPurpose.RESEARCH->"查资料"
-    ModelPurpose.REVIEW->"心情与关系回顾"
+    ModelPurpose.REVIEW->"回顾"
     ModelPurpose.AUX_VISION->"看图模型"
+    ModelPurpose.EMBEDDING->"向量模型"
     else->title.substringBefore("（")
+}
+
+private fun ModelPurpose.sheetTitle()=when(this){
+    ModelPurpose.AUX_VISION->"选择看图模型"
+    else->"选择${rowTitle()}模型"
 }
 
 @Composable private fun PurposeOption(

@@ -9,6 +9,15 @@ class MemoryRecallTest {
         MemoryRecall.Edge(friend,s,sv,t,1,kind,reason,"exact source quote","exact target quote","synthetic-batch")
     private fun select(q:String,rows:List<StoredMemory>,edges:List<MemoryRecall.Edge> = emptyList(),limit:Int=15)=MemoryRecall.select("a",q,rows,edges,limit)
 
+    @Test fun hanScriptAndLatinBoundariesSurviveMixedQueries() {
+        val query = "故宮，藏书 𠀀林 A9"
+        assertEquals(1.0, MemoryRecall.relevance(query, "故宮，藏书 𠀀林 a9"), 0.000001)
+        assertEquals(0.0, MemoryRecall.relevance("故，宮", "故宮"), 0.0)
+        assertTrue(MemoryRecall.relevance("𠀀林", "𠀀林") > 0.0)
+        assertEquals(3, ProcessingRepository.keywordScore("故宮，藏书 A9", "故宮藏书 a9"))
+        assertEquals(0, ProcessingRepository.keywordScore("故，宮", "故宮"))
+    }
+
     @Test fun unavailableStrongHitsLeaveSlotsForAvailableDirectAndAssociatedHits() {
         val rows = listOf(m("faded","spring"),m("blank","spring"),m("direct","spring"),
             m("linked","Saturday"),m("core","garden",core=true),m("foreign","garden",friend="b"))

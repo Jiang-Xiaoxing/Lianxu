@@ -1,6 +1,15 @@
 package app.lianxu.independent
 
 /**
+ * The preceding prefix already passed the same check. A new match must start
+ * in the appended text or in the last key.length - 1 characters of that prefix.
+ */
+internal fun StringBuilder.containsAfterAppend(key: String, part: String): Boolean {
+    val start = (length - part.length - key.length + 1).coerceAtLeast(0)
+    return indexOf(key, start) >= 0
+}
+
+/**
  * Counts what one SSE connection actually delivered, so a rejection names the real check instead of
  * a blanket "format" error: the total byte cap, a body that never used SSE framing, one line or one
  * payload over its own cap. Holds counters only; the sole content kept is a short sample of the

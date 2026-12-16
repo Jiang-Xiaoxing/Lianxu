@@ -82,8 +82,14 @@ class ContactRhythmUiTest {
         click("toolbox-contact-"+role);waitTag("contact-pending");shot("dark-role","今日陪伴节律")
         click("contact-pending");ui.onNodeWithText("关联记忆 · 事完自动消").assertIsDisplayed();shot("dark-sheet","事完自动消")
         ui.onAllNodesWithText("取消").onFirst().performClick()
-        ui.waitUntil{runBlocking{vm.queuedContacts(role).size==2}}
-        ui.mainClock.advanceTimeBy(300);ui.waitForIdle()
+        ui.waitUntil { runBlocking {
+            val queued = vm.queuedContacts(role)
+            queued.size == 2 && queued.none { it.kind == "followup" }
+        } }
+        // The database commit precedes the coroutine that removes the row after its exit.
+        ui.waitUntil { ui.onAllNodesWithText("短时追问").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("必发定约").assertIsDisplayed()
+        ui.onNodeWithText("定时提醒").assertIsDisplayed()
         ui.onNodeWithText("短时追问").assertDoesNotExist()
     }
 }

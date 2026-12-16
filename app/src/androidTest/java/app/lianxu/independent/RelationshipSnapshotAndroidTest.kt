@@ -42,6 +42,11 @@ class RelationshipSnapshotAndroidTest {
     }
     @Test fun migratedVersion11RetainsDataAndBuildsSnapshotsOnFirstRead():Unit=runBlocking {
         val name="snapshot-migration-${System.nanoTime()}.db"
+        // 快照已退役为“存下的当前感觉”（RelationFeeling，relationship-cache: 前缀）；迁移必须到达产品当前的 schema，
+        // 不再写死当时引入快照的 v21，否则每次升级数据库版本都会把这条迁移验收变成假失败。
+        val probe="snapshot-schema-current-${System.nanoTime()}.db"
+        val currentVersion=Store(context,probe).use{it.readableDatabase.version}
+        context.deleteDatabase(probe)
         val old=object:SQLiteOpenHelper(context,name,null,11){
             override fun onCreate(db:SQLiteDatabase){
                 Store(context,"unused-schema-helper").use{it.onCreate(db)}
@@ -53,7 +58,7 @@ class RelationshipSnapshotAndroidTest {
         }
         old.writableDatabase;old.close()
         Store(context,name).use{store->
-            assertEquals(21,store.writableDatabase.version)
+            assertEquals(currentVersion,store.writableDatabase.version)
             assertEquals("保留简介",store.friends().single().bio)
             assertTrue(store.readableDatabase.rawQuery("SELECT value FROM preferences WHERE key='preserve-test'",null).use{it.moveToFirst()&&it.getString(0)=="保留配置"})
             val core=CompanionRepository(store);seed(store,core,System.currentTimeMillis()-day)

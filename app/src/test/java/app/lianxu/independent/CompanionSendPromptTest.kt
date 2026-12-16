@@ -14,14 +14,15 @@ class CompanionSendPromptTest {
         val original=request();val sent=CompanionPrompt.forSend(original,tools)
         assertTrue(sent.messages.first().content.contains(expected))
         assertFalse(sent.messages.first().content.contains("目前没有可用的网页搜索或浏览工具"))
-        assertTrue(sent.messages.first().content.contains("工具能力以当前实际提供的为准"))
+        assertTrue(sent.messages.first().content.contains("行动以本轮授权为准"))
+        assertFalse(sent.messages.first().content.contains("不要自行给正文加时间标签"))
         assertFalse(sent.messages.first().content.contains("只有对方开启主动联系后，你才有机会再考虑要不要找对方，不能保证准时联系或一定送到"))
         assertFalse(sent.messages.first().content.contains("没有开放联网、主动聊天或工具执行能力"))
         assertEquals(listOf("system","system","user","system"),sent.messages.map{it.role})
-        val pending=sent.messages.single{"[拿不准的记忆" in it.content}
+        val pending=sent.messages.single{"[几条还不确定的旧印象" in it.content}
         assertTrue("待确认事实" in pending.content)
         assertEquals(write in tools,"若本次提供记忆写入工具" in pending.content)
-        assertEquals(read in tools,"必要时可以翻一翻之前的聊天记录。" in sent.messages.first().content)
+        assertEquals(read in tools,"想核对以前聊过的事，可以顺手翻一下聊天记录。" in sent.messages.first().content)
         assertEquals(listOf("M1"),pending.memoryIds);assertTrue("合成事实" in pending.content)
         assertEquals(tools,sent.tools)
         assertEquals("原话",original.messages.single{it.role=="user"}.content)
@@ -51,14 +52,15 @@ class CompanionSendPromptTest {
             assertEquals(a.length(),b.length())
             val current=(0 until a.length()).last{a.getJSONObject(it).getString("role")=="user"}
             val differences=(0 until a.length()).filter{a.getJSONObject(it).toString()!=b.getJSONObject(it).toString()}
-            assertEquals(listOf(current-1),differences)
-            val prefix=(1 until current-1).map{a.getJSONObject(it).getString("content")}
+            assertEquals(listOf(1),differences)
+            val prefix=(2 until current).map{a.getJSONObject(it).getString("content")}
             assertEquals(history.map{it.text},prefix.filterNot{it.startsWith("距离上一条消息")})
             assertEquals(1,prefix.count{it.startsWith("距离上一条消息")})
-            assertEquals(read in tools,"必要时可以翻一翻之前的聊天记录" in a.getJSONObject(0).getString("content"))
+            assertEquals(read in tools,"想核对以前聊过的事，可以顺手翻一下聊天记录" in a.getJSONObject(0).getString("content"))
             assertFalse(CompanionPrompt.REMEMBERING_EMPTY in a.toString())
-            assertEquals("system",b.getJSONObject(current-1).getString("role"))
-            assertEquals("[本轮回忆]\n${CompanionPrompt.REMEMBERING_EMPTY}",b.getJSONObject(current-1).getString("content"))
+            assertEquals("system",b.getJSONObject(1).getString("role"))
+            val emptyRecallIndex=(0 until b.length()).first{b.getJSONObject(it).getString("content")=="[本轮回忆]\n${CompanionPrompt.REMEMBERING_EMPTY}"}
+            assertEquals(1,emptyRecallIndex)
             assertEquals("继续",b.getJSONObject(current).getString("content"))
         }
     }
@@ -127,8 +129,8 @@ class CompanionSendPromptTest {
         assertFalse(none.messages.first().content.contains("本次提供记忆回查与写入工具"))
         assertEquals(CompanionPrompt.forSend(base,emptyList()),none)
         val candidate=none.messages.single { "待确认事实" in it.content }
-        assertTrue("不得当作确定事实" in candidate.content)
-        assertFalse("可按证据改正" in candidate.content)
+        assertTrue("还不确定的旧印象" in candidate.content)
+        assertFalse("可顺手更新" in candidate.content)
         assertEquals(both,CompanionPrompt.forSend(none,listOf(read,write)))
     }
     @Test fun userTextAndMediaStayVerbatimWhenTheTailMoves(){

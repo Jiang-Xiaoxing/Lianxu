@@ -20,8 +20,8 @@ data class WireMessage(val role:String,val content:String,val toolCalls:List<Cha
     @Transient val historyNote:Boolean=false) {
     init {require(role in setOf("system","user","assistant","tool"));require(content.isNotBlank()||(role=="assistant"&&toolCalls.isNotEmpty())||(role=="user"&&(imageRefs.isNotEmpty()||images.isNotEmpty()||videos.isNotEmpty())));require(role!="tool"||toolCallId.isNotBlank());require(role=="user"||(imageRefs.isEmpty()&&images.isEmpty()&&videos.isEmpty()))}
 }
-data class TextChatRequest(val messages:List<WireMessage>,val outputLimit:Int=2048,val timeoutMillis:Int=120000,val tools:List<Map<String,Any>> = emptyList(),val conversationId:String=java.util.UUID.randomUUID().toString(),val jsonObject:Boolean=false) {
-    init {require(conversationId.matches(Regex("[A-Za-z0-9_-]{1,160}")));require(messages.isNotEmpty());require(outputLimit in 1..ModelTokenPolicy.MAX_OUTPUT);require(timeoutMillis in 1..300000)}
+data class TextChatRequest(val messages:List<WireMessage>,val outputLimit:Int=2048,val timeoutMillis:Int=120000,val tools:List<Map<String,Any>> = emptyList(),val conversationId:String=java.util.UUID.randomUUID().toString(),val jsonObject:Boolean=false,val streamIdleTimeoutMillis:Int?=null,val allowUnknownToolResults:Boolean=false) {
+    init {require(conversationId.matches(Regex("[A-Za-z0-9_-]{1,160}")));require(messages.isNotEmpty());require(outputLimit in 1..ModelTokenPolicy.MAX_OUTPUT);require(timeoutMillis in 1..300000);require(streamIdleTimeoutMillis==null||streamIdleTimeoutMillis in 1..timeoutMillis)}
 }
 enum class ChatFailure(val display:String) {
     FOREGROUND_UNAVAILABLE("系统未能启动本次聊天的后台服务，未发送模型请求。请回到聊天页后手动重试。"),
@@ -143,7 +143,7 @@ data class ChatFailureMeta(
 }
 sealed interface TextChatResult {    data class Success(val text:String,val toolCalls:List<ChatToolCall> = emptyList(),@Transient val continuation:ProviderContinuation?=null,val displayReasoning:String=""):TextChatResult
     /** detail: what the provider actually said (HTTP status plus body) or the low-level error, keys masked. */
-    data class Failure(val reason:ChatFailure,val httpStatus:Int?=null,val detail:String="",val meta:ChatFailureMeta?=null):TextChatResult {
+    data class Failure(val reason:ChatFailure,val httpStatus:Int?=null,val detail:String="",val meta:ChatFailureMeta?=null,val emptyNormalCompletion:Boolean=false):TextChatResult {
         // Set only when the wire parser recognized this tool but could not return a tool batch.
         internal var rejectedVoiceCall = false
     }

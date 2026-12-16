@@ -260,9 +260,11 @@ class BreezeBlueSpeechProviderTest {
         val release = CountDownLatch(1)
         val busy = CountDownLatch(4)
         val opened = java.util.concurrent.atomic.AtomicInteger()
+        val active = CountDownLatch(4)
         val body = frame
         val provider = BreezeBlueSpeechProvider({ "fixture-only" }, HttpsConnectionFactory { url ->
             opened.incrementAndGet()
+            active.countDown()
             object : Connection(url, 200, body.inputStream()) {
                 override fun getOutputStream(): OutputStream {
                     check(release.await(8, TimeUnit.SECONDS))
@@ -270,19 +272,21 @@ class BreezeBlueSpeechProviderTest {
                 }
             }
         })
-        val requests = List(12) {
-            async(kotlinx.coroutines.Dispatchers.Default) {
-                try {
-                    provider.synthesize("测试", "v")
-                    true
-                } catch (e: BreezeBlueSpeechException) {
-                    assertEquals(BreezeBlueSpeechException.Reason.BUSY, e.reason)
-                    busy.countDown()
-                    false
-                }
+        fun submit() = async(kotlinx.coroutines.Dispatchers.Default) {
+            try {
+                provider.synthesize("测试", "v")
+                true
+            } catch (e: BreezeBlueSpeechException) {
+                assertEquals(BreezeBlueSpeechException.Reason.BUSY, e.reason)
+                busy.countDown()
+                false
             }
         }
+        // 先占满四个工作线程，再同时压入八个请求，避免已预热的线程池还没取走第一批就发生拒绝。
+        val requests = MutableList(4) { submit() }
         try {
+            assertTrue(active.await(5, TimeUnit.SECONDS))
+            repeat(8) { requests.add(submit()) }
             assertTrue(busy.await(5, TimeUnit.SECONDS))
             assertTrue(opened.get() <= 4)
         } finally {

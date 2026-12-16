@@ -10,6 +10,9 @@ import android.content.Intent
 import android.net.Uri
 
 internal object ChatReplyNotifications {
+    /** Test-only switch to simulate a disabled notification channel; production leaves it null. */
+    @Volatile internal var pacedNotificationGateForTest: (() -> Boolean)? = null
+
     fun matchesRole(tag: String?, role: String?, expected: String) = MessageNotifications.isChild(tag,TAG) && role == expected
 
     fun cancelForRole(context: Context, roleId: String) = MessageNotifications.cancelForRole(context,roleId)
@@ -29,14 +32,16 @@ internal object ChatReplyNotifications {
         var submitted=false
             private set
 
-        suspend fun post(index:Int,body:String,more:Boolean,stillAway:()->Boolean) {
-            if(!manager.areNotificationsEnabled())return
+        /** Returns true only when a notification was actually posted (so its bubble is now user-visible). */
+        suspend fun post(index:Int,body:String,more:Boolean,stillAway:suspend()->Boolean):Boolean {
+            if(pacedNotificationGateForTest?.invoke()==false)return false
+            if(!manager.areNotificationsEnabled())return false
             MessageNotifications.ensureChannel(manager)
-            if(manager.getNotificationChannel(CompanionNotifications.CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE)return
+            if(manager.getNotificationChannel(CompanionNotifications.CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE)return false
             val (name,bitmap)=appearance ?: withContext(Dispatchers.IO) {
                 store.friends().find { it.id==role }?.name to MessageNotifications.roleAvatar(store,role)
             }.also { appearance=it }
-            if(!stillAway())return
+            if(!stillAway())return false
             val pending=intent(turn.userMessageId)
             fun builder(text:String)=MessageNotifications.builder(context,role,turn.userMessageId,name,pending,bitmap,text)
                 .setWhen(startedAt+index)
@@ -47,6 +52,7 @@ internal object ChatReplyNotifications {
                 .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN).build() else null
             MessageNotifications.postPaced(manager,role,tag+index,id,child,summary)
             submitted=true
+            return true
         }
 
         fun finish(messageId:Long) {
