@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release200IsConsolidatedWithCleanHighlightsAndDirectlyFollows108(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.0",200)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.0"))
+        assertEquals(200L,note.code)
+        assertEquals("恋叙 2.0.0",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(5,highlights.size)
+        assertTrue(highlights.all{it.length<=32})
+        for(word in listOf("语音","搜索","思考","表情","联网"))
+            assertTrue(word,highlights.any{word in it})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(5,summary.size)
+        assertTrue(note.changes.size>summary.size)
+        assertTrue(note.limits.any{"不要卸载" in it||"请勿先卸载" in it})
+        assertTrue(note.limits.any{"v28" in it})
+        assertEquals(85L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("1.0.8",LocalReleaseNotes.forVersion(85)?.version)
+    }
+
     @Test fun release108IsConsolidatedWithCleanHighlightsAndDirectlyFollows107(){
         val latest=InstalledBuild("app.lianxu.independent","1.0.8",85)
         val note=requireNotNull(UpdatesPresentation.current(latest))
