@@ -4,6 +4,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release203(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.3",203)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.3"))
+        assertEquals(203L,note.code)
+        assertEquals("2.0.3",note.version)
+        assertEquals("恋叙 2.0.3",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(4,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(4,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(4,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"2,048" in it&&"短锁分页" in it&&"安全熔断" in it})
+        assertTrue(note.changes.any{"64 条" in it&&"16 条" in it&&"15 秒" in it&&"2 秒" in it})
+        assertTrue(note.changes.any{"OpenCode Go · 向量" in it&&"模型名" in it})
+        assertTrue(note.changes.any{"已更新旧记忆" in it&&"（已更新）" in it})
+        assertTrue(highlights.any{"2,048" in it&&"不卡聊天" in it})
+        assertTrue(highlights.any{"16 条" in it&&"64 条" in it})
+        assertTrue(highlights.any{"重复触发" in it&&"删改复核" in it})
+        assertTrue(highlights.any{"模型用途页" in it&&"已更新旧记忆" in it})
+        assertTrue(summary.any{"2,048" in it&&"短锁分页" in it})
+        assertTrue(summary.any{"OpenCode Go · 向量" in it&&"模型名" in it})
+        assertTrue(note.limits.any{"向量模型" in it})
+        assertTrue(note.limits.any{"Android 15" in it&&"v28" in it})
+        assertEquals(202L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.2",LocalReleaseNotes.forVersion(202)?.version)
+        assertEquals(202L,LocalReleaseNotes.forRelease("2.0.2")?.code)
+    }
+
     @Test fun release202IsConsolidatedWithCleanHighlightsAndDirectlyFollows201(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.2",202)
         val note=requireNotNull(UpdatesPresentation.current(latest))
