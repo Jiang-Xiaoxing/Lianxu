@@ -45,6 +45,8 @@ internal object ProviderCatalog {
             .groupBy{info(it).family}.map{ProviderGroup(it.key,it.value)}
     }
     fun modelKind(c:ModelConfig):ProviderModelKind {
+        val entry=c.catalogEntry
+        if(entry?.isEmbeddingOnly()==true)return ProviderModelKind.TEXT_EMBEDDING
         val id=c.modelId
         val endpoint=c.baseUrl.trim().trimEnd('/')
         // A custom preset at a known official host cannot turn a known multimodal-only protocol into text embeddings.

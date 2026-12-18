@@ -31,7 +31,12 @@ internal object ModelVaultCache {
 
     fun selectionChanged(namespace:String){versions[namespace]=version(namespace)+1L}
     fun invalidate(namespace:String){snapshots.remove(namespace);selectionChanged(namespace)}
+    /** Rebind only the immutable config instances in the cached snapshot; secrets and config versions stay intact. */
+    fun rebindConfigs(namespace:String, directoryPath:String, transform:(ModelConfig)->ModelConfig){
+        val snapshot=snapshots[namespace]?.takeIf{it.directoryPath==directoryPath}?:return
+        snapshots[namespace]=snapshot.copy(configs=snapshot.configs.map(transform))
+    }
 
     internal fun loadCount(namespace:String):Int=loads[namespace]?:0
-    internal fun resetForTest(){snapshots.clear();loads.clear();versions.clear();configVersions.clear();bulkVersions.clear()}
+    internal fun resetForTest(){snapshots.clear();loads.clear();versions.clear();configVersions.clear();bulkVersions.clear();ModelCatalogCache.resetForTest()}
 }
