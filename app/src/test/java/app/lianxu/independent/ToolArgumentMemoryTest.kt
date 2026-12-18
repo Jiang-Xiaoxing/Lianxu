@@ -31,4 +31,27 @@ class ToolArgumentMemoryTest {
         assertFalse(result.containsKey("problems"));assertEquals(base["error"],result["error"])
         assertEquals(base,ToolArgumentDiagnosis.failure(base,Exception()){throw IllegalStateException()})
     }
+    @Suppress("UNCHECKED_CAST")
+    @Test fun writeDefinitionRecallHintAndChineseCategoryDescriptions(){
+        val long=memoryWriteToolDefinition(true)
+        val short=memoryWriteToolDefinition(false)
+        @Suppress("UNCHECKED_CAST")
+        val longFn=long["function"] as Map<String,Any>
+        @Suppress("UNCHECKED_CAST")
+        val shortFn=short["function"] as Map<String,Any>
+        val base="依据可见的用户原话写记忆，随回复提交，保留人工保护。先对照已有记忆和 M 编号，相同就跳过，有变化用原编号 update，新增事实用 add。"
+        val hint="拿不准是否记过，先查记忆。"
+        val tail="把要记住的用户原话逐字填进 quote（当前句或前面可见的用户原话均可），系统会自动匹配来源并按该句发送时间与时区计算相对日期。"
+        assertEquals("agent_memory_update",longFn["name"])
+        assertEquals(base+hint+tail,longFn["description"])
+        assertEquals(base+tail,shortFn["description"])
+        assertTrue(hint !in shortFn["description"].toString())
+        @Suppress("UNCHECKED_CAST")
+        val props=(longFn["parameters"] as Map<String,Any>)["properties"] as Map<String,Any>
+        @Suppress("UNCHECKED_CAST")
+        val category=props["category"] as Map<String,Any>
+        assertEquals("STATE_FACT：现状事实与日常习惯；PREFERENCE_BOUNDARY：偏好与边界；EXPERIENCE_MEMORY：经历与回忆；COMMITMENT_OPEN：约定与未竟事项",category["description"])
+        assertEquals(listOf("STATE_FACT","PREFERENCE_BOUNDARY","EXPERIENCE_MEMORY","COMMITMENT_OPEN"),category["enum"])
+        assertEquals(category,((shortFn["parameters"] as Map<String,Any>)["properties"] as Map<String,Any>)["category"])
+    }
 }

@@ -22,7 +22,11 @@ internal data class ReceivedChatReply(
     val research:ReceivedResearchSnapshot?=null,
     /** Transient director modifiers per voice segment; only for cold delivery recovery, removed with receipt. */
     val voiceTones:List<String?>?=emptyList(),
-    val voiceGuidances:List<Double?>?=emptyList()
+    val voiceGuidances:List<Double?>?=emptyList(),
+    /** Same-hop tool prose already present in the final bubbles; cleared from receipts in the reply transaction. */
+    val absorbedBeforeIds:List<String>?=null,
+    /** Runtime same-fact correction proof: failed write activity id -> committed operation digest. */
+    val recoveredWrites:Map<String,String>?=null
 ) {
     companion object {
         fun create(db:SQLiteDatabase){

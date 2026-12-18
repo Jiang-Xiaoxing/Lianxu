@@ -161,6 +161,36 @@ class UnifiedReceiptStripTest {
         ui.onNodeWithText("想起的回忆（1）").assertDoesNotExist()
     }
 
+    @Test fun recoveredWriteFailureIsHiddenFromDisplayedReceipt() {
+        val failed=ChatToolActivity("bad",1,"正在记住","failed",detail="操作未完成，角色会根据结果继续回应",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="retry:digest-a")
+        val landed=ChatToolActivity("good",1,"正在记住","success",detail="",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="digest-a",memoryId="memory-1")
+        ui.setContent { LianxuTheme {
+            val receipt=rememberReplyReceipt(listOf(failed,landed),null,emptyList())
+            Column { ReceiptChip(receipt,"recovered-write-chip"){} }
+        }}
+        ui.onNodeWithText("记下了 1 件事").assertIsDisplayed()
+        ui.onNodeWithText("没记住").assertDoesNotExist()
+    }
+
+    @Test fun unrecoveredWriteFailureStillShowsNotRemembered() {
+        val failed=ChatToolActivity("bad",1,"正在记住","failed",detail="操作未完成，角色会根据结果继续回应",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="retry:digest-a")
+        val landed=ChatToolActivity("good",1,"正在记住","success",detail="",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="digest-b",memoryId="memory-1")
+        ui.setContent { LianxuTheme {
+            var open by remember{mutableStateOf(false)}
+            val receipt=rememberReplyReceipt(listOf(failed,landed),null,emptyList())
+            Column { ReceiptChip(receipt,"unrecovered-write-chip"){open=true} }
+            if(open) ReplyReceiptSheet(receipt,{emptyList()},{null},{MemoryPillDetails.Unavailable}){open=false}
+        }}
+        ui.onNodeWithText("记下了 1 件事").assertDoesNotExist()
+        ui.onNodeWithTag("unrecovered-write-chip").performClick()
+        ui.onNodeWithText("没记住").assertIsDisplayed()
+        ui.onNodeWithText("操作未完成，角色会根据结果继续回应").assertIsDisplayed()
+    }
+
     @Test fun damagedPositiveBatchStillShowsUnavailableDetail(){
         val loaded=mutableListOf<String>()
         val filled=MemoryPill("zz-damaged","role",1,2,2)

@@ -38,6 +38,9 @@ private const val PARALLEL_STICKER_RETRY_LIMIT=3
 internal const val RESEARCH_CALL_LIMIT=3
 /** The decoded prose written immediately before the last valid memory-write tool hop. */
 internal data class MemoryWriteLead(val text:String,val activityId:String)
+private data class WriteIdentity(val source:SourceRef,val op:String,val targetId:String?,val targetCandidate:String?,val quote:String,val content:String)
+private data class PendingWriteRetry(val activityId:String,val identity:WriteIdentity,val fields:Map<String,String>,val problemFields:Set<String>)
+private val WRITE_IDENTITY_FIELDS=setOf("evidence","op","target","quote","content")
 
 /** 暂存时就把这次操作真正的归宿告诉模型，免得“待确认”被当成“已经记住”。 */
 internal enum class MemoryStagePlan(val note:String){
@@ -60,6 +63,26 @@ internal fun memoryStagePlan(op:String,locked:Boolean,manual:Boolean,doubt:Strin
 internal fun successfulStickerSideEffect(name:String,output:Map<String,Any>):Boolean =
     output["success"]==true && (name=="agent_memory_update" && output["pending_confirmation"]!=true ||
         name==AppointmentTool.NAME && "appointments" !in output)
+
+/** The memory-write tool schema; the recall hint is only useful when a recall tool is actually offered. */
+internal fun memoryWriteToolDefinition(includeRecallHint:Boolean=true):Map<String,Any> {
+    fun field(type:String,description:String)=mapOf("type" to type,"description" to description)
+    val base="依据可见的用户原话写记忆，随回复提交，保留人工保护。先对照已有记忆和 M 编号，相同就跳过，有变化用原编号 update，新增事实用 add。"
+    val hint=if(includeRecallHint)"拿不准是否记过，先查记忆。" else ""
+    val tail="把要记住的用户原话逐字填进 quote（当前句或前面可见的用户原话均可），系统会自动匹配来源并按该句发送时间与时区计算相对日期。"
+    return mapOf("type" to "function","function" to mapOf("name" to "agent_memory_update","description" to base+hint+tail,
+        "parameters" to mapOf("type" to "object","properties" to mapOf(
+            "op" to mapOf("type" to "string","enum" to listOf("add","update","cancel","complete","retract")),
+            "target" to field("string","已有记忆或待确认的M编号；add不填"),"content" to field("string","仅概括所引用户事实"),
+            "quote" to field("string","逐字引用要记住的用户原话（当前句或前面可见的用户原话），默认当前整句；日期事实须含完整时间词，不绑定无关日期"),
+            "category" to mapOf("type" to "string","enum" to MemoryCategory.entries.filter{it.modern}.map{it.name},
+                "description" to "STATE_FACT：现状事实与日常习惯；PREFERENCE_BOUNDARY：偏好与边界；EXPERIENCE_MEMORY：经历与回忆；COMMITMENT_OPEN：约定与未竟事项"),
+            "about" to mapOf("type" to "string","enum" to MemoryAbout.entries.map{it.name}),
+            "importance" to mapOf("type" to "string","enum" to MemoryImportance.entries.map{it.name}),"gist" to field("string","40字内的大意，不带数字、地名和原句细节"),"trace" to field("string","8字内印象"),
+            "evidence" to mapOf("type" to "array","items" to mapOf("type" to "string","description" to "通常不填，系统按 quote 自动定位可见用户原话；仅兼容显式 S 编号"),"maxItems" to 1),
+            "time_text" to field("string","有时间词时逐字引用所选用户原话；不确定可留空，不猜日期"),"date_type" to mapOf("type" to "string","enum" to listOf("day","habit","birthday"),"description" to "生日不猜年份；habit仅用于无具体日期的习惯"),
+            "tags" to mapOf("type" to "array","items" to mapOf("type" to "string")),"doubt" to field("string","仍拿不准时填写理由，不能伪装成已确定事实")),"required" to listOf("op"))))
+}
 
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
@@ -166,20 +189,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         targets.entries.firstOrNull{it.value==Target(id,version,candidate)}?.let{return it.key}
         return "M${nextAlias++}".also{targets[it]=Target(id,version,candidate)}
     }
-    private fun writeDefinition():Map<String,Any> {
-        fun field(type:String,description:String)=mapOf("type" to type,"description" to description)
-        return mapOf("type" to "function","function" to mapOf("name" to "agent_memory_update","description" to "依据可见的用户原话写记忆，随回复提交，保留人工保护。把要记住的用户原话逐字填进 quote（当前句或前面可见的用户原话均可），系统会自动匹配来源并按该句发送时间与时区计算相对日期。",
-            "parameters" to mapOf("type" to "object","properties" to mapOf(
-                "op" to mapOf("type" to "string","enum" to listOf("add","update","cancel","complete","retract")),
-                "target" to field("string","已有记忆或待确认的M编号；add不填"),"content" to field("string","仅概括所引用户事实"),
-                "quote" to field("string","逐字引用要记住的用户原话（当前句或前面可见的用户原话），默认当前整句；日期事实须含完整时间词，不绑定无关日期"),
-                "category" to mapOf("type" to "string","enum" to MemoryCategory.entries.filter{it.modern}.map{it.name}),
-                "about" to mapOf("type" to "string","enum" to MemoryAbout.entries.map{it.name}),
-                "importance" to mapOf("type" to "string","enum" to MemoryImportance.entries.map{it.name}),"gist" to field("string","40字内的大意，不带数字、地名和原句细节"),"trace" to field("string","8字内印象"),
-                "evidence" to mapOf("type" to "array","items" to mapOf("type" to "string","description" to "通常不填，系统按 quote 自动定位可见用户原话；仅兼容显式 S 编号"),"maxItems" to 1),
-                "time_text" to field("string","有时间词时逐字引用所选用户原话；不确定可留空，不猜日期"),"date_type" to mapOf("type" to "string","enum" to listOf("day","habit","birthday"),"description" to "生日不猜年份；habit仅用于无具体日期的习惯"),
-                "tags" to mapOf("type" to "array","items" to mapOf("type" to "string")),"doubt" to field("string","仍拿不准时填写理由，不能伪装成已确定事实")),"required" to listOf("op"))))
-    }
+    private val pendingWriteRetries=mutableListOf<PendingWriteRetry>()
+    private val recoveredWriteMap=linkedMapOf<String,String>()
+    internal fun recoveredWrites():Map<String,String> = recoveredWriteMap.toMap()
+    private fun writeDefinition(includeRecallHint:Boolean=true):Map<String,Any> = memoryWriteToolDefinition(includeRecallHint)
     suspend fun run(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?=null,onEvent:(suspend(TextStreamEvent)->Unit)?=null,onToolActivity:(suspend(ChatToolActivity)->Unit)?=null):TextChatResult = runLoop(config,key,request,client,onResponseStart,onEvent,onToolActivity)
     /** A rejected structured candidate cannot leave writes for the next candidate to commit. */
     suspend fun discardCandidate()=repo.tx{db->db.delete("preferences","key=?",arrayOf(stageKey));Unit}
@@ -213,6 +226,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         return if(requestCost(outgoing,offered)>=config.contextTokens)ChatFailure.CONTEXT_CAPACITY else null
     }
     internal var writeLead:MemoryWriteLead?=null
+        private set
+    internal var sameHopLead:MemoryWriteLead?=null
         private set
     var researchUsed=false
         private set
@@ -259,6 +274,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     private suspend fun runLoop(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?,onEvent:(suspend(TextStreamEvent)->Unit)?,onToolActivity:(suspend(ChatToolActivity)->Unit)?):TextChatResult {
         writeLead=null
+        sameHopLead=null
         deliveredMemories.clear();deliveredMemories.addAll(request.messages.flatMap{it.memoryIds})
         fun trace(target:VoiceTarget?)=VoiceTrace(turn.id,turn.attempt,target?.provider ?: VoiceVendor.UNKNOWN)
         var requestNumber = 0L
@@ -444,7 +460,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
             if(continuationCost>=config.contextTokens-request.outputLimit)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
             val prepared=try{budget.prepare(actor,maps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}
-            val offered=prepared.tools
+            val preparedTools=prepared.tools
+            val offered=if(preparedTools.any{toolNameOf(it)=="agent_memory_update"}&&preparedTools.none{toolNameOf(it) in ChatToolActivity.RECALL_TOOLS})
+                preparedTools.map{tool->if(toolNameOf(tool)=="agent_memory_update")writeDefinition(includeRecallHint=false) else tool}
+            else preparedTools
             val outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
             val availableWriteEvidence=writeEvidence.filter{(alias,proof)->ImmediateMemoryEvidence.visible(proof,outgoing.messages,alias=="S1")}
             if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
@@ -679,6 +698,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RecallContextCapacity){if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full")else return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}catch(e:Exception){ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,availableWriteEvidence,turn.userMessageId)}
                 currentCoroutineContext().ensureActive()
                 val output=ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,rawOutput)
+                trackWriteRecovery(call,activity,output,availableWriteEvidence,stepTargets)
                 canFinish = canFinish && successfulStickerSideEffect(call.name,output)
                 val resultActivity=ChatToolJournal.result(activity,output)
                 val shown=if(call.name in ChatToolActivity.RECALL_TOOLS&&resultActivity.state=="success"){
@@ -720,8 +740,16 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"output" to Diagnostics.rawJson(output)))
             }
             if (canFinish) {
-                if (withWrite != null) return finishSpeech(result, withWrite, offeredVoice)
-                finishSticker(result,stickers.single(),offeredVoice)?.let{return it}
+                if (withWrite != null) {
+                    val finished=finishSpeech(result,withWrite,offeredVoice)
+                    if(finished is TextChatResult.Success&&hopProse.isNotBlank()&&hopLeadActivityId!=null)
+                        sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
+                    return finished
+                }
+                val finished=finishSticker(result,stickers.single(),offeredVoice)
+                if(finished!=null&&hopProse.isNotBlank()&&hopLeadActivityId!=null)
+                    sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
+                if(finished!=null)return finished
             }
             val excludedCall=result.toolCalls.any{call->
                 call.name==ResearchRuntime.TOOL||call.name in ChatToolActivity.RECALL_TOOLS||call.name.startsWith("agent_history_")||
@@ -734,6 +762,70 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             else if(!expressionOnly)writeLead=null
             if(!hasResearch && stickers.isNotEmpty() && hopDeferredCallId==null && SendSticker.NAME in offeredNames)parallelStickerRetries++
             step++
+        }
+    }
+    private fun writeFieldSnapshot(args:JSONObject,exclude:Set<String>):Map<String,String> {
+        val out=linkedMapOf<String,String>()
+        val keys=args.keys()
+        while(keys.hasNext()){
+            val key=keys.next()
+            if(key in exclude)continue
+            val value=args.opt(key)?:continue
+            if(value==JSONObject.NULL)continue
+            val text=when(value){
+                is String->value.takeIf{it.isNotBlank()}
+                is JSONArray->value.takeIf{it.length()>0}?.toString()
+                is JSONObject->value.takeIf{it.length()>0}?.toString()
+                else->value.toString()
+            }?:continue
+            out[key]=text
+        }
+        return out
+    }
+    private suspend fun writeIdentity(args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>):WriteIdentity? {
+        val proof=runCatching{ImmediateMemoryEvidence.select(args,available)}.getOrNull()?:return null
+        val evidence=runCatching{ImmediateMemoryEvidence.quote(proof,args)}.getOrNull()?:return null
+        val op=runCatching{args.getString("op")}.getOrNull()?.takeIf{it in setOf("add","update","cancel","complete")}?:return null
+        val target=if(op=="add"){
+            if(args.optString("target").isNotEmpty())return null
+            null
+        }else{
+            val ref=runCatching{args.getString("target")}.getOrNull()?:return null
+            stepTargets[ref]?:return null
+        }
+        val old=if(target!=null&&target.candidate==null)repo.read{db->repo.memory(db,turn.friendId,target.id)}else null
+        val candidate=if(target?.candidate!=null)repo.read{db->repo.candidates(db,turn.friendId).firstOrNull{it.id==target.candidate&&it.valid}}else null
+        if(target?.candidate!=null&&candidate==null)return null
+        val base=ImmediateMemoryEvidence.base(old,candidate?.proposed)
+        val rawContent=if(args.isNull("content"))"" else args.optString("content")
+        val content=rawContent.ifBlank{base?.text.orEmpty()}
+        if(content.isBlank()||content.length>4000)return null
+        return WriteIdentity(evidence.source,op,target?.id,target?.candidate,evidence.quote,content)
+    }
+    private suspend fun trackWriteRecovery(call:ChatToolCall,activity:ChatToolActivity,output:Map<String,Any>,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>){
+        if(call.name!="agent_memory_update"||activity.retracts)return
+        val args=runCatching{JSONObject(call.arguments)}.getOrNull()?:return
+        if(output["success"]==false){
+            val problemFields=(output["problems"] as? List<*>)?.mapNotNull{(it as? Map<*,*>)?.get("field") as? String}?.filter{it.isNotBlank()}?.toSet().orEmpty()
+            if(problemFields.isEmpty()||problemFields.any{it in WRITE_IDENTITY_FIELDS})return
+            val identity=writeIdentity(args,available,stepTargets)?:return
+            pendingWriteRetries+=PendingWriteRetry(activity.id,identity,writeFieldSnapshot(args,problemFields),problemFields)
+            return
+        }
+        if(output["success"]==true&&output["status"]=="staged_until_reply_commit"&&output["pending_confirmation"]!=true){
+            val digest=output["operation"] as? String ?: return
+            if(digest.isBlank())return
+            val identity=writeIdentity(args,available,stepTargets)?:return
+            val index=pendingWriteRetries.indexOfFirst{pending->
+                pending.identity.source==identity.source&&pending.identity.op==identity.op&&
+                    pending.identity.targetId==identity.targetId&&pending.identity.targetCandidate==identity.targetCandidate&&
+                    pending.identity.quote==identity.quote&&pending.identity.content==identity.content&&
+                    writeFieldSnapshot(args,pending.problemFields)==pending.fields
+            }
+            if(index>=0){
+                val pending=pendingWriteRetries.removeAt(index)
+                recoveredWriteMap[pending.activityId]=digest
+            }
         }
     }
     private suspend fun stage(call:ChatToolCall,args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>):Map<String,Any> = repo.tx{db->
@@ -785,7 +877,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     fun commit(db:SQLiteDatabase)=commit(db,receivedEffects())
     /** Returns true when the normal memory commit path ran; false when a withdrawn write switch dropped staged writes only. */
-    fun commit(db:SQLiteDatabase,effects:ReceivedMemoryEffects):Boolean {
+    fun commit(db:SQLiteDatabase,effects:ReceivedMemoryEffects,recoveredWrites:Map<String,String> = emptyMap()):Boolean {
         effects.recalls.forEach{(id,source)->MemoryForgetting.recalled(db,turn.friendId,id,effects.at,source)}
         // 这一轮真的查过资料：结果挂到刚写下的这条回话上，一条消息一份回执。
         // 放在最前面，是因为后面的记忆暂存可能一条都没有、也可能半路退出，回执不能跟着丢。
@@ -869,7 +961,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
         db.delete("preferences","key=?",arrayOf(stageKey))
         // The receipt may only offer the row this transaction really wrote.
-        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted)
+        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted,recoveredWrites)
         if(committedWritten.isNotEmpty())MemoryReferenceHistory.appendWritten(db,turn.friendId,turn.userMessageId,committedWritten)
         return true
     }

@@ -95,11 +95,22 @@ internal class ReplyReceipt(
     }
 }
 
+internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolActivity> {
+    val rawWrites=finished.filter { it.tool=="agent_memory_update" }
+    val landedOps=rawWrites.filter { it.canOpenMemory && !it.retracts && !it.operation.isNullOrBlank() }
+        .map { it.attempt to it.operation!! }.toSet()
+    return rawWrites.filterNot { item ->
+        item.state=="failed" && !item.retracts &&
+            item.operation?.startsWith(ChatToolActivity.RETRIED_WRITE_PREFIX)==true &&
+            (item.attempt to item.operation.removePrefix(ChatToolActivity.RETRIED_WRITE_PREFIX)) in landedOps
+    }
+}
+
 @Composable internal fun rememberReplyReceipt(activities:List<ChatToolActivity>,research:ResearchTask?,batches:List<MemoryPill>) =
     remember(activities,research,batches) {
         val finished = activities.filter { it.belowReply() }
         val recalls=finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS }
-        val writes=finished.filter { it.tool=="agent_memory_update" }
+        val writes=replyReceiptWrites(finished)
         val sources=if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList()
         ReplyReceipt(recalls,writes,
             visibleReceiptBatches(batches,recalls.isNotEmpty()||writes.isNotEmpty()||sources.isNotEmpty()),sources)
