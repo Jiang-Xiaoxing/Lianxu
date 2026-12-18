@@ -107,4 +107,30 @@ class ProviderCatalogTest {
   @Test fun unrelatedCustomHostHasNoGoHeaderOrGoBlock(){val c=config("custom","m","https://example.invalid/v1");assertTrue(ProviderRequestMetadata.headers(c,TextChatRequest(listOf(WireMessage("user","s")))).isEmpty());assertFalse(ProviderRequestMetadata.blockedGoPreset(c));assertNull(ProviderRequestMetadata.compatibilityNotice(c))}
  @Test fun customResponsesIsManualAndNeverAVector(){val preset=ProviderPresets.get("custom-responses");assertEquals("自定义 OpenAI Responses 兼容",preset.label);assertEquals("Authorization",preset.authHeader);assertTrue(ProviderCatalog.isManual(preset));assertTrue(ProviderCatalog.groups(true,all=true).flatMap{it.regions}.none{it.id=="custom-responses"})}
   @Test fun legacyOpenCodeRouteKept(){val c=config("custom","m","https://opencode.ai/zen/go/v1");assertFalse(ProviderRequestMetadata.blockedGoPreset(c));assertNotNull(ProviderRequestMetadata.compatibilityNotice(c));assertTrue(ProviderRequestMetadata.headers(c,TextChatRequest(listOf(WireMessage("user","s")))).isEmpty());assertEquals("https://opencode.ai/zen/go/v1",c.baseUrl)}
+  @Test fun openRouterAndGeminiEmbeddingModelsAreDocumentedAndRouted(){
+   val goBase="https://opencode.ai/inference/go/openai/v1"
+   assertEquals(ProviderModelKind.TEXT_EMBEDDING,ProviderCatalog.modelKind(config("opencode-go","gemini-embedding-2",goBase)))
+   assertEquals(ProviderModelKind.UNKNOWN,ProviderCatalog.modelKind(config("opencode-go","gemini-embedding-2","https://opencode.ai/zen/go/v1")))
+   val info=ProviderCatalog.info(ProviderPresets.get("openrouter"))
+   assertEquals("OpenRouter",info.family);assertEquals(ProviderCapability.DOCUMENTED,info.embedding)
+   assertTrue(info.textModels.containsAll(setOf("openai/text-embedding-3-small","openai/text-embedding-3-large","qwen/qwen3-embedding-8b","google/gemini-embedding-001","baai/bge-m3")))
+   for(id in info.textModels)assertEquals(id,ProviderModelKind.TEXT_EMBEDDING,ProviderCatalog.modelKind(config("openrouter",id)))
+   val preset=ProviderPresets.get("openrouter")
+   val vector=config("openrouter","openai/text-embedding-3-small").copy(embedding=true)
+   assertEquals("https://openrouter.ai/api/v1/embeddings/models",ModelDirectoryRules.url(vector,preset,true))
+   assertEquals("https://openrouter.ai/api/v1/models",ModelDirectoryRules.url(vector.copy(embedding=false),preset,true))
+   assertEquals("https://openrouter.ai/api/v1/key",ModelDirectoryRules.url(vector,preset,false))
+   assertEquals("https://example.invalid/v1/embeddings/models",ModelDirectoryRules.url(vector.copy(baseUrl="https://example.invalid/v1/"),preset,true))
+  }
+  @Test fun embeddingGroupsShowDocumentedProvidersDirectlyInPriorityOrder(){
+   val ids=ProviderCatalog.groups(true).flatMap{it.regions}.map{it.id}
+   val expected=listOf("opencode-go","silicon-cn","openrouter","bailian-cn","zhipu-cn","openai","gemini","tokenhub-cn","tokenhub-intl","qianfan","custom")
+   assertEquals(expected,ids)
+   assertTrue(ids.containsAll(listOf("opencode-go","openrouter","zhipu-cn","qianfan","tokenhub-cn","custom")))
+   assertFalse(ids.any{it in setOf("ark-cn","opendesign-go","stepfun-cn","deepseek","anthropic","custom-anthropic","custom-responses")})
+   assertEquals(expected,ProviderCatalog.groups(true,all=true).flatMap{it.regions}.map{it.id})
+   assertEquals(expected,ProviderCatalog.groups(true,query="").flatMap{it.regions}.map{it.id})
+   assertEquals(listOf("openrouter"),ProviderCatalog.groups(true,"openrouter").flatMap{it.regions}.map{it.id})
+   assertEquals(listOf("silicon-cn","deepseek","bailian-cn","gemini","custom"),ProviderCatalog.groups(false).flatMap{it.regions}.map{it.id})
+  }
 }

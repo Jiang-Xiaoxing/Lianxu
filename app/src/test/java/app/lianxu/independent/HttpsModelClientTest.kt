@@ -65,6 +65,20 @@ class HttpsModelClientTest {
         assertEquals(listOf("text-embedding-3-small", "qwen3-embedding-8b"), (result as ConfigResult.Success).modelIds)
     }
 
+    @Test fun openrouterEmbeddingDirectoryUsesEmbeddingsModelsWhileChatAndKeyStayUnchanged() {
+        val config = ModelConfig("or", "合成", "openrouter", "https://openrouter.ai/api/v1", "openai/text-embedding-3-small", embedding = true)
+        val body = """{"data":[{"id":"openai/text-embedding-3-small"},{"id":"qwen/qwen3-embedding-8b"}]}"""
+        val (embeddingResult, embeddingFake) = fetch(config, body)
+        assertEquals(listOf("openai/text-embedding-3-small", "qwen/qwen3-embedding-8b"), (embeddingResult as ConfigResult.Success).modelIds)
+        assertEquals("https://openrouter.ai/api/v1/embeddings/models", embeddingFake.url.toString())
+        val (chatResult, chatFake) = fetch(config.copy(embedding = false), body)
+        assertTrue(chatResult is ConfigResult.Success)
+        assertEquals("https://openrouter.ai/api/v1/models", chatFake.url.toString())
+        val (keyResult, keyFake) = fetch(config, """{"data":{"label":"synthetic"}}""", fetchModels = false)
+        assertTrue(keyResult is ConfigResult.Success)
+        assertEquals("https://openrouter.ai/api/v1/key", keyFake.url.toString())
+    }
+
     @Test fun goDirectoryCarriesOnlySanitizedCapabilityFields() {
         val body="""{"data":[{"id":"future-model","recommended_api":"responses","api":{"responses":{},"chat-completions":{}},"capabilities":{"reasoning":{"effort":["low","high","bogus value"]}},"limit":{"context":200000,"output":16384},"type":"chat","context_length":999999,"base_url":"https://secret.invalid/v1","key":"synthetic-directory-key-0001"},{"id":"future-embed","api":{"embeddings":{}},"type":"embedding"},{"id":"bad id","api":{"messages":{}}}]}"""
         val (result, _) = fetch(go, body)

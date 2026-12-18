@@ -132,6 +132,7 @@ internal object ModelDirectoryRules {
             if(config.baseUrl.trimEnd('/')!=preset.base.trimEnd('/'))return null
             return preset.modelsUrl
         }
+        if(preset.id=="openrouter"&&fetchModels&&config.embedding)return config.baseUrl.trimEnd('/')+"/embeddings/models"
         val path=if(fetchModels)preset.modelsPath else preset.testPath
         if(preset.authHeader=="x-api-key"&&path!=null)return AnthropicWire.modelsUrl(config.baseUrl)
         if(config.providerId=="custom-responses"&&path!=null)return ResponsesWire.modelsUrl(config.baseUrl)

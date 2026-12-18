@@ -313,8 +313,8 @@ private val chatPurposeLabels = listOf(
                         if(index<groups.lastIndex)HorizontalDivider(Modifier.padding(start=72.dp,end=18.dp),color=ConfigLine)
                     }
                 }
-                if(!allProviders&&query.isBlank())Row(Modifier.fillMaxWidth().heightIn(min=UiSpace.action).clickable{allProviders=true}.testTag("providers-all"),verticalAlignment=Alignment.CenterVertically){Text("全部服务",style=MaterialTheme.typography.bodyMedium,color=ConfigGreen)}
-                Text(if(embeddingEditor)"默认显示已核对文本向量接口；其他服务可手填。" else "预设不代表已连接；请选择对应地域的密钥。",Modifier.padding(bottom=20.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
+                if(!embeddingEditor&&!allProviders&&query.isBlank())Row(Modifier.fillMaxWidth().heightIn(min=UiSpace.action).clickable{allProviders=true}.testTag("providers-all"),verticalAlignment=Alignment.CenterVertically){Text("全部服务",style=MaterialTheme.typography.bodyMedium,color=ConfigGreen)}
+                if(!embeddingEditor)Text("预设不代表已连接；请选择对应地域的密钥。",Modifier.padding(bottom=20.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
             }
             regionGroup?.let{group->AlertDialog(onDismissRequest={regionGroup=null},title={Text("${group.name} · 选择地域")},text={Column{group.regions.forEach{p->SoftTextButton({regionGroup=null;choose(p)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("provider-region-${p.id}")){Text(regionName(p))}}}},confirmButton={SoftTextButton({regionGroup=null}){Text("取消")}})}
         }else{
@@ -325,16 +325,17 @@ private val chatPurposeLabels = listOf(
                         ProviderMark(preset);Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
                             Text(providerName(preset),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium)
-                            Text(modelProtocolLabel(preset),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
+                            Text(if(embeddingEditor)"文本向量接口" else modelProtocolLabel(preset),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                         }
                         Text("更换",Modifier.padding(end=10.dp),style=MaterialTheme.typography.bodyMedium,color=ConfigGreen)
                     }
-                    if(preset.id=="opencode-go")Notice(preset.hint,false)
-                    else if(preset.hint.isNotBlank())Text(preset.hint,Modifier.padding(start=16.dp,end=16.dp,bottom=12.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
+                    if(!embeddingEditor){
+                        if(preset.id=="opencode-go")Notice(preset.hint,false)
+                        else if(preset.hint.isNotBlank())Text(preset.hint,Modifier.padding(start=16.dp,end=16.dp,bottom=12.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
+                    }
                     if(state.status.isNotBlank()&&!state.fetching&&state.models.isEmpty())Notice(state.status,state.statusError)
                     ModelCardDivider()
                     Column(Modifier.padding(horizontal=16.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-                        if(embeddingEditor)Text("用于记忆语义检索，保存后指定为记忆向量；不会用于聊天或总结记忆。",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                         ConfigLabeledField(name,{name=it.take(60);changed()},"配置名称","config-name")
                         val retained=original?.baseUrl==base.trim().trimEnd('/')&&original?.providerId==provider
                         ConfigLabeledField(key,{keyDraft.invalidate();key=it.take(4096);changed()},"API 密钥","config-key",
@@ -346,7 +347,7 @@ private val chatPurposeLabels = listOf(
                                 if(original!=null&&!retained)Text("更换地址或服务商后需要重新输入密钥。",Modifier.padding(horizontal=4.dp).testTag("config-key-reentry"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                                 if(reveal)Text("显示密钥时禁止系统截图。",Modifier.padding(horizontal=4.dp).testTag("config-key-secure"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                             }})
-                        ConfigLabeledField(model,{chooseModel(it.take(200))},if(embeddingEditor)"向量模型 ID" else "模型 ID","config-model",
+                        ConfigLabeledField(model,{chooseModel(it.take(200))},"模型 ID","config-model",
                             placeholder="选择或填写模型",
                             trailing={
                                 if(preset.modelsPath!=null||preset.modelsUrl!=null)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
@@ -363,10 +364,19 @@ private val chatPurposeLabels = listOf(
                         if(state.models.isNotEmpty()){
                             Notice(state.status,state.statusError)
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(ConfigBackground).padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("选择模型（含向量等类型）",style=MaterialTheme.typography.labelLarge);Text("点选填入，保存后生效",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
-                                OutlinedTextField(modelQuery,{modelQuery=it.take(200)},placeholder={Text("筛选已获取目录（不填入模型）",style=MaterialTheme.typography.bodyMedium)},singleLine=true,leadingIcon={ControlIcon("search")},modifier=Modifier.fillMaxWidth().testTag("model-search"),shape=RoundedCornerShape(12.dp))
-                                val typed=state.models.filter{!embeddingEditor||showUnknownModels||ProviderCatalog.modelKind(state.bindCatalog(draft().copy(modelId=it)))==ProviderModelKind.TEXT_EMBEDDING}
-                                if(embeddingEditor)SoftTextButton({showUnknownModels=!showUnknownModels}){Text(if(showUnknownModels)"仅显示已核对文本向量" else "显示未核实目录项（可手填）")}
+                                if(!embeddingEditor)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text("选择模型（含向量等类型）",style=MaterialTheme.typography.labelLarge);Text("点选填入，保存后生效",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
+                                val dedicatedVectorCatalog=embeddingEditor&&provider in setOf("opencode-go","openrouter")
+                                fun isVectorMatch(id:String)=ProviderCatalog.modelKind(state.bindCatalog(draft().copy(modelId=id)))==ProviderModelKind.TEXT_EMBEDDING
+                                val typed=when{
+                                    !embeddingEditor||dedicatedVectorCatalog||showUnknownModels->state.models
+                                    else->state.models.filter(::isVectorMatch)
+                                }
+                                val hasFiltered=embeddingEditor&&!dedicatedVectorCatalog&&state.models.any{!isVectorMatch(it)}
+                                val showFilterToggle=embeddingEditor&&!dedicatedVectorCatalog&&(hasFiltered||showUnknownModels)
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                    OutlinedTextField(modelQuery,{modelQuery=it.take(200)},placeholder={Text(if(embeddingEditor)"筛选模型" else "筛选已获取目录（不填入模型）",style=MaterialTheme.typography.bodyMedium)},singleLine=true,leadingIcon={ControlIcon("search")},modifier=Modifier.weight(1f).testTag("model-search"),shape=RoundedCornerShape(12.dp))
+                                    if(showFilterToggle)SoftChip(if(showUnknownModels)"仅看向量" else "显示全部","model-filter-toggle"){showUnknownModels=!showUnknownModels}
+                                }
                                 val filtered=typed.filter{it.contains(modelQuery,ignoreCase=true)}
                                 if(filtered.isEmpty())Text("没有匹配的模型，可继续手填。",Modifier.padding(12.dp).testTag("model-options-empty"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                                 LazyColumn(Modifier.fillMaxWidth().heightIn(max=220.dp).testTag("model-options")){
@@ -376,9 +386,8 @@ private val chatPurposeLabels = listOf(
                                 }
                             }
                         }
-                        if(embeddingEditor&&ProviderCatalog.modelKind(state.bindCatalog(draft()))!=ProviderModelKind.TEXT_EMBEDDING)Text("此 ID 的文本向量兼容性未核实；可手填保存，多模态专用接口尚未适配。",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
+                        if(embeddingEditor&&model.isNotBlank()&&ProviderCatalog.modelKind(state.bindCatalog(draft()))==ProviderModelKind.OTHER_PROTOCOL)Text("该 ID 为多模态专用接口，当前仅支持文本向量。",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                         ProviderRequestMetadata.compatibilityNotice(draft())?.let{Notice(it,true)}
-                        if(embeddingEditor)Text("向量维度：自动，以模型实际返回为准。无需填写 4096，不向服务强发 dimensions 参数；不同维度不会混合计算。",Modifier.testTag("embedding-dimensions"),style=MaterialTheme.typography.bodyMedium,color=ConfigMuted)
                     }
                     if (!embeddingEditor) {
                         ModelCardDivider()
@@ -399,15 +408,13 @@ private val chatPurposeLabels = listOf(
                                 ProbePhase.UNTESTED->"尚未测试"
                                 ProbePhase.TESTING->"测试中"
                                 ProbePhase.FAILED->"未连通"
-                                ProbePhase.REACHABLE -> result.elapsedMs?.let { "$it ms" } ?: "已连通"
+                                ProbePhase.REACHABLE -> if(embeddingEditor) result.text+(result.elapsedMs?.let{" · $it ms"}?: "") else result.elapsedMs?.let { "$it ms" } ?: "已连通"
                             }
-                            Text(status,Modifier.then(if(result.phase==ProbePhase.UNTESTED || result.phase==ProbePhase.REACHABLE && !embeddingEditor) Modifier.testTag("config-probe-inline") else Modifier),
+                            Text(status,Modifier.then(if(result.phase==ProbePhase.UNTESTED || result.phase==ProbePhase.REACHABLE) Modifier.testTag("config-probe-inline") else Modifier),
                                 style=MaterialTheme.typography.bodyLarge,color=if(result.phase==ProbePhase.UNTESTED)ConfigInk else tone,maxLines=1)
                         }
                         SoftChip(when {
                             result.phase==ProbePhase.TESTING->"正在测试…"
-                            result.phase==ProbePhase.FAILED->"重新测试"
-                            embeddingEditor->"测试向量连接"
                             else->"测试连接"
                         },"config-test",enabled=!state.busy && customIssue()==null && (embeddingEditor || ContextSize.parse(budgets.context)!=null)){
                             reveal=false
@@ -417,11 +424,12 @@ private val chatPurposeLabels = listOf(
                             }
                         }
                     }
-                    if(result.phase == ProbePhase.FAILED || embeddingEditor && result.phase == ProbePhase.REACHABLE)
+                    if(result.phase == ProbePhase.FAILED)
                         Text(result.text, Modifier.padding(start=16.dp,end=16.dp,bottom=10.dp).testTag("config-probe-inline"),
                             style=MaterialTheme.typography.bodySmall,color=tone)
                     ModelCardDivider()
-                    val summary=advancedSummary(budgets, if(ThinkingFields.effectiveMode(draft())==ThinkingMode.DEFAULT)"服务默认" else ThinkingFields.effectiveMode(draft()).label)
+                    val summary=if(embeddingEditor) runCatching{java.net.URI(base.trim()).host}.getOrNull().takeUnless{it.isNullOrBlank()} ?: "服务地址"
+                        else advancedSummary(budgets, if(ThinkingFields.effectiveMode(draft())==ThinkingMode.DEFAULT)"服务默认" else ThinkingFields.effectiveMode(draft()).label)
                     Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable{advanced=!advanced}.testTag("config-advanced").padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                         NavigationIcon(2,false)
                         Text("高级设置",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)

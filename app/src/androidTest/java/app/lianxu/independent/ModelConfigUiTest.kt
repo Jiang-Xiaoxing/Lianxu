@@ -506,6 +506,9 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-tab-embedding").performClick()
         ui.onNodeWithTag("config-add-embedding").performScrollTo().performClick()
         ui.onNodeWithTag("provider-silicon-cn").performClick()
+        ui.onNodeWithText("无需填写 4096",substring=true).assertDoesNotExist()
+        ui.onNodeWithText("用于记忆语义检索",substring=true).assertDoesNotExist()
+        ui.onNodeWithText("文本向量兼容性未核实",substring=true).assertDoesNotExist()
         ui.onNodeWithTag("config-name").performTextReplacement("合成向量草稿")
         ui.onNodeWithTag("config-key").performTextReplacement("synthetic-key-only");hideKeyboard()
         client.reply(ConfigResult.Success(listOf("BAAI/bge-m3","synthetic-chat")))
@@ -518,6 +521,8 @@ class ModelConfigUiTest {
         ui.onNodeWithText("BAAI/bge-m3").performScrollTo().assertIsDisplayed().performClick()
         ui.onNodeWithTag("config-model").performScrollTo().assertTextContains("BAAI/bge-m3",substring=true)
         ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        ui.onNodeWithTag("config-advanced").assertTextContains("api.siliconflow.cn",substring=true)
+        ui.onNodeWithText("服务默认",substring=true).assertDoesNotExist()
         ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://api.siliconflow.cn/v1",substring=true)
         ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
         ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
@@ -529,7 +534,8 @@ class ModelConfigUiTest {
         assertEquals(2,vault.list().size)
         ui.onNodeWithTag("config-test").performScrollTo().performClick()
         ui.waitUntil(10000){state.probe.phase==ProbePhase.REACHABLE}
-        ui.onNodeWithTag("config-probe-inline").assertTextContains("4 维",substring=true)
+        ui.onNodeWithTag("config-probe-inline").assertTextContains("4 维",substring=true).assertTextContains("已连通",substring=true)
+        ui.onAllNodesWithTag("config-probe-inline").assertCountEquals(1)
         assertEquals(1,embeddingCalls)
         ui.onNodeWithTag("config-save").performClick();waitSaved(3)
         val saved=vault.list().single{it.name=="合成向量草稿"}
