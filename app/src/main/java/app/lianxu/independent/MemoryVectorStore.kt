@@ -7,6 +7,7 @@ import kotlin.math.sqrt
 
 /** Rebuildable cache. A SQLite row contains exactly one embedding. */
 internal object MemoryVectorStore {
+    data class VectorPage(val rows:List<Pair<String,String>>,val nextAfter:String?=null)
     fun create(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS memory_vectors(
             friend_id TEXT NOT NULL REFERENCES friends(id) ON DELETE CASCADE,
@@ -18,6 +19,31 @@ internal object MemoryVectorStore {
         db.rawQuery("SELECT memory_id,fingerprint FROM memory_vectors WHERE friend_id=? AND model=?",arrayOf(role,model)).use { c ->
             buildMap { while(c.moveToNext()) put(c.getString(0),c.getString(1)) }
         }
+
+    /**
+     * Short read-only page keyed by memory_id cursor. Filters expected fingerprints while the caller's
+     * short lock is held, returns raw Base64 vectors so decoding happens strictly outside the lock.
+     */
+    fun page(db:SQLiteDatabase,role:String,model:String,after:String?,expected:Map<String,String>,limit:Int=32):VectorPage {
+        if(expected.isEmpty())return VectorPage(emptyList())
+        var last:String?=null;var count=0
+        val rows=ArrayList<Pair<String,String>>()
+        db.rawQuery("SELECT memory_id,fingerprint,vector FROM memory_vectors WHERE friend_id=? AND model=? AND memory_id>? ORDER BY memory_id LIMIT ?",
+            arrayOf(role,model,after.orEmpty(),limit.toString())).use { c ->
+            while(c.moveToNext()) {
+                val id=c.getString(0);last=id;count++
+                if(expected[id]==c.getString(1))rows+=id to c.getString(2)
+            }
+        }
+        return VectorPage(rows,if(count>=limit)last else null)
+    }
+
+    fun decodeVector(raw:String):DoubleArray? {
+        val bytes=runCatching{Base64.getDecoder().decode(raw)}.getOrNull()?:return null
+        if(bytes.isEmpty()||bytes.size%8!=0)return null
+        val values=DoubleArray(bytes.size/8)
+        return runCatching{ByteBuffer.wrap(bytes).asDoubleBuffer().get(values);values}.getOrNull()?.takeIf(MemoryVectorIndex::valid)
+    }
 
     fun read(db:SQLiteDatabase, role:String, model:String, expected:Map<String,String>,checkActive:()->Unit={}):Map<String,DoubleArray> {
         if(expected.isEmpty()) return emptyMap()
