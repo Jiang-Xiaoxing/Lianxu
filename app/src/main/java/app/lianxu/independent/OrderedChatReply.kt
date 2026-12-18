@@ -49,7 +49,7 @@ internal object OrderedChatReply {
         segmentProperties.putAll(voiceDirectorSchemaProperties(director))
         return mapOf("type" to "function", "function" to mapOf(
             "name" to TOOL_NAME,
-            "description" to "根据角色、上下文和对方当下的偏好决定怎么说。全部用文字时直接自然回复；不方便听时用文字。想发语音或对方希望听你说时，用这个工具一次提交整轮回复：segments 按实际发送顺序列出每条文字或语音，条数和顺序随对话需要。语音段要像真人开口说话一样自然口语化，贴合角色口吻，别念书面语、括弧动作或标点；文字段按平时聊天习惯写。只写要说的原话，不另发正文，不写类型标签。开启短时追问时可一并填 followup_minutes。",
+            "description" to "根据角色、上下文和对方当下的偏好决定怎么说。全部用文字时直接自然回复；不方便听时用文字。想发语音或对方希望听你说时，用这个工具一次提交整轮回复：segments 按实际发送顺序列出每条文字或语音，条数和顺序随对话需要。语音段只写角色能直接说出口的原话，贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。只写要说的原话，不另发正文，不写类型标签。开启短时追问时可一并填 followup_minutes。",
             "parameters" to mapOf("type" to "object", "additionalProperties" to false, "required" to listOf("segments"),
                 "properties" to mapOf(
                     "segments" to mapOf("type" to "array", "items" to mapOf(

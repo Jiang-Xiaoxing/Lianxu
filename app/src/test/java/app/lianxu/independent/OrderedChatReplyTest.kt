@@ -58,6 +58,14 @@ class OrderedChatReplyTest {
         }
     }
 
+    @Test fun voiceToolDescriptionGuidesNaturalPunctuationPositively() {
+        val description=JSONObject(com.google.gson.Gson().toJson(OrderedChatReply.definition))
+            .getJSONObject("function").getString("description")
+        val exact="语音段只写角色能直接说出口的原话，贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。"
+        assertTrue("语音工具说明应精确包含定稿正向引导", exact in description)
+        assertFalse("旧的负面表述应已移除", "别念书面语、括弧动作或标点" in description)
+    }
+
     @Test fun followupMinutesToolParameterOverridesSegmentTailFallsBackAndRejectsUnknownKeys() {
         val tagged=listOf(voice("去洗澡吧\n[[lx-followup:60]]"))
         val plain=listOf(voice("去洗澡吧"))

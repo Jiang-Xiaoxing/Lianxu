@@ -349,4 +349,86 @@ class BreezeBlueSpeechProviderTest {
         assertEquals(12_000, connection.connectTimeout)
         assertEquals(30_000, connection.readTimeout)
     }
+
+    @Test fun normalizeSpeechTextHandlesTerminalsTildesEmojiAndLimit() {
+        for (unchanged in listOf(
+            "今天天气不错。","你好！","真的吗？","Wait!","Really?","嗯…","好；","ok;","你好。”","（好。）",
+            "晚安！😊","你好。😊","😊😊","👨‍👩‍👧‍👦","❤️","🇨🇳","   ","”","~"
+        )) {
+            assertEquals(unchanged, normalizeSpeechText(unchanged))
+        }
+        assertEquals("好，拉钩。", normalizeSpeechText("好，拉钩"))
+        assertEquals("好，拉钩。", normalizeSpeechText("好，拉钩  "))
+        assertEquals("晚安。😊", normalizeSpeechText("晚安😊"))
+        assertEquals("晚安。👨‍👩‍👧‍👦", normalizeSpeechText("晚安👨‍👩‍👧‍👦"))
+        assertEquals("晚安。❤️", normalizeSpeechText("晚安❤️"))
+        assertEquals("晚安。👍🏽", normalizeSpeechText("晚安👍🏽"))
+        assertEquals("晚安。🇨🇳", normalizeSpeechText("晚安🇨🇳"))
+        assertEquals("Good night.", normalizeSpeechText("Good night"))
+        assertEquals("Good night.", normalizeSpeechText("Good night\n"))
+        assertEquals("Good night.😊", normalizeSpeechText("Good night😊"))
+        assertEquals("爱你。", normalizeSpeechText("爱你~"))
+        assertEquals("爱你。", normalizeSpeechText("爱你~~"))
+        assertEquals("爱你。", normalizeSpeechText("爱你～"))
+        assertEquals("爱你。😊", normalizeSpeechText("爱你~😊"))
+        assertEquals("爱你。😊", normalizeSpeechText("爱你~~😊"))
+        assertEquals("Love you.", normalizeSpeechText("Love you~"))
+        assertEquals("Love you.😊", normalizeSpeechText("Love you~😊"))
+        val full="好".repeat(300)
+        assertEquals(full, normalizeSpeechText(full))
+        assertEquals("好".repeat(299)+"。", normalizeSpeechText("好".repeat(299)))
+        val fullWithEmoji="好".repeat(299)+"😊"
+        assertEquals(fullWithEmoji, normalizeSpeechText(fullWithEmoji))
+        val fullTilde="好".repeat(299)+"~"
+        assertEquals("好".repeat(299)+"。", normalizeSpeechText(fullTilde))
+        val emoji="😀".repeat(300)
+        assertEquals(emoji, normalizeSpeechText(emoji))
+    }
+
+    @Test fun synthesizeNormalizesOnlyWhenEnsureTerminalPunctuationAndKeepsThe300CodePointLimit() = runBlocking {
+        val opened=mutableListOf<Connection>()
+        val provider=BreezeBlueSpeechProvider({"fixture-only"}, HttpsConnectionFactory { url ->
+            Connection(url,200,frame.inputStream()).also{opened.add(it)}
+        })
+        // Default false keeps manual reading, studio audition and legacy callers byte-for-byte semantically.
+        for (original in listOf("今天天气不错，","爱你~😊","Good night")) {
+            assertEquals(576,provider.synthesize(original,"v").size)
+            assertEquals(original,JSONObject(opened.last().sent.toString("UTF-8")).getString("text"))
+        }
+        val cases=listOf(
+            "你好。”" to "你好。”",
+            "晚安！😊" to "晚安！😊",
+            "好，拉钩" to "好，拉钩。",
+            "爱你~" to "爱你。",
+            "爱你~😊" to "爱你。😊",
+            "晚安😊" to "晚安。😊",
+            "Good night" to "Good night.",
+            "Good night😊" to "Good night.😊",
+            "😊😊" to "😊😊"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(576,provider.synthesize(input,"v",ensureTerminalPunctuation = true).size)
+            val body=JSONObject(opened.last().sent.toString("UTF-8"))
+            assertEquals(expected,body.getString("text"))
+            assertEquals("breeze-tts-2",body.getString("model_id"))
+        }
+        val full="好".repeat(300)
+        assertEquals(576,provider.synthesize(full,"v",ensureTerminalPunctuation = true).size)
+        val fullBody=JSONObject(opened.last().sent.toString("UTF-8")).getString("text")
+        assertEquals(full,fullBody)
+        assertEquals(300,fullBody.codePointCount(0,fullBody.length))
+        val fullWithEmoji="好".repeat(299)+"😊"
+        assertEquals(576,provider.synthesize(fullWithEmoji,"v",ensureTerminalPunctuation = true).size)
+        val emojiBody=JSONObject(opened.last().sent.toString("UTF-8")).getString("text")
+        assertEquals(fullWithEmoji,emojiBody)
+        assertEquals(300,emojiBody.codePointCount(0,emojiBody.length))
+        val fullTilde="好".repeat(299)+"~"
+        assertEquals(576,provider.synthesize(fullTilde,"v",ensureTerminalPunctuation = true).size)
+        val tildeBody=JSONObject(opened.last().sent.toString("UTF-8")).getString("text")
+        assertEquals("好".repeat(299)+"。",tildeBody)
+        assertEquals(300,tildeBody.codePointCount(0,tildeBody.length))
+        val almost="好".repeat(299)
+        assertEquals(576,provider.synthesize(almost,"v",ensureTerminalPunctuation = true).size)
+        assertEquals(almost+"。",JSONObject(opened.last().sent.toString("UTF-8")).getString("text"))
+    }
 }
