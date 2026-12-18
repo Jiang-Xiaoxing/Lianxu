@@ -60,17 +60,21 @@ class MemoryBatchSheetUiTest {
     @Test fun allFiveHistoricalItemsKeepTheirOrderAndOnlyTheChangedItemIsMarked(){
         render(MemoryPillDetails.Available((1..5).map{BatchMemoryDetail("m$it",if(it==2)2 else 1,"这是第${it}条整理时保存的记忆。",it==2)}))
         val rows=(1..5).map{index->
-            val text="这是第${index}条整理时保存的记忆。"+if(index==2)"（已更新）" else ""
+            val text="这是第${index}条整理时保存的记忆。"
             ui.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         }
         assertTrue(rows.zipWithNext().all{(first,second)->first.bottom<=second.top})
-        assertEquals(1,ui.onAllNodesWithText("已更新",substring=true).fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithTag("batch-memory-updated-m2").fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithText("已更新旧记忆").fetchSemanticsNodes().size)
+        assertEquals(0,ui.onAllNodesWithText("（已更新）",substring=true).fetchSemanticsNodes().size)
         batchSheetShot("sheet-light-five.png")
     }
     @Test fun darkSmallScreenAtDoubleFontScrollsToTheLastItem(){
         render(MemoryPillDetails.Available((1..30).map{BatchMemoryDetail("m$it",1,"第${it}条合成记忆，内容较长时自然换行，保留完整文字。",it%3==0)}),dark=true,small=true)
         batchSheetShot("sheet-dark-small-2x-top.png")
-        ui.onNodeWithText("第30条合成记忆，内容较长时自然换行，保留完整文字。（已更新）").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("第30条合成记忆，内容较长时自然换行，保留完整文字。").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("batch-memory-updated-m30").assertExists()
+        assertEquals(0,ui.onAllNodesWithText("（已更新）",substring=true).fetchSemanticsNodes().size)
         batchSheetShot("sheet-dark-small-2x-last.png")
     }
     @Test fun emptyUnavailableAndDeletedStatesContainNoHistoricalBody(){
@@ -80,6 +84,10 @@ class MemoryBatchSheetUiTest {
         ui.onNodeWithText("详情不可用").assertIsDisplayed()
         ui.runOnIdle{details=MemoryPillDetails.Available(listOf(BatchMemoryDetail("gone",1,null,false)))}
         ui.onNodeWithText("已删除").assertIsDisplayed()
+        ui.runOnIdle{details=MemoryPillDetails.Available(listOf(BatchMemoryDetail("gone-updated",2,null,true)))}
+        ui.onNodeWithText("已更新旧记忆").assertIsDisplayed()
+        ui.onNodeWithText("已删除").assertIsDisplayed()
+        assertEquals(0,ui.onAllNodesWithText("（已更新）",substring=true).fetchSemanticsNodes().size)
         batchSheetShot("sheet-deleted.png")
     }
     @Test fun tappingTheDimmedAreaDismissesTheSheet(){

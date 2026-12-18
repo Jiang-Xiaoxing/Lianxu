@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -237,7 +238,16 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
                                 null->DetailCard { DetailText("正在读取…") }
                                 MemoryPillDetails.Unavailable->DetailCard { DetailText("详情不可用") }
                                 is MemoryPillDetails.Available->if(details.items.isEmpty())DetailCard { DetailText("本次没有新增或更新的记忆") }
-                                    else details.items.forEach { row->DetailCard { DetailText((row.text?:"已删除")+if(row.updated)"（已更新）" else "") } }
+                                    else details.items.forEach { row->DetailCard {
+                                        if(row.updated){
+                                            Row(Modifier.clip(RoundedCornerShape(50)).background(Accent).padding(horizontal = 8.dp, vertical = 2.dp)
+                                                .testTag("batch-memory-updated-${row.id}"),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(5.dp)){
+                                                Box(Modifier.size(5.dp).background(GreenText.copy(alpha = 0.75f),CircleShape))
+                                                Text("已更新旧记忆",color = GreenText,style = MaterialTheme.typography.labelSmall,maxLines = 1)
+                                            }
+                                        }
+                                        DetailText(row.text ?: "已删除")
+                                    } }
                             }
                         }
                     }
