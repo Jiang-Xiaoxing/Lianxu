@@ -189,6 +189,15 @@ class ImmediateMemoryEvidenceTest {
         assertEquals("day",ImmediateMemoryEvidence.withDateType(args(time="明天",type=null),null).getString("date_type"))
         assertFalse(ImmediateMemoryEvidence.withDateType(args(time=null,type=null),"birthday").has("date_type"))
     }
+    @Test fun jsonNullTimeTextAndDateTypeAreAbsentAcrossStageDiagnosisAndInheritance(){
+        val raw=JSONObject().put("op","update").put("target","M1").put("time_text",JSONObject.NULL).put("date_type",JSONObject.NULL)
+        assertFalse(ImmediateMemoryEvidence.withDateType(raw,"birthday").has("date_type"))
+        assertFalse(ImmediateMemoryEvidence.withDateType(raw,"birthday").has("time_text"))
+        assertEquals(null to null,ImmediateMemoryEvidence.dates(raw,birthday))
+        assertTrue(ToolArgumentDiagnosis.diagnoseMemoryUpdate(raw,confirmation.snapshot,setOf("M1"),aliases(birthday)).isEmpty())
+        val dateOnly=JSONObject("""{"op":"update","target":"M1","content":null,"category":null,"about":null,"time_text":null,"date_type":null}""")
+        assertTrue(ToolArgumentDiagnosis.diagnoseMemoryUpdate(dateOnly,confirmation.snapshot,setOf("M1"),aliases(birthday)).isEmpty())
+    }
     @Test fun quotedPriorMessageUsesItsOwnClockForLog23(){
         val current=proof(795,"知道吗？","2026-11-16T04:30:00Z")
         for((word,day) in listOf("今天" to "2026-11-14","明天" to "2026-11-15")){

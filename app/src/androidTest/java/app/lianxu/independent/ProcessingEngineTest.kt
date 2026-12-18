@@ -113,6 +113,31 @@ class ProcessingEngineTest {
         assertEquals("【已撤回】",store.messages().first{it.id==source.user.id}.text)
         assertEquals(3,repo.memories("a").single{it.id==id}.version)
     }
+    @Test fun jsonNullMemoryOptionalFieldsAreOmittedAndUpdatePreservesInheritedDates()=runBlocking{
+        turn(text="我的生日是5月20日。")
+        val s=repo.sources("a").single();val batches=MemoryBatchRepository(repo)
+        val w=batches.prepare("a",listOf(s),"synthetic-config");batches.beginAttempt(w,"test")
+        val add=op(s,text="生日是5月20日").put("date_type","birthday").put("date_expression","5月20日")
+        val id=batches.apply(w,add)
+        val saved=repo.memories("a").single{it.id==id}
+        assertEquals("birthday",saved.dateType);assertEquals("5月20日",saved.dateExpression);assertEquals("05-20",saved.annualMonthDay)
+        val update=JSONObject().put("id","two").put("op","UPDATE").put("target","new:one")
+            .put("text",JSONObject.NULL).put("category",JSONObject.NULL).put("about",JSONObject.NULL)
+            .put("core",JSONObject.NULL).put("tags",JSONObject.NULL).put("date_type",JSONObject.NULL).put("date_expression",JSONObject.NULL)
+            .put("evidence",JSONArray().put(JSONObject().put("turn",s.source.turnId).put("version",s.source.version).put("side","user").put("quote",s.user.text)))
+        assertTrue(MemoryOperationFormat.issues(update,2).isEmpty())
+        batches.apply(w,update)
+        val preserved=repo.memories("a").single{it.id==id}
+        assertEquals("生日是5月20日",preserved.text);assertEquals("birthday",preserved.dateType)
+        assertEquals("5月20日",preserved.dateExpression);assertEquals("05-20",preserved.annualMonthDay)
+        val habit=update.put("id","three").put("date_type","habit").put("date_expression",JSONObject.NULL)
+        batches.apply(w,habit)
+        val cleared=repo.memories("a").single{it.id==id}
+        assertEquals("habit",cleared.dateType);assertNull(cleared.dateExpression);assertNull(cleared.eventDate);assertNull(cleared.annualMonthDay)
+        val stored=batches.appliedOperations(w)
+        assertTrue(stored.first{it.getString("id")=="one"}.let{it.has("date_type")&&!it.isNull("date_type")})
+        assertTrue(stored.first{it.getString("id")=="two"}.has("date_type")&&stored.first{it.getString("id")=="two"}.isNull("date_type"))
+    }
     @Test fun runnerUsesMemoryBeforeChatAndInjectsSavedFactsOnlyForOwner()=runBlocking{
         repo.saveMemoryRules(MemoryRules(1,1,15));repeat(2){turn(text="合成原话".repeat(400),reply="合成旧回复".repeat(1800))}
         vault.list().single{it.modelId=="memory"}.let{vault.save(it.copy(contextTokens=64000),"synthetic-key-only")}

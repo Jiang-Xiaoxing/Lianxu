@@ -99,6 +99,7 @@ class V136TimeDividerAndQuoteStickerAndroidTest {
         runBlocking{
             val store=Store(context,fixture.database)
             try{
+                store.writableDatabase.delete("messages","friend_id=?",arrayOf(role))
                 hug=addSticker(store,"抱抱求安慰",0xFFFCE6D8.toInt(),0xFF8A6653.toInt(),"抱")
                 angry=addSticker(store,"气鼓鼓小青蛙",0xFF8CC67D.toInt(),0xFF3E5E36.toInt(),"哼")
                 val db=store.writableDatabase

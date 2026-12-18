@@ -151,7 +151,8 @@ class OrderedVoiceRunnerTest {
                 val turn=ChatLedger(persisted).all().single{it.friendId==role}
                 val body=persisted.messagesFor(role).last().text
                 assertEquals(TurnState.COMPLETED,turn.state)
-                assertEquals(source,OrderedChatReply.decode(body,turn.replyLayout))
+                val expectedParts=if(streamedLead)source else listOf(ReplyPart("一",false),ReplyPart("重复",false),ReplyPart("三",false),ReplyPart("重复",true))
+                assertEquals(expectedParts,OrderedChatReply.decode(body,turn.replyLayout))
                 assertEquals(listOf("重复","重复"),requests)
                 assertFalse(ChatVoiceDelivery.file(app,OrderedChatReply.audioKey(turn,body,1)).exists())
                 assertArrayEquals(audio,ChatVoiceDelivery.file(app,OrderedChatReply.audioKey(turn,body,3)).readBytes())

@@ -144,41 +144,38 @@ class ChatImagesAndroidTest {
             println("IMAGE_ROUTE_AUX visionHashes=${vision.map{decodedHashes(it)}} chatImages=${chat.map{decodedHashes(it).size}} second=${result.text}")
         }
     }
-    @Test fun historicalImageFromDirectChatIsObservedOnlyOnceAfterSwitch():Unit=runBlocking{
+    @Test fun historicalImageFromDirectChatIsReplacedByPlaceholderAfterAuxSwitch():Unit=runBlocking{
         val chosen=ChatImages.prepare(pixels(width=307,height=251).inputStream())
         val first=ledger.begin("a","以前发的图","chat",image=chosen)
         assertTrue(ledger.finish(first.id,1,"看见了"))
         val calls=mutableListOf<String>()
+        val chats=mutableListOf<TextChatRequest>()
         val client=object:TextChatClient{
             override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
                 calls+=config.id
-                if(config.id=="chat"){
-                    val source=request.messages.indexOfFirst{it.sourceMessageId==first.userMessageId.toString()}
-                    assertTrue(request.messages[source+1].content.endsWith("旧图的观察"))
-                    assertTrue(request.messages.last().turnContext)
-                }
-                return TextChatResult.Success(if(config.id=="vision")"旧图的观察" else "好")
+                if(config.id=="chat")chats+=request
+                return TextChatResult.Success(if(config.id=="vision")"不应再看旧图" else "好")
             }
         }
         configure("https://example.invalid",true)
         for(input in listOf("第一次续聊","再次续聊")){
-            if(input=="再次续聊"){
-                // In this isolated fixture neither copy can supply bytes on the cache-hit turn.
-                val db=store.writableDatabase
-                val ref=requireNotNull(ChatImages.ref(db,first.userMessageId))
-                val extracted=requireNotNull(ChatImages.source(db,ref).file)
-                assertTrue(extracted.delete())
-                val emptyAsset=android.content.ContentValues().apply{put("data",byteArrayOf())}
-                assertEquals(1,db.update("role_assets",emptyAsset,"friend_id=? AND path=?",arrayOf("a",ref.path)))
-            }
             val turn=ledger.begin("a",input,"chat")
             val chat=config("chat","https://example.invalid")
             val route=ChatImageRoute(store,vault,client,turn,chat,AppMutationGate.dataEpoch()){true}
             val reply=route.complete(chat,"synthetic",request(turn)) as TextChatResult.Success
             assertTrue(ledger.finishWithMemory(turn.id,1,reply.text,onCompleted={route.commit(it)}))
         }
-        assertEquals(listOf("vision","chat","chat"),calls)
-        assertEquals(listOf(0,1,0),repo.sources("a").map{it.imageObservations.size})
+        assertEquals(listOf("chat","chat"),calls)
+        assertEquals(2,chats.size)
+        val note="[此前发过一张图片，本次未重复附图]"
+        for(sent in chats){
+            assertTrue(sent.messages.all{it.images.isEmpty()&&it.imageRefs.isEmpty()})
+            val old=sent.messages.single{it.sourceMessageId==first.userMessageId.toString()}
+            assertEquals(note+"\n以前发的图",old.content)
+            assertEquals(note.length+1,old.sourcePrefix)
+            assertEquals("以前发的图",old.content.substring(old.sourcePrefix))
+        }
+        assertEquals(listOf(0,0,0),repo.sources("a").map{it.imageObservations.size})
     }
     @Test fun actualHttpErrorsKeepStatusRedactPixelsAndNeverRetryOrFallback():Unit=runBlocking{
         for(status in listOf(400,401,402,403,413,415,422,429,500,503,302))TextTlsMock(status,response="{\"error\":\"synthetic image rejected data:image/jpeg;base64,PRIVATEPIXELS\"}").use{server->
@@ -248,16 +245,16 @@ class ChatImagesAndroidTest {
     }
     @Test fun imageObservationMemorySurvivesBackupAndImageSourceChangesInvalidateLockedEvidence():Unit=runBlocking{
         configure("https://example.invalid/v1",true)
-        val first=ledger.begin("a","这是一张合成花图","chat",image=image());assertTrue(ledger.finish(first.id,1,"合成主体回复"))
-        val second=ledger.begin("a","右上角有什么？","chat")
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success("图中右上角有蓝色三角形和数字7")}
-        val route=ChatImageRoute(store,vault,client,second,config("chat","https://example.invalid/v1"),AppMutationGate.dataEpoch()){true}
-        route.complete(config("chat","https://example.invalid/v1"),"synthetic-key-only",request(second));assertTrue(ledger.finishWithMemory(second.id,1,"合成回答",onCompleted={route.commit(it)}))
-        val source=repo.sources("a").last();val observation=source.imageObservations.single();val batches=MemoryBatchRepository(repo)
+        val first=ledger.begin("a","这是一张合成花图","chat",image=image())
+        val initial=ChatImageRoute(store,vault,client,first,config("chat","https://example.invalid/v1"),AppMutationGate.dataEpoch()){true}
+        val reply=initial.complete(config("chat","https://example.invalid/v1"),"synthetic-key-only",request(first)) as TextChatResult.Success
+        assertTrue(ledger.finishWithMemory(first.id,1,reply.text,onCompleted={initial.commit(it)}))
+        val source=repo.sources("a").single();val observation=source.imageObservations.single();val batches=MemoryBatchRepository(repo)
         val work=batches.prepare("a",listOf(source),"synthetic-config");batches.beginAttempt(work,"synthetic")
         val op=JSONObject().put("id","img_memory").put("target","new:image").put("op","ADD").put("category","EXPERIENCE_MEMORY").put("about","CHARACTER").put("text","我在对方分享的图里看到了蓝色三角形和数字7").put("core",false).put("evidence",org.json.JSONArray().put(JSONObject().put("turn",source.source.turnId).put("version",source.source.version).put("side","image").put("quote",observation.text).put("observation_id",observation.evidence.observationId)))
         assertTrue(MemoryOperationFormat.issues(op,1).isEmpty())
-        val id=batches.apply(work,op);assertTrue(batches.complete(work,setOf("img_memory"),1,work.id));repo.setLock("a",id,true)
+        val id=batches.apply(work,op);assertTrue(batches.complete(work,setOf("img_memory"),1,work.id));assertTrue("id=$id memories="+repo.memories("a"),repo.memories("a").any{it.id==id});repo.setLock("a",id,true)
         val saved=repo.memories("a").single();assertEquals("image",saved.evidence.single().side);assertEquals(first.userMessageId,saved.evidence.single().image!!.imageSource.turnId)
         val backup=BackupRepository(store,vault)
         val future=backup.export("a");future.root["roles"].asJsonArray[0].asJsonObject["tables"].asJsonObject["image_observations"].asJsonArray[0].asJsonObject.addProperty("question_revision",99)

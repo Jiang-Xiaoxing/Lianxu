@@ -35,4 +35,39 @@ class ChatRequestServiceAndroidTest {
             }
         }}
     }
+
+    @Test fun attachedVoiceHelperKeepsServiceAliveThenStopsWithItsNotification(){
+        val app=InstrumentationRegistry.getInstrumentation().targetContext
+        ActivityScenario.launch(MainActivity::class.java).use{runBlocking{
+            val manager=app.getSystemService(NotificationManager::class.java)
+            val reasons=mutableListOf<String>()
+            lateinit var chat:ChatRequestOwner.Attempt
+            chat=withContext(Dispatchers.Main.immediate){
+                ChatRequestOwner.begin(app){reason->reasons+="chat:$reason";ChatRequestOwner.release(chat)}
+            }
+            var voice:ChatRequestOwner.Attempt?=null
+            try{
+                withTimeout(8000){assertTrue(chat.started.await())}
+                voice=withContext(Dispatchers.Main.immediate){
+                    requireNotNull(ChatRequestOwner.attach("正在生成语音"){reason->reasons+="voice:$reason";ChatRequestOwner.release(voice)})
+                }
+                val attached=requireNotNull(voice)
+                withTimeout(8000){while(manager.activeNotifications.none{it.id==attached.notificationId})delay(30)}
+                withContext(Dispatchers.Main.immediate){ChatRequestOwner.release(chat)}
+                withTimeout(8000){
+                    while(ChatRequestOwner.service==null||manager.activeNotifications.none{it.id==attached.notificationId})delay(30)
+                }
+                assertTrue(chat.id !in ChatRequestOwner.active)
+                assertEquals(setOf(attached.id),ChatRequestOwner.active.keys)
+                manager.activeNotifications.single{it.id==attached.notificationId}.notification.actions.single().actionIntent.send()
+                withTimeout(8000){while(ChatRequestOwner.service!=null||ChatRequestOwner.active.isNotEmpty())delay(30)}
+                assertEquals(listOf("voice:notification_stop"),reasons)
+            }finally{
+                withContext(Dispatchers.Main.immediate){
+                    ChatRequestOwner.release(chat)
+                    ChatRequestOwner.release(voice)
+                }
+            }
+        }}
+    }
 }

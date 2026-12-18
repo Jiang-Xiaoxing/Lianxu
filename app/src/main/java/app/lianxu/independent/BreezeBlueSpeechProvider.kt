@@ -29,7 +29,7 @@ internal class BreezeBlueSpeechException(val reason: Reason, val code: Int? = nu
 internal class BreezeBlueSpeechProvider(
     private val speechKey: () -> String?,
     private val connections: HttpsConnectionFactory = HttpsConnectionFactory { it.openConnection() as HttpsURLConnection },
-    private val networkTimeoutMillis: Long = 30_000L
+    private val networkTimeoutMillis: Long = 60_000L
 ) {
     companion object {
         private const val ENDPOINT = "https://api.breeze.blue/v1/text-to-speech"
@@ -59,18 +59,26 @@ internal class BreezeBlueSpeechProvider(
         }
     }
 
-    suspend fun synthesize(text: String, voiceId: String): ByteArray {
+    suspend fun synthesize(text: String, voiceId: String, instructions: String? = null, guidanceScale: Double? = null): ByteArray {
         if (text.length > 2 * MAX_TEXT || text.isBlank() || text.codePointCount(0, text.length) > MAX_TEXT ||
             voiceId.length !in 1..256 || voiceId.isBlank() || voiceId == "." || voiceId == ".." ||
             voiceId.any { it.isISOControl() || it == '/' || it == '\\' } ||
             !Charsets.UTF_8.newEncoder().canEncode(voiceId) || !Charsets.UTF_8.newEncoder().canEncode(text)) {
             fail(BreezeBlueSpeechException.Reason.INVALID_INPUT)
         }
-        val payload = JSONObject().put("text", text).put("model_id", MODEL).toString().toByteArray(Charsets.UTF_8)
+        val body = JSONObject().put("text", text).put("model_id", MODEL)
+        val validInstructions = instructions?.takeIf {
+            it.isNotBlank() && it.codePointCount(0, it.length) <= MAX_TEXT && Charsets.UTF_8.newEncoder().canEncode(it)
+        }
+        if (validInstructions != null) {
+            body.put("instructions", validInstructions)
+            body.put("voice_settings", JSONObject().put("guidance_scale", sanitizeVoiceGuidanceScale(guidanceScale)))
+        }
+        val payload = body.toString().toByteArray(Charsets.UTF_8)
         val segment = URLEncoder.encode(voiceId, "UTF-8").replace("+", "%20")
         val url = URL("$ENDPOINT/$segment?output_format=mp3&delivery=sync")
         return try {
-            withTimeoutOrNull(networkTimeoutMillis.coerceIn(1L, 30_000L)) { exchange(url, payload) }
+            withTimeoutOrNull(networkTimeoutMillis.coerceIn(1L, 60_000L)) { exchange(url, payload) }
                 ?: fail(BreezeBlueSpeechException.Reason.TIMEOUT)
         } catch (e: BreezeBlueSpeechException) {
             throw e
@@ -141,8 +149,8 @@ internal class BreezeBlueSpeechProvider(
     private fun post(connection: HttpsURLConnection, key: String, payload: ByteArray, checkActive: () -> Unit): ByteArray {
         connection.instanceFollowRedirects = false
         connection.useCaches = false
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 15_000
+        connection.connectTimeout = 12_000
+        connection.readTimeout = 30_000
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(payload.size)

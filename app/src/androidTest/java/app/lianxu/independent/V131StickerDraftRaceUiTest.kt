@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -25,6 +26,9 @@ class V131StickerDraftRaceUiTest {
     @get:Rule(order=0) val fixture=MockChatFixture({client})
     @get:Rule(order=1) val ui=createAndroidComposeRule<MainActivity>()
     private fun vm()=ViewModelProvider(ui.activity)[AppState::class.java]
+    private fun assertEmptyInput(){
+        assertEquals("",ui.onNodeWithTag("message-input").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+    }
 
     private fun addSticker(label:String):StickerEntry = runBlocking {
         val store=vm().processing.store
@@ -60,7 +64,7 @@ class V131StickerDraftRaceUiTest {
         // The single-flight lock was released: the same draft version can now be sent as ordinary text.
         ui.onNodeWithTag("send-message").performClick()
         ui.waitUntil(15_000){vm().turns.any{it.friendId=="seed-lin"&&it.state==TurnState.COMPLETED}}
-        ui.onNodeWithTag("message-input").assertTextEquals("")
+        assertEmptyInput()
         assertTrue(vm().messages.any{it.friendId=="seed-lin"&&it.mine&&it.text=="抱"&&it.sticker==null})
     }
 
@@ -97,7 +101,7 @@ class V131StickerDraftRaceUiTest {
                 vm().turns.any{it.friendId=="seed-lin"&&it.state==TurnState.COMPLETED}&&ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitUntil(10_000){vm().chatDrafts["seed-lin"]?.text?.value.isNullOrEmpty()}
-            ui.onNodeWithTag("message-input").assertTextEquals("")
+            assertEmptyInput()
             val own=vm().messages.filter{it.friendId=="seed-lin"&&it.mine}
             assertEquals("same draft version must send exactly once",1,own.size)
             assertNotNull(own.single().sticker)
