@@ -1,5 +1,7 @@
 package app.lianxu.independent
 
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Data
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -73,6 +75,42 @@ class CompanionPipelineAndroidTest {
             assertEquals(1,calls);assertEquals(1,store.messages().count{it.text=="合成问候"})
             assertTrue(core.queued().isEmpty())
         }
+    }
+    @Test fun proactiveDisplayReasoningPersistsOnlyForCommittedSendAndIsRetractedWithMessage()=runBlocking{
+        event("明天合成面试结束后关心一下",reconsider=true)
+        now=core.queued().single().notBefore
+        val o=core.claim(core.queued().single().id,CompanionRuntime.owner)!!
+        val s=core.snapshot("a")
+        val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+            assertTrue(request.messages.single{it.role=="system"}.content.contains("若有独立的思考摘要"))
+            return TextChatResult.Success("""{"action":"send","reason":"合成关心","text":"面试结束了吧，想聊聊吗？"}""",displayReasoning="上次提过面试，我想问问后来怎么样。")
+        }}
+        val decision=CompanionModel(client).reconsider(config,"synthetic-key",o,s,"合成角色设定",now,"")
+        assertEquals("上次提过面试，我想问问后来怎么样。",decision.displayReasoning)
+        val id=requireNotNull(core.conclude(o,CompanionRuntime.owner,decision,s){true})
+        assertEquals("上次提过面试，我想问问后来怎么样。",store.reasoning("a",id))
+        assertEquals(1,store.readableDatabase.rawQuery("SELECT count(*) FROM message_reasoning WHERE message_id=?",arrayOf(id.toString())).use{it.moveToFirst();it.getInt(0)})
+        // Retracting the proactive message removes its reasoning row through the existing message trigger.
+        store.writableDatabase.insertWithOnConflict("message_state",null,ContentValues().apply{put("message_id",id);put("revision",2);put("deleted",1)},SQLiteDatabase.CONFLICT_REPLACE)
+        assertEquals("",store.reasoning("a",id))
+        assertEquals(0,store.readableDatabase.rawQuery("SELECT count(*) FROM message_reasoning",null).use{it.moveToFirst();it.getInt(0)})
+    }
+    @Test fun silentDecisionNeverStoresDisplayReasoningAndOversizeReasoningIsDropped()=runBlocking{
+        event("明天合成面试结束后报个平安",reconsider=true)
+        now=core.queued().single().notBefore
+        val o=core.claim(core.queued().single().id,CompanionRuntime.owner)!!
+        val s=core.snapshot("a")
+        val silent=OpportunityDecision("silent","合成先不打扰",displayReasoning="不该展示的内部理由")
+        assertNull(core.conclude(o,CompanionRuntime.owner,silent,s){true})
+        assertEquals(0,store.readableDatabase.rawQuery("SELECT count(*) FROM message_reasoning",null).use{it.moveToFirst();it.getInt(0)})
+        event("合成下一次关心",reconsider=true)
+        val next=core.queued().single();now=next.notBefore
+        val claimed=core.claim(next.id,CompanionRuntime.owner)!!
+        val snapshot=core.snapshot("a")
+        val huge=OpportunityDecision("send","合成理由","合成正文",displayReasoning="长".repeat(262_145))
+        val message=requireNotNull(core.conclude(claimed,CompanionRuntime.owner,huge,snapshot,decisionAt=now){true})
+        assertEquals("",store.reasoning("a",message))
+        assertEquals(0,store.readableDatabase.rawQuery("SELECT count(*) FROM message_reasoning",null).use{it.moveToFirst();it.getInt(0)})
     }
     @Test fun continuationRemainsIdempotentUnderConcurrentClaimsAndCommits():Unit=runBlocking{
         event("继续聊这个话题",reconsider=true);now=core.queued().single().notBefore

@@ -95,6 +95,7 @@ internal class CompanionModel(private val client:TextChatClient) {
             ${RoleConsistency.RULES}
             [记忆使用]
             ${UserPersona.expand(CompanionPrompt.REMEMBERING_BASE,"",s.persona)}
+            若有独立的思考摘要，用简体中文、以我的口吻简短说说这次联系的缘由。
             [输出协议]
             整段只输出一个完整合法的JSON对象，首个非空白字符必须是{，最后一个非空白字符必须是}。所有字段名和字符串使用双引号。判断过程留在内部，不输出分析、解释、协议复述、思考标签、XML标签、Markdown代码块或JSON以外的任何前后文。
             action是字符串，仅可选send或silent；reason是非空的简短依据字符串，最多600字符。
@@ -115,7 +116,11 @@ internal class CompanionModel(private val client:TextChatClient) {
             ${if(readFacts.isBlank())""else "${ExperiencePresentation.MESSAGE_STATE_LABEL}：\n$readFacts"}${s.wakeCareLine?.let{"\n$it"}.orEmpty()}
             [最终输出检查] 根据上述有效原始材料自主决定本次action，只输出一个符合输出协议的完整JSON对象；不附带思考、标签、代码块或任何说明。
         """.trimIndent()
-        return structured.generate("reconsider",config,key,listOf(WireMessage("system",instruction),WireMessage("user","[程序输出请求，不是用户聊天原话或新的聊天消息，不改变已有来源和权限] 仅依据上方实际提供的材料，决定本次发送或静默；现在直接输出一个符合既定协议的完整合法JSON对象，不输出分析、思考标签、代码块或其他文字。")),active=active,attemptLimit=1,invalidOutput=ChatFailure.REPLY_TEXT_INVALID){raw->CompanionContracts.decisionForReply(raw,now,o.expiresAt,s.learning,zone).let{if(it.action=="send" || it.action=="silent")it else OpportunityDecision("silent",it.reason)}}
+        return structured.generate("reconsider",config,key,listOf(WireMessage("system",instruction),WireMessage("user","[程序输出请求，不是用户聊天原话或新的聊天消息，不改变已有来源和权限] 仅依据上方实际提供的材料，决定本次发送或静默；现在直接输出一个符合既定协议的完整合法JSON对象，不输出分析、思考标签、代码块或其他文字。")),active=active,attemptLimit=1,invalidOutput=ChatFailure.REPLY_TEXT_INVALID,withReasoning={decision,reasoning->
+            if(decision.action=="send"&&reasoning.isNotBlank()&&reasoning.length<=262_144&&(key.isEmpty()||!reasoning.contains(key)))
+                decision.copy(displayReasoning=reasoning)
+            else decision
+        }){raw->CompanionContracts.decisionForReply(raw,now,o.expiresAt,s.learning,zone).let{if(it.action=="send" || it.action=="silent")it else OpportunityDecision("silent",it.reason)}}
     }
 }
 internal class CompanionModelFailure(val failure:ChatFailure,val detail:String="",val meta:ChatFailureMeta?=null):Exception(failure.name)

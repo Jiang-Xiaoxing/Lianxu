@@ -103,4 +103,15 @@ class StructuredModelCallTest {
         try{StructuredModelCall(client).generate("test",config,"synthetic",messages,validate=::valid);fail()}catch(_:CancellationException){}
         assertEquals(1,calls)
     }
+    @Test fun reasoningMapperRunsOnlyAfterSuccessfulValidation()=runBlocking{
+        val client=Client(listOf(TextChatResult.Success("{}",displayReasoning="BAD_REASONING"),TextChatResult.Success("{\"ok\":true}",displayReasoning="GOOD_REASONING")))
+        var mapped="none"
+        val accepted=StructuredModelCall(client).generate("test",config,"synthetic",messages,withReasoning={value,reasoning->mapped=reasoning;value},validate=::valid)
+        assertTrue(accepted);assertEquals("GOOD_REASONING",mapped);assertEquals(2,client.requests.size)
+        assertTrue(client.requests.none{request->request.messages.any{"GOOD_REASONING" in it.content||"BAD_REASONING" in it.content}})
+        val failing=Client(listOf(TextChatResult.Success("{}",displayReasoning="MUST_NOT_LEAK")))
+        var called=false
+        runCatching{StructuredModelCall(failing).generate("test",config,"synthetic",messages,attemptLimit=1,withReasoning={value,_->called=true;value},validate=::valid)}.exceptionOrNull() as CompanionModelFailure
+        assertFalse(called)
+    }
 }
