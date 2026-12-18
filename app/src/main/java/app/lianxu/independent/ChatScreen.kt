@@ -63,7 +63,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -316,6 +318,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         restore={saved->vm.chatDrafts.getOrPut(friend.id){ChatDraftState(saved[0] as String,saved[1] as Long).apply { quote.value=ChatReplyQuote.decode(saved.getOrNull(2) as? String) }}}
     )){vm.chatDrafts.getOrPut(friend.id){ChatDraftState()}}
     var draft by draftState.text
+    var draftSelection by draftState.selection
+    var draftComposition by draftState.composition
     var draftVersion by draftState.version
     var submittedVersion by draftState.submittedVersion
     var persistedVersion by draftState.persistedVersion
@@ -522,6 +526,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
     androidx.activity.compose.BackHandler(selecting){if(!deleting)selection=null}
     var stickerRows by remember(vm.processing.store,friend.id,vm.page=="chat"){ mutableStateOf<List<StickerEntry>?>(null) }
     var dismissedSuggestionQuery by remember(friend.id){ mutableStateOf<String?>(null) }
+    fun currentField()=chatFieldValue(draft,draftSelection,draftComposition)
+    fun clearField(){draft="";draftSelection=TextRange(0);draftComposition=null}
+    fun updateField(next:TextFieldValue){
+        val normalized=normalizeChatField(next)
+        val changed=normalized.text!=draft
+        draft=normalized.text;draftSelection=normalized.selection;draftComposition=normalized.composition
+        if(changed){draftVersion++;dismissedSuggestionQuery=null;vm.composerChanged(friend.id,tray||normalized.text.isNotBlank())}
+    }
     val summaryRoles by vm.processing.store.memorySummary.roles.collectAsState()
     val catchUps by vm.memory.catchUpRoles.collectAsState()
     val catchingUp = catchUps[friend.id] == true
@@ -595,7 +607,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
         submittedVersion=version
         if(vm.sendImage(sent,sentImage,sentQuote,sentOriginal){
             persistedVersion=maxOf(persistedVersion,version)
-            if(draftVersion==version)draft=""
+            if(draftVersion==version)clearField()
             // 仅安全关闭本次入队的图片句柄；不覆盖期间用户新选的图片/新勾选/新引用。
             sentImage?.close()
         }){
@@ -1172,7 +1184,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                 onPersisted={
                                     persistedVersion=maxOf(persistedVersion,version)
                                     if(draftVersion==version && draft==sentText){
-                                        draft=""
+                                        clearField()
                                         dismissedSuggestionQuery=null
                                         vm.composerChanged(friend.id,false)
                                         blankSticker=null
@@ -1218,8 +1230,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         if(imageError.isNotBlank())Text(imageError,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
         vm.foregroundChatRequest?.let { request -> key(request) { ChatNotificationHint(vm) } }
         ChatComposerBar(
-            draft=draft,
-            onDraftChange={value->draft=value;draftVersion++;dismissedSuggestionQuery=null;vm.composerChanged(friend.id,tray || value.isNotBlank())},
+            draft=currentField(),
+            onDraftChange={value->updateField(value)},
             attachment=selectedImage!=null,
             tray=tray,
             onToggleTray={
@@ -1252,11 +1264,17 @@ private suspend fun LazyListState.showEndOf(index:Int){
             onSend={send()},
             onStop={vm.stopReply(friend.id)},
         )
-        if(tray)StickerPanel(vm,friend.id,stickerRows.orEmpty(),panelHeight){entry->
+        if(tray)ChatExpressionTray(
+            vm=vm,role=friend.id,items=stickerRows.orEmpty(),height=panelHeight,
+            draftEmpty=draft.isEmpty(),
+            onInsertEmoji={emoji->updateField(insertChatEmoji(currentField(),emoji))},
+            onBackspace={updateField(backspaceChatCluster(currentField()))}
+        ){entry->
             if(!guard.sendBlocked && vm.chatInputAvailable){
-                val sentQuote=draftState.quote.value
+                val preserveDraft=draft.isNotBlank() || selectedImage!=null
+                val sentQuote=if(preserveDraft)null else draftState.quote.value
                 if(vm.sendSticker(StickerSnapshot(entry.hash,entry.label,entry.origin),quote=sentQuote)){
-                    draftState.quote.value=null
+                    if(!preserveDraft)draftState.quote.value=null
                     speech.stop()
                     voicePlayback.cancelChain()
                     setTray(false)

@@ -1,13 +1,16 @@
 package app.lianxu.independent
 
+import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
@@ -91,13 +94,16 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
 }
 
 internal data class SemanticVectorResult(val byText:Map<String,DoubleArray>,val matchedOld:List<Pair<SemanticFact,DoubleArray>>,val oldCapExceeded:Boolean=false)
+internal data class SimilarMemoryHit(val memory:StoredMemory,val score:Double) {
+    val id get()=memory.id
+}
 /** Port of our CompanionHybridSearch cache policy; target storage/client/cosine are independently adapted. */
 internal class MemoryVectorIndex(private val repo:ProcessingRepository,private val access:ModelAccess,private val client:MemoryEmbeddingClient=HttpsMemoryEmbeddingClient(),
     private val afterIndexBatch:suspend ()->Unit={},private val afterCachePage:suspend (String)->Unit={}) {
-    private fun fingerprint(m:StoredMemory)=stableDigest(m.id+"@"+m.version+":"+m.text+":"+m.tags.joinToString(" ")+":"+m.eventDate.orEmpty())
+    internal fun fingerprint(m:StoredMemory)=stableDigest(m.id+"@"+m.version+":"+m.text+":"+m.tags.joinToString(" ")+":"+m.eventDate.orEmpty())
     private fun text(m:StoredMemory)=(m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty()).take(8000)
     internal fun semanticText(m:StoredMemory)=text(m)
-    private fun embeddingBatches(config:ModelConfig,limits:MemoryEmbeddingLimits,texts:List<String>):List<List<String>> {
+    internal fun embeddingBatches(config:ModelConfig,limits:MemoryEmbeddingLimits,texts:List<String>):List<List<String>> {
         if(texts.isEmpty())return emptyList()
         val cap=minOf(limits.items,16)
         return limits.batches(config,texts).flatMap{it.chunked(cap)}
@@ -116,7 +122,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     internal suspend fun memoriesCurrent(friend:String,expected:Collection<StoredMemory>):Boolean {
         if(expected.isEmpty())return true
         return repo.read{db->
-            val latest=repo.usableMemories(db,friend).associateBy{it.id}
+            val latest=repo.usableMemoriesByIds(db,friend,expected.map{it.id})
             expected.all{m->latest[m.id]?.let{it.version==m.version&&fingerprint(it)==fingerprint(m)}==true}
         }
     }
@@ -285,7 +291,9 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         }
     }
     suspend fun index(friend:String){
+        if(VectorBackfillCoordinator.isActive(friend))return
         try{withTimeoutOrNull(60000){mutexes.getOrPut(friend){Mutex()}.withLock{
+            if(VectorBackfillCoordinator.isActive(friend))return@withLock
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.index.skipped",mapOf("character" to friend,"reason" to "not_configured"));return@withLock}
             val (memories,saved)=repo.read{db->repo.usableMemories(db,friend) to MemoryVectorStore.fingerprints(db,friend,credentials.stamp)}
             val limits=MemoryEmbeddingLimits.of(credentials.config)
@@ -297,6 +305,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             val batches=embeddingBatches(credentials.config,limits,missing.map(::text))
             var offset=0
             for(inputs in batches){
+                if(VectorBackfillCoordinator.isActive(friend))return@withLock
                 val batch=missing.subList(offset,offset+inputs.size)
                 offset+=inputs.size
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -345,7 +354,6 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 afterCachePage("score")
                 for((id,raw) in page.rows){
                     queryContext.ensureActive()
-                    if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
                     val vector=MemoryVectorStore.decodeVector(raw)?:continue
                     val score=safeScore(q,vector)?:continue
                     scores[id]=score
@@ -355,6 +363,199 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             }
             scores.mapNotNull{(id,score)->versions[id]?.let{"$id@$it" to score}}.toMap().also{Diagnostics.event("embedding.query.scored",mapOf("character" to friend,"score_count" to it.size))}
         }}.also{if(it==null)Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "timeout"))}?:emptyMap()}catch(e:CancellationException){Diagnostics.event("embedding.query.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.query.fallback",e,mapOf("character" to friend));emptyMap()}
+    }
+    /** Short-lock foreground semantic search for the memory page; at most one query embedding. */
+    suspend fun searchScores(friend:String,query:String,queryCache:QueryEmbeddingCache?=null,embedTimeoutMs:Int=4000,totalTimeoutMs:Long=6000):Map<String,Double> {
+        if(query.isBlank())return emptyMap()
+        return try{withTimeoutOrNull(totalTimeoutMs){cancellableIndexRead {
+            val credentials=access.credential(ModelPurpose.EMBEDDING)?:return@cancellableIndexRead emptyMap()
+            val queryContext=currentCoroutineContext()
+            val (expected,versions,hasValidCache)=repo.read{db->
+                queryContext.ensureActive()
+                val usable=repo.usableMemories(db,friend)
+                val expected=usable.associate{it.id to fingerprint(it)}
+                val saved=MemoryVectorStore.fingerprints(db,friend,credentials.stamp)
+                Triple(expected,usable.associate{it.id to it.version},saved.any{(id,fp)->expected[id]==fp})
+            }
+            if(expected.isEmpty()||!hasValidCache)return@cancellableIndexRead emptyMap()
+            queryContext.ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
+            val text=query.take(8000)
+            val q=queryCache?.vector(credentials,text,embedTimeoutMs,client)?:client.embed(credentials,listOf(text),embedTimeoutMs).single();require(valid(q))
+            queryContext.ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
+            val scores=linkedMapOf<String,Double>()
+            var after:String?=null
+            while(true){
+                queryContext.ensureActive()
+                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
+                val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,credentials.stamp,after,expected,32)}
+                afterCachePage("search")
+                for((id,raw) in page.rows){
+                    queryContext.ensureActive()
+                    val vector=MemoryVectorStore.decodeVector(raw)?:continue
+                    val score=safeScore(q,vector)?:continue
+                    scores[id]=score
+                }
+                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
+                after=page.nextAfter?:break
+            }
+            scores.mapNotNull{(id,score)->versions[id]?.let{"$id@$it" to score}}.toMap()
+        }}?:emptyMap()}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("embedding.search.fallback",e,mapOf("character" to friend));emptyMap()}
+    }
+    /** Complete existing usable memories whose local cached vector is close to this memory; never sends a request. */
+    suspend fun similarMemories(friend:String,target:StoredMemory,limit:Int=5,minScore:Double=0.55):List<SimilarMemoryHit> {
+        if(limit<=0||target.friendId!=friend)return emptyList()
+        return try{
+            val credentials=access.credential(ModelPurpose.EMBEDDING)?:return emptyList()
+            val context=currentCoroutineContext()
+            context.ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return emptyList()
+            val (usableById,sourceRaw)=repo.read{db->
+                context.ensureActive()
+                val usable=repo.usableMemories(db,friend)
+                val current=usable.firstOrNull{it.id==target.id}?:return@read emptyMap<String,StoredMemory>() to null
+                val expectedFingerprint=fingerprint(current)
+                if(current.version!=target.version||expectedFingerprint!=fingerprint(target))return@read emptyMap<String,StoredMemory>() to null
+                val raw=MemoryVectorStore.get(db,friend,credentials.stamp,target.id,expectedFingerprint)
+                if(raw==null)return@read emptyMap<String,StoredMemory>() to null
+                usable.associateBy{it.id} to raw
+            }
+            if(sourceRaw==null||usableById.size<=1)return emptyList()
+            val source=MemoryVectorStore.decodeVector(sourceRaw)?:return emptyList()
+            val expected=usableById.filterKeys{it!=target.id}.mapValues{(_,m)->fingerprint(m)}
+            val hits=mutableListOf<SimilarMemoryHit>()
+            var after:String?=null
+            while(true){
+                context.ensureActive()
+                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return emptyList()
+                val page=repo.read{db->context.ensureActive();MemoryVectorStore.page(db,friend,credentials.stamp,after,expected,32)}
+                afterCachePage("similar")
+                for((id,raw) in page.rows){
+                    context.ensureActive()
+                    if(id==target.id)continue
+                    val memory=usableById[id]?:continue
+                    val vector=MemoryVectorStore.decodeVector(raw)?:continue
+                    val score=safeScore(source,vector)?:continue
+                    if(score>=minScore)hits+=SimilarMemoryHit(memory,score)
+                }
+                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return emptyList()
+                after=page.nextAfter?:break
+            }
+            hits.sortedWith(compareByDescending<SimilarMemoryHit>{it.score}.thenBy{it.memory.id}).take(limit)
+        }catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.similar.fallback",e,mapOf("character" to friend));emptyList()}
+    }
+    private fun modelLabel(config:ModelConfig)=config.name.ifBlank{config.modelId}
+    private fun statusRows(db:SQLiteDatabase,friend:String,model:String):Map<String,Pair<String,Long>> =
+        db.rawQuery("SELECT memory_id,fingerprint,LENGTH(vector) FROM memory_vectors WHERE friend_id=? AND model=?",arrayOf(friend,model)).use{c->
+            buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1) to c.getLong(2))}
+        }
+    /** Fast local counters; never decodes Base64 vectors. */
+    suspend fun status(friend:String):VectorIndexStatus {
+        val credential=access.credential(ModelPurpose.EMBEDDING)?:return VectorIndexStatus(configured=false)
+        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        return repo.read{db->
+            val usable=repo.usableMemories(db,friend)
+            val rows=statusRows(db,friend,credential.stamp)
+            var indexed=0;var oversized=0;var bytes=0L
+            for(m in usable){
+                if(!limits.accepts(config,text(m))){oversized++;continue}
+                val row=rows[m.id]
+                if(row!=null&&row.first==fingerprint(m)){indexed++;bytes+=row.second}
+            }
+            VectorIndexStatus(true,indexed,usable.size-oversized,oversized,bytes,modelLabel(config))
+        }
+    }
+    /** One short initial scan builds a bounded lightweight queue of indexable, missing memories. */
+    internal suspend fun planBackfill(friend:String,credential:ModelCredential):BackfillPlan {
+        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        return repo.read{db->
+            val usable=repo.usableMemories(db,friend)
+            val rows=statusRows(db,friend,credential.stamp)
+            var indexed=0;var oversized=0;var bytes=0L
+            val queue=mutableListOf<BackfillItem>()
+            for(m in usable){
+                if(!limits.accepts(config,text(m))){oversized++;continue}
+                val fp=fingerprint(m);val row=rows[m.id]
+                if(row!=null&&row.first==fp){indexed++;bytes+=row.second}
+                else queue+=BackfillItem(m.id,m.version,fp)
+            }
+            BackfillPlan(VectorIndexStatus(true,indexed,usable.size-oversized,oversized,bytes,modelLabel(config)),queue)
+        }
+    }
+    /**
+     * Manual backfill: each batch rechecks only its own <=16 ids under the role lock, sends up to
+     * min(limits.items,16) documents, commits immediately, releases the lock and yields.
+     * Two consecutive failed batches stop gently with the saved count preserved.
+     */
+    internal suspend fun executeBackfill(friend:String,credential:ModelCredential,plan:BackfillPlan,onProgress:suspend (VectorIndexStatus,Int)->Unit):String? {
+        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        var current=plan.status
+        var addedThisRun=0;var failures=0;var lastTimeout=false
+        var cursor=0;var pending=mutableListOf<BackfillItem>()
+        fun failureMessage(timeout:Boolean)=if(timeout)"网络超时，已保存前 $addedThisRun 条，随时可继续" else "补建暂时中断，已保存前 $addedThisRun 条，随时可继续"
+        while(true){
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if(pending.isEmpty()){
+                if(cursor>=plan.items.size)break
+                val end=minOf(plan.items.size,cursor+16)
+                pending.addAll(plan.items.subList(cursor,end));cursor=end
+            }
+            val outcome=mutexes.getOrPut(friend){Mutex()}.withLock{
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@withLock BackfillBatchOutcome(emptyList(),stopped=true)
+                val ids=pending.map{it.id}
+                val (usable,cached)=repo.read{db->repo.usableMemoriesByIds(db,friend,ids) to MemoryVectorStore.fingerprints(db,friend,credential.stamp,ids)}
+                val valid=mutableListOf<Pair<BackfillItem,StoredMemory>>()
+                for(item in pending){
+                    val m=usable[item.id]
+                    if(m!=null&&m.version==item.version&&fingerprint(m)==item.fingerprint&&limits.accepts(config,text(m))&&cached[item.id]!=item.fingerprint)valid+=item to m
+                }
+                if(valid.isEmpty())return@withLock BackfillBatchOutcome(emptyList())
+                val texts=valid.map{text(it.second)}
+                val firstSize=embeddingBatches(config,limits,texts).first().size
+                val batch=valid.take(firstSize)
+                val inputs=texts.take(firstSize)
+                val remaining=valid.drop(firstSize).map{it.first}
+                try{
+                    val vectors=client.embed(credential,inputs,15000)
+                    require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
+                    val (added,addedBytes)=repo.tx{db->
+                        if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx 0 to 0L
+                        val latest=repo.usableMemoriesByIds(db,friend,batch.map{it.first.id})
+                        val nowCached=MemoryVectorStore.fingerprints(db,friend,credential.stamp,batch.map{it.first.id})
+                        var count=0;var totalBytes=0L
+                        batch.zip(vectors).forEach{(pair,v)->
+                            val (item,_)=pair
+                            val latestMemory=latest[item.id]
+                            if(latestMemory!=null&&latestMemory.version==item.version&&fingerprint(latestMemory)==item.fingerprint&&nowCached[item.id]!=item.fingerprint){
+                                MemoryVectorStore.put(db,friend,item.id,credential.stamp,item.fingerprint,v)
+                                count++;totalBytes+=encodedVectorBytes(v.size)
+                            }
+                        }
+                        count to totalBytes
+                    }
+                    BackfillBatchOutcome(remaining,added,addedBytes)
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){BackfillBatchOutcome(remaining,failed=true,timeout=isBackfillTimeout(e))}
+            }
+            if(outcome.stopped)return "向量模型配置已变化，补建已停止"
+            pending=outcome.remaining.toMutableList()
+            if(outcome.failed){
+                failures++;lastTimeout=outcome.timeout
+                if(failures>=2)return failureMessage(outcome.timeout)
+                onProgress(current,addedThisRun)
+                yield()
+                continue
+            }
+            failures=0
+            addedThisRun+=outcome.added
+            if(outcome.added>0)current=current.copy(indexed=(current.indexed+outcome.added).coerceAtMost(current.indexable),storageBytes=current.storageBytes+outcome.addedBytes)
+            onProgress(current,addedThisRun)
+            yield()
+        }
+        if(failures>0)return failureMessage(lastTimeout)
+        return null
     }
     companion object {
         private val mutexes=ConcurrentHashMap<String,Mutex>()

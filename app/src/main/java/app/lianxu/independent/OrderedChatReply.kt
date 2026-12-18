@@ -18,9 +18,9 @@ internal data class ReplyPart(
 internal const val VOICE_TONE_DESCRIPTION =
     "仅 type=voice 可选。用和这段话相同的语言，写 1–3 句具体说说这段话怎么说，从当下的场景、想传达的意思、情绪强弱、语速停顿重音或说话时的气息里挑两三点，保留角色一贯的声音。"
 internal const val VOICE_GUIDANCE_BOTH_DESCRIPTION =
-    "仅 type=voice 且填写了 tone 时可选。填 1.0–3.0 的一位小数；数值越高，越紧贴 tone 演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
+    "type=voice 且填写了 tone 时一并填写 1.0–3.0 的一位小数，控制声音对 tone 的贴合强度；数值越高，越紧贴 tone 演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
 internal const val VOICE_GUIDANCE_CUSTOM_DESCRIPTION =
-    "仅 type=voice 可选。填 1.0–3.0 的一位小数；数值越高，越紧贴导演词演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
+    "type=voice 时一并填写 1.0–3.0 的一位小数，控制声音对导演词的贴合强度；数值越高，越紧贴导演词演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
 
 /** Extra optional segment properties for the current director tier (empty for original definitions). */
 internal fun voiceDirectorSchemaProperties(director: VoiceDirectorConfig): Map<String, Any> {
@@ -49,7 +49,7 @@ internal object OrderedChatReply {
         segmentProperties.putAll(voiceDirectorSchemaProperties(director))
         return mapOf("type" to "function", "function" to mapOf(
             "name" to TOOL_NAME,
-            "description" to "根据角色、上下文和对方当下的偏好决定怎么说。全部用文字时直接自然回复；不方便听时用文字。想发语音或对方希望听你说时，用这个工具一次提交整轮回复：segments 按实际发送顺序列出每条文字或语音，条数和顺序随对话需要。语音段要像真人开口说话一样自然口语化，贴合角色口吻，别念书面语、括弧动作或标点；文字段按平时聊天习惯写。只写要说的原话，不另发正文，不写类型标签。开启短时追问时可一并填 followup_minutes。",
+            "description" to "根据角色、上下文和对方当下的偏好决定怎么说。全部用文字时直接自然回复；不方便听时用文字。想发语音或对方希望听你说时，用这个工具一次提交整轮回复：segments 按实际发送顺序列出每条文字或语音，条数和顺序随对话需要。语音段只写角色能直接说出口的原话，贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。只写要说的原话，不另发正文，不写类型标签。开启短时追问时可一并填 followup_minutes。",
             "parameters" to mapOf("type" to "object", "additionalProperties" to false, "required" to listOf("segments"),
                 "properties" to mapOf(
                     "segments" to mapOf("type" to "array", "items" to mapOf(

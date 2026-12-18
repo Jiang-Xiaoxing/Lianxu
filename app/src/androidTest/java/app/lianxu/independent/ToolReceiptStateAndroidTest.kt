@@ -247,7 +247,7 @@ class ToolReceiptStateAndroidTest {
         assertEquals("failed",failed.state);assertEquals("没记住",failed.label())
         assertTrue(failed.detail.isNotBlank());assertNull(failed.memoryId);assertFalse(failed.canOpenMemory)
         val digest=requireNotNull(landed.operation)
-        assertEquals(ChatToolActivity.RETRIED_WRITE_PREFIX+digest,failed.operation)
+        assertEquals(ChatToolActivity.PARAM_ERROR_WRITE,failed.operation)
         assertTrue(failed.operation!!.length<=200)
         assertEquals("success",landed.state);assertEquals(memory.id,landed.memoryId);assertTrue(landed.canOpenMemory)
         val raw=requireNotNull(preferenceText(store.readableDatabase,ChatToolJournal.key(turn.id)))
@@ -256,7 +256,7 @@ class ToolReceiptStateAndroidTest {
         val backupRows=ChatToolJournal.rows(backup)
         val backupFailed=backupRows.first{it.state=="failed"}
         assertEquals("failed",backupFailed.state)
-        assertEquals(ChatToolActivity.RETRIED_WRITE_PREFIX+digest,backupFailed.operation)
+        assertEquals(ChatToolActivity.PARAM_ERROR_WRITE,backupFailed.operation)
         assertEquals(failed.detail,backupFailed.detail)
         assertEquals(digest,backupRows.first{it.state=="success"}.operation)
         val receipt=ReplyReceipt(emptyList(),replyReceiptWrites(turn.toolActivities),emptyList(),emptyList())
@@ -264,6 +264,36 @@ class ToolReceiptStateAndroidTest {
         assertEquals("success",receipt.writes.single().state)
         assertEquals(memory.id,receipt.writes.single().memoryId)
         assertEquals("记下了 1 件事",receipt.summary)
+    }
+
+    @Test fun parameterErrorRetryWithEditedWordingShowsOnlySuccessReceipt()=runBlocking{
+        val input="我下周三要去体检"
+        fun call(id:String,category:String,content:String)=ChatToolCall(id,"agent_memory_update",JSONObject()
+            .put("op","add").put("target","").put("category",category).put("about","USER")
+            .put("content",content).put("quote","下周三要去体检")
+            .put("evidence",org.json.JSONArray().put("S1")).toString())
+        var step=0
+        val r=runner { request ->
+            when(step++){
+                0 -> TextChatResult.Success("",listOf(call("bad","HEALTH","原写法下周三要去体检")),displayReasoning="先记下来。")
+                1 -> {
+                    val bad=JSONObject(request.messages.last{it.role=="tool"&&it.toolCallId=="bad"}.content)
+                    assertEquals("category",bad.getJSONArray("problems").getJSONObject(0).getString("field"))
+                    TextChatResult.Success("",listOf(call("good","COMMITMENT_OPEN","改了几个字下周三要去体检")),displayReasoning="改一下再记。")
+                }
+                else -> TextChatResult.Success("记好了。",displayReasoning="说完。")
+            }
+        }
+        assertTrue(r.send("a",input){});idle(r)
+        val turn=done();assertEquals(TurnState.COMPLETED,turn.state)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(2,writes.size)
+        assertEquals("failed",writes[0].state);assertEquals(ChatToolActivity.PARAM_ERROR_WRITE,writes[0].operation)
+        assertEquals("success",writes[1].state);assertNotNull(writes[1].memoryId)
+        val receipt=ReplyReceipt(emptyList(),replyReceiptWrites(turn.toolActivities),emptyList(),emptyList())
+        assertEquals(listOf("success"),receipt.writes.map{it.state})
+        assertEquals("记下了 1 件事",receipt.summary)
+        assertEquals("改了几个字下周三要去体检",repo.memories("a").single().text)
     }
 
     @Test fun unrelatedSuccessfulWriteLeavesFailedWriteAsNotRemembered()=runBlocking{
@@ -289,12 +319,12 @@ class ToolReceiptStateAndroidTest {
         assertEquals(2,writes.size)
         val failed=writes[0];val other=writes[1]
         assertEquals("failed",failed.state);assertEquals("没记住",failed.label())
-        assertNull(failed.operation)
+        assertEquals(ChatToolActivity.PARAM_ERROR_WRITE,failed.operation)
         assertEquals("success",other.state);assertNotNull(other.memoryId)
         val receipt=ReplyReceipt(emptyList(),replyReceiptWrites(turn.toolActivities),emptyList(),emptyList())
-        assertEquals(listOf("failed","success"),receipt.writes.map{it.state})
-        assertEquals("没记住",receipt.writes.first().label())
-        assertNotEquals("记下了 1 件事",receipt.summary)
+        assertEquals(listOf("success"),receipt.writes.map{it.state})
+        assertEquals("记下了 1 件事",receipt.summary)
+        assertEquals(setOf(ChatToolActivity.PARAM_ERROR_WRITE),ChatToolJournal.read(store.readableDatabase,turn.id).filter{it.tool=="agent_memory_update"&&it.state=="failed"}.map{it.operation}.toSet())
     }
 
     @Test fun pendingConfirmationRetryDoesNotHideFailedWrite()=runBlocking{
@@ -327,14 +357,16 @@ class ToolReceiptStateAndroidTest {
         val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
         assertEquals(2,writes.size)
         val failed=writes[0];val pending=writes[1]
-        assertNull("pending confirmation must not mark recovered",failed.operation)
+        assertEquals(ChatToolActivity.PARAM_ERROR_WRITE,failed.operation)
         assertEquals("failed",failed.state);assertEquals("没记住",failed.label())
         assertTrue(writes.none{it.operation?.startsWith(ChatToolActivity.RETRIED_WRITE_PREFIX)==true})
         assertEquals("failed",pending.state);assertEquals("没记住",pending.label())
+        assertEquals("这条还在待确认，没有写成记忆",pending.detail)
         val receipt=ReplyReceipt(emptyList(),replyReceiptWrites(turn.toolActivities),emptyList(),emptyList())
-        assertEquals(2,receipt.writes.size)
-        assertEquals(listOf("failed","failed"),receipt.writes.map{it.state})
-        assertTrue(receipt.writes.all{it.label()=="没记住"})
+        assertEquals(1,receipt.writes.size)
+        assertEquals("failed",receipt.writes.single().state)
+        assertEquals("没记住",receipt.writes.single().label())
+        assertEquals("这条还在待确认，没有写成记忆",receipt.writes.single().detail)
         assertNotEquals("记下了 1 件事",receipt.summary)
     }
 

@@ -533,7 +533,8 @@ class V138VoiceHistoryNoteAndroidTest {
         withVoiceHarness(false,client){h->
             h.account.setDirectorEnabled(h.role,true)
             sendAndWait(h,"一")
-            val first=requireNotNull(h.speechPayloads.find{it.optString("text")=="第一段导演语音"})
+            val first=requireNotNull(h.speechPayloads.find{it.optString("text")=="第一段导演语音。"})
+            assertEquals("第一段导演语音。",first.getString("text"))
             assertEquals("轻轻地说 慢一点",first.getString("instructions"))
             assertEquals(2.4,first.getJSONObject("voice_settings").getDouble("guidance_scale"),0.0001)
             assertEquals(setOf("model_id","text","instructions","voice_settings"),first.keys().asSequence().toSet())
@@ -541,14 +542,16 @@ class V138VoiceHistoryNoteAndroidTest {
 
             h.account.setDirectorEnabled(h.role,false)
             sendAndWait(h,"二")
-            val second=requireNotNull(h.speechPayloads.find{it.optString("text")=="关闭导演后的语音"})
+            val second=requireNotNull(h.speechPayloads.find{it.optString("text")=="关闭导演后的语音。"})
+            assertEquals("关闭导演后的语音。",second.getString("text"))
             assertEquals(setOf("model_id","text"),second.keys().asSequence().toSet())
 
             h.account.setDirectorEnabled(h.role,true)
             h.account.setDirectorToneMode(h.role,"custom");h.account.setDirectorToneCustom(h.role,"温柔责备")
             h.account.setDirectorGuidanceMode(h.role,"manual");h.account.setDirectorGuidanceManual(h.role,1.46f)
             sendAndWait(h,"三")
-            val third=requireNotNull(h.speechPayloads.find{it.optString("text")=="自定义导演语音"})
+            val third=requireNotNull(h.speechPayloads.find{it.optString("text")=="自定义导演语音。"})
+            assertEquals("自定义导演语音。",third.getString("text"))
             assertEquals("温柔责备",third.getString("instructions"))
             assertEquals(1.5,third.getJSONObject("voice_settings").getDouble("guidance_scale"),0.0001)
         }
@@ -574,6 +577,7 @@ class V138VoiceHistoryNoteAndroidTest {
             val row=requireNotNull(h.store.message(requireNotNull(turn.assistantMessageId)))
             assertEquals(listOf(ReplyPart("导演失败语音",false)),OrderedChatReply.decode(row.text,turn.replyLayout))
             val attempt=requireNotNull(h.speechPayloads.single())
+            assertEquals("导演失败语音。",attempt.getString("text"))
             assertEquals("轻柔一些",attempt.getString("instructions"))
             sendAndWait(h,"第二问")
             assertEquals(2,requests.size)
@@ -606,9 +610,12 @@ class V138VoiceHistoryNoteAndroidTest {
                 while(ChatLedger(h.store).all().none{it.id==turn.id&&it.state==TurnState.COMPLETED})delay(25)
             } ?: throw AssertionError("cold restore did not complete: turns=${ChatLedger(h.store).all().map{it.id to listOf(it.state,it.failure,it.failureDetail)}} received=${h.store.readableDatabase.rawQuery("SELECT turn_id,attempt FROM received_chat_replies",null).use{c->buildList{while(c.moveToNext())add(c.getString(0)+":"+c.getInt(1))}}} sending=${h.runner.sending}")
             withTimeout(10000){ChatVoiceDelivery.pending.first{it.isEmpty()}}
-            val payload=requireNotNull(h.speechPayloads.find{it.optString("text")==body})
+            val payload=requireNotNull(h.speechPayloads.find{it.optString("text")=="$body。"})
+            assertEquals("$body。",payload.getString("text"))
             assertEquals("恢复时的AI导演词",payload.getString("instructions"))
             assertEquals(1.7,payload.getJSONObject("voice_settings").getDouble("guidance_scale"),0.0001)
+            val restoredTurn=requireNotNull(ChatLedger(h.store).all().firstOrNull{it.id==turn.id})
+            assertEquals(body,h.store.message(requireNotNull(restoredTurn.assistantMessageId))?.text)
         }
     }
 
@@ -636,10 +643,11 @@ class V138VoiceHistoryNoteAndroidTest {
             ResearchDelivery.write(db,taskId,staged)
             ResearchDelivery.publishVoice(store,requireNotNull(ResearchTasks(store).one(taskId)))
             withTimeout(15000){
-                while(h.speechPayloads.none{it.optString("text")=="研究导演语音"})delay(25)
+                while(h.speechPayloads.none{it.optString("text")=="研究导演语音。"})delay(25)
             }
             withTimeout(10000){ChatVoiceDelivery.pending.first{it.isEmpty()}}
-            val payload=h.speechPayloads.single{it.optString("text")=="研究导演语音"}
+            val payload=h.speechPayloads.single{it.optString("text")=="研究导演语音。"}
+            assertEquals("研究导演语音。",payload.getString("text"))
             assertEquals("AI研究导演词",payload.getString("instructions"))
             assertEquals(1.7,payload.getJSONObject("voice_settings").getDouble("guidance_scale"),0.0001)
         }

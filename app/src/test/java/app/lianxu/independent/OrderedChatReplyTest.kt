@@ -38,6 +38,34 @@ class OrderedChatReplyTest {
         assertEquals(visible,parts)
         assertEquals(visible,OrderedChatReply.decode(OrderedChatReply.body(parts),OrderedChatReply.encode(parts)))
     }
+    @Test fun inlineTrailingFollowupTagsAreStrippedPerSegmentAndToolParameterWins(){
+        val incoming=listOf(voice("去洗澡吧[[lx-followup:60]]"),text("下一句 [[lx-followup:5]]"))
+        val visible=listOf(voice("去洗澡吧"),text("下一句"))
+        val parsed=requireNotNull(OrderedChatReply.parse(arguments(incoming)))
+        assertEquals(visible,parsed.parts)
+        assertEquals(5,parsed.followMinutes)
+        val overridden=arguments(listOf(voice("去洗澡吧[[lx-followup:60]]"))).dropLast(1)+""","followup_minutes":0}"""
+        assertEquals(0,requireNotNull(OrderedChatReply.parse(overridden)).followMinutes)
+    }
+
+    @Test fun voiceGuidanceDescriptionsArePositiveAndIndependent(){
+        assertEquals("type=voice 且填写了 tone 时一并填写 1.0–3.0 的一位小数，控制声音对 tone 的贴合强度；数值越高，越紧贴 tone 演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。",VOICE_GUIDANCE_BOTH_DESCRIPTION)
+        assertEquals("type=voice 时一并填写 1.0–3.0 的一位小数，控制声音对导演词的贴合强度；数值越高，越紧贴导演词演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。",VOICE_GUIDANCE_CUSTOM_DESCRIPTION)
+        assertFalse(VOICE_GUIDANCE_BOTH_DESCRIPTION==VOICE_GUIDANCE_CUSTOM_DESCRIPTION)
+        for(text in listOf(VOICE_GUIDANCE_BOTH_DESCRIPTION,VOICE_GUIDANCE_CUSTOM_DESCRIPTION)){
+            assertTrue("tone" in text||"导演词" in text);assertTrue("1.0 平稳讲述" in text&&"2.0 明显情绪起伏" in text&&"2.5–3.0 强烈戏感" in text)
+            assertFalse("可选" in text);assertFalse("不填" in text||"不能" in text||"请勿" in text)
+        }
+    }
+
+    @Test fun voiceToolDescriptionGuidesNaturalPunctuationPositively() {
+        val description=JSONObject(com.google.gson.Gson().toJson(OrderedChatReply.definition))
+            .getJSONObject("function").getString("description")
+        val exact="语音段只写角色能直接说出口的原话，贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。"
+        assertTrue("语音工具说明应精确包含定稿正向引导", exact in description)
+        assertFalse("旧的负面表述应已移除", "别念书面语、括弧动作或标点" in description)
+    }
+
     @Test fun followupMinutesToolParameterOverridesSegmentTailFallsBackAndRejectsUnknownKeys() {
         val tagged=listOf(voice("去洗澡吧\n[[lx-followup:60]]"))
         val plain=listOf(voice("去洗澡吧"))

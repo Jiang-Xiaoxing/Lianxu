@@ -198,6 +198,25 @@ class SendStickerTest {
         StickerSnapshot(it.hash,it.label,it.origin)
     }
 
+    @Test fun inlineTrailingTagsOnTextSegmentsFollowOnlyFinalSegmentAndExplicitOverride(){
+        fun raw(value:String)=SendSticker.parse(value,offer){StickerSnapshot(it.hash,it.label,it.origin)}
+        val early="""{"type":"text","text":"先说一句 [[lx-followup:180]]"}"""
+        val last="""{"type":"text","text":"晚点聊[[lx-followup:60]]"}"""
+        val reply=requireNotNull(parse(early,art,last))
+        assertEquals(60,reply.followMinutes)
+        assertEquals("先说一句\n\n晚点聊",OrderedChatReply.body(reply.parts))
+        assertEquals(0,requireNotNull(parse(early,last.replace(":60",":0"),art)).followMinutes)
+        assertEquals(0,requireNotNull(parse(early,last.replace(":60",":181"),art)).followMinutes)
+        assertNull(requireNotNull(parse(early,art,text)).followMinutes)
+        assertNull(requireNotNull(parse(art)).followMinutes)
+        val override=requireNotNull(raw("""{"segments":[$early,$art,$last],"followup_minutes":0}"""))
+        assertEquals(0,override.followMinutes)
+        assertEquals("先说一句\n\n晚点聊",OrderedChatReply.body(override.parts))
+        val explicit=requireNotNull(raw("""{"segments":[$early,$last,$art],"followup_minutes":"25"}"""))
+        assertEquals(25,explicit.followMinutes)
+        assertEquals("先说一句\n\n晚点聊",OrderedChatReply.body(explicit.parts))
+    }
+
     @Test fun onlyTheFinalTextSegmentSuppliesTheFollowupAndItsTagIsStripped() {
         val early="""{"type":"text","text":"先说一句\n[[lx-followup:180]]"}"""
         val last="""{"type":"text","text":"晚点聊\n[[lx-followup:60]]"}"""

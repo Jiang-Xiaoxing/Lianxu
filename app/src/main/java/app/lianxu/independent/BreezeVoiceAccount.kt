@@ -200,19 +200,19 @@ internal class BreezeVoiceAccount(context: Context) {
     private fun currentKey() = account.takeIf { it.isNotEmpty() }?.let { ModelVault.existingSecret(app.noBackupFilesDir,"breezeblue-speech","tts-$it") }
     internal fun keyFor(owner:String):String? = currentKey()?.takeIf { owner.isNotEmpty() && account==owner && stableDigest(it)==owner }
     suspend fun synthesize(role: String, reply: RequestedVoiceReply, moreVoiceParts:Boolean=false): ByteArray {
-        return synthesizeChecked(role, reply) { target(role) }
+        return synthesizeChecked(role, reply, ensureTerminalPunctuation = true) { target(role) }
     }
     suspend fun synthesizeManual(role: String, text: String, target: VoiceTarget): ByteArray =
-        synthesizeChecked(role, RequestedVoiceReply(text, target)) {
+        synthesizeChecked(role, RequestedVoiceReply(text, target), ensureTerminalPunctuation = false) {
             (manualSpeechStatus(role) as? ManualSpeechStatus.Ready)?.target
         }
 
-    private suspend fun synthesizeChecked(role: String, reply: RequestedVoiceReply, current: () -> VoiceTarget?): ByteArray {
+    private suspend fun synthesizeChecked(role: String, reply: RequestedVoiceReply, ensureTerminalPunctuation: Boolean, current: () -> VoiceTarget?): ByteArray {
         check(current() == reply.target)
         val provider = BreezeBlueSpeechProvider({
             currentKey()?.takeIf { current() == reply.target && stableDigest(it) == reply.target.account }
         }, AppServices.voiceConnections)
-        return try { provider.synthesize(reply.text,reply.target.voice,reply.instructions,reply.guidanceScale) }
+        return try { provider.synthesize(reply.text,reply.target.voice,reply.instructions,reply.guidanceScale,ensureTerminalPunctuation) }
         catch (e: BreezeBlueSpeechException) {
             if (e.code in listOf(401,403,404) || e.reason==BreezeBlueSpeechException.Reason.MISSING_CREDENTIAL)
                 synchronized(stateLock) {

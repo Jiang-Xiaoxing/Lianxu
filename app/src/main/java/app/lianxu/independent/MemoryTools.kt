@@ -38,9 +38,6 @@ private const val PARALLEL_STICKER_RETRY_LIMIT=3
 internal const val RESEARCH_CALL_LIMIT=3
 /** The decoded prose written immediately before the last valid memory-write tool hop. */
 internal data class MemoryWriteLead(val text:String,val activityId:String)
-private data class WriteIdentity(val source:SourceRef,val op:String,val targetId:String?,val targetCandidate:String?,val quote:String,val content:String)
-private data class PendingWriteRetry(val activityId:String,val identity:WriteIdentity,val fields:Map<String,String>,val problemFields:Set<String>)
-private val WRITE_IDENTITY_FIELDS=setOf("evidence","op","target","quote","content")
 
 /** 暂存时就把这次操作真正的归宿告诉模型，免得“待确认”被当成“已经记住”。 */
 internal enum class MemoryStagePlan(val note:String){
@@ -189,9 +186,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         targets.entries.firstOrNull{it.value==Target(id,version,candidate)}?.let{return it.key}
         return "M${nextAlias++}".also{targets[it]=Target(id,version,candidate)}
     }
-    private val pendingWriteRetries=mutableListOf<PendingWriteRetry>()
-    private val recoveredWriteMap=linkedMapOf<String,String>()
-    internal fun recoveredWrites():Map<String,String> = recoveredWriteMap.toMap()
+    /** Legacy receipts may still carry recoveredWrites; new turns rely on the explicit parameter-error marker. */
+    internal fun recoveredWrites():Map<String,String> = emptyMap()
     private fun writeDefinition(includeRecallHint:Boolean=true):Map<String,Any> = memoryWriteToolDefinition(includeRecallHint)
     suspend fun run(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?=null,onEvent:(suspend(TextStreamEvent)->Unit)?=null,onToolActivity:(suspend(ChatToolActivity)->Unit)?=null):TextChatResult = runLoop(config,key,request,client,onResponseStart,onEvent,onToolActivity)
     /** A rejected structured candidate cannot leave writes for the next candidate to commit. */
@@ -698,9 +694,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RecallContextCapacity){if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full")else return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}catch(e:Exception){ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,availableWriteEvidence,turn.userMessageId)}
                 currentCoroutineContext().ensureActive()
                 val output=ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,rawOutput)
-                trackWriteRecovery(call,activity,output,availableWriteEvidence,stepTargets)
                 canFinish = canFinish && successfulStickerSideEffect(call.name,output)
-                val resultActivity=ChatToolJournal.result(activity,output)
+                // A failed add/update with explicit field problems is an internal retry, never the final receipt.
+                val paramErrorWrite=call.name=="agent_memory_update"&&!activity.retracts&&
+                    output["success"]==false&&output["error"]=="invalid_arguments"&&
+                    (output["problems"] as? List<*>)?.isNotEmpty()==true&&
+                    runCatching{JSONObject(call.arguments).optString("op")}.getOrNull() in setOf("add","update")
+                val resultActivity=ChatToolJournal.result(if(paramErrorWrite)activity.copy(operation=ChatToolActivity.PARAM_ERROR_WRITE) else activity,output)
                 val shown=if(call.name in ChatToolActivity.RECALL_TOOLS&&resultActivity.state=="success"){
                     val refs=try{recallContent.capture(rawRecallRows,output,rawRecallOrigins)}
                     catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
@@ -762,70 +762,6 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             else if(!expressionOnly)writeLead=null
             if(!hasResearch && stickers.isNotEmpty() && hopDeferredCallId==null && SendSticker.NAME in offeredNames)parallelStickerRetries++
             step++
-        }
-    }
-    private fun writeFieldSnapshot(args:JSONObject,exclude:Set<String>):Map<String,String> {
-        val out=linkedMapOf<String,String>()
-        val keys=args.keys()
-        while(keys.hasNext()){
-            val key=keys.next()
-            if(key in exclude)continue
-            val value=args.opt(key)?:continue
-            if(value==JSONObject.NULL)continue
-            val text=when(value){
-                is String->value.takeIf{it.isNotBlank()}
-                is JSONArray->value.takeIf{it.length()>0}?.toString()
-                is JSONObject->value.takeIf{it.length()>0}?.toString()
-                else->value.toString()
-            }?:continue
-            out[key]=text
-        }
-        return out
-    }
-    private suspend fun writeIdentity(args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>):WriteIdentity? {
-        val proof=runCatching{ImmediateMemoryEvidence.select(args,available)}.getOrNull()?:return null
-        val evidence=runCatching{ImmediateMemoryEvidence.quote(proof,args)}.getOrNull()?:return null
-        val op=runCatching{args.getString("op")}.getOrNull()?.takeIf{it in setOf("add","update","cancel","complete")}?:return null
-        val target=if(op=="add"){
-            if(args.optString("target").isNotEmpty())return null
-            null
-        }else{
-            val ref=runCatching{args.getString("target")}.getOrNull()?:return null
-            stepTargets[ref]?:return null
-        }
-        val old=if(target!=null&&target.candidate==null)repo.read{db->repo.memory(db,turn.friendId,target.id)}else null
-        val candidate=if(target?.candidate!=null)repo.read{db->repo.candidates(db,turn.friendId).firstOrNull{it.id==target.candidate&&it.valid}}else null
-        if(target?.candidate!=null&&candidate==null)return null
-        val base=ImmediateMemoryEvidence.base(old,candidate?.proposed)
-        val rawContent=if(args.isNull("content"))"" else args.optString("content")
-        val content=rawContent.ifBlank{base?.text.orEmpty()}
-        if(content.isBlank()||content.length>4000)return null
-        return WriteIdentity(evidence.source,op,target?.id,target?.candidate,evidence.quote,content)
-    }
-    private suspend fun trackWriteRecovery(call:ChatToolCall,activity:ChatToolActivity,output:Map<String,Any>,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>){
-        if(call.name!="agent_memory_update"||activity.retracts)return
-        val args=runCatching{JSONObject(call.arguments)}.getOrNull()?:return
-        if(output["success"]==false){
-            val problemFields=(output["problems"] as? List<*>)?.mapNotNull{(it as? Map<*,*>)?.get("field") as? String}?.filter{it.isNotBlank()}?.toSet().orEmpty()
-            if(problemFields.isEmpty()||problemFields.any{it in WRITE_IDENTITY_FIELDS})return
-            val identity=writeIdentity(args,available,stepTargets)?:return
-            pendingWriteRetries+=PendingWriteRetry(activity.id,identity,writeFieldSnapshot(args,problemFields),problemFields)
-            return
-        }
-        if(output["success"]==true&&output["status"]=="staged_until_reply_commit"&&output["pending_confirmation"]!=true){
-            val digest=output["operation"] as? String ?: return
-            if(digest.isBlank())return
-            val identity=writeIdentity(args,available,stepTargets)?:return
-            val index=pendingWriteRetries.indexOfFirst{pending->
-                pending.identity.source==identity.source&&pending.identity.op==identity.op&&
-                    pending.identity.targetId==identity.targetId&&pending.identity.targetCandidate==identity.targetCandidate&&
-                    pending.identity.quote==identity.quote&&pending.identity.content==identity.content&&
-                    writeFieldSnapshot(args,pending.problemFields)==pending.fields
-            }
-            if(index>=0){
-                val pending=pendingWriteRetries.removeAt(index)
-                recoveredWriteMap[pending.activityId]=digest
-            }
         }
     }
     private suspend fun stage(call:ChatToolCall,args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>):Map<String,Any> = repo.tx{db->

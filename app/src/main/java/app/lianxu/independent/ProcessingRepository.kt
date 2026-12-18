@@ -152,6 +152,21 @@ class ProcessingRepository(val store:Store) {
         return values.filter{m->m.friendId==friendId&&m.id !in disputed&&m.valid&&m.life==MemoryLife.ACTIVE&&(m.expiresAt==null||m.expiresAt>System.currentTimeMillis())&&
             (m.manual||m.evidence.isNotEmpty())&&m.evidence.all{e->e.source.characterId==friendId&&e.quote.isNotBlank()&&e.quote in e.snapshot&&revisions[e.source.turnId]==e.source.version&&ImageMemory.valid(db,e)}}
     }
+    internal fun usableMemoriesByIds(db:SQLiteDatabase,friendId:String,ids:Collection<String>):Map<String,StoredMemory> {
+        val wanted=ids.distinct()
+        if(wanted.isEmpty())return emptyMap()
+        val values=wanted.mapNotNull{id->memory(db,friendId,id)?.takeIf{!it.userDeleted}}
+        if(values.isEmpty())return emptyMap()
+        val pending=db.rawQuery("SELECT id,target_id,json FROM memory_candidates WHERE friend_id=? AND resolved=0 AND target_id IN (${wanted.joinToString{"?"}})",
+            (listOf(friendId)+wanted).toTypedArray()).use{c->buildList{
+            while(c.moveToNext()){
+                val j=JSONObject(c.getString(2));val p=StoredMemory.from(j.getJSONObject("proposed"));val target=if(c.isNull(1))null else c.getString(1)
+                val valid=j.optBoolean("sourceValid",true)&&p.valid&&(p.expiresAt==null||p.expiresAt>System.currentTimeMillis())&&p.friendId==friendId&&p.evidence.all{it.source.characterId==friendId&&evidenceValid(db,it)}
+                add(Candidate(c.getString(0),target,p,if(valid)j.getString("reason") else "来源已编辑、撤回或失效；仅供历史核对，不能注入或采用。",valid,if(j.isNull("targetVersion"))null else j.getInt("targetVersion")))
+            }
+        }}
+        return usableMemories(db,friendId,values,pending).associateBy{it.id}
+    }
     internal fun saveMemory(db:SQLiteDatabase,m:StoredMemory){
         val old=memory(db,m.friendId,m.id);rejectUnless(old?.userDeleted!=true,"SOURCE_CHANGED");require(m.version==(old?.version?:0)+1)
         val now=AppServices.companionClock()
