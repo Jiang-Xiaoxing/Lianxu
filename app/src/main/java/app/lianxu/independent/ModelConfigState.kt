@@ -223,7 +223,7 @@ class ModelConfigState @JvmOverloads constructor(
             val vectors=withContext(Dispatchers.IO){embeddingClient.embed(ModelCredential(config,selected.key,"configuration-probe"),listOf("向量连接测试"),10000)}
             if(version!=requestVersion)return@launch
             val vector=vectors.single();require(MemoryVectorIndex.valid(vector))
-            tested(config,key,selected,ProbeDisplay(ProbePhase.REACHABLE,"向量接口可用 · 返回 ${vector.size} 维（自动）",(System.nanoTime()-started)/1_000_000),true,"",version)
+            tested(config,key,selected,ProbeDisplay(ProbePhase.REACHABLE,"已连通 · ${vector.size} 维",(System.nanoTime()-started)/1_000_000),true,"",version)
         }catch(e:CancellationException){throw e}
         catch(_:Exception){if(version==requestVersion){val failed=ProbeDisplay(ProbePhase.FAILED,"向量测试未通过，请核对模型 ID、权限和 /embeddings 兼容性。");val selected=resolved;if(selected==null)probe=failed else tested(config,key,selected,failed,false,"向量接口未通过",version)}}
         finally{if(version==requestVersion)testing=false}}

@@ -229,6 +229,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private var detailReturn = "home"
     private var processingReturn = "home"
     private var memorySettingsReturn = "home"
+    private var roleVoiceReturn = "detail"
     var searching by mutableStateOf(false); private set
     var candidates by mutableStateOf(emptyList<Friend>()); private set
     var generatedRoles by mutableStateOf(emptyList<GeneratedRole>()); private set
@@ -413,13 +414,21 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     // A chat attempt belongs to its role, not to the currently visible page.
     fun open(page: String, id: String = "") {
-        if(this.page=="chat" && (page!="chat" || activeId!=id))leaveChat(activeId)
-        if(this.page=="role-card" && page!="role-card")roleCardSummarizer.cancel()
-        goingBack=false
-        ProcessDiagnostics.action(if(page=="models") ProcessAction.OPEN_MODELS else ProcessAction.OPEN)
-        if (page == "detail") detailReturn = this.page
-        if (page == "settings-memory") memorySettingsReturn = if(this.page in setOf("processing-role","role-learning","role-relationship")) "processing-role" else "home"
-        if (page in setOf("role-learning","role-relationship","processing-role")) processingReturn = if (this.page == "detail") "detail" else "home"
+        // Re-opening the page that owns a return target must not overwrite that target
+        // with itself (which turns back navigation into a loop).
+        if (this.page == page && activeId == id &&
+            page in setOf("detail", "role-voice", "settings-memory", "processing-role", "role-learning", "role-relationship")) return
+        val previous = this.page
+        if (this.page == "chat" && (page != "chat" || activeId != id)) leaveChat(activeId)
+        if (this.page == "role-card" && page != "role-card") roleCardSummarizer.cancel()
+        goingBack = false
+        ProcessDiagnostics.action(if (page == "models") ProcessAction.OPEN_MODELS else ProcessAction.OPEN)
+        if (page == "detail" && previous != "detail") detailReturn = if (previous == "chat") "chat" else "home"
+        if (page == "settings-memory" && previous != "settings-memory") memorySettingsReturn =
+            if (previous in setOf("processing-role", "role-learning", "role-relationship")) "processing-role" else "home"
+        if (page in setOf("role-learning", "role-relationship", "processing-role") &&
+            previous !in setOf("role-learning", "role-relationship", "processing-role")) processingReturn = if (previous == "detail") "detail" else "home"
+        if (page == "role-voice" && previous != "role-voice") roleVoiceReturn = if (previous == "chat") "chat" else "detail"
         maintenanceTarget = null
         voiceGuideNotice = null
         modelsReturnChatId = null
@@ -431,20 +440,30 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         error = ""
     }
     fun back() {
-        if(page=="chat")leaveChat(activeId)
-        goingBack=true
-        if(page=="theater"){page="chat";return}
-        if(page=="role-keepsake"){page="detail";error="";return}
-        if(page=="role-card"){page="detail";roleCardSummarizer.cancel();error="";return}
-        if(page=="role-voice" && voiceGuideNotice!=null){open("chat",activeId);goingBack=true;return}
-        if(page=="models" && !modelsReturnChatId.isNullOrBlank()){
-            val returnChat=modelsReturnChatId!!
-            open("chat",returnChat);goingBack=true
+        if (page == "chat") leaveChat(activeId)
+        goingBack = true
+        if (page == "theater") { page = "chat"; return }
+        if (page == "role-keepsake") { page = "detail"; error = ""; return }
+        if (page == "role-card") { page = "detail"; roleCardSummarizer.cancel(); error = ""; return }
+        if (page == "role-voice") {
+            if (voiceGuideNotice != null || roleVoiceReturn == "chat") {
+                open("chat", activeId); goingBack = true; return
+            }
+            page = "detail"; error = ""; return
+        }
+        if (page == "detail") {
+            page = if (detailReturn == "chat" && activeId.isNotBlank()) "chat" else "home"
+            error = ""
             return
         }
-        if(page=="toolbox-stickers" && activeId.isNotBlank()){open("chat",activeId);goingBack=true;return}
-        if(page=="chat" && memoryChatReturn){memoryChatReturn=false;memoryChatRequest.consume();page="processing-role";return}
-        if(page=="search-detail")page="search" else if(page=="settings-memory")page=memorySettingsReturn else if(page=="role-companion")page="toolbox-contact" else if(page.startsWith("toolbox-"))page="toolbox" else if(page=="role-voice"||page=="role-prompts"||page=="role-learning"||page=="role-relationship")page="detail" else if(page=="processing-role")page=processingReturn else if(page=="detail") page=detailReturn else { cancelSearch(); page="home" }; error=""
+        if (page == "models" && !modelsReturnChatId.isNullOrBlank()) {
+            val returnChat = modelsReturnChatId!!
+            open("chat", returnChat); goingBack = true
+            return
+        }
+        if (page == "toolbox-stickers" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
+        if (page == "chat" && memoryChatReturn) { memoryChatReturn = false; memoryChatRequest.consume(); page = "processing-role"; return }
+        if (page == "search-detail") page = "search" else if (page == "settings-memory") page = memorySettingsReturn else if (page == "role-companion") page = "toolbox-contact" else if (page.startsWith("toolbox-")) page = "toolbox" else if (page == "role-prompts" || page == "role-learning" || page == "role-relationship") page = "detail" else if (page == "processing-role") page = processingReturn else { cancelSearch(); page = "home" }; error = ""
     }
     fun home() {if(page=="chat")leaveChat(activeId);cancelSearch(); page="home"; error="" }
     fun startSearch(){cancelSearch();page="search";error=""}

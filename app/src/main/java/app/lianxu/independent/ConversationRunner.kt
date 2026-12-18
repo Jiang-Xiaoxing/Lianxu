@@ -12,6 +12,12 @@ internal object ChatPlaybackProbe {
     @Volatile internal var onCheck: ((Thread)->Unit)?=null
 }
 
+/** Same-hop tool prose is absorbed only when the final reply reproduces that exact text-bubble sequence. */
+internal fun sameHopAbsorbId(lead:MemoryWriteLead?,finalTextBubbles:List<String>):String? {
+    if(lead==null||lead.text.isBlank()||finalTextBubbles.isEmpty())return null
+    return lead.activityId.takeIf{ChatBubbleSegments.split(lead.text)==finalTextBubbles}
+}
+
 /** User text is durable before draft acknowledgement; only the owning attempt can append a reply. */
 class ConversationRunner(private val scope:CoroutineScope,private val store:Store,private val vault:ModelVault,private val client:TextChatClient,private val processing:ProcessingRepository,private val memory:MemoryEngine,private val changed:suspend()->Unit,private val notice:(String)->Unit,private val settled:suspend()->Unit={},private val displayReplies:Boolean=false,private val ownForegroundRequests:Boolean=false,private val isReadingChat:((String)->Boolean)?=null,private val appInForeground:(()->Boolean)?=null,private val onIdle:()->Unit={},private val pacingClock:()->Long=android.os.SystemClock::elapsedRealtime) {
     private val ledger=ChatLedger(store)
@@ -532,7 +538,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         st.settled.recordAccepted=reply.recordAccepted
         val tools=MemoryTools(processing,turn,context.input,ProcessingRepository.References(emptyList(),emptyList(),referencesStamp,reply.memory.at),active=::current)
         reply.research?.let{tools.researchJournal.restore(it)}
-        val activities=ledger.activities(turn.id)
+        val absorbedBefore=reply.absorbedBeforeIds.orEmpty().toSet()
+        val activities=ledger.activities(turn.id).map{activity->
+            if(activity.attempt==turn.attempt&&activity.id in absorbedBefore&&activity.before.isNotEmpty())activity.copy(before="") else activity
+        }
         val body=reply.bubbles.joinToString("\n\n")
         st.sticker=reply.sticker
         if(reply.sticker==null)st.delivery.restoreFinal(reply.bubbles)
@@ -544,7 +553,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val transcript=finalTranscript(turn,st,pace,::current){ReferenceStamp.until(referencesStamp)}
         val saved=ledger.finishWithMemory(turn.id,turn.attempt,transcript,lease,reply.contextStamp,{db->
             route.commit(db,reply.images)
-            val memorySaved=tools.commit(db,reply.memory)
+            val memorySaved=tools.commit(db,reply.memory,reply.recoveredWrites.orEmpty())
             companion.finishReply(db,turn,reply.companion)
             finishDelivery(db, turn, reply, memorySaved)
         },reply.reasoning,reply.sticker,reply.replyLayout,::current)
@@ -559,6 +568,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     private fun finishDelivery(db: SQLiteDatabase, turn: ChatTurn, reply: ReceivedChatReply, memorySaved: Boolean) {
         OrderedChatReply.save(db, turn.id, reply.replyLayout)
         ContactSchedule.followup(db, turn, reply.followMinutes, AppServices.companionClock(), reply.companion.policyVersion)
+        reply.absorbedBeforeIds.orEmpty().distinct().forEach{id->ChatToolJournal.clearBefore(db,turn.id,turn.attempt,id)}
         ChatToolJournal.settle(db, turn.id, turn.attempt, committed = true,
             recordSaved = reply.recordAccepted, memorySaved = memorySaved)
     }
@@ -877,18 +887,19 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         fallbackStripped=fallback.strippedExtras
                     }
                 }
-                var absorbedBeforeId:String?=null
+                val absorbedBeforeIds=mutableListOf<String>()
+                fun absorbBefore(id:String){if(id.isNotBlank()&&id !in absorbedBeforeIds)absorbedBeforeIds.add(id)}
                 var repeatedPlainText=false
                 val lead=tools.writeLead
                 if(lead!=null&&lead.text.isNotBlank()){
                     val orderedNow=ordered
                     if(selectedSticker!=null&&orderedNow!=null&&orderedNow.count{it.sticker}==1&&orderedNow.none{!it.sticker}){
                         ordered=ChatBubbleSegments.split(lead.text).map{ReplyPart(it,false)}+orderedNow
-                        absorbedBeforeId=lead.activityId
+                        absorbBefore(lead.activityId)
                     }else{
                         val finalBubbles=if(orderedNow!=null)orderedNow.filterNot{it.sticker}.flatMap{part->ChatBubbleSegments.split(part.text)} else ChatBubbleSegments.split(result.text)
                         if(finalBubbles.isNotEmpty()&&ChatBubbleSegments.split(lead.text)==finalBubbles){
-                            absorbedBeforeId=lead.activityId
+                            absorbBefore(lead.activityId)
                             repeatedPlainText=orderedNow==null
                         }
                     }
@@ -906,7 +917,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         if(final==null && fromFallback){
                             fallbackDropped=true
                             selectedSticker=null
-                            absorbedBeforeId=null
+                            absorbedBeforeIds.clear()
                             repeatedPlainText=false
                             st.delivery.update(result.text,final=true)
                             null
@@ -926,6 +937,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }else if(fromFallback){
                     Diagnostics.event("sticker.bracket_fallback",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"mode" to "convert","stripped" to fallbackStripped))
                 }
+                if(!fallbackDropped){
+                    val finalTextBubbles=parts?.filterNot{it.sticker}?.flatMap{ChatBubbleSegments.split(it.text)} ?: st.delivery.bubbles
+                    sameHopAbsorbId(tools.sameHopLead,finalTextBubbles)?.let(::absorbBefore)
+                }
                 st.sticker=selectedSticker
                 val pace=displayReplies && credentials.config.streamReplies && (parts==null || (st.sticker!=null && parts.none { it.voice }))
                 val savedParts = if (priorSticker == null) parts else {
@@ -939,7 +954,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
                     imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,savedParts?.let(OrderedChatReply::encode),tools.spokenReply?.target,selectedSticker,followMinutes,
                     research=tools.researchJournal.snapshot(current.attempt),
-                    voiceTones=voiceParts.map{it.voiceTone},voiceGuidances=voiceParts.map{it.voiceGuidance})
+                    voiceTones=voiceParts.map{it.voiceTone},voiceGuidances=voiceParts.map{it.voiceGuidance},
+                    absorbedBeforeIds=absorbedBeforeIds.takeIf{it.isNotEmpty()},
+                    recoveredWrites=tools.recoveredWrites().takeIf{it.isNotEmpty()})
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 val pendingVoice=receipt.voiceTarget!=null&&parts?.any{it.voice}==true
@@ -959,8 +976,12 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 withContext(Dispatchers.Main.immediate){
                     if(!displayReplies && parts==null)st.delivery.acknowledge(st.delivery.bubbles.size)
                     if(pace){val previewHit=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
-                        previewHit?.let{
-                        previews=previews+(friendId to it.copy(text=result.text,phase=ChatReplyPhase.REPLYING,bubbles=st.delivery.pacingSegments,
+                        previewHit?.let{hit->
+                        val absorbed=absorbedBeforeIds.toSet()
+                        val maskedTools=hit.tools.map{activity->
+                            if(activity.attempt==current.attempt&&activity.id in absorbed&&activity.before.isNotEmpty())activity.copy(before="") else activity
+                        }
+                        previews=previews+(friendId to hit.copy(text=result.text,phase=ChatReplyPhase.REPLYING,tools=maskedTools,bubbles=st.delivery.pacingSegments,
                             visible=st.delivery.visible,lastShownAt=st.lastShownAt,sticker=st.sticker,
                             stickerIndex=parts?.indexOfFirst{it.sticker} ?: -1))
                     }}
@@ -969,8 +990,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 val transcript=finalTranscript(current,st,pace,::receivedCurrent){ReferenceStamp.until(refs.stamp)}
                 val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.legacyStamp,{db->
                     imageRoute.commit(db)
-                    val memorySaved=tools.commit(db)
-                    absorbedBeforeId?.let{ChatToolJournal.clearBefore(db,current.id,current.attempt,it)}
+                    val memorySaved=tools.commit(db,receipt.memory,receipt.recoveredWrites.orEmpty())
                     companion.finishReply(db,current,companionState)
                     finishDelivery(db, current, receipt, memorySaved)
                 },displayReasoning=result.displayReasoning,sticker=receipt.sticker,layout=receipt.replyLayout){
@@ -979,10 +999,11 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 if(!saved)ledger.fail(current.id,current.attempt,ChatFailure.SOURCE_CHANGED,partialReasoning=st.partialReasoning)
                 else {
                     st.settled.committed=true
-                    if(absorbedBeforeId!=null)withContext(Dispatchers.Main.immediate){
+                    if(absorbedBeforeIds.isNotEmpty())withContext(Dispatchers.Main.immediate){
+                        val absorbed=absorbedBeforeIds.toSet()
                         previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?.let{preview->
                             previews=previews+(friendId to preview.copy(tools=preview.tools.map{
-                                if(it.attempt==current.attempt&&it.id==absorbedBeforeId)it.copy(before="") else it
+                                if(it.attempt==current.attempt&&it.id in absorbed)it.copy(before="") else it
                             }))
                         }
                     }

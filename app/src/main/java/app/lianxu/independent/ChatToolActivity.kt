@@ -61,6 +61,8 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
         const val RETRACTING="正在撤掉这条"
         const val RETRACTED_TEXT="这条不记了"
         const val RETRACT_FAILED="没撤掉"
+        /** Marks a failed write row paired with a later same-attempt corrected write that really landed. */
+        const val RETRIED_WRITE_PREFIX="retry:"
         /** 查聊天与查记忆的回想调用：同次响应合并，成功统一说“想起来了”。 */
         val RECALL_TOOLS=setOf("agent_recall_search","agent_memory_read","agent_history_search")
     }
@@ -236,14 +238,21 @@ internal object ChatToolJournal {
      * A staged retract deleted its row in this same transaction: its receipt says so and carries no
      * link, so nothing offers to open a record that no longer exists.
      */
-    fun linkMemory(db:SQLiteDatabase,turn:String,attempt:Int,written:Map<String,String>,retracted:Set<String> = emptySet()){
-        if(written.isEmpty()&&retracted.isEmpty())return
+    fun linkMemory(db:SQLiteDatabase,turn:String,attempt:Int,written:Map<String,String>,retracted:Set<String> = emptySet(),recoveredWrites:Map<String,String> = emptyMap()){
+        if(written.isEmpty()&&retracted.isEmpty()&&recoveredWrites.isEmpty())return
         val rows=read(db,turn)
         val linked=rows.map{row->
             val operation=row.operation
-            if(row.attempt!=attempt||row.state!="staged"||operation==null)row
-            else if(operation in retracted)row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail="这条已经从记忆里撤掉，原来的聊天仍然保留")
-            else written[operation]?.let{row.copy(memoryId=it)}?:row
+            when{
+                row.attempt!=attempt->row
+                row.tool=="agent_memory_update"&&row.state=="failed"&&!row.retracts&&operation==null->{
+                    val digest=recoveredWrites[row.id]
+                    if(digest!=null&&digest in written&&digest !in retracted)row.copy(operation=ChatToolActivity.RETRIED_WRITE_PREFIX+digest) else row
+                }
+                row.state!="staged"||operation==null->row
+                operation in retracted->row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail="这条已经从记忆里撤掉，原来的聊天仍然保留")
+                else->written[operation]?.let{row.copy(memoryId=it)}?:row
+            }
         }
         if(linked!=rows)save(db,turn,linked)
     }

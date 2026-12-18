@@ -2,6 +2,7 @@ package app.lianxu.independent
 
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import java.util.concurrent.atomic.AtomicInteger
@@ -206,5 +207,162 @@ class ToolReceiptStateAndroidTest {
         val unsaved=ChatLedger(store).activities(draft.id).single()
         assertEquals("failed",unsaved.state);assertEquals("没记住",unsaved.label())
         assertFalse(unsaved.canOpenMemory);assertNull(unsaved.memoryId)
+    }
+
+    @Test fun correctedCategoryRetryLandsAndHidesOnlyDisplayedFailure()=runBlocking{
+        val input="我下周三要去体检"
+        fun call(id:String,category:String)=ChatToolCall(id,"agent_memory_update",JSONObject()
+            .put("op","add").put("target","").put("category",category).put("about","USER")
+            .put("content","用户下周三要去体检").put("quote","下周三要去体检")
+            .put("evidence",org.json.JSONArray().put("S1")).toString())
+        var step=0
+        val r=runner { request ->
+            when(step++){
+                0 -> {
+                    assertTrue(request.tools.any{toolNameOf(it)=="agent_memory_update"})
+                    TextChatResult.Success("",listOf(call("bad","HEALTH")),displayReasoning="先记下来。")
+                }
+                1 -> {
+                    val bad=JSONObject(request.messages.last{it.role=="tool"&&it.toolCallId=="bad"}.content)
+                    assertEquals(false,bad.getBoolean("success"))
+                    val problems=bad.getJSONArray("problems")
+                    assertEquals("category",problems.getJSONObject(0).getString("field"))
+                    TextChatResult.Success("",listOf(call("good","COMMITMENT_OPEN")),displayReasoning="再试一次。")
+                }
+                else -> {
+                    val good=JSONObject(request.messages.last{it.role=="tool"&&it.toolCallId=="good"}.content)
+                    assertEquals(true,good.getBoolean("success"))
+                    assertEquals("staged_until_reply_commit",good.getString("status"))
+                    TextChatResult.Success("记好了。",displayReasoning="说完。")
+                }
+            }
+        }
+        assertTrue(r.send("a",input){});idle(r)
+        val turn=done();assertEquals(TurnState.COMPLETED,turn.state)
+        val memory=repo.memories("a").single()
+        assertEquals("用户下周三要去体检",memory.text)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(2,writes.size)
+        val failed=writes[0];val landed=writes[1]
+        assertEquals("failed",failed.state);assertEquals("没记住",failed.label())
+        assertTrue(failed.detail.isNotBlank());assertNull(failed.memoryId);assertFalse(failed.canOpenMemory)
+        val digest=requireNotNull(landed.operation)
+        assertEquals(ChatToolActivity.RETRIED_WRITE_PREFIX+digest,failed.operation)
+        assertTrue(failed.operation!!.length<=200)
+        assertEquals("success",landed.state);assertEquals(memory.id,landed.memoryId);assertTrue(landed.canOpenMemory)
+        val raw=requireNotNull(preferenceText(store.readableDatabase,ChatToolJournal.key(turn.id)))
+        val backup=ChatToolJournal.forBackup(raw,setOf(memory.id))
+        ChatToolJournal.validateBackup(backup,setOf(memory.id))
+        val backupRows=ChatToolJournal.rows(backup)
+        val backupFailed=backupRows.first{it.state=="failed"}
+        assertEquals("failed",backupFailed.state)
+        assertEquals(ChatToolActivity.RETRIED_WRITE_PREFIX+digest,backupFailed.operation)
+        assertEquals(failed.detail,backupFailed.detail)
+        assertEquals(digest,backupRows.first{it.state=="success"}.operation)
+        val receipt=ReplyReceipt(emptyList(),replyReceiptWrites(turn.toolActivities),emptyList(),emptyList())
+        assertEquals(1,receipt.writes.size)
+        assertEquals("success",receipt.writes.single().state)
+        assertEquals(memory.id,receipt.writes.single().memoryId)
+        assertEquals("记下了 1 件事",receipt.summary)
+    }
+
+    @Test fun unrelatedSuccessfulWriteLeavesFailedWriteAsNotRemembered()=runBlocking{
+        val input="我下周三要去体检，也喜欢吃意大利面"
+        fun add(id:String,category:String,content:String,quote:String)=ChatToolCall(id,"agent_memory_update",JSONObject()
+            .put("op","add").put("target","").put("category",category).put("about","USER")
+            .put("content",content).put("quote",quote).put("evidence",org.json.JSONArray().put("S1")).toString())
+        var step=0
+        val r=runner { request ->
+            when(step++){
+                0 -> TextChatResult.Success("",listOf(add("bad","HEALTH","用户下周三要去体检","下周三要去体检")),displayReasoning="先记下来。")
+                1 -> {
+                    val bad=JSONObject(request.messages.last{it.role=="tool"&&it.toolCallId=="bad"}.content)
+                    assertEquals("category",bad.getJSONArray("problems").getJSONObject(0).getString("field"))
+                    TextChatResult.Success("",listOf(add("other","PREFERENCE_BOUNDARY","用户喜欢吃意大利面","喜欢吃意大利面")),displayReasoning="记另一件。")
+                }
+                else -> TextChatResult.Success("记好了。",displayReasoning="说完。")
+            }
+        }
+        assertTrue(r.send("a",input){});idle(r)
+        val turn=done();assertEquals(TurnState.COMPLETED,turn.state)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(2,writes.size)
+        val failed=writes[0];val other=writes[1]
+        assertEquals("failed",failed.state);assertEquals("没记住",failed.label())
+        assertNull(failed.operation)
+        assertEquals("success",other.state);assertNotNull(other.memoryId)
+        val receipt=ReplyReceipt(emptyList(),replyReceiptWrites(turn.toolActivities),emptyList(),emptyList())
+        assertEquals(listOf("failed","success"),receipt.writes.map{it.state})
+        assertEquals("没记住",receipt.writes.first().label())
+        assertNotEquals("记下了 1 件事",receipt.summary)
+    }
+
+    @Test fun pendingConfirmationRetryDoesNotHideFailedWrite()=runBlocking{
+        val input="我下周三要去体检"
+        fun call(id:String,category:String)=ChatToolCall(id,"agent_memory_update",JSONObject()
+            .put("op","add").put("target","").put("category",category).put("about","USER")
+            .put("content","用户下周三要去体检").put("quote","下周三要去体检")
+            .put("evidence",org.json.JSONArray().put("S1")).put("doubt","日期还没完全听清").toString())
+        var step=0
+        val r=runner { request ->
+            when(step++){
+                0 -> TextChatResult.Success("",listOf(call("bad","HEALTH")),displayReasoning="先记下来。")
+                1 -> {
+                    val bad=JSONObject(request.messages.last{it.role=="tool"&&it.toolCallId=="bad"}.content)
+                    assertEquals("category",bad.getJSONArray("problems").getJSONObject(0).getString("field"))
+                    TextChatResult.Success("",listOf(call("pending","COMMITMENT_OPEN")),displayReasoning="再试一次。")
+                }
+                else -> {
+                    val pending=JSONObject(request.messages.last{it.role=="tool"&&it.toolCallId=="pending"}.content)
+                    assertEquals(true,pending.getBoolean("success"))
+                    assertEquals("staged_until_reply_commit",pending.getString("status"))
+                    assertEquals(true,pending.getBoolean("pending_confirmation"))
+                    TextChatResult.Success("先等你确认。",displayReasoning="说完。")
+                }
+            }
+        }
+        assertTrue(r.send("a",input){});idle(r)
+        val turn=done();assertEquals(TurnState.COMPLETED,turn.state)
+        assertTrue(repo.memories("a").isEmpty())
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(2,writes.size)
+        val failed=writes[0];val pending=writes[1]
+        assertNull("pending confirmation must not mark recovered",failed.operation)
+        assertEquals("failed",failed.state);assertEquals("没记住",failed.label())
+        assertTrue(writes.none{it.operation?.startsWith(ChatToolActivity.RETRIED_WRITE_PREFIX)==true})
+        assertEquals("failed",pending.state);assertEquals("没记住",pending.label())
+        val receipt=ReplyReceipt(emptyList(),replyReceiptWrites(turn.toolActivities),emptyList(),emptyList())
+        assertEquals(2,receipt.writes.size)
+        assertEquals(listOf("failed","failed"),receipt.writes.map{it.state})
+        assertTrue(receipt.writes.all{it.label()=="没记住"})
+        assertNotEquals("记下了 1 件事",receipt.summary)
+    }
+
+    @Test fun memoryWriteDefinitionHintFollowsOfferedRecallTools()=runBlocking{
+        val descriptions=mutableListOf<String>()
+        suspend fun capture(recall:Boolean){
+            repo.saveMemoryTools(recall,true)
+            var step=0
+            val r=runner { request ->
+                if(step==0){
+                    val tool=request.tools.first{toolNameOf(it)=="agent_memory_update"}
+                    @Suppress("UNCHECKED_CAST")
+                    val fn=tool["function"] as Map<String,Any>
+                    descriptions+=fn["description"].toString()
+                }
+                when(step++){
+                    0 -> TextChatResult.Success("",listOf(writeCall("stage-$recall")),displayReasoning="先记下来。")
+                    else -> TextChatResult.Success("记好了。",displayReasoning="再说。")
+                }
+            }
+            assertTrue(r.send("a","我喜欢吃意大利面"){});idle(r)
+        }
+        capture(true)
+        capture(false)
+        assertEquals(2,descriptions.size)
+        assertTrue("拿不准是否记过，先查记忆。" in descriptions[0])
+        assertFalse("拿不准是否记过，先查记忆。" in descriptions[1])
+        val base="依据可见的用户原话写记忆，随回复提交，保留人工保护。先对照已有记忆和 M 编号，相同就跳过，有变化用原编号 update，新增事实用 add。"
+        assertTrue(base in descriptions[1])
     }
 }

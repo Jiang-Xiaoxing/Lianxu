@@ -313,4 +313,14 @@ class ReplyDeliveryTest {
         assertEquals(2,paddedRetry.visible)
         assertEquals("旧话\n\n  旧话",paddedRetry.spoken)
     }
+
+    @Test fun sameHopAbsorptionRequiresTheExactFinalTextBubbleSequence() {
+        val lead=MemoryWriteLead("先写下来。\n\n已经记下啦。","act-1")
+        assertEquals("act-1",sameHopAbsorbId(lead,listOf("先写下来。","已经记下啦。")))
+        assertNull("independent transition sentence must not absorb",sameHopAbsorbId(lead,listOf("已经记下啦。")))
+        assertNull("partial match must not absorb",sameHopAbsorbId(lead,listOf("先写下来。")))
+        assertNull("blank tool prose must not absorb",sameHopAbsorbId(MemoryWriteLead("  ","act-1"),listOf("先写下来。")))
+        assertNull("empty final text bubbles must not absorb",sameHopAbsorbId(lead,emptyList()))
+        assertNull(sameHopAbsorbId(null,listOf("先写下来。")))
+    }
 }

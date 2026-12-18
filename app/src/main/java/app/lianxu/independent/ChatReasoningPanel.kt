@@ -187,7 +187,7 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
     val tools=current?.tools
     val rawItems=tools?:turn.toolActivities
     // Active-turn recall/write/appointment receipts moved to the single top slot stay out of the body stream.
-    val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(rawItems+turn.toolActivities)else emptyList()
+    val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(turn.toolActivities+rawItems)else emptyList()
     val hostedIds=hosted.mapTo(hashSetOf()){it.id}
     val items=rawItems.filter{it.id !in hostedIds}
     val hostedBefore=hosted.filter{it.before.isNotBlank()}
