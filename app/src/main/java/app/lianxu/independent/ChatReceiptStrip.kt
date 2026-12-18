@@ -101,9 +101,11 @@ internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolAc
     val landedOps=rawWrites.filter { it.canOpenMemory && !it.retracts && !it.operation.isNullOrBlank() }
         .map { it.attempt to it.operation!! }.toSet()
     return rawWrites.filterNot { item ->
-        item.state=="failed" && !item.retracts &&
+        item.state=="failed" && !item.retracts && (
+            item.operation==ChatToolActivity.PARAM_ERROR_WRITE ||
             item.operation?.startsWith(ChatToolActivity.RETRIED_WRITE_PREFIX)==true &&
-            (item.attempt to item.operation.removePrefix(ChatToolActivity.RETRIED_WRITE_PREFIX)) in landedOps
+                (item.attempt to item.operation.removePrefix(ChatToolActivity.RETRIED_WRITE_PREFIX)) in landedOps
+        )
     }
 }
 

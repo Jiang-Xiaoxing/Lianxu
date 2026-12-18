@@ -191,6 +191,33 @@ class UnifiedReceiptStripTest {
         ui.onNodeWithText("操作未完成，角色会根据结果继续回应").assertIsDisplayed()
     }
 
+    @Test fun parameterErrorWriteIsHiddenWhileUnconfirmedAndRetractFailuresRemain() {
+        val param=ChatToolActivity("param",1,"正在记住","failed",detail="操作未完成，角色会根据结果继续回应",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation=ChatToolActivity.PARAM_ERROR_WRITE)
+        val pending=ChatToolActivity("pending",1,"正在记住","failed",detail="这条还在待确认，没有写成记忆",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="digest-pending")
+        val retract=ChatToolActivity("retract",1,"正在撤掉这条","failed",detail="操作未完成，角色会根据结果继续回应",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",retracts=true)
+        ui.setContent { LianxuTheme {
+            var open by remember{mutableStateOf(false)}
+            val parsed=rememberReplyReceipt(listOf(param),null,emptyList())
+            val mixed=rememberReplyReceipt(listOf(param,retract,pending),null,emptyList())
+            Column {
+                ReceiptChip(parsed,"pure-param-error-chip"){}
+                ReceiptChip(mixed,"mixed-retract-pending-chip"){open=true}
+            }
+            if(open) ReplyReceiptSheet(mixed,{emptyList()},{null},{MemoryPillDetails.Unavailable}){open=false}
+        }}
+        ui.onNodeWithTag("pure-param-error-chip").assertDoesNotExist()
+        ui.onNodeWithText("记下了 1 件事").assertDoesNotExist()
+        ui.onNodeWithText("记忆记录").assertIsDisplayed()
+        ui.onNodeWithTag("mixed-retract-pending-chip").performClick()
+        ui.onNodeWithTag("receipt-sheet").assertExists()
+        ui.onNodeWithText("这条还在待确认，没有写成记忆").assertExists()
+        ui.onNodeWithText("没撤掉").assertExists()
+        ui.onNodeWithTag("receipt-close").performClick()
+    }
+
     @Test fun damagedPositiveBatchStillShowsUnavailableDetail(){
         val loaded=mutableListOf<String>()
         val filled=MemoryPill("zz-damaged","role",1,2,2)

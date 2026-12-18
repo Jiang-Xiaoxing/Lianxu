@@ -91,6 +91,29 @@ class V140ReceiptAndMemoryPolishTest {
         assertEquals("没记住",rawFailed.label())
     }
 
+    @Test fun parameterErrorMarkerIsFilteredWithoutHidingRetractFailureOrPending() {
+        val paramError=write("param-error",1,"failed",operation=ChatToolActivity.PARAM_ERROR_WRITE,detail="操作未完成，角色会根据结果继续回应")
+        assertTrue(replyReceiptWrites(listOf(paramError)).isEmpty())
+        val pure=ReplyReceipt(emptyList(),replyReceiptWrites(listOf(paramError)),emptyList(),emptyList())
+        assertTrue("pure parameter errors leave no receipt chip",pure.isEmpty)
+        assertEquals("没记住",paramError.label())
+
+        val landed=write("landed",1,"success",operation="d".repeat(64),memoryId="memory-1")
+        val withSuccess=ReplyReceipt(emptyList(),replyReceiptWrites(listOf(paramError,landed)),emptyList(),emptyList())
+        assertEquals(listOf("landed"),withSuccess.writes.map{it.id})
+        assertEquals("记下了 1 件事",withSuccess.summary)
+
+        val failedRetract=write("retract-failed",1,"failed",retracts=true,detail="操作未完成，角色会根据结果继续回应")
+        assertEquals(listOf("retract-failed","landed"),replyReceiptWrites(listOf(failedRetract,landed)).map{it.id})
+        assertEquals("没撤掉",failedRetract.label())
+
+        val pending=write("pending",1,"failed",operation="e".repeat(64),detail="这条还在待确认，没有写成记忆")
+        val pendingReceipt=ReplyReceipt(emptyList(),replyReceiptWrites(listOf(paramError,pending)),emptyList(),emptyList())
+        assertEquals(listOf("pending"),pendingReceipt.writes.map{it.id})
+        assertEquals("这条还在待确认，没有写成记忆",pendingReceipt.writes.single().detail)
+        assertEquals("没记住",pendingReceipt.writes.single().label())
+    }
+
     @Test fun oldReceivedReplyJsonWithoutNewFieldsDecodesToDefaults(){
         val reply=ReceivedChatReply(
             listOf("一"),"","ctx","refs","cfg",
