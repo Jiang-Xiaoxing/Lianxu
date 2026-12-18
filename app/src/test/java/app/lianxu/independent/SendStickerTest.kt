@@ -136,6 +136,33 @@ class SendStickerTest {
         assertNull(compose("$text," + """{"type":"sticker","id":23}"""))
     }
 
+    @Test fun directorModifiersSurviveStickerVoiceMergeAndBadValuesNeverRejectVoice(){
+        val badge=offer
+        val speech=ChatToolCall("v",OrderedChatReply.TOOL_NAME,"""{"segments":[{"type":"voice","text":"语音原话","tone":"温柔\n一点","guidance":1.36}]}""")
+        val pic=ChatToolCall("s",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"},{"type":"text","text":"文字","tone":"忽略在文字上","guidance":2.2}]}""")
+        val merged=requireNotNull(SendSticker.presentation(listOf(pic,speech),true,true))
+        val selection=requireNotNull(SendSticker.parse(merged.arguments,badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
+        assertEquals(listOf(false,false,true),selection.parts.map{it.voice})
+        val voice=selection.parts.single{it.voice}
+        assertEquals("温柔 一点",voice.voiceTone)
+        assertEquals(1.4,voice.voiceGuidance!!,0.0001)
+        val textPart=selection.parts.single{it.text=="文字"}
+        assertNull(textPart.voiceTone);assertNull(textPart.voiceGuidance)
+
+        val loose=requireNotNull(SendSticker.parse(
+            """{"segments":[{"type":"sticker","id":"S1","tone":5,"guidance":"x"},{"type":"text","text":"文字","tone":"忽略"},{"type":"voice","text":"保留语音","tone":false,"guidance":"2.0"}]}""",
+            badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
+        val kept=loose.parts.single{it.voice}
+        assertEquals("保留语音",kept.text);assertNull(kept.voiceTone);assertNull(kept.voiceGuidance)
+        val longTone="语".repeat(301)
+        val truncated=requireNotNull(SendSticker.parse(
+            """{"segments":[{"type":"sticker","id":"S1"},{"type":"voice","text":"长语音","tone":"$longTone","guidance":-4}]}""",
+            badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)}).parts.single{it.voice}
+        assertEquals(300,truncated.voiceTone!!.codePointCount(0,truncated.voiceTone!!.length))
+        assertEquals(1.0,truncated.voiceGuidance!!,0.0001)
+        assertNull(SendSticker.parse("""{"segments":[{"type":"voice","text":"未知","extra":1}]}""",badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
+    }
+
     @Test fun separateMediaCallsKeepWireOrderAndNeverAdmitSideEffectsOrExtraStickers() {
         val stickers=requireNotNull(StickerCandidates.select(listOf(entry)))
         val voice=VoiceTarget("local","voice",1)

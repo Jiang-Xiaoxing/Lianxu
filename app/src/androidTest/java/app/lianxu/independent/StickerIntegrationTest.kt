@@ -1292,4 +1292,27 @@ class StickerIntegrationTest {
         }
         // 备份恢复这条链路由 ResearchSameTurnAndroidTest.roleSearchesTwiceThenAnswersInsideOneTurn 覆盖。
     }
+
+    @Test fun missingChatConfigRejectsStickerWithoutStartingTurnOrPinning()=runBlocking {
+        val entry=item("挥手")
+        vault.setPurpose(ModelPurpose.CHAT,"")
+        val notices=mutableListOf<String>()
+        var calls=0
+        val transport=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                calls++
+                return TextChatResult.Success("不应发送")
+            }
+        }
+        val repo=ProcessingRepository(store)
+        val runner=ConversationRunner(scope,store,vault,transport,repo,
+            MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{},{notices+=it})
+        val accepted=withContext(Dispatchers.Main){runner.sendSticker(role.id,snap(entry))}
+        assertFalse(accepted)
+        assertEquals(listOf(ChatFailure.MISSING_CONFIG.display),notices)
+        assertEquals(0,calls)
+        assertTrue(withContext(Dispatchers.Main){runner.sending.isEmpty()})
+        assertTrue(ChatLedger(store).all().isEmpty())
+        assertTrue(store.messagesFor(role.id).isEmpty())
+    }
 }

@@ -167,6 +167,37 @@ class ReplyDeliveryTest {
         assertEquals("已显示",delivery.stop())
     }
 
+    @Test fun repeatedFinalTextKeepsConfirmedPrefixOnceAndPreservesUnseenTail(){
+        val delivery=ReplyDelivery()
+        delivery.update("第一段\n\n第二段",true)
+        delivery.acknowledge(1)
+        delivery.nextResponse()
+        assertEquals(listOf("第一段"),delivery.bubbles)
+        assertEquals(1,delivery.visible)
+        delivery.finishRepeated("第一段\n\n第二段")
+        assertEquals(listOf("第一段","第二段"),delivery.bubbles)
+        assertEquals(1,delivery.visible)
+        assertEquals("第一段",delivery.spoken)
+        assertFalse(delivery.completed.isCompleted)
+        delivery.acknowledge(2)
+        assertTrue(delivery.completed.isCompleted)
+        assertEquals("第一段\n\n第二段",delivery.spoken)
+    }
+
+    @Test fun repeatedFinalTextWithPriorDistinctBubbleDeduplicatesOnlyTrailingSameResponse(){
+        val delivery=ReplyDelivery()
+        delivery.update("先查一下。",true)
+        delivery.acknowledge(1)
+        delivery.nextResponse()
+        delivery.update("旧回答",true)
+        delivery.acknowledge(2)
+        delivery.nextResponse()
+        delivery.finishRepeated("旧回答")
+        assertEquals(listOf("先查一下。","旧回答"),delivery.bubbles)
+        assertEquals(2,delivery.visible)
+        assertEquals("先查一下。\n\n旧回答",delivery.spoken)
+    }
+
     @Test fun restoredReceiptShowsOnlyTheRemainingBubbles(){
         val d=ReplyDelivery();d.restore("一");d.restoreFinal(listOf("一","二","三"))
         assertEquals(1,d.visible);assertFalse(d.completed.isCompleted)

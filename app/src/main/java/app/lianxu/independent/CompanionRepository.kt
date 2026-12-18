@@ -545,6 +545,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun current(o:CompanionOpportunity,owner:String)=repo.tx{db->owned(db,o,owner)&&state(db,o.role).first==o.epoch&&eligible(db,o)}
     private fun owned(db:SQLiteDatabase,o:CompanionOpportunity,owner:String)=db.rawQuery("SELECT 1 FROM companion_opportunities WHERE id=? AND state='running' AND attempt=? AND owner=? AND epoch=?",arrayOf(o.id,o.attempt.toString(),owner,o.epoch.toString())).use{it.moveToFirst()}
     suspend fun conclude(o:CompanionOpportunity,owner:String,d:OpportunityDecision,s:CompanionSnapshot,executionCurrent:()->Boolean={true},decisionAt:Long=now(),modelCurrent:()->Boolean):Long?=repo.tx{db->
+        val displayReasoning=d.displayReasoning
         if(!owned(db,o,owner))return@tx null
         if(!settlePermission(db,o))return@tx null
         if(s.wakeCare!=null && (o.kind!="wake" || availableCares(db,o.role).none{it.id==s.wakeCare})){
@@ -567,6 +568,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         ContactSchedule.advance(db,o,now())
         if(d.action!="send")return@tx null
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",o.role);put("body",d.text);put("mine",0);put("created",now())})
+        if(displayReasoning.isNotBlank()&&displayReasoning.length<=262_144)db.insertOrThrow("message_reasoning",null,ContentValues().apply{put("message_id",message);put("display_reasoning",displayReasoning)})
         db.insertOrThrow("companion_receipts",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("opportunity_id",o.id);put("inner_care_event_id",s.wakeCare);put("delivery","ready")})
         db.insertOrThrow("companion_action_learning",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("considered",ProactiveLearningUse.encode(d.consideredLearningIds));put("used",ProactiveLearningUse.encode(d.usedLearningIds));put("judgment",d.judgmentKind)})
         if(o.kind in setOf("followup","wake","remind") && d.nextAt!=null && d.nextAt-decisionAt in 300000L..10800000L && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)!=0){

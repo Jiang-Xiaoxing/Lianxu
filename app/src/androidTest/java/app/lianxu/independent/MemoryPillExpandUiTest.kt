@@ -49,16 +49,17 @@ class MemoryPillExpandUiTest {
         openChat()
         ui.onNodeWithTag("message-input").performTextInput("记住两件事：我叫小周，喜欢吃意大利面。")
         ui.onNodeWithTag("send-message").performClick()
-        // 暂存：胶囊在，但还不能点，也不显示「已保存」。
-        ui.waitUntil(30000){ui.onAllNodesWithText("候选已暂存，尚未正式保存").fetchSemanticsNodes().isNotEmpty()}
+        // 暂存：写入步骤在顶部单槽展开后显示待提交，不显示「已保存」。
+        waitFor("top-slot-capsule")
         val live=receipts()
         assertEquals("暂存阶段应有回执",1,live.size)
-        ui.waitUntil(15000){ui.onAllNodesWithTag("tool-result-${live[0].id}").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("tool-result-${live[0].id}").assertExists()
-        ui.onNodeWithTag("tool-receipt-toggle-${live[0].id}").assertExists().performClick()
+        ui.onNodeWithText("正在记下新约定…").assertIsDisplayed()
+        ui.onNodeWithTag("top-slot-capsule").performClick()
+        ui.onNodeWithTag("top-slot-card").assertExists()
+        ui.onNodeWithTag("top-slot-step-${live[0].id}").assertExists()
+        ui.onNodeWithText("待提交").assertExists()
         ui.onNodeWithTag("memory-peek-${live[0].id}").assertDoesNotExist()
         assertTrue("暂存时不能显示已保存",ui.onAllNodesWithText("已保存").fetchSemanticsNodes().isEmpty())
-        ui.onNodeWithTag("tool-receipt-toggle-${live[0].id}").performClick()
         // 提交完成
         ui.waitUntil(30000){settled()}
         ui.waitForIdle()

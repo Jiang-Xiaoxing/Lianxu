@@ -81,6 +81,15 @@ internal fun mergeRecordPills(activities:List<ChatToolActivity>):List<ChatToolAc
     if(landed.isEmpty())return activities
     return activities.map{if(it.tool==CompanionRecord.NAME&&it.state=="failed"&&it.attempt in landed)it.copy(state=ChatToolActivity.SUPERSEDED) else it}
 }
+/** Active-turn recall/write/appointment steps hosted in the single top slot while the turn is still PENDING. */
+internal fun ChatToolActivity.topSlotEligible():Boolean=state!=ChatToolActivity.SUPERSEDED&&(
+    tool in ChatToolActivity.RECALL_TOOLS||tool=="agent_memory_update"||tool==AppointmentTool.NAME||tool==RelationshipRecall.NAME)
+/** Merge by activity id in first-seen order; later snapshots update the same step instead of duplicating it. */
+internal fun topSlotToolActivities(items:Iterable<ChatToolActivity>):List<ChatToolActivity>{
+    val merged=linkedMapOf<String,ChatToolActivity>()
+    for(item in items)if(item.topSlotEligible())merged[item.id]=item
+    return merged.values.toList()
+}
 internal fun placedReceipts(activities:List<ChatToolActivity>,attempt:Int?)=activities.filter{it.reasoningKnown&&it.attempt==attempt}
 internal object ChatToolJournal {
     const val DELETED_MEMORY=":deleted-memory:"
@@ -178,6 +187,14 @@ internal object ChatToolJournal {
         val rows=read(db,turn).toMutableList();val index=rows.indexOfFirst{it.id==item.id}
         if(index<0)rows+=item else rows[index]=item
         save(db,turn,rows)
+    }
+    /** Clear only the absorbed tool-hop prose for this attempt in the reply commit transaction. */
+    fun clearBefore(db:SQLiteDatabase,turn:String,attempt:Int,activityId:String){
+        val rows=read(db,turn)
+        val updated=rows.map{row->
+            if(row.attempt==attempt&&row.id==activityId&&row.before.isNotEmpty())row.copy(before="") else row
+        }
+        if(updated!=rows)save(db,turn,updated)
     }
     /**
      * A staged write only becomes a success when the turn really commits it. [committed] is the

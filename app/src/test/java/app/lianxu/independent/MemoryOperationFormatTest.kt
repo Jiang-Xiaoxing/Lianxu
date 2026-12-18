@@ -41,6 +41,17 @@ class MemoryOperationFormatTest {
         assertTrue(MemoryOperationFormat.issues(op().put("date_type","week"),2).single().detail.contains("date_type"))
         assertTrue(MemoryOperationFormat.issues(op().put("date_type","habit"),2).isEmpty())
     }
+    @Test fun jsonNullOptionalFieldsAreAcceptedButOriginalAndWrongTypesStayStrict(){
+        val original=op().put("date_type",JSONObject.NULL).put("date_expression",JSONObject.NULL).put("core",JSONObject.NULL).put("tags",JSONObject.NULL)
+        assertTrue(MemoryOperationFormat.issues(original,1).isEmpty())
+        assertTrue(MemoryOperationFormat.issues(op().put("core",false).put("tags",JSONArray().put("x")),1).isEmpty())
+        val copy=MemoryOperationFormat.normalizedOptional(original)
+        for(key in listOf("date_type","date_expression","core","tags")){
+            assertFalse(copy.has(key));assertTrue(original.has(key)&&original.isNull(key))
+        }
+        assertTrue(MemoryOperationFormat.issues(op().put("tags","null"),1).single().detail.contains("tags"))
+        assertTrue(MemoryOperationFormat.issues(op().put("date_type",JSONArray()),1).single().detail.contains("date_type"))
+    }
     @Test fun legacyEvidenceTypeErrorsKeepFieldPathsAndNumericStringCompatibility(){
         val evidence=JSONObject().put("turn","1").put("version","1").put("side","user").put("quote","Synthetic fact")
         assertTrue(MemoryOperationFormat.issues(op().put("evidence",JSONArray().put(evidence)),1).isEmpty())

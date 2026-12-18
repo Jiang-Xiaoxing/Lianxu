@@ -44,4 +44,32 @@ class ReconsiderJsonPromptTest {
         catch(e:CompanionModelFailure){assertEquals(ChatFailure.REPLY_TEXT_INVALID,e.failure)}
         assertEquals(1,client.requests.size)
     }
+    private class ReasoningClient(private val reply:String,private val reasoning:String):TextChatClient {
+        override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success(reply,displayReasoning=reasoning)
+    }
+    private val send="""{"action":"send","reason":"有来源的主动联系","text":"想起你上次说的那件事","nextWhen":null,"consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}"""
+    private suspend fun reasoned(reply:String,reasoning:String,key:String="synthetic-key")=
+        CompanionModel(ReasoningClient(reply,reasoning)).reconsider(config,key,opportunity,snapshot,"合成角色",now,"",zone=zone)
+    @Test fun promptAddsPositiveGuidanceBeforeOutputProtocol()=runBlocking {
+        val capture=Client(silent);call(capture)
+        val system=capture.requests.single().messages.first().content
+        val guidance="若有独立的思考摘要，用简体中文、以我的口吻简短说说这次联系的缘由。"
+        assertTrue(system.contains(guidance))
+        assertTrue(system.indexOf(guidance)<system.indexOf("[输出协议]"))
+        assertEquals(1,system.split(guidance).size-1)
+    }
+    @Test fun displayReasoningOnlyAcceptedForValidSendAndNotSerialized()=runBlocking {
+        val accepted=reasoned(send,"想问问那件事后来怎么样了。")
+        assertEquals("send",accepted.action);assertEquals("想问问那件事后来怎么样了。",accepted.displayReasoning)
+        val serialized=com.google.gson.Gson().toJson(accepted)
+        assertFalse(serialized.contains("displayReasoning"));assertFalse(serialized.contains("后来怎么样"))
+        for((reply,reasoning,key) in listOf(
+            Triple(silent,"这次不该展示",  "synthetic-key"),
+            Triple(send,"   ","synthetic-key"),
+            Triple(send,"含synthetic-key的摘要","synthetic-key"),
+            Triple(send,"长".repeat(262_145),"synthetic-key")
+        )) assertEquals("", reasoned(reply,reasoning,key).displayReasoning)
+        assertEquals("没有密钥时可用",reasoned(send,"没有密钥时可用","").displayReasoning)
+        assertEquals("长".repeat(262_144),reasoned(send,"长".repeat(262_144)).displayReasoning)
+    }
 }

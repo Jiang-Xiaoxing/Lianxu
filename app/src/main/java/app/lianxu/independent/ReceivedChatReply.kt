@@ -19,7 +19,10 @@ internal data class ReceivedChatReply(
     val followMinutes:Int=0,
     val stickerShown:Boolean=false,
     /** Compact same-turn research source snapshot; null on old receipts and when no source was retrieved. */
-    val research:ReceivedResearchSnapshot?=null
+    val research:ReceivedResearchSnapshot?=null,
+    /** Transient director modifiers per voice segment; only for cold delivery recovery, removed with receipt. */
+    val voiceTones:List<String?>?=emptyList(),
+    val voiceGuidances:List<Double?>?=emptyList()
 ) {
     companion object {
         fun create(db:SQLiteDatabase){
@@ -50,5 +53,5 @@ internal data class ReceivedResearchSnapshot(
 internal data class ReceivedObservation(val ref:ChatImageRef,val revision:Long,val model:String,val text:String)
 internal data class ReceivedImageEffects(
     val sensitive:Boolean,val route:String,val revisions:Map<Long,Long>,val used:List<ChatImageRef>,
-    val observations:List<ReceivedObservation>,val auxiliaryConfig:String?,val cachedQuestions:List<SourceRef>?=null
+    val observations:List<ReceivedObservation>,val auxiliaryConfig:String?,val cachedQuestions:List<SourceRef>?=null,val stickerIds:Set<Long>?=null
 )

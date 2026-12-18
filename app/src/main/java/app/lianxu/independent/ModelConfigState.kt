@@ -23,6 +23,11 @@ class ModelConfigState @JvmOverloads constructor(
     private val diagnosticClient=LoggedModelDirectoryClient(client)
     private val statusStore=ModelStatusStore(storage,vault.statusNamespace)
     internal val vaultVersion get()=ModelVaultCache.version(vault.statusNamespace)
+    internal val catalogVersion get()=ModelCatalogCache.version(vault.statusNamespace)
+    internal fun bindCatalog(config:ModelConfig):ModelConfig=vault.bindCatalog(config)
+    internal fun catalogEntry(provider:String,base:String,model:String):ModelDirectoryEntry?=
+        if(provider!="opencode-go"||!ProviderRequestMetadata.verifiedGoBase(base))null
+        else vault.catalogSnapshot().find(model)
     internal var embeddingClient:MemoryEmbeddingClient=HttpsMemoryEmbeddingClient()
     /** 连接测试走真发一句话；测试可注入脚本化实现，不打开网络。 */
     internal var testClient:TextChatClient=HttpsTextChatClient()
@@ -154,7 +159,8 @@ class ModelConfigState @JvmOverloads constructor(
     internal fun saveChatFromCreation(config:ModelConfig,key:String,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
         saveConfig(config,key,ModelPurpose.CHAT,true,original,originalRevision,onSaved)
     }
-    private fun saveConfig(config:ModelConfig,key:String,purpose:ModelPurpose?,protectOthers:Boolean,original:ModelConfig?,originalRevision:String?,onSaved:()->Unit){
+    private fun saveConfig(input:ModelConfig,key:String,purpose:ModelPurpose?,protectOthers:Boolean,original:ModelConfig?,originalRevision:String?,onSaved:()->Unit){
+        val config=if(purpose==ModelPurpose.EMBEDDING&&!input.embedding)bindCatalog(input.copy(embedding=true))else input
         if(busy)return;saving=true;status=""
         viewModelScope.launch {
         var attempted=false;var configurationConfirmed=false;var selectionConfirmed=false
@@ -283,18 +289,24 @@ class ModelConfigState @JvmOverloads constructor(
                     if(version!=requestVersion)return@read
                     if(!current(config,resolved)){staleProbe();return@read}
                     when(result){
-                        is ConfigResult.Success->{models=result.modelIds;message(if(models.isEmpty())"目录为空，可直接填写模型 ID。" else "已获取 ${models.size} 个条目，当前模型未更改。")}
+                        is ConfigResult.Success->{
+                            if(config.providerId=="opencode-go"&&ProviderRequestMetadata.verifiedGoBase(config.baseUrl)&&result.directory.isNotEmpty()){
+                                runCatching{vault.publishCatalog(result.directory)}
+                            }
+                            models=result.modelIds;message(if(models.isEmpty())"目录为空，可直接填写模型 ID。" else "已获取 ${models.size} 个条目，当前模型未更改。")
+                        }
                         is ConfigResult.Failure->message(result.error.messageText,true)
                     }
                 }}
                 return@launch
             }
             // 只有发送探针（!fetch）才依赖生成额度；目录获取保持原行为。
-            val tokenError=ModelTokenPolicy.error(config)
+            val probeConfig=bindCatalog(config)
+            val tokenError=ModelTokenPolicy.error(probeConfig)
             if(tokenError!=null){probe=ProbeDisplay(ProbePhase.FAILED,tokenError);return@launch}
-            val request=probeRequest(config)
+            val request=probeRequest(probeConfig)
             val started=System.nanoTime()
-            val result=if(config.streamReplies)testClient.streamEvents(config,resolved.key,request){} else testClient.complete(config,resolved.key,request)
+            val result=if(probeConfig.streamReplies)testClient.streamEvents(probeConfig,resolved.key,request){} else testClient.complete(probeConfig,resolved.key,request)
             if(version!=requestVersion)return@launch
             when(result){
                 is TextChatResult.Success->{

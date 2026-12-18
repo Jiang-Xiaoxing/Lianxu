@@ -90,8 +90,8 @@ class ToolReceiptFlowUiTest {
         openChat()
         ui.onNodeWithTag("message-input").performTextInput("那你记一下，我喜欢吃意大利面")
         ui.onNodeWithTag("send-message").performClick()
-        // 生成中（还没提交）就要按断点排：思考A 在胶囊上面，暂存文案如实出现。
-        ui.waitUntil(20000){ui.onAllNodesWithText("候选已暂存，尚未正式保存").fetchSemanticsNodes().isNotEmpty()}
+        // 生成中（还没提交）：当前 PENDING 的记忆写入步骤上移至顶部单槽，staged 显示待提交。
+        waitFor("top-slot-capsule")
         val pending=runBlocking{
             val store=Store(context,mock.database)
             try{ChatLedger(store).all().single().also{Assert.assertEquals(TurnState.PENDING,it.state)}}finally{store.close()}
@@ -99,23 +99,31 @@ class ToolReceiptFlowUiTest {
         val receipt=pending.toolActivities.single{it.tool=="agent_memory_update"}
         Assert.assertEquals("staged",receipt.state)
         ui.onNodeWithText("我记住了").assertDoesNotExist()
-        val liveLabel=ui.onNode(hasText("正在记住") and hasAnyAncestor(hasTestTag("tool-result-${receipt.id}")))
-        liveLabel.assertIsDisplayed()
-        val liveNodes=listOf(ui.onNodeWithText("先想一想。").fetchSemanticsNode(),liveLabel.fetchSemanticsNode())
-        val (liveThinking,liveCapsule)=ui.runOnIdle{liveNodes.map{it.positionInRoot.y}}
-        assertTrue("生成中也是思考A在胶囊上面：$liveThinking / $liveCapsule",liveThinking<liveCapsule)
+        ui.onNodeWithText("正在记下新约定…").assertIsDisplayed()
+        ui.onNodeWithTag("top-slot-capsule").performClick()
+        ui.onNodeWithTag("top-slot-card").assertIsDisplayed()
+        ui.onNodeWithTag("top-slot-step-${receipt.id}").assertExists()
+        ui.onNodeWithText("记下新约定").assertExists()
+        ui.onNodeWithText("待提交").assertExists()
+        val liveNodes=listOf(ui.onNodeWithTag("top-slot-card").fetchSemanticsNode(),ui.onNodeWithText("先想一想。").fetchSemanticsNode())
+        val (liveSlot,liveThinking)=ui.runOnIdle{liveNodes.map{it.positionInRoot.y}}
+        assertTrue("生成中顶部单槽在正文思考上方：$liveSlot / $liveThinking",liveSlot<liveThinking)
         ui.mainClock.autoAdvance=false
         try{
             // Production motion uses nanoTime; advancing Compose frames alone does not pass its hold.
             android.os.SystemClock.sleep(2000)
             ui.mainClock.advanceTimeBy(2500)
-            liveLabel.assertIsDisplayed()
+            ui.onNodeWithTag("top-slot-card").assertIsDisplayed()
+            ui.onNodeWithText("待提交").assertExists()
             ui.onNodeWithText("我记住了").assertDoesNotExist()
             runBlocking{val store=Store(context,mock.database);try{Assert.assertEquals(TurnState.PENDING,ChatLedger(store).all().single().state)}finally{store.close()}}
         }finally{ui.mainClock.autoAdvance=true}
         ui.activityRule.scenario.recreate()
         waitFor("message-input")
-        liveLabel.assertIsDisplayed()
+        waitFor("top-slot-capsule")
+        ui.onNodeWithTag("top-slot-capsule").performClick()
+        ui.onNodeWithTag("top-slot-step-${receipt.id}").assertExists()
+        ui.onNodeWithText("待提交").assertExists()
         ui.onNodeWithText("我记住了").assertDoesNotExist()
         runBlocking{val store=Store(context,mock.database);try{Assert.assertEquals(TurnState.PENDING,ChatLedger(store).all().single().state)}finally{store.close()}}
         shot("00-pending-after-recreation")

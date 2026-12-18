@@ -545,4 +545,107 @@ class V133DeferredStickerAndroidTest {
         val restored=ledger.all().single{it.id==turn.id}
         assertSavedSticker(restored,entry,"冷一\n\n冷二",parts)
     }
+
+    // 8. A successful write-hop preamble is promoted before a deferred pure sticker instead of staying inside the receipt.
+    @Test fun memoryWritePreambleIsPromotedBeforeDeferredStickerAndClearedFromReceipt()=runBlocking {
+        val entry=item("点头")
+        val input="我喜欢吃意大利面"
+        val preamble="我先记下来。"
+        repo.saveMemoryTools(true,true)
+        var requests=0
+        val client=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        assertTrue(request.tools.any{toolNameOf(it)=="agent_memory_update"})
+                        TextChatResult.Success(preamble,listOf(writeCall(input)))
+                    }
+                    2->{
+                        val write=request.messages.filter{it.role=="tool"&&it.toolCallId=="write"}.single()
+                        assertEquals(true,JSONObject(write.content).getBoolean("success"))
+                        TextChatResult.Success("",listOf(ChatToolCall("defer",SendSticker.NAME,stickerArguments())))
+                    }
+                    3->{
+                        assertDeferredReceipt(request,"defer")
+                        TextChatResult.Failure(ChatFailure.FORMAT,emptyNormalCompletion=true)
+                    }
+                    else->error("unexpected request $requests")
+                }
+            }
+        }
+        val runner=runner(client)
+        send(runner,role.id,input)
+        idle(runner)
+        val turn=latestTurn(role.id)
+        assertSavedSticker(turn,entry,preamble,listOf(ReplyPart(preamble,false),ReplyPart("",false,true)))
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("success",receipt.state)
+        assertEquals("",receipt.before)
+        assertEquals(input,repo.memories(role.id).single().text)
+    }
+
+    // 9. Distinct final prose keeps the write-hop preamble; identical final prose clears the now-duplicate receipt text.
+    @Test fun writePreambleIsKeptWhenFinalProseDiffersAndDedupedWhenItMatches()=runBlocking {
+        val input="我喜欢吃意大利面"
+        repo.saveMemoryTools(true,true)
+        val preamble="我先记一下。"
+        val finalText="好的，我会记住。"
+        var requests=0
+        val differing=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->TextChatResult.Success(preamble,listOf(writeCall(input)))
+                    2->{
+                        val write=request.messages.filter{it.role=="tool"&&it.toolCallId=="write"}.single()
+                        assertEquals(true,JSONObject(write.content).getBoolean("success"))
+                        TextChatResult.Success(finalText)
+                    }
+                    else->error("unexpected request $requests")
+                }
+            }
+        }
+        val firstRunner=runner(differing)
+        send(firstRunner,role.id,input)
+        idle(firstRunner)
+        val firstTurn=latestTurn(role.id)
+        assertEquals(TurnState.COMPLETED,firstTurn.state)
+        val firstMessage=requireNotNull(store.message(requireNotNull(firstTurn.assistantMessageId)))
+        assertEquals(finalText,firstMessage.text)
+        assertNull(firstMessage.sticker)
+        val firstReceipt=firstTurn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("success",firstReceipt.state)
+        assertEquals(preamble,firstReceipt.before)
+
+        ensureRole("d")
+        val repeatedInput="我喜欢喝绿茶"
+        var repeatedRequests=0
+        val repeated=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++repeatedRequests){
+                    1->TextChatResult.Success(preamble,listOf(writeCall(repeatedInput)))
+                    2->{
+                        val write=request.messages.filter{it.role=="tool"&&it.toolCallId=="write"}.single()
+                        assertEquals(true,JSONObject(write.content).getBoolean("success"))
+                        TextChatResult.Success(preamble)
+                    }
+                    else->error("unexpected request $repeatedRequests")
+                }
+            }
+        }
+        val secondRunner=runner(repeated)
+        send(secondRunner,"d",repeatedInput)
+        idle(secondRunner)
+        val secondTurn=latestTurn("d")
+        assertEquals(TurnState.COMPLETED,secondTurn.state)
+        val secondMessage=requireNotNull(store.message(requireNotNull(secondTurn.assistantMessageId)))
+        assertEquals(preamble,secondMessage.text)
+        assertNull(secondMessage.sticker)
+        val secondReceipt=secondTurn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("success",secondReceipt.state)
+        assertEquals("",secondReceipt.before)
+        assertEquals(repeatedInput,repo.memories("d").single().text)
+    }
 }

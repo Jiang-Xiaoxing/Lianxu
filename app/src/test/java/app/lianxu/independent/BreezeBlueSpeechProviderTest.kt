@@ -66,6 +66,20 @@ class BreezeBlueSpeechProviderTest {
         throw AssertionError("expected a sanitized speech failure")
     }
 
+    @Test fun directorResolutionHonorsSwitchCustomAndManualOverrides(){
+        assertEquals(VoiceDirection(),resolveVoiceDirection(VoiceDirectorConfig(false,"温柔一点",2.0f),"AI写出的台词",1.4))
+        assertEquals(VoiceDirection(),resolveVoiceDirection(VoiceDirectorConfig(true,"",null),null,2.0))
+        assertEquals(VoiceDirection(),resolveVoiceDirection(VoiceDirectorConfig(true,"",null),"   ",2.0))
+        val custom=resolveVoiceDirection(VoiceDirectorConfig(true,"温柔一点",2.0f),"AI写出的台词",1.4)
+        assertEquals("温柔一点",custom.instructions);assertEquals(2.0,custom.guidanceScale)
+        val ai=resolveVoiceDirection(VoiceDirectorConfig(true,"",null),"  轻\n慢些  ",2.256)
+        assertEquals("轻 慢些",ai.instructions);assertEquals(2.3,ai.guidanceScale)
+        val fallback=resolveVoiceDirection(VoiceDirectorConfig(true,"",null),"自动台词",null)
+        assertEquals("自动台词",fallback.instructions);assertEquals(2.0,fallback.guidanceScale)
+        val clamped=resolveVoiceDirection(VoiceDirectorConfig(true,"",3.5f),"自动台词",1.0)
+        assertEquals(3.0,clamped.guidanceScale)
+    }
+
     @Test fun onePostContainsOnlyTheUtteranceAndRequestedVoice() = runBlocking {
         val opened = mutableListOf<Connection>()
         val provider = BreezeBlueSpeechProvider({ "fixture-only" }, HttpsConnectionFactory { url ->
@@ -86,6 +100,35 @@ class BreezeBlueSpeechProviderTest {
         assertEquals("breeze-tts-2", body.getString("model_id"))
         assertEquals("audio/mpeg", c.getRequestProperty("Accept"))
         assertEquals(0L,c.closed.count)
+    }
+
+    @Test fun directorInstructionsAndGuidanceOnlySerializeWhenValidAndNeverLeakOnFailure()=runBlocking {
+        val opened=mutableListOf<Connection>()
+        val provider=BreezeBlueSpeechProvider({"fixture-only"},HttpsConnectionFactory{url->Connection(url,200,frame.inputStream()).also{opened.add(it)}})
+        // Two-argument call keeps the legacy body byte-for-byte semantically: only text + model_id.
+        provider.synthesize("旧调用","v")
+        val legacy=JSONObject(opened.last().sent.toString("UTF-8"))
+        assertEquals(setOf("model_id","text"),legacy.keys().asSequence().toSet())
+        // Valid instructions include clamped/rounded guidance; no speed/volume/use_speaker_boost keys.
+        provider.synthesize("新调用","v","温柔而缓慢地念",guidanceScale=2.34)
+        val directed=JSONObject(opened.last().sent.toString("UTF-8"))
+        assertEquals("温柔而缓慢地念",directed.getString("instructions"))
+        val settings=directed.getJSONObject("voice_settings")
+        assertEquals(setOf("guidance_scale"),settings.keys().asSequence().toSet())
+        assertEquals(2.3,settings.getDouble("guidance_scale"),0.0001)
+        assertEquals(setOf("model_id","text","instructions","voice_settings"),directed.keys().asSequence().toSet())
+        provider.synthesize("范围","v","语气",guidanceScale=9.0)
+        assertEquals(3.0,JSONObject(opened.last().sent.toString("UTF-8")).getJSONObject("voice_settings").getDouble("guidance_scale"),0.0001)
+        // Blank, overlong, or invalid-UTF8 instructions keep the exact original {text, model_id} body.
+        for(bad in listOf<String?>(null,"   ","声".repeat(301),"\uD800")){
+            provider.synthesize("原样","v",bad,guidanceScale=2.4)
+            val body=JSONObject(opened.last().sent.toString("UTF-8"))
+            assertEquals(setOf("model_id","text"),body.keys().asSequence().toSet())
+        }
+        // HTTP failures remain sanitized without the utterance or instructions.
+        val failing=BreezeBlueSpeechProvider({"fixture-only"},HttpsConnectionFactory{url->Connection(url,500,"private-provider-body".byteInputStream())})
+        val error=failure{failing.synthesize("私密台词","v","私密导演词",2.0)}
+        assertFalse(error.toString().contains("私密"));assertNull(error.cause)
     }
 
     @Test fun unicodeLimitsAndMissingSpeechCredentialsNeverOpenAConnection() = runBlocking {
@@ -294,5 +337,16 @@ class BreezeBlueSpeechProviderTest {
         }
         assertEquals(8, requests.awaitAll().count { it })
         assertEquals(8, opened.get())
+    }
+
+    @Test fun relaxedNetworkBudgetUsesTwelveSecondConnectAndThirtySecondRead() = runBlocking {
+        var seen: Connection? = null
+        val provider = BreezeBlueSpeechProvider({ "fixture-only" }, HttpsConnectionFactory { url ->
+            Connection(url, 200, frame.inputStream()).also { seen = it }
+        })
+        assertEquals(576, provider.synthesize("测试", "v").size)
+        val connection = requireNotNull(seen)
+        assertEquals(12_000, connection.connectTimeout)
+        assertEquals(30_000, connection.readTimeout)
     }
 }

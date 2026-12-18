@@ -56,6 +56,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         if(key.isBlank())AuthOutcome.Failed(ChatFailure.MISSING_CONFIG) else AuthOutcome.Ready(Auth(config,key,vault.configVersion(configId)))
     }}
     fun sendSticker(friendId:String,sticker:StickerSnapshot,quote:ChatReplyQuote?=null,onPersisted:()->Unit={},onFailed:()->Unit={}):Boolean {
+        if(AppMutationGate.read{vault.purposeId(ModelPurpose.CHAT)}.isBlank()){
+            notice(ChatFailure.MISSING_CONFIG.display)
+            return false
+        }
         stop(friendId,"new_message")
         launch(friendId,"",null,onPersisted,quote=quote,sticker=sticker,onFailed=onFailed)
         return true
@@ -211,7 +215,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         // Bind the default chat model and its exact on-disk record at enqueue; explicit retry reads
         // the latest pair at retry time. A delayed wait must not silently use an edited endpoint.
         val boundConfigId=AppMutationGate.read { vault.purposeId(ModelPurpose.CHAT) }
-        val boundRecordStamp=AppMutationGate.read { vault.recordStamp(boundConfigId).takeIf{it.isNotEmpty()} }
+        val boundRecordStamp=if(boundConfigId.isBlank())null else AppMutationGate.read { vault.recordStamp(boundConfigId).takeIf{it.isNotEmpty()} }
         CompanionRuntime.foreground(friendId)
         val lease=ChatAttemptLease();leases[friendId]=lease;sending=sending+friendId
         val st=AttemptState();attempts[friendId]=st
@@ -419,7 +423,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         return st.delivery.transcript
     }
 
-    private fun submitVoiceParts(turn:ChatTurn,reply:ReceivedChatReply,body:String) {
+    private fun submitVoiceParts(turn:ChatTurn,reply:ReceivedChatReply,body:String,owner:ChatRequestOwner.Attempt?) {
         val target=reply.voiceTarget ?: return
         val parts=OrderedChatReply.decode(body,reply.replyLayout) ?: return
         val app=store.applicationContext
@@ -427,8 +431,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val lastVoice=parts.indexOfLast { it.voice }
         val ids=parts.mapIndexedNotNull{index,part->if(part.voice)OrderedChatReply.audioKey(turn,body,index,part) else null}
         ChatVoiceDelivery.registerPending(app,turn.friendId,ids)
+        val newJobs=mutableListOf<Job>()
+        val tones=reply.voiceTones.orEmpty()
+        val guidances=reply.voiceGuidances.orEmpty()
+        var voiceIndex=-1
         parts.forEachIndexed { index,part ->
             if(part.voice){
+                voiceIndex++
+                val aiTone=tones.getOrNull(voiceIndex)
+                val aiGuidance=guidances.getOrNull(voiceIndex)
                 val id=OrderedChatReply.audioKey(turn,body,index,part)
                 ChatVoiceDelivery.submit(app,turn.friendId,id,valid={
                     account.target(turn.friendId)==target && store.readableDatabase.rawQuery(
@@ -449,9 +460,37 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         true->if(isReadingChat?.invoke(turn.friendId)==true) VoiceStatus.CHAT_VISIBLE else VoiceStatus.OTHER_PAGE
                         null->VoiceStatus.VISIBILITY_UNKNOWN
                     }
-                }){ account.synthesize(turn.friendId,RequestedVoiceReply(part.text,target),moreVoiceParts=index<lastVoice) }
+                },onFallback={
+                    val changedRow=Store(app,store.databaseName).use{fallback->
+                        VoiceFallback.downgradeTurn(fallback,turn.id,turn.attempt,part.text,id)
+                    }
+                    if(changedRow)withContext(Dispatchers.Main.immediate){runCatching{changed()}}
+                }){
+                    val direction=resolveVoiceDirection(account.voiceDirector(turn.friendId),aiTone,aiGuidance)
+                    account.synthesize(turn.friendId,RequestedVoiceReply(part.text,target,direction.instructions,direction.guidanceScale),moreVoiceParts=index<lastVoice)
+                }?.let{newJobs+=it}
             }
         }
+        keepVoiceAlive(owner,newJobs)
+    }
+    private fun keepVoiceAlive(owner:ChatRequestOwner.Attempt?,jobs:List<Job>){
+        val tracked=jobs.filter{!it.isCompleted}
+        if(tracked.isEmpty())return
+        val chat=owner?:return
+        if(ChatRequestOwner.active[chat.id]!==chat||!chat.promoted())return
+        val remaining=java.util.concurrent.atomic.AtomicInteger(tracked.size)
+        val slot=ChatRequestOwner.attach("正在生成语音"){ _ -> tracked.forEach{it.cancel()} }?:return
+        if(ChatRequestOwner.active[slot.id]!==slot){tracked.forEach{it.cancel()};return}
+        val release={
+            if(remaining.decrementAndGet()==0){
+                val action={
+                    if(ChatRequestOwner.active[slot.id]===slot)ChatRequestOwner.release(slot)
+                }
+                if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())action()
+                else android.os.Handler(android.os.Looper.getMainLooper()).post(action)
+            }
+        }
+        tracked.forEach{job->job.invokeOnCompletion{release()}}
     }
 
     private suspend fun notifySavedReply(turn: ChatTurn, pace:Boolean, staged:ChatReplyNotifications.Paced?) {
@@ -511,7 +550,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         },reply.reasoning,reply.sticker,reply.replyLayout,::current)
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.settled.committed=true
-        submitVoiceParts(turn,reply,transcript)
+        submitVoiceParts(turn,reply,transcript,st.owner)
         notifySavedReply(turn,pace,st.notifications)
         changed()
     }
@@ -716,7 +755,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val priorSticker = current.assistantMessageId?.let { store.message(it) }
             ?.takeIf { !it.deleted && it.sticker != null }?.stickerPosition
         val stickerOffer=if (priorSticker == null) withContext(Dispatchers.IO){StickerCandidates.load(store)} else null
-        fun toolRunner()=MemoryTools(processing,current,context.input,refs,researchTargets={ResearchRuntime.targets(store)},research={ query,target,plan -> ResearchRuntime.inline(store,vault,current,context.input,query,target,plan,researchBinding){modelCurrent() && lease.isActive()} },memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,contactChanged={settled()},contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,contactPolicyVersion=companionState.policyVersion,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)},startRecallRevokeEpoch=turnStartRecallEpoch,startWriteRevokeEpoch=turnStartWriteEpoch){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
+        fun toolRunner()=MemoryTools(processing,current,context.input,refs,researchTargets={ResearchRuntime.targets(store)},research={ query,target,plan -> ResearchRuntime.inline(store,vault,current,context.input,query,target,plan,researchBinding){modelCurrent() && lease.isActive()} },memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,contactChanged={settled()},contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,contactPolicyVersion=companionState.policyVersion,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)},startRecallRevokeEpoch=turnStartRecallEpoch,startWriteRevokeEpoch=turnStartWriteEpoch,voiceDirector={voiceAccount.voiceDirector(friendId)}){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
         val accountRecord=false // Mood/relationship review waits for the configured batch, never the reply.
         fun toolReserve()=toolRunner().reservedTokens()
         fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(context.recent.size+6)*8 else 0
@@ -838,17 +877,37 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         fallbackStripped=fallback.strippedExtras
                     }
                 }
+                var absorbedBeforeId:String?=null
+                var repeatedPlainText=false
+                val lead=tools.writeLead
+                if(lead!=null&&lead.text.isNotBlank()){
+                    val orderedNow=ordered
+                    if(selectedSticker!=null&&orderedNow!=null&&orderedNow.count{it.sticker}==1&&orderedNow.none{!it.sticker}){
+                        ordered=ChatBubbleSegments.split(lead.text).map{ReplyPart(it,false)}+orderedNow
+                        absorbedBeforeId=lead.activityId
+                    }else{
+                        val finalBubbles=if(orderedNow!=null)orderedNow.filterNot{it.sticker}.flatMap{part->ChatBubbleSegments.split(part.text)} else ChatBubbleSegments.split(result.text)
+                        if(finalBubbles.isNotEmpty()&&ChatBubbleSegments.split(lead.text)==finalBubbles){
+                            absorbedBeforeId=lead.activityId
+                            repeatedPlainText=orderedNow==null
+                        }
+                    }
+                }
                 var fallbackDropped=false
                 val parts=withContext(Dispatchers.Main.immediate){
                     currentCoroutineContext().ensureActive()
                     st.displaySave?.join()
                     val planned=ordered
-                    if(planned==null){st.delivery.update(result.text,final=true);null}
-                    else {
+                    if(planned==null){
+                        if(repeatedPlainText)st.delivery.finishRepeated(result.text) else st.delivery.update(result.text,final=true)
+                        null
+                    } else {
                         val final=st.delivery.finishOrdered(planned,sameResponseSpoken,fromSameResponse=fromFallback)
                         if(final==null && fromFallback){
                             fallbackDropped=true
                             selectedSticker=null
+                            absorbedBeforeId=null
+                            repeatedPlainText=false
                             st.delivery.update(result.text,final=true)
                             null
                         }else {
@@ -875,13 +934,16 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         add(priorSticker.coerceIn(0, size), ReplyPart("", false, sticker = true))
                     }
                 }
-                val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.stamp,refs.stamp,
+                val voiceParts=savedParts.orEmpty().filter{it.voice}
+                val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.legacyStamp,refs.stamp,
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
                     imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,savedParts?.let(OrderedChatReply::encode),tools.spokenReply?.target,selectedSticker,followMinutes,
-                    research=tools.researchJournal.snapshot(current.attempt))
+                    research=tools.researchJournal.snapshot(current.attempt),
+                    voiceTones=voiceParts.map{it.voiceTone},voiceGuidances=voiceParts.map{it.voiceGuidance})
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
-                if(!pace)ChatRequestOwner.release(st.owner)
+                val pendingVoice=receipt.voiceTarget!=null&&parts?.any{it.voice}==true
+                if(!pace&&!pendingVoice)ChatRequestOwner.release(st.owner)
                 currentCoroutineContext().ensureActive()
                 fun receivedSourceValid():Boolean=
                     imageRoute.receivedModelSourceCurrent()&&AppMutationGate.dataEpoch()==st.epoch&&
@@ -905,9 +967,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
 
                 val transcript=finalTranscript(current,st,pace,::receivedCurrent){ReferenceStamp.until(refs.stamp)}
-                val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.stamp,{db->
+                val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.legacyStamp,{db->
                     imageRoute.commit(db)
                     val memorySaved=tools.commit(db)
+                    absorbedBeforeId?.let{ChatToolJournal.clearBefore(db,current.id,current.attempt,it)}
                     companion.finishReply(db,current,companionState)
                     finishDelivery(db, current, receipt, memorySaved)
                 },displayReasoning=result.displayReasoning,sticker=receipt.sticker,layout=receipt.replyLayout){
@@ -916,7 +979,14 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 if(!saved)ledger.fail(current.id,current.attempt,ChatFailure.SOURCE_CHANGED,partialReasoning=st.partialReasoning)
                 else {
                     st.settled.committed=true
-                    submitVoiceParts(current,receipt,transcript)
+                    if(absorbedBeforeId!=null)withContext(Dispatchers.Main.immediate){
+                        previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?.let{preview->
+                            previews=previews+(friendId to preview.copy(tools=preview.tools.map{
+                                if(it.attempt==current.attempt&&it.id==absorbedBeforeId)it.copy(before="") else it
+                            }))
+                        }
+                    }
+                    submitVoiceParts(current,receipt,transcript,st.owner)
                     notifySavedReply(current,pace,st.notifications)
                     memory.afterChat(friendId)
                     settled()

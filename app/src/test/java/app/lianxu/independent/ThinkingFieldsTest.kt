@@ -419,6 +419,42 @@ class ThinkingFieldsTest {
             .contains("请求里不写思考参数"))
     }
 
+    @Test fun legacyResponsesIncludeStaysReadableButStillRejectedForEditsAndRuntime(){
+        val base="https://relay.example.com/v1"
+        val legacyRaw="""{"include":["reasoning.encrypted_content"]}"""
+        val legacy=config("custom-responses",base,"relay-model",HIGH,legacyRaw)
+        assertTrue(validModelMetadata(legacy))
+        assertNull(ThinkingFields.persistedCustomError(legacyRaw,responses=true))
+        // Current edit/save, runtime conflict and description still reject protected include.
+        assertNotNull(ThinkingFields.customError(legacyRaw,responses=true))
+        assertTrue(ThinkingFields.customError(legacyRaw,responses=true)!!.contains("include"))
+        assertNotNull(ThinkingFields.runtimeConflict(legacy))
+        assertTrue(ThinkingFields.runtimeConflict(legacy)!!.contains("include"))
+        assertEquals("当前自定义推理参数有误，请修正或清空。",ThinkingFields.describe(legacy))
+        // Sending never writes the legacy protected include field from custom JSON.
+        val body=ChatWire.body(legacy,TextChatRequest(listOf(WireMessage("user","hi")),outputLimit=256),false)
+        assertFalse(body.has("include"))
+        // Other protected fields and malformed JSON stay invalid for persistence too.
+        assertNotNull(ThinkingFields.persistedCustomError("""{"store":false}""",responses=true))
+        assertNotNull(ThinkingFields.persistedCustomError("""{"instructions":"x"}""",responses=true))
+        assertNotNull(ThinkingFields.persistedCustomError("""{"system":"x"}""",anthropic=true))
+        assertNotNull(ThinkingFields.persistedCustomError("""{"include":[]""",responses=true))
+        // Non-Responses protocols retain their exact protected set.
+        assertNotNull(ThinkingFields.persistedCustomError("""{"system":"x"}""",anthropic=true))
+        assertNull(ThinkingFields.persistedCustomError("""{"include":["x"]}""",anthropic=false,responses=false))
+    }
+
+    @Test fun describePrefersActiveCustomReasoningAndReportsInvalidCustom(){
+        val valid=config("opencode-go",ProviderPresets.get("opencode-go").base,"glm-5.3",HIGH,"""{"reasoning_effort":"low"}""")
+        assertEquals("已启用自定义推理参数，将按下方自定义字段发送。",ThinkingFields.describe(valid))
+        val validResponses=config("custom-responses","https://relay.example.com/v1","relay",HIGH,"""{"reasoning":{"effort":"low"}}""")
+        assertEquals("已启用自定义推理参数，将按下方自定义字段发送。",ThinkingFields.describe(validResponses))
+        val invalidResponses=config("custom-responses","https://relay.example.com/v1","relay",HIGH,"""{"store":false}""")
+        assertEquals("当前自定义推理参数有误，请修正或清空。",ThinkingFields.describe(invalidResponses))
+        val invalidAnthropic=config("anthropic",ProviderPresets.get("anthropic").base,"claude-haiku-5-5",HIGH,"""{"system":"hijack"}""")
+        assertEquals("当前自定义推理参数有误，请修正或清空。",ThinkingFields.describe(invalidAnthropic))
+    }
+
     @Test fun customResponsesSnippetMergesAndProtectsProgramFields() {
         val base = "https://relay.example.com/v1"
         val body = bodyOf(config("custom-responses", base, "relay-model", DEFAULT, """{"reasoning":{"effort":"high"},"top_k":5}"""))
