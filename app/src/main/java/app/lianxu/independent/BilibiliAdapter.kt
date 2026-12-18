@@ -68,7 +68,7 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
     } }
 
     private fun request(url: HttpUrl) = Request.Builder().url(url)
-        .header("User-Agent","Lianxu/2.0.1 (public read-only)")
+        .header("User-Agent","Lianxu/2.0.2 (public read-only)")
         .header("Referer","https://www.bilibili.com/").build()
 
     private suspend fun search(keyword: String): List<ResearchEvidence> {

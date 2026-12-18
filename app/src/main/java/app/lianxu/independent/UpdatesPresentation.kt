@@ -20,6 +20,13 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        202L->listOf(
+            "主动联系记忆与上下文对齐普通聊天，核心记忆与近期事实不再漏看。",
+            "修复重复进设置导致返回卡死，以及工具栏直达语音设置的返回路径。",
+            "修复同一步并行发表情/语音与记记忆时消息显示两遍的问题。",
+            "优化写记忆分类说明与查重引导，同轮改对后不再显示已救回的「没记住」。",
+            "向量配置页极简去噪，OpenCode Go、OpenRouter 等向量服务商直接可见。"
+        )
         201L->listOf(
             "新增角色语音导演模式，支持 AI 自动演绎或自定导演词与力度。",
             "主动联系支持看第一人称「思考内容」，回复更有前因后果。",
@@ -74,6 +81,13 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        202L->listOf(
+            "主动联系记忆与上下文对齐普通聊天：主动问候、追问与提醒复用只读核心记忆与全库相关记忆召回，按记忆规则保留完整近期对话并纳入学习与心境，保持数据库 v28 无迁移。",
+            "修复页面返回自循环与语音设置返回路径：同页同角色重复进入不再覆盖返回来源，双击角色顶栏进设置后可正常返回聊天；从聊天工具栏直达语音设置后，顶栏返回与系统返回键均可直接回到聊天页。",
+            "修复同一步并行发表情/语音与记记忆时正文显示两遍：仅当最终回复完整包含工具前正文时，在热播预览、进程冷恢复与提交事务同步清除重复过渡语，保留独立过渡短句。",
+            "优化当场写记忆引导与纠错回执：补齐四项中文分类说明并引导先对照已有记忆与 M 编号，减少误填重试；同轮改对写成功后回执只展示成功记录，真实失败、待确认及异事一成一败仍完整提示。",
+            "向量模型配置页极简改版与目录补齐：向量服务商页直接平铺全部已支持服务商，OpenCode Go 补入 gemini-embedding-2、OpenRouter 接入 /embeddings/models；精简编辑页说明与术语，单行展示测通维度并修复高级设置摘要。"
+        )
         201L->listOf(
             "角色语音导演模式与极简手账风语音设置：语音设置页改为统一单行卡片与墨滴扩散开关，新增默认关闭的「语气导演」，支持 AI 自动演绎或自定义导演词与 1.0–3.0 细丝滑块调节，异常修饰自动降级不中断语音。",
             "主动联系支持「思考内容 ›」：角色主动发来消息时，若模型返回思考摘要，会与原消息同事务保存到消息下方，点开即可看到第一人称中文心里话，无需迁移数据库。",

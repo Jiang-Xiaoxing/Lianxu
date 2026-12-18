@@ -4,6 +4,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release202IsConsolidatedWithCleanHighlightsAndDirectlyFollows201(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.2",202)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.2"))
+        assertEquals(202L,note.code)
+        assertEquals("2.0.2",note.version)
+        assertEquals("恋叙 2.0.2",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(5,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(5,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(5,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"主动联系" in it&&"v28" in it})
+        assertTrue(note.changes.any{"返回自循环" in it&&"系统返回键" in it})
+        assertTrue(note.changes.any{"显示两遍" in it&&"独立过渡短句" in it})
+        assertTrue(note.changes.any{"M 编号" in it&&"异事一成一败" in it})
+        assertTrue(note.changes.any{"gemini-embedding-2" in it&&"/embeddings/models" in it})
+        assertTrue(highlights.any{"主动联系" in it&&"核心记忆" in it})
+        assertTrue(highlights.any{"OpenCode Go" in it&&"OpenRouter" in it})
+        assertTrue(summary.any{"gemini-embedding-2" in it&&"/embeddings/models" in it})
+        assertTrue(note.limits.any{"向量模型" in it})
+        assertTrue(note.limits.any{"Android 15" in it})
+        assertEquals(201L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.1",LocalReleaseNotes.forVersion(201)?.version)
+        assertEquals(201L,LocalReleaseNotes.forRelease("2.0.1")?.code)
+    }
+
     @Test fun release201IsConsolidatedWithCleanHighlightsAndDirectlyFollows200(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.1",201)
         val note=requireNotNull(UpdatesPresentation.current(latest))
