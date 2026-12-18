@@ -154,22 +154,33 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         }}.also{if(it==null)Diagnostics.event("embedding.index.timeout",mapOf("character" to friend))}}catch(e:CancellationException){Diagnostics.event("embedding.index.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.index.fallback",e,mapOf("character" to friend))/* Rebuildable cache. Raw dialogue and memory transactions are unaffected. */}
     }
     /** Foreground: cached documents only; one query embedding at most; no fallback provider. */
-    suspend fun scores(friend:String,query:String,queryCache:QueryEmbeddingCache?=null):Map<String,Double> {
+    suspend fun scores(friend:String,query:String,queryCache:QueryEmbeddingCache?=null,canEmbed:suspend()->Boolean={true}):Map<String,Double> {
         if(query.isBlank())return emptyMap()
         return try{withTimeoutOrNull(1500){cancellableIndexRead {
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "not_configured"));return@cancellableIndexRead emptyMap()}
             val queryContext=kotlinx.coroutines.currentCoroutineContext()
-            val cached=repo.read{db->
+            val (expected,versions,hasValidCache)=repo.read{db->
                 queryContext.ensureActive()
                 val usable=repo.usableMemories(db,friend)
-                val vectors=MemoryVectorStore.read(db,friend,credentials.stamp,usable.associate{it.id to fingerprint(it)}){queryContext.ensureActive()}
-                usable.mapNotNull{m->vectors[m.id]?.let{m to it}}
+                val expected=usable.associate{it.id to fingerprint(it)}
+                val saved=MemoryVectorStore.fingerprints(db,friend,credentials.stamp)
+                Triple(expected,usable.associate{it.id to it.version},saved.any{(id,fp)->expected[id]==fp})
             }
-            if(cached.isEmpty()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@cancellableIndexRead emptyMap()}
+            if(expected.isEmpty()||!hasValidCache){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@cancellableIndexRead emptyMap()}
+            queryContext.ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
+            // Re-check the query's source snapshot immediately before any query embedding can leave the device.
+            if(!canEmbed()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "query_invalid"));return@cancellableIndexRead emptyMap()}
+            // One query embedding, generated outside the read-only cache scan below.
             val text=query.take(8000)
             val q=queryCache?.vector(credentials,text,1000,client)?:client.embed(credentials,listOf(text),1000).single();require(valid(q))
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-            cached.filter{it.second.size==q.size}.associate{(m,v)->"${m.id}@${m.version}" to cosine(q,v).coerceIn(0.0,1.0)}.also{Diagnostics.event("embedding.query.scored",mapOf("character" to friend,"score_count" to it.size))}
+            val byId=repo.read{db->
+                queryContext.ensureActive()
+                MemoryVectorStore.scoreStream(db,friend,credentials.stamp,expected,q){queryContext.ensureActive()}
+            }
+            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
+            byId.mapNotNull{(id,score)->versions[id]?.let{"$id@$it" to score}}.toMap().also{Diagnostics.event("embedding.query.scored",mapOf("character" to friend,"score_count" to it.size))}
         }}.also{if(it==null)Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "timeout"))}?:emptyMap()}catch(e:CancellationException){Diagnostics.event("embedding.query.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.query.fallback",e,mapOf("character" to friend));emptyMap()}
     }
     companion object {

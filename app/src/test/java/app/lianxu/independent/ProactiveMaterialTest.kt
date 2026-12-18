@@ -59,7 +59,41 @@ class ProactiveMaterialTest {
     @Test fun agoAndRecentWindow(){
         assertEquals("不到 1 分钟",ProactiveMaterial.ago(5_000));assertEquals("14 小时",ProactiveMaterial.ago(14*3_600_000L));assertEquals("3 天",ProactiveMaterial.ago(3*86_400_000L+1))
         val many=(1..30L).map{Message(it,"a","第$it",it%2==1L,it)}
-        assertEquals((19..30L).toList(),ProactiveMaterial.recent(many).map{it.id})
+        assertEquals((1..30L).toList(),ProactiveMaterial.recent(many).map{it.id})
+        assertEquals((19..30L).toList(),ProactiveMaterial.recent(many,6).map{it.id})
+        val long="长".repeat(600)
+        assertEquals(long,ProactiveMaterial.recent(listOf(Message(1,"a",long,true,1))).single().text)
+    }
+    @Test fun retrievalQueryDropsSchedulerPlaceholdersAndDeduplicates(){
+        val messages=listOf(Message(1,"a","明天复诊",true,1),Message(2,"a","好，我陪你",false,2))
+        val wake=CompanionOpportunity("wake","a",0,1,0,0,0,0,ProactiveMaterial.WAKE_REASON,"running",1,"wake")
+        val q=ProactiveMaterial.retrievalQuery(wake,messages,recentTopics="上次聊到复诊",wakeCare="挂念猫咪复诊")
+        assertFalse(q.contains(ProactiveMaterial.WAKE_REASON));assertTrue(q.contains("挂念猫咪复诊"));assertTrue(q.contains("明天复诊"))
+        assertFalse("wake 检索词不再混入旧主动话题",q.contains("上次聊到复诊"))
+        val follow=CompanionOpportunity("f","a",0,1,0,0,0,0,ProactiveMaterial.FOLLOWUP_REASON,"running",1,"followup")
+        val fq=ProactiveMaterial.retrievalQuery(follow,messages,recentTopics="旧话题",latestProactive="刚发过的关心")
+        assertFalse(fq.contains(ProactiveMaterial.FOLLOWUP_REASON));assertTrue(fq.contains("刚发过的关心"))
+        assertFalse("followup 检索词不再混入旧主动话题",fq.contains("旧话题"))
+        val remind=CompanionOpportunity("r","a",0,1,0,0,0,0,"复诊提醒","running",1,"remind")
+        val rq=ProactiveMaterial.retrievalQuery(remind,messages,boundMemory="复诊时间周三")
+        assertTrue(rq.contains("复诊提醒"));assertTrue(rq.contains("复诊时间周三"))
+        val relation=CompanionOpportunity("relationship:a:1", "a",1,1,0,0,0,0,ProactiveMaterial.LEGACY_RELATION_REASON,"running",1)
+        assertTrue(ProactiveMaterial.retrievalQuery(relation,emptyList()).isEmpty())
+        val capped=ProactiveMaterial.retrievalQuery(wake,listOf(Message(1,"a","甲".repeat(1000),true,1)),wakeCare="乙".repeat(1000))
+        assertTrue(capped.length<=ProactiveMaterial.QUERY_LIMIT)
+    }
+    @Test fun longOldTopicsCannotCrowdOutRecentUserOrLatestProactive(){
+        val longTopics="旧主动话题".repeat(200)
+        val wake=CompanionOpportunity("wake","a",0,1,0,0,0,0,ProactiveMaterial.WAKE_REASON,"running",1,"wake")
+        val wq=ProactiveMaterial.retrievalQuery(wake,listOf(Message(1,"a","明天复诊",true,1)),recentTopics=longTopics,wakeCare="挂念复诊")
+        assertTrue(wq.contains("明天复诊"));assertTrue(wq.contains("挂念复诊"))
+        assertFalse(wq.contains("旧主动话题"))
+        assertTrue("真实对话排在 wakeCare 前",wq.indexOf("明天复诊")<wq.indexOf("挂念复诊"))
+        val follow=CompanionOpportunity("f","a",0,1,0,0,0,0,ProactiveMaterial.FOLLOWUP_REASON,"running",1,"followup")
+        val fq=ProactiveMaterial.retrievalQuery(follow,listOf(Message(1,"a","明天复诊",true,1)),recentTopics=longTopics,latestProactive="刚发过的关心")
+        assertTrue(fq.contains("刚发过的关心"));assertTrue(fq.contains("明天复诊"))
+        assertFalse(fq.contains("旧主动话题"))
+        assertTrue("最后主动消息排在真实对话前",fq.indexOf("刚发过的关心")<fq.indexOf("明天复诊"))
     }
     @Test fun existingRequestGetsVisibilityTimeAndActualConversationWithOrWithoutLaterUserMessage(){
         for(replied in listOf(false,true))for(read in listOf(false,true)){

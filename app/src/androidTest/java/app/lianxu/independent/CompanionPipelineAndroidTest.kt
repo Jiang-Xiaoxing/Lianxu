@@ -574,6 +574,38 @@ class CompanionPipelineAndroidTest {
         AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{calls++;return TextChatResult.Failure(ChatFailure.NETWORK)}}}
         worker(o.id).doWork();assertEquals(0,calls);assertEquals("failed",opportunityState(o.id))
     }}
+    @Test fun workerProactiveRequestFitsExactBudgetAndKeepsMandatoryCore():Unit=runBlocking{workerScenario{o,vault->
+        val repo=ProcessingRepository(store)
+        repo.manualSave("a",null,"必须保留的核心复诊事实",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER)
+        repeat(10){i->repo.manualSave("a",null,"弱记忆标记$i："+"合成Worker恢复与调度 ".repeat(60),MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)}
+        vault.save(config.copy(contextTokens=8192,outputTokens=2048),"synthetic-only")
+        var calls=0
+        AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+            calls++
+            val input=request.messages.sumOf{ConservativeTokens.tokens(it.content)}
+            assertTrue("input+output=$input+${config.outputTokens} > ${config.contextTokens}",input+config.outputTokens<=config.contextTokens)
+            val text=request.messages.joinToString{it.content}
+            assertTrue(text.contains("必须保留的核心复诊事实"))
+            assertTrue("weak memories must be trimmed before mandatory core",Regex("弱记忆标记\\d+").findAll(text).count()<10)
+            return TextChatResult.Success("""{"action":"silent","reason":"合成预算检查"}""")
+        }}}
+        worker(o.id).doWork();assertEquals(1,calls);assertEquals("silent",opportunityState(o.id))
+    }}
+    @Test fun workerInvalidatedSnapshotRequeuesWithoutModelFailureOrBackoff():Unit=runBlocking{workerScenario{o,_->
+        val repo=ProcessingRepository(store)
+        val mem=repo.manualSave("a",null,"合成核心复诊安排",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER)
+        var calls=0
+        AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+            calls++
+            repo.manualSave("a",MemoryEditTarget(mem),"合成核心复诊安排（更新）",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER)
+            return TextChatResult.Success("""{"action":"silent","reason":"合成快照已失效"}""")
+        }}}
+        worker(o.id).doWork();assertEquals(1,calls)
+        val row=store.readableDatabase.rawQuery("SELECT state,attempt,retry_count,fail_kind,not_before,owner FROM companion_opportunities WHERE id=?",arrayOf(o.id)).use{it.moveToFirst()
+            listOf(it.getString(0),it.getInt(1),it.getInt(2),if(it.isNull(3))null else it.getString(3),it.getLong(4),it.getString(5))}
+        assertEquals("queued",row[0]);assertTrue((row[1] as Int)>o.attempt);assertEquals(0,row[2]);assertNull(row[3]);assertEquals(o.notBefore,row[4]);assertEquals("",row[5])
+        assertEquals("",store.preference(ContactFailures.errorKey(o.id),""))
+    }}
     @Test fun duplicateWorkersCreateOneFormalMessageAndOneReceipt():Unit=runBlocking{workerScenario{o,_->
         val calls=java.util.concurrent.atomic.AtomicInteger()
         AppServices.createTextClient={object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
