@@ -94,7 +94,7 @@ class CompanionWorker(context:Context,params:WorkerParameters):CoroutineWorker(c
                     val vectors=MemoryVectorIndex(ProcessingRepository(store),access).scores(o.role,plan.query,canEmbed=canEmbed)
                     if(queryInvalid){recover=true;return@withLock}
                     if(!access.current(ModelPurpose.CHAT,credential.stamp)){recover=true;return@withLock}
-                    if(!repo.current(o,CompanionRuntime.owner)){recover=true;return@withLock}
+                    if(!repo.proactiveQueryCurrent(o,CompanionRuntime.owner,plan.dependencies)){recover=true;return@withLock}
                     val factsNow=AppServices.companionClock()
                     val topicsNow=repo.recentTopics(o.role)
                     val facts=repo.contactPaceDescription(o.role,factsNow)+"\n"+"最近已发话题："+topicsNow

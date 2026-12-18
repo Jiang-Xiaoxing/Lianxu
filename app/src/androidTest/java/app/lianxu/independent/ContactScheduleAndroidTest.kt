@@ -424,5 +424,32 @@ class ContactScheduleAndroidTest {
         assertNull(plan.dependencies.boundMemoryId)
         assertTrue(core.proactiveQueryCurrent(o,"test",plan.dependencies))
     }
+    @Test fun boundMemoryEditedAfterPlanInvalidatesKeywordFallbackQuery():Unit=runBlocking {
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val original="绑定记忆原文"
+        val edited="绑定记忆更新后的原文"
+        val bound=repo.manualSave("a",null,original,MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+        val id=add("remind",now,memory=bound.id)
+        val o=requireNotNull(core.claim(id,"test"))
+        val plan=core.proactiveQueryPlan(o,emptyList())
+        assertTrue(plan.query.contains(original))
+        assertEquals(bound.id,plan.dependencies.boundMemoryId)
+        assertEquals(bound.version,plan.dependencies.boundMemoryVersion)
+        assertTrue(core.proactiveQueryCurrent(o,"test",plan.dependencies))
+        val vault=ModelVault(context,"schedule-no-embedding-${System.nanoTime()}")
+        try{
+            val scores=MemoryVectorIndex(repo,ModelAccess(vault)).scores("a",plan.query,canEmbed={error("canEmbed must not run without an embedding model")})
+            assertTrue("未配向量模型时应直接走关键词回退",scores.isEmpty())
+        }finally{vault.list().forEach{vault.delete(it.id)}}
+        repo.tx{db->repo.saveMemory(db,bound.copy(text=edited,version=bound.version+1))}
+        val updated=requireNotNull(repo.read{db->repo.memory(db,"a",bound.id)})
+        assertTrue(updated.valid);assertEquals(bound.version+1,updated.version);assertEquals(edited,updated.text)
+        assertTrue(repo.read{db->repo.usableMemories(db,"a").any{it.id==bound.id}})
+        assertEquals("running",repo.read{db->db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getString(0)}})
+        assertFalse("未触发 canEmbed 时也必须发现绑定记忆版本已变化",core.proactiveQueryCurrent(o,"test",plan.dependencies))
+        val fresh=core.proactiveQueryPlan(o,emptyList())
+        assertTrue(fresh.query.contains(edited))
+        assertTrue(core.proactiveQueryCurrent(o,"test",fresh.dependencies))
+    }
 
 }
