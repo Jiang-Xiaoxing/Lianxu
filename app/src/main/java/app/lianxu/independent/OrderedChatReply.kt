@@ -18,9 +18,9 @@ internal data class ReplyPart(
 internal const val VOICE_TONE_DESCRIPTION =
     "仅 type=voice 可选。用和这段话相同的语言，写 1–3 句具体说说这段话怎么说，从当下的场景、想传达的意思、情绪强弱、语速停顿重音或说话时的气息里挑两三点，保留角色一贯的声音。"
 internal const val VOICE_GUIDANCE_BOTH_DESCRIPTION =
-    "仅 type=voice 且填写了 tone 时可选。填 1.0–3.0 的一位小数；数值越高，越紧贴 tone 演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
+    "type=voice 且填写了 tone 时一并填写 1.0–3.0 的一位小数，控制声音对 tone 的贴合强度；数值越高，越紧贴 tone 演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
 internal const val VOICE_GUIDANCE_CUSTOM_DESCRIPTION =
-    "仅 type=voice 可选。填 1.0–3.0 的一位小数；数值越高，越紧贴导演词演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
+    "type=voice 时一并填写 1.0–3.0 的一位小数，控制声音对导演词的贴合强度；数值越高，越紧贴导演词演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。"
 
 /** Extra optional segment properties for the current director tier (empty for original definitions). */
 internal fun voiceDirectorSchemaProperties(director: VoiceDirectorConfig): Map<String, Any> {
