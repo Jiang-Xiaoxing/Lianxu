@@ -54,6 +54,85 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class MemoryNavigation(
+    val detailId: MutableState<String?>,
+    val mode: MutableState<String>,
+    val vectorsReturn: MutableState<String?>,
+    val starMapReturn: MutableState<String>,
+    val directMaintenance: Boolean
+) {
+    val atRoot get() = detailId.value == null && (mode.value == "browse" || (mode.value == "vectors" && vectorsReturn.value == null))
+    val inDetail get() = !atRoot
+    val candidates = mutableStateOf(emptyList<ProcessingRepository.Candidate>())
+    val reviews = mutableStateOf(emptyList<MemoryBatchRepository.Review>())
+    val budget = mutableStateOf<CoreBudgetState?>(null)
+}
+
+@Composable private fun rememberMemoryNavigation(role: String, openMaintenance: Boolean, initialMode: String? = null): MemoryNavigation {
+    val direct = rememberSaveable(role) { openMaintenance }
+    val detail = rememberSaveable(role) { mutableStateOf<String?>(null) }
+    val initialVectorsReturn = if (initialMode == "vectors-from-manage") "manage" else null
+    val initialResolvedMode = when {
+        initialMode == "vectors-from-manage" -> "vectors"
+        initialMode != null -> initialMode
+        direct -> "manage"
+        else -> "browse"
+    }
+    val mode = rememberSaveable(role) { mutableStateOf(initialResolvedMode) }
+    val vectorsReturn = rememberSaveable(role) { mutableStateOf<String?>(initialVectorsReturn) }
+    val starMapReturn = rememberSaveable(role) { mutableStateOf("browse") }
+    return remember(role) { MemoryNavigation(detail, mode, vectorsReturn, starMapReturn, direct) }
+}
+
+/** Standalone top-level Memory & Vector hub for a character. */
+@Composable internal fun MemoryHubScreen(vm: AppState, roleId: String) {
+    val friend = vm.friends.firstOrNull { it.id == roleId } ?: return
+    val requestedMemoryMode = remember(friend.id) { vm.takeMemoryEntryMode() }
+    val navigation = rememberMemoryNavigation(friend.id, vm.maintenanceTarget == friend.id, requestedMemoryMode)
+    MemoryExperience(vm, friend, navigation, active = true)
+}
+
+@Composable private fun MemoryHubTabs(
+    mode: String,
+    onSelectList: () -> Unit,
+    onSelectStarMap: () -> Unit,
+    onSelectVectors: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().background(Chrome)) {
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            val listActive = mode == "browse"
+            val vectorsActive = mode == "vectors"
+            listOf(
+                Triple("记忆", "memory-hub-tab-list", listActive to onSelectList),
+                Triple("✦ 星图", "memory-hub-tab-starmap", false to onSelectStarMap),
+                Triple("向量", "memory-hub-tab-vectors", vectorsActive to onSelectVectors)
+            ).forEach { (label, tag, pair) ->
+                val (active, onClick) = pair
+                Column(
+                    Modifier.weight(1f)
+                        .selectable(active, role = Role.Tab, onClick = onClick)
+                        .testTag(tag)
+                        .heightIn(min = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        label,
+                        color = softColor(if (active) Ink else if (tag == "memory-hub-tab-starmap") GreenText else Muted),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        Modifier.size(24.dp, 2.dp)
+                            .background(if (active) GreenText else Color.Transparent, CircleShape)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = .5.dp, color = Line.copy(alpha = .55f))
+    }
+}
+
 /** Lianxu content-first memory browser. Operational metadata lives in details and maintenance. */
 @Composable internal fun MemoryExperience(vm:AppState,friend:Friend,navigation:MemoryNavigation,active:Boolean=true){
     val repo=vm.processing;val scope=rememberCoroutineScope()
@@ -114,6 +193,8 @@ import kotlinx.coroutines.withContext
 
     var detailId by navigation.detailId
     var mode by navigation.mode
+    var vectorsReturn by navigation.vectorsReturn
+    var starMapReturn by navigation.starMapReturn
     var similarAnchorId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var detailStack by rememberSaveable(friend.id,stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
     var starMapPageIndex by rememberSaveable(friend.id){mutableIntStateOf(0)}
@@ -180,23 +261,42 @@ import kotlinx.coroutines.withContext
             mode=="candidates"->mode=candidatesReturn.ifBlank{"browse"}
             mode=="starmap"->{
                 if(starMapDirectoryOpen)starMapDirectoryOpen=false
-                else{starMapDirectoryOpen=false;starMapSelectedId=null;mode="vectors"}
+                else{starMapDirectoryOpen=false;starMapSelectedId=null;mode=starMapReturn.ifBlank{"browse"}}
             }
-            mode=="vectors"->mode="manage"
-            mode=="manage"->{mode="browse";if(navigation.directMaintenance)vm.back()}
+            mode=="vectors"->{
+                val ret=vectorsReturn
+                if(ret!=null){vectorsReturn=null;mode=ret}
+                else vm.back()
+            }
+            mode=="manage"->{vectorsReturn=null;mode="browse";if(navigation.directMaintenance)vm.back()}
             mode!="browse"->mode="browse"
             else->vm.back()
         }
     }
-    BackHandler(detailId!=null||mode!="browse"){back()}
+    BackHandler(navigation.inDetail){back()}
     val detail=memories.firstOrNull{it.id==detailId}
     var deleting by remember{mutableStateOf<StoredMemory?>(null)}
     var detailMenu by remember{mutableStateOf(false)}
     var dialogue by remember(detailId){mutableStateOf<SourceDialogue?>(null)}
     LaunchedEffect(detail,vm.processingRevision){dialogue=detail?.evidence?.firstOrNull()?.let{e->repo.sources(friend.id).let{memorySourceDialogue(it,e)}}}
     Column(Modifier.fillMaxSize().background(Chrome)){
-        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="starmap"->"记忆星图";mode=="similar"->"意思相近的回忆";else->"记忆"}
-        if(navigation.inDetail&&!(mode=="starmap"&&detail==null))AppTopBar(topTitle,{back()},extra={if(detail!=null)Box{
+        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="starmap"->"记忆星图";mode=="similar"->"意思相近的回忆";else->"记忆与向量"}
+        if(navigation.atRoot){
+            val attention=reviews.any{!it.acknowledged}||budget?.overGoal==true||candidates.isNotEmpty()
+            Column(Modifier.testTag("memory-hub-header")){
+                AppTopBar("${friend.name} · 记忆",{vm.back()}){
+                    SoftTextButton(onClick={mode="manage"},modifier=Modifier.testTag("memory-maintenance")){
+                        Text(if(attention)"管理 •" else "管理")
+                    }
+                }
+                MemoryHubTabs(
+                    mode=mode,
+                    onSelectList={vectorsReturn=null;mode="browse"},
+                    onSelectStarMap={starMapReturn=if(mode=="vectors")"vectors" else "browse";starMapDirectoryOpen=false;starMapSelectedId=null;mode="starmap"},
+                    onSelectVectors={vectorsReturn=null;mode="vectors"}
+                )
+            }
+        }else if(!(mode=="starmap"&&detail==null))AppTopBar(topTitle,{back()},extra={if(detail!=null)Box{
             SoftTextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
             DropdownMenu(detailMenu,{detailMenu=false}){
                 DropdownMenuItem({Text(if(detail.core)"改为普通记忆" else "设为核心")},{detailMenu=false;if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},enabled=!summarizing)
@@ -206,7 +306,7 @@ import kotlinx.coroutines.withContext
         }})
         if(summarizing)Text("正在总结记忆，暂不能修改。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("memory-summary-guard"),style=MaterialTheme.typography.bodySmall,color=Muted)
         if(error.isNotEmpty()&&mode!="manage")Text(error,Modifier.padding(horizontal=UiSpace.page,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.error)
-        SoftPage(mode to detail?.id,{from,to->if(to.second!=null || from.first=="browse"&&to.first!="browse")1 else -1}){panel->
+        SoftPage(mode to detail?.id,{from,to->if(to.second!=null || from.first=="browse"&&to.first!="browse" || from.first=="manage"&&to.first=="vectors" || from.first=="vectors"&&to.first=="starmap")1 else -1}){panel->
         val detail=memories.firstOrNull{it.id==panel.second}
         val shownMode=panel.first
         if(detail!=null){
@@ -357,15 +457,15 @@ import kotlinx.coroutines.withContext
         }else if(shownMode=="manage"){
             MemoryManageScreen(vm,friend.id,task,summarizing,failure,reviews,budget,busy,error,summaryProgress[friend.id],candidates,
                 vectorState=vectorState,
-                onVectors={mode="vectors"},
-                onRules={mode="browse";vm.open("settings-memory",friend.id)},
+                onVectors={vectorsReturn="manage";mode="vectors"},
+                onRules={vm.openMemoryRules(friend.id,navigation.directMaintenance)},
                 onCandidates={candidatesReturn="manage";mode="candidates"},
                 onSources={action{sourceRows=repo.sources(friend.id)}},
-                onGotoCore={memoryFilter=1;query="";mode="browse"},
+                onGotoCore={memoryFilter=1;query="";vectorsReturn=null;mode="browse"},
                 action=::action)
         }else if(shownMode=="vectors"){
-            VectorBackfillPage(vm,friend.id,vectorState,onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance)},
-                onStarMap={starMapDirectoryOpen=false;starMapSelectedId=null;mode="starmap"})
+            VectorBackfillPage(vm,friend.id,vectorState,onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance,vectorsReturn=="manage")},
+                onStarMap={starMapReturn="vectors";starMapDirectoryOpen=false;starMapSelectedId=null;mode="starmap"})
         }else if(shownMode=="starmap"){
             MemoryStarMapScreen(
                 vm=vm,friend=friend,memories=memories,state=starMapState,
@@ -382,7 +482,7 @@ import kotlinx.coroutines.withContext
                 directoryOpen=starMapDirectoryOpen,onDirectoryOpenChange={starMapDirectoryOpen=it},
                 onOpenDetail={memory->detailId=memory.id},
                 onGotoVectors={starMapDirectoryOpen=false;starMapSelectedId=null;mode="vectors"},
-                onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance)},
+                onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance,vectorsReturn=="manage")},
                 onBack={back()}
             )
         }else if(shownMode=="similar"){
