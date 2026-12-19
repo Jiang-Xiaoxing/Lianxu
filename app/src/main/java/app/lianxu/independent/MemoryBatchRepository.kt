@@ -12,24 +12,8 @@ data class MemoryWork(val id:String,val friendId:String,val targets:List<SourceD
 }
 /** [detail] carries model-facing validation feedback; the message stays the stable code. */
 class ProcessingRejected(val code:String,val detail:String=""):Exception(code)
-internal fun containsDateExpression(quote:String,expression:String,snapshot:String=quote):Boolean {
-    if(expression.isEmpty() || quote.isEmpty())return false
-    if(app.lianxu.independent.time.TimeWordEngine.hasExpression(expression))
-        return app.lianxu.independent.time.TimeWordEngine.isWholeExpression(expression,snapshot,quote)
-    var start=snapshot.indexOf(quote)
-    while(start>=0){
-        var offset=quote.indexOf(expression)
-        while(offset>=0){
-            val position=start+offset
-            val left=expression.first().isDigit() && snapshot.getOrNull(position-1)?.isDigit()==true
-            val right=expression.last().isDigit() && snapshot.getOrNull(position+expression.length)?.isDigit()==true
-            if(!left && !right)return true
-            offset=quote.indexOf(expression,offset+1)
-        }
-        start=snapshot.indexOf(quote,start+1)
-    }
-    return false
-}
+internal fun containsDateExpression(quote:String,expression:String,snapshot:String=quote):Boolean =
+    app.lianxu.independent.time.TimeWordEngine.isValidInSource(expression,snapshot,quote)
 internal fun rejectUnless(value:Boolean,code:String="FORMAT"){if(!value)throw ProcessingRejected(code)}
 internal fun canonicalJson(value:Any?):String=when(value){
     null,JSONObject.NULL->"null"
@@ -165,7 +149,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         db.update("memory_batches",ContentValues().apply{put("state","ARCHIVED");putNull("error")},"id=? AND json=? AND state='FAILED'",arrayOf(work.id,work.json().toString()))==1
     }
     suspend fun recoverAbandoned(session:String)=repo.tx{db->db.update("memory_batches",ContentValues().apply{put("state","FAILED");put("error","INTERRUPTED")},"state='RUNNING' AND (owner_session IS NULL OR owner_session<>?)",arrayOf(session))}
-    private fun evidence(work:MemoryWork,op:JSONObject):List<MemoryEvidence> {
+    private fun rawEvidence(work:MemoryWork,op:JSONObject):List<MemoryEvidence> {
         val a=op.optJSONArray("evidence")?:throw ProcessingRejected("EVIDENCE")
         rejectUnless(a.length() in 1..20,"EVIDENCE")
         return (0 until a.length()).map{i->val j=a.getJSONObject(i)
@@ -179,7 +163,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
             val message=(if(side=="user")source.user else source.assistant)?:throw ProcessingRejected("EVIDENCE")
             rejectUnless(quote in message.text,"EVIDENCE")
             MemoryEvidence(source.source,side,quote,message.text,message.created,source.zone)
-        }.let{MemoryEvidenceRules.merge(emptyList(),it)}
+        }
     }
     /** Repository-level single operation, kept for focused storage tests. The engine never commits per item: it validates a whole response with [check] and publishes it in one transaction. */
     suspend fun apply(work:MemoryWork,op:JSONObject,configCurrent:()->Boolean={true}):String=repo.tx{db->apply(db,work,op,configCurrent)}
@@ -216,21 +200,22 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         val tags=if(fields.has("tags")){val a=fields.getJSONArray("tags");rejectUnless(a.length()<=12);MemoryFacets.tags((0 until a.length()).map{a.getString(it)})}else old?.tags?:emptyList()
         val rawText=if(op.isNull("text"))"" else op.optString("text")
         val text=rawText.ifBlank{old?.text.orEmpty()};rejectUnless(text.isNotBlank()&&text.length<=4000)
-        val proof=evidence(work,op)
+        val rawProof=rawEvidence(work,op)
+        val proof=MemoryEvidenceRules.merge(emptyList(),rawProof)
         repo.deletedMatch(db,work.friendId,id,text,proof)?.let{return skippedReceipt(it.id)}
         if(about==MemoryAbout.USER)rejectUnless(proof.any{it.side=="user"},"USER_EVIDENCE")
         if(about==MemoryAbout.BOTH&&proof.any{it.side=="image"})rejectUnless(proof.any{it.side=="user"},"USER_EVIDENCE")
         val dateType=if(fields.has("date_type"))fields.getString("date_type").also{rejectUnless(it in setOf("day","habit","birthday"))} else old?.dateType
         val expression=if(fields.optString("date_type")=="habit")null else if(!fields.has("date_expression"))old?.dateExpression else fields.optString("date_expression").takeIf{it.isNotBlank()}
-        if(expression!=null&&fields.has("date_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,expression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
-        val dates=proof.filter{expression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,expression,it.snapshot)}.map{MemoryDates.resolve(expression,it.sourceAt,it.zone)}.toSet()
+        if(expression!=null&&fields.has("date_expression"))rejectUnless(rawProof.any{containsDateExpression(it.quote,expression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
+        val dates=rawProof.filter{expression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,expression,it.snapshot)}.map{MemoryDates.resolve(expression,it.sourceAt,it.zone)}.toSet()
         val birthday=if(dateType=="birthday")MemoryDates.birthday(expression) else null
         val annual=if(birthday!=null)birthday.second else if(!fields.has("date_type")&&!fields.has("date_expression"))old?.annualMonthDay else null
         val date=if(birthday!=null)birthday.first else if(fields.optString("date_type")=="habit")null else if(!fields.has("date_expression"))old?.eventDate else if(dates.size==1)dates.first() else null
         rejectUnless(!op.has("due_date"),"DATE_EVIDENCE")
         val dueExpression=if(!op.has("due_expression"))old?.dueExpression else if(op.isNull("due_expression"))null else op.getString("due_expression").takeIf{it.isNotBlank()}
-        if(dueExpression!=null&&op.has("due_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,dueExpression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
-        val dueDates=proof.filter{dueExpression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,dueExpression,it.snapshot)}.map{MemoryDates.resolve(dueExpression,it.sourceAt,it.zone)}.toSet()
+        if(dueExpression!=null&&op.has("due_expression"))rejectUnless(rawProof.any{containsDateExpression(it.quote,dueExpression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
+        val dueDates=rawProof.filter{dueExpression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,dueExpression,it.snapshot)}.map{MemoryDates.resolve(dueExpression,it.sourceAt,it.zone)}.toSet()
         val dueDate=if(!op.has("due_expression"))old?.dueDate else if(dueDates.size==1)dueDates.first() else null
         val life=when(kind){"CANCEL"->MemoryLife.CANCELLED;"COMPLETE"->MemoryLife.COMPLETED;"RETRACT"->MemoryLife.RETRACTED;else->old?.life?:MemoryLife.ACTIVE}
         val fact=StoredMemory(id,work.friendId,category,text,life,dateExpression=expression,eventDate=date,about=about,dueExpression=dueExpression,dueDate=dueDate,expiresAt=old?.expiresAt,dateType=dateType,annualMonthDay=annual)

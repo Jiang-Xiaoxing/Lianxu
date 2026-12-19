@@ -29,6 +29,11 @@ class MemoryRepairFeedbackTest {
         assertTrue(MemoryRepairFeedback.reason("SOURCE_EDITED").contains("编辑或撤回"))
         assertTrue(MemoryRepairFeedback.reason("LATE_DISCARDED").contains("晚到"))
     }
+    @Test fun dateEvidenceHintUsesPositiveWholeQuoteInstruction(){
+        val hint=MemoryRepairFeedback.hint("DATE_EVIDENCE","","")
+        assertEquals("date_expression 和 due_expression 请逐字引用所选原话中的完整时间词，具体日期由程序换算",hint)
+        assertFalse("不能" in hint||"due_date" in hint)
+    }
     /** 余额不足要说清是 402，而且不能连续自动重试。 */
     @Test fun paymentFailureIsNamedAndNeverRetriedAutomatically(){
         assertFalse(MemoryRepairFeedback.retry(1,"MODEL_PAYMENT"))

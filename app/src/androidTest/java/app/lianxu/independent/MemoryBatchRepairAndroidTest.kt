@@ -36,6 +36,22 @@ class MemoryBatchRepairAndroidTest {
     private fun engine(c:TextChatClient)=MemoryEngine(scope,repo,ModelAccess(vault),c,{},300000)
     private fun count(state:String)=store.readableDatabase.rawQuery("SELECT COUNT(*) FROM memory_batches WHERE state=?",arrayOf(state)).use{it.moveToFirst();it.getInt(0)}
     private fun sources(i:Int)=requests[i].getJSONArray("target_sources").toString()
+    private suspend fun addDatedSource(user:String,reply:String,at:String,zone:String){
+        val ledger=ChatLedger(store)
+        val t=ledger.begin("a",user,"synthetic")
+        assertTrue(ledger.finish(t.id,t.attempt,reply))
+        val assistant=requireNotNull(ledger.all().single{it.id==t.id}.assistantMessageId)
+        val millis=java.time.Instant.parse(at).toEpochMilli()
+        repo.tx{db->
+            db.execSQL("UPDATE chat_turns SET source_zone=? WHERE id=?",arrayOf(zone,t.id))
+            db.execSQL("UPDATE messages SET created=? WHERE id IN (?,?)",arrayOf<Any>(millis,t.userMessageId,assistant))
+        }
+    }
+    private fun refFor(data:JSONObject,content:String):String{
+        val rows=data.getJSONArray("target_sources")
+        for(i in 0 until rows.length()){val row=rows.getJSONObject(i);if(row.optString("side")=="user"&&row.optString("content")==content)return row.getString("ref")}
+        throw AssertionError("synthetic source missing: $content; rows=$rows")
+    }
 
     @Test fun editedSourceDuringSummaryInvalidatesWholeBatchAndResummarizesLatestContent()=runBlocking {
         val run=engine(client{n,_->
@@ -95,5 +111,39 @@ class MemoryBatchRepairAndroidTest {
         assertTrue(run.code,run.success);assertEquals(2,requests.size)
         assertEquals(listOf("synthetic coffee fact"),repo.memories("a").map{it.text})
         assertEquals(1,count("COMMITTED"))
+    }
+    @Test fun wholeBatchSummaryResolvesTimeOfDaySuffixesBirthdayAndConflictingDates() = runBlocking {
+        addDatedSource("明天白天","好的，我记下了。","2026-12-20T04:30:00Z","America/New_York")
+        addDatedSource("明天白天把书还你","好的，等你。","2026-12-20T04:30:00Z","America/New_York")
+        addDatedSource("我的生日是2月29日","记住了。","2026-12-20T04:30:00Z","America/New_York")
+        addDatedSource("明天去复查","好的。","2026-12-20T04:30:00Z","America/New_York")
+        addDatedSource("明天去公园","好的。","2026-12-21T04:30:00Z","America/New_York")
+        val run=engine(client{_,d->
+            val dueRef=refFor(d,"明天白天")
+            val eventRef=refFor(d,"明天白天把书还你")
+            val birthdayRef=refFor(d,"我的生日是2月29日")
+            val conflictA=refFor(d,"明天去复查")
+            val conflictB=refFor(d,"明天去公园")
+            listOf(
+                add("due","N1","我明天白天去复查",dueRef).put("due_expression","明天白天"),
+                add("event","N2","我明天白天把书还你",eventRef).put("due_expression","明天白天把书还你"),
+                add("birthday","N3","我的生日是2月29日",birthdayRef).put("date_type","birthday").put("date_expression","2月29日"),
+                add("conflict","N4","明天有安排",conflictA).put("evidence",JSONArray().put(conflictA).put(conflictB)).put("due_expression","明天").put("date_type","day")
+            )
+        }).ensureRoom("a",forceOne=true)
+        assertTrue(run.code,run.success)
+        assertEquals(1,requests.size)
+        assertEquals(1,count("COMMITTED"))
+        assertTrue(repo.recentSources("a").isEmpty())
+        val memories=repo.memories("a")
+        assertEquals(4,memories.size)
+        val due=memories.single{it.text=="我明天白天去复查"}
+        assertEquals("明天白天",due.dueExpression);assertEquals("2026-12-20",due.dueDate)
+        val event=memories.single{it.text=="我明天白天把书还你"}
+        assertEquals("明天白天把书还你",event.dueExpression);assertNull(event.dueDate)
+        val birthday=memories.single{it.text=="我的生日是2月29日"}
+        assertEquals("birthday",birthday.dateType);assertEquals("2月29日",birthday.dateExpression);assertNull(birthday.eventDate);assertEquals("02-29",birthday.annualMonthDay)
+        val conflict=memories.single{it.text=="明天有安排"}
+        assertEquals("明天",conflict.dueExpression);assertNull(conflict.dueDate)
     }
 }

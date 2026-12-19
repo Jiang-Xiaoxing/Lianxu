@@ -267,4 +267,18 @@ class ImmediateMemoryEvidenceTest {
         val op=JSONObject().put("op","update").put("quote",old.snapshot)
         assertEquals(null to null,ImmediateMemoryEvidence.dates(op,ImmediateMemoryEvidence.quote(old,op)))
     }
+    @Test fun timeOfDayExpressionsAllowWholePhrasesButRejectClippedOrAmbiguousDates(){
+        val dayArgs={expression:String,type:String->JSONObject().put("op","add").put("time_text",expression).put("date_type",type)}
+        val tomorrow=proof(10,"明天白天去复查","2026-11-15T04:30:00Z","America/New_York")
+        assertEquals("2026-11-15" to null,ImmediateMemoryEvidence.dates(dayArgs("明天白天","day"),tomorrow))
+        val longEvent=proof(11,"明天白天把书还你","2026-11-15T04:30:00Z","America/New_York")
+        assertEquals(null to null,ImmediateMemoryEvidence.dates(dayArgs("明天白天把书还你","day"),longEvent))
+        assertEquals("2026-11-15" to null,ImmediateMemoryEvidence.dates(dayArgs("明天","day"),longEvent))
+        val clipped=proof(12,"大前天白天").copy(quote="前天白天")
+        rejected("DATE_EVIDENCE"){ImmediateMemoryEvidence.dates(dayArgs("前天白天","day"),clipped)}
+        val shortened=proof(13,"2001年2月29日").copy(quote="2月29日")
+        rejected("DATE_EVIDENCE"){ImmediateMemoryEvidence.dates(dayArgs("2月29日","birthday"),shortened)}
+        val twoDates=proof(14,"5月20日和6月1日")
+        assertEquals(null to null,ImmediateMemoryEvidence.dates(dayArgs("5月20日和6月1日","birthday"),twoDates))
+    }
 }

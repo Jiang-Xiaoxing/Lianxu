@@ -23,6 +23,13 @@ class MemoryFinishTest {
         assertEquals(null to null,MemoryDates.birthday("不知道生日"))
         assertEquals(null to null,MemoryDates.birthday("4月31日"))
     }
+    @Test fun birthdayRequiresTheWholeExpressionInsteadOfFirstDateInText() {
+        for(value in listOf("5月20日和6月1日","我的生日是5月20日","2000年2月29日或3月1日","01-02和03-04"))
+            assertEquals(value,null to null,MemoryDates.birthday(value))
+        assertEquals(null to "05-20",MemoryDates.birthday("5月20日"))
+        assertEquals(null to "01-20",MemoryDates.birthday("１月２０日"))
+        assertEquals("2000-02-29" to "02-29",MemoryDates.birthday(" 2000-02-29 "))
+    }
     @Test fun annualDateValidationUsesLeapCapableMonthDay() {
         assertEquals("02-29",MemoryDates.monthDay("02-29"))
         for(value in listOf("2-29","02-30","13-01","00-01")) assertTrue(runCatching{MemoryDates.monthDay(value)}.isFailure)
