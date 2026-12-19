@@ -60,6 +60,7 @@ import kotlinx.coroutines.withContext
     val summaryRoles by repo.store.memorySummary.roles.collectAsState();val summarizing=friend.id in summaryRoles
     val summaryProgress by repo.store.memorySummary.progress.collectAsState()
     val vectorStates by vm.vectorBackfillStates.collectAsState()
+    val starMapState by vm.starMapState.collectAsState()
     val vectorState=vectorStates[friend.id]
     val vectorAvailable=vectorState?.let{it.configured&&it.indexed>0}==true
     var memories by remember(friend.id){mutableStateOf(emptyList<StoredMemory>())};var candidates by navigation.candidates
@@ -115,6 +116,12 @@ import kotlinx.coroutines.withContext
     var mode by navigation.mode
     var similarAnchorId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var detailStack by rememberSaveable(friend.id,stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
+    var starMapPageIndex by rememberSaveable(friend.id){mutableIntStateOf(0)}
+    var starMapSelectedId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
+    var starMapDirectoryOpen by rememberSaveable(friend.id){mutableStateOf(false)}
+    LaunchedEffect(friend.id,mode,detailId,vm.processingRevision,vectorState?.configured,vectorState?.indexed,vectorState?.indexable,starMapState.epoch){
+        if(mode=="starmap"&&detailId==null)vm.ensureStarMap(friend.id)
+    }
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editorSession by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var editorTarget by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
@@ -171,6 +178,10 @@ import kotlinx.coroutines.withContext
                 }
             }
             mode=="candidates"->mode=candidatesReturn.ifBlank{"browse"}
+            mode=="starmap"->{
+                if(starMapDirectoryOpen)starMapDirectoryOpen=false
+                else{starMapDirectoryOpen=false;starMapSelectedId=null;mode="vectors"}
+            }
             mode=="vectors"->mode="manage"
             mode=="manage"->{mode="browse";if(navigation.directMaintenance)vm.back()}
             mode!="browse"->mode="browse"
@@ -184,8 +195,8 @@ import kotlinx.coroutines.withContext
     var dialogue by remember(detailId){mutableStateOf<SourceDialogue?>(null)}
     LaunchedEffect(detail,vm.processingRevision){dialogue=detail?.evidence?.firstOrNull()?.let{e->repo.sources(friend.id).let{memorySourceDialogue(it,e)}}}
     Column(Modifier.fillMaxSize().background(Chrome)){
-        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="similar"->"意思相近的回忆";else->"记忆"}
-        if(navigation.inDetail)AppTopBar(topTitle,{back()},extra={if(detail!=null)Box{
+        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="starmap"->"记忆星图";mode=="similar"->"意思相近的回忆";else->"记忆"}
+        if(navigation.inDetail&&!(mode=="starmap"&&detail==null))AppTopBar(topTitle,{back()},extra={if(detail!=null)Box{
             SoftTextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
             DropdownMenu(detailMenu,{detailMenu=false}){
                 DropdownMenuItem({Text(if(detail.core)"改为普通记忆" else "设为核心")},{detailMenu=false;if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},enabled=!summarizing)
@@ -353,7 +364,27 @@ import kotlinx.coroutines.withContext
                 onGotoCore={memoryFilter=1;query="";mode="browse"},
                 action=::action)
         }else if(shownMode=="vectors"){
-            VectorBackfillPage(vm,friend.id,vectorState,onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance)})
+            VectorBackfillPage(vm,friend.id,vectorState,onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance)},
+                onStarMap={starMapDirectoryOpen=false;starMapSelectedId=null;mode="starmap"})
+        }else if(shownMode=="starmap"){
+            MemoryStarMapScreen(
+                vm=vm,friend=friend,memories=memories,state=starMapState,
+                pageIndex=starMapPageIndex,
+                onPageChange={index->
+                    val count=starMapState.book?.pages?.size?:0
+                    if(count>0){starMapPageIndex=index.coerceIn(0,count-1);starMapSelectedId=null;starMapDirectoryOpen=false}
+                },
+                onLocatePage={index->
+                    val count=starMapState.book?.pages?.size?:0
+                    if(count>0)starMapPageIndex=index.coerceIn(0,count-1)
+                },
+                selectedId=starMapSelectedId,onSelectedIdChange={starMapSelectedId=it},
+                directoryOpen=starMapDirectoryOpen,onDirectoryOpenChange={starMapDirectoryOpen=it},
+                onOpenDetail={memory->detailId=memory.id},
+                onGotoVectors={starMapDirectoryOpen=false;starMapSelectedId=null;mode="vectors"},
+                onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance)},
+                onBack={back()}
+            )
         }else if(shownMode=="similar"){
             val anchor=memories.firstOrNull{it.id==similarAnchorId}
             val hits by produceState<List<SimilarMemoryHit>>(emptyList(),anchor?.id,anchor?.version,anchor?.text,vectorState?.configured,vectorState?.indexed){
@@ -816,7 +847,7 @@ import kotlinx.coroutines.withContext
     }
 }
 
-@Composable private fun VectorBackfillPage(vm:AppState,role:String,state:VectorBackfillState?,onGotoConfig:()->Unit){
+@Composable private fun VectorBackfillPage(vm:AppState,role:String,state:VectorBackfillState?,onGotoConfig:()->Unit,onStarMap:()->Unit){
     val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
     fun tone(light:Long,night:Long)=Color(if(dark)night else light)
     val paper=tone(0xFFFBF8F2,0xFF231F1B)
@@ -914,6 +945,7 @@ import kotlinx.coroutines.withContext
                 }
             }
         }
+        MemoryStarMapEntryCard(state,onStarMap)
         Text("向量只保存在本机，用于按意思搜索与相似回忆；不会改变原始记忆内容与数据库结构。",
             Modifier.padding(horizontal=4.dp),color=muted,style=MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(10.dp))
