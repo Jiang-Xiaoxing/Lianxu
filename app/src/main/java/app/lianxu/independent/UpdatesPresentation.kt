@@ -20,6 +20,11 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        205L->listOf(
+            "修复自然中文时段表达让后台记忆总结误拦截、重复失败卡住的问题，与当场记记忆共用同一套原文位置校验。",
+            "补齐常见中文单日时段解析，「明天白天」「今晚」「下周三上午」等可准确换算具体日期。",
+            "同步加固多条引文日期边界与生日整串匹配，并优化日期报错提示文案。"
+        )
         204L->listOf(
             "记忆管理新增「向量建档」独立子页，可看建档进度、占用与当前模型，支持分批补建和随时停止。",
             "记忆页支持「按意思搜记忆」与离线「意思相近的回忆」，切换分类标签不重复联网。",
@@ -94,6 +99,11 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        205L->listOf(
+            "后台总结与当场记记忆日期校验对齐：修复「明天白天」「今天下午」「下周三上午」及长到期表达被误拦截导致重复失败卡住的问题，同类原话现按同一套原文位置校验规则处理。",
+            "中文单日时段解析补齐：「明天白天」「今晚」「明早」「昨晚」「下周三上午」「10月2日晚上」等可准确换算具体日期，同时继续守住不截断相邻数字与完整时间词的底线。",
+            "边界加固与提示优化：同源多条引文改用原始引文校验日期边界，生日改为整串匹配防止长句误取首个日期，日期报错文案更清晰友好。"
+        )
         204L->listOf(
             "向量建档可视化与手动补建：记忆管理页新增「向量建档」独立子页，直观展示已建档进度、本地占用空间与当前模型，支持分批手动补建与随时停止；移动网络先弹窗提醒，切换模型、删除角色或恢复备份自动中止。",
             "记忆页按意思搜索与离线相似回忆：搜索框旁可切换按意思查找，切换分类标签不重复联网；记忆详情底部新增本地离线「意思相近的回忆」入口，不消耗网费即可跳转浏览。",

@@ -4,6 +4,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release205(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.5",205)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.5"))
+        assertEquals(205L,note.code)
+        assertEquals("2.0.5",note.version)
+        assertEquals("恋叙 2.0.5",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(3,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(3,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(3,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"今天下午" in it&&"重复失败" in it&&"原文位置校验" in it})
+        assertTrue(note.changes.any{"今晚" in it&&"明早" in it&&"10月2日晚上" in it&&"完整时间词" in it})
+        assertTrue(note.changes.any{"同源多条引文" in it&&"整串匹配" in it&&"提示文案" in it})
+        assertTrue(highlights.any{"误拦截" in it&&"原文位置校验" in it})
+        assertTrue(highlights.any{"明天白天" in it&&"今晚" in it&&"具体日期" in it})
+        assertTrue(highlights.any{"多条引文" in it&&"整串匹配" in it&&"提示文案" in it})
+        assertTrue(summary.any{"明天白天" in it&&"原文位置校验" in it})
+        assertTrue(summary.any{"今晚" in it&&"10月2日晚上" in it&&"完整时间词" in it})
+        assertTrue(summary.any{"原始引文" in it&&"整串匹配" in it})
+        assertTrue(note.limits.any{"v28" in it&&"重试" in it})
+        assertTrue(note.limits.any{"模糊时间" in it&&"不猜测具体日历日期" in it})
+        assertEquals(204L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.4",LocalReleaseNotes.forVersion(204)?.version)
+        assertEquals(204L,LocalReleaseNotes.forRelease("2.0.4")?.code)
+    }
+
     @Test fun release204(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.4",204)
         val note=requireNotNull(UpdatesPresentation.current(latest))
