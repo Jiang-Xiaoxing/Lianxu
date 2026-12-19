@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        208L->listOf(
+            "设置页「聊天与陪伴」新增「记忆与向量」入口，点进独立角色选择页即可查看每位角色的记忆数与向量进度，点选直达记忆列表、星图与向量建档。",
+            "打通设置进入后的记忆详情跳聊、总结规则与向量模型配置全链返回栈，按返回顺畅退回设置页。"
+        )
         207L->listOf(
             "修复记忆星图真机点星与 3D 拖拽无响应的问题，点中星星立刻浮现回忆铭文，正文可直接点进详情，远方星系文字不再压住漩涡。",
             "星图进入加载升级为深空动态聚星观测仪（去掉多余副标题），并新增首次展开绽放入场动效。",
@@ -112,6 +116,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        208L->listOf(
+            "设置页「聊天与陪伴」新增「记忆与向量」入口与独立角色选择页：在「记忆规则」上方直接进入，即可查看每位角色的记忆条数与本地向量建档状态，点选直达「记忆 / ✦ 星图 / 向量」大模块；原角色资料页入口保留。",
+            "打通设置页记忆入口全链返回栈：从设置进入角色记忆模块后，无论是「记忆详情 → 聊天」「管理 → 总结规则」还是「向量 → 配置向量模型」，按返回均可逐级退回角色选择页与设置页。"
+        )
         207L->listOf(
             "修复记忆星图真机动画下的点星与 3D 拖拽：手势监听不再被 60fps 投影坐标反复重置，点星立即弹出回忆铭文并点亮近邻光丝，铭文正文区可直接点击进入记忆详情；远方星系标签移到旋涡下方避免压字，并补上小窗防护与换册/缩页取消在途飞行。",
             "升级记忆星图加载体验：移除多余副标题，改为深空旋转星盘、向心聚星光点与呼吸提示，并新增首次就绪时的星穹柔和绽放入场。",

@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release208(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.8",208)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.8"))
+        assertEquals(208L,note.code)
+        assertEquals("2.0.8",note.version)
+        assertEquals("恋叙 2.0.8",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"记忆与向量" in it&&"记忆规则" in it&&"角色选择页" in it&&"记忆条数" in it&&"向量建档状态" in it&&"记忆 / ✦ 星图 / 向量" in it&&"原角色资料页入口继续保留" in it})
+        assertTrue(note.changes.any{"返回栈" in it&&"记忆详情 → 聊天" in it&&"管理 → 总结规则" in it&&"向量 → 配置向量模型" in it&&"逐级" in it&&"设置页" in it})
+        assertTrue(highlights.any{"记忆与向量" in it&&"独立角色选择页" in it&&"记忆数与向量进度" in it&&"记忆列表、星图与向量建档" in it})
+        assertTrue(highlights.any{"全链返回栈" in it&&"记忆详情跳聊" in it&&"总结规则" in it&&"向量模型配置" in it&&"退回设置页" in it})
+        assertTrue(summary.any{"记忆与向量" in it&&"独立角色选择页" in it&&"记忆条数" in it&&"本地向量建档状态" in it&&"记忆 / ✦ 星图 / 向量" in it})
+        assertTrue(summary.any{"全链返回栈" in it&&"记忆详情 → 聊天" in it&&"向量 → 配置向量模型" in it&&"角色选择页与设置页" in it})
+        assertTrue(note.limits.any{"v28" in it&&"覆盖升级" in it})
+        assertTrue(note.limits.any{"本地离线读取" in it&&"不联网" in it&&"仍依赖已配置的向量模型" in it})
+        assertEquals(207L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.7",LocalReleaseNotes.forVersion(207)?.version)
+        assertEquals(207L,LocalReleaseNotes.forRelease("2.0.7")?.code)
+    }
+
     @Test fun release207(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.7",207)
         val note=requireNotNull(UpdatesPresentation.current(latest))
