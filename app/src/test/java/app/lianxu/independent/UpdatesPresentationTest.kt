@@ -4,6 +4,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release207(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.7",207)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.7"))
+        assertEquals(207L,note.code)
+        assertEquals("2.0.7",note.version)
+        assertEquals("恋叙 2.0.7",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(4,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(4,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(4,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"60fps" in it&&"近邻光丝" in it&&"铭文正文区" in it&&"小窗" in it&&"取消在途飞行" in it})
+        assertTrue(note.changes.any{"加载体验" in it&&"副标题" in it&&"六枚向心聚星光点" in it&&"首次就绪" in it&&"绽放入场" in it})
+        assertTrue(note.changes.any{"一级大模块" in it&&"内心世界" in it&&"记忆 / ✦ 星图 / 向量" in it&&"管理" in it})
+        assertTrue(note.changes.any{"返回路径" in it&&"总结规则" in it&&"向量模型" in it&&"跨角色切换" in it&&"不绕圈" in it})
+        assertTrue(highlights.any{"3D 拖拽" in it&&"回忆铭文" in it&&"正文可直接点进详情" in it&&"压住漩涡" in it})
+        assertTrue(highlights.any{"聚星观测仪" in it&&"副标题" in it&&"绽放入场" in it})
+        assertTrue(highlights.any{"一级大入口" in it&&"记忆 / ✦ 星图 / 向量" in it&&"管理" in it})
+        assertTrue(highlights.any{"返回栈" in it&&"跨角色聊天" in it&&"不绕圈" in it})
+        assertTrue(summary.any{"60fps" in it&&"近邻光丝" in it&&"取消在途飞行" in it})
+        assertTrue(summary.any{"向心聚星光点" in it&&"绽放入场" in it})
+        assertTrue(summary.any{"一级大模块" in it&&"内心世界" in it&&"管理" in it})
+        assertTrue(summary.any{"总结规则" in it&&"向量建档" in it&&"跨角色" in it})
+        assertTrue(note.limits.any{"v28" in it&&"覆盖升级" in it})
+        assertTrue(note.limits.any{"本机离线展示" in it&&"已配置的向量模型" in it})
+        assertEquals(206L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.6",LocalReleaseNotes.forVersion(206)?.version)
+        assertEquals(206L,LocalReleaseNotes.forRelease("2.0.6")?.code)
+    }
+
     @Test fun release206(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.6",206)
         val note=requireNotNull(UpdatesPresentation.current(latest))
