@@ -39,6 +39,21 @@ internal const val RESEARCH_CALL_LIMIT=3
 /** The decoded prose written immediately before the last valid memory-write tool hop. */
 internal data class MemoryWriteLead(val text:String,val activityId:String)
 
+private val MEMORY_PARAM_ERROR_CODES = setOf("invalid_arguments","FORMAT","EVIDENCE","USER_EVIDENCE","DATE_EVIDENCE","UNKNOWN_TARGET")
+/**
+ * A failed add/update whose own arguments failed field validation is an internal retry, never the final receipt.
+ * DATE_EVIDENCE can early-return with only [detail], while the other validation codes carry explicit [problems].
+ */
+internal fun isMemoryParameterErrorWrite(callName:String,arguments:String,retracts:Boolean,output:Map<String,Any>):Boolean {
+    if(callName!="agent_memory_update"||retracts||output["success"]!=false)return false
+    val errorCode=output["error"] as? String ?: return false
+    if(errorCode !in MEMORY_PARAM_ERROR_CODES)return false
+    val hasProblems=(output["problems"] as? List<*>)?.isNotEmpty()==true
+    val dateDetail=errorCode=="DATE_EVIDENCE"&&(output["detail"] as? String)?.isNotBlank()==true
+    if(!hasProblems&&!dateDetail)return false
+    return runCatching{JSONObject(arguments).optString("op")}.getOrNull() in setOf("add","update")
+}
+
 /** 暂存时就把这次操作真正的归宿告诉模型，免得“待确认”被当成“已经记住”。 */
 internal enum class MemoryStagePlan(val note:String){
     WRITE("最终回复保存时写入；失败或取消不会改动原记忆"),
@@ -206,7 +221,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets()):List<Map<String,Any>> {
         val live=liveRules()
         val director=voiceDirector()
-        return listOfNotNull(SendSticker.definition(target != null, director).takeIf { stickerOffer!=null && selectedSticker==null },ResearchRuntime.definition(sources).takeIf{research!=null && researchCalls<RESEARCH_CALL_LIMIT})+(if(target!=null)listOf(OrderedChatReply.definition(director))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
+        return listOfNotNull(SendSticker.definition(target != null, director).takeIf { stickerOffer!=null && selectedSticker==null },ResearchRuntime.definition(sources).takeIf{research!=null && researchCalls<RESEARCH_CALL_LIMIT})+(if(target!=null)listOf(OrderedChatReply.definition(director, withStickers = stickerOffer != null && selectedSticker == null))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
     }
     internal fun reservedTokens():Int {
         val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
@@ -696,10 +711,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 val output=ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,rawOutput)
                 canFinish = canFinish && successfulStickerSideEffect(call.name,output)
                 // A failed add/update with explicit field problems is an internal retry, never the final receipt.
-                val paramErrorWrite=call.name=="agent_memory_update"&&!activity.retracts&&
-                    output["success"]==false&&output["error"]=="invalid_arguments"&&
-                    (output["problems"] as? List<*>)?.isNotEmpty()==true&&
-                    runCatching{JSONObject(call.arguments).optString("op")}.getOrNull() in setOf("add","update")
+                val paramErrorWrite=isMemoryParameterErrorWrite(call.name,call.arguments,activity.retracts,output)
                 val resultActivity=ChatToolJournal.result(if(paramErrorWrite)activity.copy(operation=ChatToolActivity.PARAM_ERROR_WRITE) else activity,output)
                 val shown=if(call.name in ChatToolActivity.RECALL_TOOLS&&resultActivity.state=="success"){
                     val refs=try{recallContent.capture(rawRecallRows,output,rawRecallOrigins)}

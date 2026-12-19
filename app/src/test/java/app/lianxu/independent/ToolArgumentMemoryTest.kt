@@ -24,6 +24,38 @@ class ToolArgumentMemoryTest {
         assertTrue(p.size>=4)
         assertTrue(ToolArgumentDiagnosis.diagnoseMemoryUpdate(JSONObject("""{"op":"update","target":"M1","evidence":["S1"]}"""),"",setOf("M1")).isEmpty())
     }
+
+    @Test fun parameterErrorWriteFilterCoversAllArgumentValidationCodesAndKeepsHardBoundaries(){
+        val problems=listOf(mapOf("field" to "category","expected" to "有效分类","actual" to "缺失"))
+        for(code in listOf("invalid_arguments","FORMAT","EVIDENCE","USER_EVIDENCE","UNKNOWN_TARGET")){
+            assertTrue(code,isMemoryParameterErrorWrite("agent_memory_update","""{"op":"add"}""",false,
+                mapOf("success" to false,"error" to code,"problems" to problems)))
+            assertTrue("update $code",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"update","target":"M1"}""",false,
+                mapOf("success" to false,"error" to code,"problems" to problems)))
+        }
+        assertTrue("DATE_EVIDENCE early return carries detail without problems",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"add"}""",false,
+            mapOf("success" to false,"error" to "DATE_EVIDENCE","detail" to "这次调用没有通过检查。日期证据不成立。")))
+        assertFalse("DATE_EVIDENCE blank detail is not a field diagnosis",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"add"}""",false,
+            mapOf("success" to false,"error" to "DATE_EVIDENCE","detail" to " ")))
+        assertFalse("non-DATE codes still need non-empty problems",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"add"}""",false,
+            mapOf("success" to false,"error" to "FORMAT","detail" to "detail only","problems" to emptyList<Any>())))
+        for(op in listOf("cancel","complete","retract")){
+            assertFalse("op $op must stay visible",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"$op"}""",false,
+                mapOf("success" to false,"error" to "FORMAT","problems" to problems)))
+        }
+        assertFalse("retracting activity never gets hidden",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"add"}""",true,
+            mapOf("success" to false,"error" to "FORMAT","problems" to problems)))
+        assertFalse("other tools untouched",isMemoryParameterErrorWrite("agent_recall_search","""{"op":"add"}""",false,
+            mapOf("success" to false,"error" to "FORMAT","problems" to problems)))
+        for(error in listOf("SOURCE_CHANGED","TOOL_LIMIT","TOOLS_DISABLED","STALE")){
+            assertFalse("$error stays visible",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"add"}""",false,
+                mapOf("success" to false,"error" to error,"problems" to problems)))
+        }
+        assertFalse("success true is not a parameter failure",isMemoryParameterErrorWrite("agent_memory_update","""{"op":"add"}""",false,
+            mapOf("success" to true,"error" to "FORMAT","problems" to problems)))
+        assertFalse("broken arguments cannot prove add/update",isMemoryParameterErrorWrite("agent_memory_update","{broken",false,
+            mapOf("success" to false,"error" to "FORMAT","problems" to problems)))
+    }
     @Test fun stateAndReadFailuresDoNotReceiveArgumentProblems(){
         val base=mapOf<String,Any>("success" to false,"error" to "SOURCE_CHANGED")
         assertEquals(base,ToolArgumentDiagnosis.writeFailure("agent_history_read","{}","",emptySet(),base,Exception()))
