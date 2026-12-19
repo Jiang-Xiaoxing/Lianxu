@@ -173,6 +173,7 @@ class MainActivity:ComponentActivity(){
                 onInitialHandled={vm.clearModelsTarget()},
             )
             "models-purposes"->ModelConfigScreen(onBack={vm.back()},startAtPurposes=true)
+            "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
             "settings-memory"->MemoryRulesScreen(vm)
             "settings-info"->DataAndVersion({vm.back()})
             "settings-updates"->UpdatesScreen({vm.back()})
