@@ -483,9 +483,8 @@ private data class StarMapFlight(
         }
     }
 
-    LaunchedEffect(book, pages.size) {
-        val fl = activeFlight ?: return@LaunchedEffect
-        if (pages.isEmpty() || fl.fromPage !in pages.indices || fl.toPage !in pages.indices) {
+    LaunchedEffect(book) {
+        if (activeFlight != null) {
             flightJob?.cancel()
             flightJob = null
             activeFlight = null
