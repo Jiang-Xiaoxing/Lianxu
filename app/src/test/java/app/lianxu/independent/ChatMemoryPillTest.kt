@@ -53,4 +53,54 @@ class ChatMemoryPillTest {
         assertEquals(1,rows.filterIsInstance<ChatRow.Pill>().size)
         assertEquals(rows.map{it.key}.distinct().size,rows.size)
     }
+
+    private fun shapes(rows:List<ChatRow>)=rows.map{when(it){
+        is ChatRow.Date->"date"
+        is ChatRow.Group->"group-${it.value.id}"
+        is ChatRow.Pill->"pill-${it.value.batchId}"
+    }}
+
+    @Test fun pillWithDeletedMiddleAnchorStaysAfterTheNearestEarlierVisibleMessage(){
+        val rows=chatTimeline(
+            listOf(message(1,true),message(5,false),Message(6,"a","她 6",true,60_006L,deleted=true),message(9,true)),
+            listOf(pill("b1",6,2))
+        )
+        assertEquals(listOf("date","group-1","group-5","pill-b1","group-9"),shapes(rows))
+        assertEquals(listOf(1L,5L,9L),rows.filterIsInstance<ChatRow.Group>().flatMap{it.value.messages}.map{it.id})
+    }
+
+    @Test fun pillOlderThanEveryVisibleMessageStaysAtTheTopInsteadOfSinking(){
+        val rows=chatTimeline(
+            listOf(message(5,true),Message(6,"a","她 6",false,60_006L),message(9,true)),
+            listOf(pill("b1",2,3),pill("b2",4,1))
+        )
+        assertEquals(listOf("pill-b1","pill-b2","date","group-5","group-6","group-9"),shapes(rows))
+    }
+
+    @Test fun multiplePillsSharingOneFallbackAnchorKeepStableOrder(){
+        val rows=chatTimeline(
+            listOf(message(1,true),message(5,false),message(9,true)),
+            listOf(pill("b1",8,1),pill("b2",7,2),pill("b3",7,3))
+        )
+        assertEquals(listOf("date","group-1","group-5","pill-b1","pill-b2","pill-b3","group-9"),shapes(rows))
+        assertEquals(listOf("b1","b2","b3"),rows.filterIsInstance<ChatRow.Pill>().map{it.value.batchId})
+        assertEquals(rows.size,rows.map{it.key}.distinct().size)
+    }
+
+    @Test fun pillsAreStillKeptWhenNoVisibleMessagesRemain(){
+        val rows=chatTimeline(emptyList(),listOf(pill("b1",99,3),pill("b2",1,1)))
+        assertEquals(listOf("pill-b1","pill-b2"),shapes(rows))
+    }
+
+    @Test fun outOfOrderPillsInsideOneMergedGroupSortByAnchorWithoutDuplicatingMessages(){
+        val rows=chatTimeline(
+            listOf(message(1,true),message(2,true),message(3,true)),
+            listOf(pill("b2",3,2),pill("b1",1,1))
+        )
+        assertEquals(listOf("date","group-1","pill-b1","group-2","pill-b2"),shapes(rows))
+        assertEquals(listOf(1L),rows.first{it is ChatRow.Group&&it.value.id==1L}.let{(it as ChatRow.Group).value.messages.map{m->m.id}})
+        assertEquals(listOf(2L,3L),rows.first{it is ChatRow.Group&&it.value.id==2L}.let{(it as ChatRow.Group).value.messages.map{m->m.id}})
+        assertEquals(listOf("b1","b2"),rows.filterIsInstance<ChatRow.Pill>().map{it.value.batchId})
+        assertEquals(rows.size,rows.map{it.key}.distinct().size)
+    }
 }

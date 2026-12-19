@@ -26,6 +26,7 @@ class ChatTimelineTest {
         val rows=chatTimeline(listOf(deleted,literal),listOf(pill))
         assertEquals(listOf(literal.id),rows.filterIsInstance<ChatRow.Date>().map{it.firstId})
         assertEquals(listOf(literal),rows.filterIsInstance<ChatRow.Group>().flatMap{it.value.messages})
-        assertEquals(ChatRow.Pill(pill),rows.last())
+        val shape=rows.map{when(it){is ChatRow.Date->"date";is ChatRow.Group->"group-${it.value.id}";is ChatRow.Pill->"pill-${it.value.batchId}"}}
+        assertEquals("无更早可见消息时胶囊停在最早消息之前",listOf("pill-batch","date","group-2"),shape)
     }
 }
