@@ -48,7 +48,7 @@ class V204ExpressionTrayUiTest {
         waitTag("emoji-grid")
         ui.onNodeWithTag("tray-tab-emoji").assertIsSelected()
         assertTrue(ui.onAllNodesWithTag("sticker-tray").fetchSemanticsNodes().isEmpty())
-        for(label in listOf("常用","情绪","亲密","日常","手势"))ui.onNodeWithText(label).assertExists()
+        for(label in listOf("常用","情绪","亲密","日常","手势","萌宠","美食","符号"))ui.onNodeWithText(label).assertExists()
         ui.onNodeWithTag("emoji-backspace").assertIsNotEnabled()
         ui.onNodeWithTag("emoji-cell-😊").performClick()
         ui.waitUntil(5000){draftText()=="😊"}
@@ -75,6 +75,26 @@ class V204ExpressionTrayUiTest {
         ui.waitUntil(5000){ui.onAllNodesWithTag("emoji-grid").fetchSemanticsNodes().isEmpty()}
         assertEquals("chat",vm.page)
         assertTrue(ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test fun expandedEmojiCategoriesScrollHorizontallyAndInsertNewCategoryItems(){
+        app();openChat()
+        ui.onNodeWithTag("chat-stickers").performClick()
+        waitTag("sticker-tray")
+        ui.onNodeWithTag("tray-tab-emoji").performClick()
+        waitTag("emoji-grid")
+        for(label in listOf("常用","情绪","亲密","日常","手势","萌宠","美食","符号"))ui.onNodeWithTag("emoji-category-$label").assertExists()
+        ui.onNodeWithTag("emoji-category-符号").performScrollTo().assertIsDisplayed().performClick()
+        waitTag("emoji-cell-⭐")
+        ui.onNodeWithTag("emoji-cell-⭐").performClick()
+        ui.waitUntil(5000){draftText()=="⭐"}
+        ui.onNodeWithTag("message-input").assertTextEquals("⭐")
+        ui.onNodeWithTag("emoji-category-萌宠").performScrollTo().assertIsDisplayed().performClick()
+        waitTag("emoji-cell-🦊")
+        ui.onNodeWithTag("emoji-cell-🦊").performClick()
+        ui.waitUntil(5000){draftText()=="⭐🦊"}
+        ui.onNodeWithTag("emoji-backspace").performClick()
+        ui.waitUntil(5000){draftText()=="⭐"}
     }
 
     @Test fun cursorInsertionSelectionMovesAndWholeEmojiOverflowRejectionRespectDraftVersion(){
