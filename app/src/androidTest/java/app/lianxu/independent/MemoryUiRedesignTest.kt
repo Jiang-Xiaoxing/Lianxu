@@ -38,8 +38,7 @@ class MemoryUiRedesignTest {
     private fun openMaintenance(role:String){
         val v=app()
         ui.runOnIdle{v.open("detail",role)}
-        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick()
-        ui.onNodeWithTag("inner-tab-2").performClick()
+        ui.onNodeWithTag("role-memory-open").performScrollTo().performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-maintenance").performClick()
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-task-status").fetchSemanticsNodes().isNotEmpty()}

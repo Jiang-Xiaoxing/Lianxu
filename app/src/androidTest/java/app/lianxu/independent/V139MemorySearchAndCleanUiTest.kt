@@ -164,11 +164,13 @@ class V139MemorySearchAndCleanUiTest {
         ui.onNodeWithText("关闭").performClick()
         ui.waitUntil(5000){ui.onAllNodesWithText("聊天原话").fetchSemanticsNodes().isEmpty()}
 
-        // 总结规则行进入设置页并返回浏览页
+        // 总结规则行进入设置页并返回记忆管理页
         ui.onNodeWithTag("memory-rules-open").performScrollTo().performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-rules-page").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
+        ui.onNodeWithTag("memory-rules-open").performScrollTo().assertExists()
     }
 
     @Test fun darkMainBrowserScreenshotUsesCleanTwoRowLayout(){

@@ -445,15 +445,18 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }
     }}
     internal val memoryChatRequest = MemoryChatRequest()
-    private var memoryChatReturn = false
+    private var memoryChatReturnRole: String? = null
+    private var memoryChatReturnProcessingReturn = "home"
     internal suspend fun jumpToMemoryChat(source: SourceRef): Boolean {
         val current = processing.sources(source.characterId).firstOrNull { it.source.turnId == source.turnId } ?: return false
         reload() // Store.messages loads the complete history; there is no paging boundary.
         if (memoryChatIndex(messages, current.source) == null) return false
+        val returnPage = processingReturn
         memoryChatRequest.pending = current.source
         notificationTarget = null
         open("chat", source.characterId)
-        memoryChatReturn = true
+        memoryChatReturnRole = source.characterId
+        memoryChatReturnProcessingReturn = returnPage
         return true
     }
     internal fun notificationShown(){notificationTarget=null}
@@ -546,6 +549,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private var detailReturn = "home"
     private var processingReturn = "home"
     private var memorySettingsReturn = "home"
+    private var memorySettingsReturnRole: String? = null
+    private var memorySettingsReturnDirect = false
+    private var memorySettingsReturnProcessingReturn = "home"
     private var roleVoiceReturn = "detail"
     private var vectorModelReturnRole:String?=null
     private var vectorModelReturnDirect=false
@@ -554,13 +560,20 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal var pendingMemoryEntryMode:String?=null;private set
     internal fun takeMemoryEntryMode():String?=run{val mode=pendingMemoryEntryMode;pendingMemoryEntryMode=null;mode}
     internal val modelsVectorReturnPending get()=vectorModelReturnRole!=null
-    internal fun openVectorModelConfig(role:String,directMaintenance:Boolean){
+    internal fun openVectorModelConfig(role:String,directMaintenance:Boolean,returnFromManage:Boolean=false){
         val returnPage=processingReturn
         open("models")
         vectorModelReturnRole=role
         vectorModelReturnDirect=directMaintenance
         vectorModelReturnProcessingReturn=returnPage
-        vectorModelReturnMode="vectors"
+        vectorModelReturnMode=if(returnFromManage)"vectors-from-manage" else "vectors"
+    }
+    internal fun openMemoryRules(role:String,directMaintenance:Boolean){
+        val returnPage=processingReturn
+        open("settings-memory",role)
+        memorySettingsReturnRole=role
+        memorySettingsReturnDirect=directMaintenance
+        memorySettingsReturnProcessingReturn=returnPage
     }
     var searching by mutableStateOf(false); private set
     var candidates by mutableStateOf(emptyList<Friend>()); private set
@@ -758,14 +771,23 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page == "detail" && previous != "detail") detailReturn = if (previous == "chat") "chat" else "home"
         if (page == "settings-memory" && previous != "settings-memory") memorySettingsReturn =
             if (previous in setOf("processing-role", "role-learning", "role-relationship")) "processing-role" else "home"
-        if (page in setOf("role-learning", "role-relationship", "processing-role") &&
-            previous !in setOf("role-learning", "role-relationship", "processing-role")) processingReturn = if (previous == "detail") "detail" else "home"
+        if (page == "processing-role") processingReturn = when (previous) {
+            "detail" -> "detail"
+            "chat" -> "chat"
+            else -> "home"
+        }
+        if (page in setOf("role-learning", "role-relationship")) processingReturn = "detail"
         if (page == "role-voice" && previous != "role-voice") roleVoiceReturn = if (previous == "chat") "chat" else "detail"
         maintenanceTarget = null
         voiceGuideNotice = null
         modelsReturnChatId = null
         modelsTargetConfigId = null
         modelsTargetPurpose = null
+        memoryChatReturnRole = null
+        memoryChatReturnProcessingReturn = "home"
+        memorySettingsReturnRole = null
+        memorySettingsReturnDirect = false
+        memorySettingsReturnProcessingReturn = "home"
         vectorModelReturnRole = null
         vectorModelReturnDirect = false
         vectorModelReturnProcessingReturn = "home"
@@ -803,7 +825,6 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             val direct = vectorModelReturnDirect
             val returnPage = vectorModelReturnProcessingReturn
             val targetMode = vectorModelReturnMode
-            vectorModelReturnRole = null
             open("processing-role", role)
             processingReturn = returnPage
             if (direct) maintenanceTarget = role
@@ -811,8 +832,27 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             goingBack = true
             return
         }
+        if (page == "settings-memory" && memorySettingsReturnRole != null) {
+            val role = memorySettingsReturnRole!!
+            val direct = memorySettingsReturnDirect
+            val returnPage = memorySettingsReturnProcessingReturn
+            open("processing-role", role)
+            processingReturn = returnPage
+            if (direct) maintenanceTarget = role
+            pendingMemoryEntryMode = "manage"
+            goingBack = true
+            return
+        }
         if (page == "toolbox-stickers" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
-        if (page == "chat" && memoryChatReturn) { memoryChatReturn = false; memoryChatRequest.consume(); page = "processing-role"; return }
+        if (page == "chat" && memoryChatReturnRole != null && memoryChatReturnRole == activeId) {
+            val role = activeId
+            val returnPage = memoryChatReturnProcessingReturn
+            memoryChatRequest.consume()
+            open("processing-role", role)
+            processingReturn = returnPage
+            goingBack = true
+            return
+        }
         if (page == "search-detail") page = "search" else if (page == "settings-memory") page = memorySettingsReturn else if (page == "role-companion") page = "toolbox-contact" else if (page.startsWith("toolbox-")) page = "toolbox" else if (page == "role-prompts" || page == "role-learning" || page == "role-relationship") page = "detail" else if (page == "processing-role") page = processingReturn else { cancelSearch(); page = "home" }; error = ""
     }
     fun home() {if(page=="chat")leaveChat(activeId);cancelSearch(); page="home"; error="" }

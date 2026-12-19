@@ -39,8 +39,12 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-list").performScrollToIndex(7);val mine=scroll();assertTrue(mine>0)
         ui.onNodeWithTag("memory-tab-hers").performClick();assertEquals(hers,scroll(),2f)
         ui.onNodeWithTag("memory-tab-all").performClick();assertEquals(all,scroll(),2f)
-        swipe(false);ui.onNodeWithTag("inner-tab-1").assertIsSelected()
-        ui.onNodeWithTag("inner-tab-2").performClick();ui.onNodeWithTag("memory-tab-mine").performClick()
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
+        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-vector-page").fetchSemanticsNodes().isNotEmpty()}
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
+        ui.onNodeWithTag("memory-hub-tab-list").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-tab-mine").performClick()
         assertEquals(mine,scroll(),2f)
         ui.onNodeWithTag("memory-list").performScrollToIndex(0);ui.onNodeWithTag("memory-add").performClick();ui.onNodeWithTag("memory-text").performTextInput("滑屏不能丢失的合成草稿")
         ui.onNodeWithTag("memory-text").performTouchInput{swipeLeft()};ui.onNodeWithTag("memory-text").assertTextContains("滑屏不能丢失的合成草稿");hideIme();ui.onNodeWithText("取消").performClick()
@@ -78,7 +82,7 @@ class MemoryV2UiTest {
             vm.refreshProcessing()
         }
         ui.runOnIdle{vm.open("detail",role)}
-        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
+        ui.onNodeWithTag("role-memory-open").performScrollTo().performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-link-film-rain").fetchSemanticsNodes().isNotEmpty()}
         shot("polish-timeline")
         ui.onNodeWithTag("memory-link-film-rain").performClick()
@@ -119,7 +123,12 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-rules-open").performClick()
         ui.onNodeWithTag("memory-rules-page").assertExists()
         ui.onNodeWithTag("back").performClick()
-        ui.onNodeWithTag("memory-timeline").assertExists();ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-manage").assertExists()
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("role-inner-world-open").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("role-inner-world-open").assertExists()
     }
     @Test fun originalContentBrowserNewEditorIndependentFiltersAndLegacyDetails(){

@@ -84,7 +84,15 @@ class SettingsHierarchyTest {
         right("rules-review-open");ui.onNodeWithTag("rules-review-sheet").assertIsDisplayed();back();shot("arrows-memory-rules");back()
         ui.onNodeWithTag("settings-home").assertIsDisplayed()
         ui.onNodeWithTag("tab-1").performClick();ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        right("role-inner-world-open");ui.onNodeWithTag("inner-tab-2").performClick();ui.onNodeWithTag("memory-browser").assertIsDisplayed();back()
+        right("role-inner-world-open")
+        ui.waitUntil(5000){ui.onAllNodesWithTag("inner-tab-0").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("inner-tab-0").assertIsSelected()
+        ui.onNodeWithTag("inner-tab-1").assertExists()
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
+        back()
+        right("role-memory-open")
+        ui.waitUntil(5000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-browser").assertIsDisplayed();back()
         shot("04-role-detail");back();ui.onNodeWithTag("tab-2").performClick()
         right("settings-role-archive");shot("arrows-backup");right("backup-role-entry")
         ui.onNodeWithTag("archive-export").assertIsDisplayed();back()
