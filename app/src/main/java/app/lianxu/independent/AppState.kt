@@ -762,7 +762,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         // Re-opening the page that owns a return target must not overwrite that target
         // with itself (which turns back navigation into a loop).
         if (this.page == page && activeId == id &&
-            page in setOf("detail", "role-voice", "settings-memory", "processing-role", "role-learning", "role-relationship")) return
+            page in setOf("detail", "role-voice", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
         val previous = this.page
         if (this.page == "chat" && (page != "chat" || activeId != id)) leaveChat(activeId)
         if (this.page == "role-card" && page != "role-card") roleCardSummarizer.cancel()
@@ -774,6 +774,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page == "processing-role") processingReturn = when (previous) {
             "detail" -> "detail"
             "chat" -> "chat"
+            "settings-memory-hub" -> "settings-memory-hub"
             else -> "home"
         }
         if (page in setOf("role-learning", "role-relationship")) processingReturn = "detail"
@@ -851,6 +852,17 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             open("processing-role", role)
             processingReturn = returnPage
             goingBack = true
+            return
+        }
+        if (page == "processing-role" && processingReturn == "settings-memory-hub") {
+            activeId = ""
+            page = "settings-memory-hub"
+            error = ""
+            return
+        }
+        if (page == "settings-memory-hub") {
+            page = "home"
+            error = ""
             return
         }
         if (page == "search-detail") page = "search" else if (page == "settings-memory") page = memorySettingsReturn else if (page == "role-companion") page = "toolbox-contact" else if (page.startsWith("toolbox-")) page = "toolbox" else if (page == "role-prompts" || page == "role-learning" || page == "role-relationship") page = "detail" else if (page == "processing-role") page = processingReturn else { cancelSearch(); page = "home" }; error = ""
