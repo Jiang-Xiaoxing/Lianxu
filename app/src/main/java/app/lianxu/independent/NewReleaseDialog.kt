@@ -45,7 +45,7 @@ import androidx.compose.ui.window.Dialog
                 Spacer(Modifier.height(18.dp))
                 SoftButton(onClick = {
                     try {
-                        if (ReleaseManifest.allowed(release.url)) {
+                        if (ReleaseManifest.allowed(release.url, release.version)) {
                             uri.openUri(release.url)
                             check.downloadOpened()
                         }
@@ -54,7 +54,7 @@ import androidx.compose.ui.window.Dialog
                       catch (_: SecurityException) { failed = true }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("release-download"),
                     shape = RoundedCornerShape(13.dp)) {
-                    Text("去 GitHub 下载新版", fontWeight = FontWeight.SemiBold)
+                    Text("下载新版", fontWeight = FontWeight.SemiBold)
                 }
                 if (failed) Text("暂时无法打开浏览器。", color = Muted, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
