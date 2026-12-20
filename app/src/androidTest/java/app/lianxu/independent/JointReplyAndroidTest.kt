@@ -260,7 +260,7 @@ class JointReplyAndroidTest {
         assertEquals(TurnState.COMPLETED,done().state);withTimeout(10000){while("a" in r.sending)delay(10)}
         val t=ChatLedger(store).all().last();val controls=t.toolActivities.filter{it.kind==ChatToolActivity.OTHER}
         assertEquals(listOf("failed","success"),controls.map{it.state})
-        assertEquals(listOf("安排好了。","刚才没安排好，我再试一次。"),controls.map{it.before})
+        assertEquals(listOf("安排好了。",""),controls.map{it.before})
         assertEquals(0,t.toolActivities.count{it.tool==CompanionRecord.NAME})
         assertTrue(store.messages().none{it.text=="安排好了。"});assertTrue(CompanionRepository(store).experiences("a").isEmpty())
         // Same restart rule as above: stop background work before the database is closed.

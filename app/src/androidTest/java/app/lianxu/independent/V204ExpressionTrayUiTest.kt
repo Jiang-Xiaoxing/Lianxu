@@ -137,6 +137,50 @@ class V204ExpressionTrayUiTest {
         ui.onNodeWithTag("message-input").assertTextEquals("🦊⭐")
     }
 
+    @Test fun horizontalSwipesSyncHighlightActionAreaAndPrefsAndCategoryRowStillScrolls(){
+        app();openChat()
+        ui.onNodeWithTag("chat-stickers").performClick()
+        waitTag("sticker-tray")
+        ui.onNodeWithTag("tray-tab-stickers").assertIsSelected()
+        assertTrue(ui.onAllNodesWithTag("emoji-backspace").fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("轻点发送 · 长按预览").assertExists()
+        // Swipe right: stickers (page 1) -> emoji (page 0).
+        ui.onNodeWithTag("sticker-tray").performTouchInput{swipeRight()}
+        waitTag("emoji-grid")
+        ui.waitUntil(5000){prefs.getString("tab","")=="emoji"}
+        ui.onNodeWithTag("tray-tab-emoji").assertIsSelected()
+        ui.onNodeWithTag("tray-tab-stickers").assertIsNotSelected()
+        ui.onNodeWithTag("emoji-backspace").assertExists()
+        assertTrue(ui.onAllNodesWithText("轻点发送 · 长按预览").fetchSemanticsNodes().isEmpty())
+        shot("v214-emoji-page")
+        // Category strip scrolls horizontally without flipping the outer pager.
+        ui.onNodeWithTag("emoji-category-全部").performTouchInput{swipeLeft()}
+        ui.waitForIdle()
+        waitTag("emoji-grid")
+        ui.onNodeWithTag("tray-tab-emoji").assertIsSelected()
+        assertEquals("emoji",prefs.getString("tab",""))
+        // Swipe left: emoji (page 0) -> stickers (page 1).
+        ui.onNodeWithTag("emoji-grid").performTouchInput{swipeLeft()}
+        ui.waitUntil(5000){prefs.getString("tab","")=="stickers"}
+        waitTag("sticker-tray")
+        ui.onNodeWithTag("tray-tab-stickers").assertIsSelected()
+        ui.onNodeWithTag("tray-tab-emoji").assertIsNotSelected()
+        ui.onNodeWithText("轻点发送 · 长按预览").assertExists()
+        assertTrue(ui.onAllNodesWithTag("emoji-backspace").fetchSemanticsNodes().isEmpty())
+        shot("v214-sticker-page")
+        // Bottom tab click animates back to emoji and persists once settled.
+        ui.onNodeWithTag("tray-tab-emoji").performClick()
+        ui.waitUntil(5000){prefs.getString("tab","")=="emoji"}
+        waitTag("emoji-grid")
+        ui.onNodeWithTag("tray-tab-emoji").assertIsSelected()
+        // Reopening the tray restores the settled page from prefs.
+        ui.onNodeWithTag("chat-stickers").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("emoji-grid").fetchSemanticsNodes().isEmpty()}
+        ui.onNodeWithTag("chat-stickers").performClick()
+        waitTag("emoji-grid")
+        ui.onNodeWithTag("tray-tab-emoji").assertIsSelected()
+    }
+
     @Test fun cursorInsertionSelectionMovesAndWholeEmojiOverflowRejectionRespectDraftVersion(){
         app();openChat()
         ui.onNodeWithTag("message-input").performTextInput("你好")

@@ -5,6 +5,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,10 +108,18 @@ import kotlinx.coroutines.*
     val store=vm.processing.store
     val context=LocalContext.current
     val prefs=remember(context){context.getSharedPreferences("chat-emoji-tray",android.content.Context.MODE_PRIVATE)}
-    var tab by rememberSaveable{ mutableStateOf(prefs.getString("tab","stickers").takeIf{it=="emoji"||it=="stickers"}?:"stickers") }
+    val initialTab=remember(prefs){prefs.getString("tab","stickers").takeIf{it=="emoji"||it=="stickers"}?:"stickers"}
+    val pagerState=rememberPagerState(initialPage=if(initialTab=="emoji")0 else 1){2}
+    val scope=rememberCoroutineScope()
+    val tab=if(pagerState.currentPage==0)"emoji" else "stickers"
+    LaunchedEffect(pagerState.settledPage){
+        prefs.edit{putString("tab",if(pagerState.settledPage==0)"emoji" else "stickers")}
+    }
     var category by rememberSaveable{ mutableStateOf("全部") }
     var preview by remember { mutableStateOf<StickerEntry?>(null) }
-    fun selectTab(next:String){tab=next;prefs.edit{putString("tab",next)}}
+    fun selectTab(next:String){
+        scope.launch{pagerState.animateScrollToPage(if(next=="emoji")0 else 1)}
+    }
     val dark=Paper.luminance()<.5f
     val selectedBg=if(dark)Color(0xFF2B3A30) else Color(0xFFE7F0E8)
     val selectedFg=if(dark)Color(0xFF9ED0AC) else Color(0xFF3F6B4E)
@@ -119,8 +129,8 @@ import kotlinx.coroutines.*
     val gridState=rememberLazyGridState()
     LaunchedEffect(activeCategory){gridState.scrollToItem(0)}
     Column(Modifier.fillMaxWidth().height(height).background(Paper).testTag("chat-expression-tray")) {
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            if(tab=="emoji"){
+        HorizontalPager(state=pagerState,modifier=Modifier.fillMaxWidth().weight(1f)){page->
+            if(page==0){
                 Column(Modifier.fillMaxWidth().fillMaxSize().background(Paper).testTag("emoji-tray")) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=10.dp,vertical=6.dp),
                         horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
@@ -144,7 +154,7 @@ import kotlinx.coroutines.*
                         }
                     }
                 }
-            } else {
+            }else{
                 StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().fillMaxSize().background(Paper),
                     {vm.open("toolbox-stickers",role)},tap,{preview=it})
             }

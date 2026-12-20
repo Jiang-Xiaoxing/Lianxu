@@ -208,13 +208,24 @@ internal class RoleArchiveRepository(private val store:Store) {
             if(t["state"].asString=="COMPLETED"||!t["assistant_message_id"].isJsonNull){val a=t["assistant_message_id"].asLong;require(messages[a]?.get("mine")?.asLong==0L&&a>u&&assistants.add(a))}
             else require(t["assistant_message_id"].isJsonNull)
         }
-        fun source(ref:SourceRef,current:Boolean=false){val t=turns[ref.turnId]?:error("来源原话不在包内");require(ref.characterId==id&&ref.version>0&&ref.version<=t["source_revision"].asLong){"来源归属或版本无效"};if(current)require(t["state"].asString in setOf("COMPLETED","SUPERSEDED")&&ref.version==t["source_revision"].asLong&&listOfNotNull(ref.turnId,t["assistant_message_id"].takeUnless{it.isJsonNull}?.asLong).none{states[it]?.get("deleted")?.asLong==1L}){"有效来源已经变化"}}
+        fun source(ref:SourceRef,current:Boolean=false,side:String?=null){val t=turns[ref.turnId]?:error("来源原话不在包内");require(ref.characterId==id&&ref.version>0&&ref.version<=t["source_revision"].asLong){"来源归属或版本无效"};if(current){
+            val userMessageId=t["user_message_id"].asLong
+            val assistantId=t["assistant_message_id"].takeUnless{it.isJsonNull}?.asLong
+            val userDeleted=states[userMessageId]?.get("deleted")?.asLong==1L
+            val assistantDeleted=assistantId==null||states[assistantId]?.get("deleted")?.asLong==1L
+            val sideOk=when(side){
+                "assistant"->!assistantDeleted
+                "user","image"->!userDeleted
+                else->!userDeleted&&!assistantDeleted
+            }
+            require(t["state"].asString in setOf("COMPLETED","SUPERSEDED")&&ref.version==t["source_revision"].asLong&&sideOk){"有效来源已经变化"}
+        }}
         fun memory(raw:String,checkCurrent:Boolean=false):StoredMemory {RoleArchive.parse(raw.toByteArray());val m=StoredMemory.from(JSONObject(raw));require(m.friendId==id&&m.version>0&&m.text.length in 1..8000)
-            m.evidence.forEach{e->source(e.source,checkCurrent&&m.valid);require(e.side in setOf("user","assistant","image")&&e.quote.isNotBlank()&&e.quote in e.snapshot);java.time.ZoneId.of(e.zone)
+            m.evidence.forEach{e->source(e.source,checkCurrent&&m.valid,e.side);require(e.side in setOf("user","assistant","image")&&e.quote.isNotBlank()&&e.quote in e.snapshot);java.time.ZoneId.of(e.zone)
                 val t=turns.getValue(e.source.turnId)
                 if(e.side=="image"){
                     val proof=e.image?:error("图片证据缺少出处")
-                    source(proof.imageSource,checkCurrent&&m.valid)
+                    source(proof.imageSource,checkCurrent&&m.valid,"image")
                     val observation=imageRows.map{it.asJsonObject}.singleOrNull{it["id"].asString==proof.observationId}?:error("图片观察出处不在备份中，请使用完整备份")
                     require(observation["friend_id"].asString==id&&observation["message_id"].asLong==proof.imageSource.turnId&&observation["source_revision"].asLong==proof.imageSource.version&&observation["image_hash"].asString==proof.hash&&observation["question_message_id"].asLong==e.source.turnId&&observation["question_revision"].asLong==e.source.version&&observation["body"].asString==e.snapshot){"图片证据与观察不一致"}
                     require(e.sourceAt==messages.getValue(e.source.turnId)["created"].asLong&&e.zone==t["source_zone"].asString)

@@ -115,7 +115,6 @@ private val chatPurposeLabels = listOf(
     var thinkingMode by remember {mutableStateOf(ThinkingMode.DEFAULT)}
     var streamReplies by remember { mutableStateOf(true) }
     var thinkingCustom by remember {mutableStateOf("")}
-    var customOpen by remember {mutableStateOf(false)}
     var thinkingPair by remember { mutableStateOf<ThinkingPair?>(ThinkingPair()) }
     fun loadThinking(raw: String) {
         thinkingCustom = raw
@@ -164,9 +163,9 @@ private val chatPurposeLabels = listOf(
             if(directReturn)onBack() else screen="overview"
         } else onBack()
     }
-    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyRetainAllowed=false;keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft().withShortContext();resetThinking();loadThinking("");customOpen=false;query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
+    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyRetainAllowed=false;keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft().withShortContext();resetThinking();loadThinking("");query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
     fun sharedWithOtherPurposes(id:String)=saveForPurpose==ModelPurpose.CHAT&&state.purposes.any{(purpose,value)->purpose!=ModelPurpose.CHAT&&value==id}
-    fun edit(config:ModelConfig){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";keyRetainAllowed=true;embeddingEditor=ProviderCatalog.isEmbedding(config);original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config).withShortContext();key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.mode(config.thinkingMode);loadThinking(config.thinkingCustom);customOpen=config.thinkingCustom.isNotBlank();state.clearResult();screen="edit"
+    fun edit(config:ModelConfig){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";keyRetainAllowed=true;embeddingEditor=ProviderCatalog.isEmbedding(config);original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config).withShortContext();key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.mode(config.thinkingMode);loadThinking(config.thinkingCustom);state.clearResult();screen="edit"
         moreOpen = false
         keyDraft.invalidate()
         val ticket=keyDraft.ticket()
@@ -227,66 +226,21 @@ private val chatPurposeLabels = listOf(
         )
         if(saveForPurpose==ModelPurpose.CHAT&&!embeddingEditor)Text("这里只设置全局聊天。其他用途正在使用的配置可直接选用，但不能在这里修改或删除；可另加全局聊天配置。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("config-chat-context"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
         if(panel=="overview"){
-            if(saveForPurpose==null) SlidingPageTabs(tabs, listOf("聊天","向量","语音","画图"),
-                listOf("config-tab-chat","config-tab-embedding","config-tab-voice","config-tab-image"),
-                "config-tab-indicator", inactive = ConfigGreen, labelStyle = MaterialTheme.typography.labelMedium)
-            if(saveForPurpose!=null){
-                LazyColumn(Modifier.fillMaxSize().testTag("config-overview"),state=purposesScroll,contentPadding=PaddingValues(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
-                    if(state.status.isNotBlank())item("status"){Notice(state.status,state.statusError)}
-                    item("purposes"){PurposeSelection(state,only=saveForPurpose)}
-                    if(saveForPurpose==ModelPurpose.CHAT)item("add-chat"){
-                        ModelAddRow("添加聊天服务商","config-add"){add()}
-                    }
-                }
-            }else{
-            // 四个用途各占一个 tab，每个 tab 只列这个用途的服务商；互相不看对方的列表。
-            PageTabContent(tabs){panel->LazyColumn(Modifier.fillMaxSize().testTag("config-overview"),state=when(panel){0->servicesScroll;1->purposesScroll;2->voiceScroll;else->imageScroll},contentPadding=PaddingValues(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
-                if(state.status.isNotBlank())item("status"){Notice(state.status,state.statusError)}
-                when(panel){
-                0->{
-                    val rows=state.configs.filterNot(ProviderCatalog::isEmbedding)
-                    item("chat-label"){ModelSectionHeader("聊天模型","模型用途","config-purposes-link"){screen="purposes"}}
-                    if(rows.isEmpty())item("chat-empty"){Column(Modifier.fillMaxWidth().heightIn(min=180.dp).testTag("config-services-empty"),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                        ControlIcon("services",ConfigMuted,56.dp);Spacer(Modifier.height(16.dp))
-                        Text("还没有聊天服务",style=MaterialTheme.typography.titleMedium,color=ConfigMuted)
-                    }}
-                    item("chat-list"){ModelCard {
-                        rows.forEachIndexed{index,config->
-                            val roles = chatPurposeLabels.mapNotNull { (purpose, label) ->
-                                label.takeIf { state.purposes[purpose] == config.id &&
-                                    (purpose != ModelPurpose.AUX_VISION || state.auxiliaryVision) }
-                            }
-                            ChatModelServiceRow(config, state.tests[config.id]?.ok == true, roles) { edit(config) }
-                            if(index<rows.lastIndex)ModelCardDivider()
-                        }
-                        if(rows.isNotEmpty())ModelCardDivider()
-                        ModelAddRow("添加聊天服务商","config-add-chat"){add()}
-                    }}
-                }
-                1->{
-                    val rows=state.configs.filter(ProviderCatalog::isEmbedding)
-                    item("emb-list"){ModelCard {
-                        rows.forEachIndexed{index,config->
-                            ModelServiceRow(config,state.tests[config.id]?.ok==true,state.purposes[ModelPurpose.EMBEDDING]==config.id){edit(config)}
-                            if(index<rows.lastIndex)ModelCardDivider()
-                        }
-                        if(rows.isNotEmpty())ModelCardDivider()
-                        ModelAddRow("添加向量服务商","config-add-embedding"){add(true)}
-                    }}
-                    item("emb-hint"){Text("用于记住和回忆，不影响聊天。",Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
-                }
-                2->{
-                    voiceGuideNotice?.let { item("guide"){ VoiceGuideBanner(it,"voice-guide-banner") } }
-                    item("voice"){BreezeVoiceServiceSection { screen = "voice-studio" }}
-                }
-                else->{
-                    item("img-list"){ModelCard {
-                        ModelRowShell(icon="design", title="画图服务", value="尚未接入", tag="config-add-image"){imageNotice=true}
-                    }}
-                }
-                }
-            }}
-            }
+            ModelOverviewPanel(
+                saveForPurpose = saveForPurpose,
+                tabs = tabs,
+                purposesScroll = purposesScroll,
+                servicesScroll = servicesScroll,
+                voiceScroll = voiceScroll,
+                imageScroll = imageScroll,
+                state = state,
+                voiceGuideNotice = voiceGuideNotice,
+                onPurposes = { screen = "purposes" },
+                onAdd = { add(it) },
+                onEdit = { edit(it) },
+                onVoiceStudio = { screen = "voice-studio" },
+                onImageNotice = { imageNotice = true },
+            )
         }else if(panel=="purposes"){
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                 if(state.status.isNotBlank())Notice(state.status,state.statusError)
@@ -526,130 +480,20 @@ private val chatPurposeLabels = listOf(
                     val modes = ThinkingFields.options(draftNow)
                     val shownMode = ThinkingFields.effectiveMode(draftNow)
                     val issue = customIssue()
-                    val protocolNow = ChatWireProtocol.of(draftNow)
-                    val directCustom = modes.size <= 1
-                    val showCustom = directCustom || customOpen || (thinkingCustom.isNotBlank() && issue != null)
-                    ModelCard {
-                        Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).testTag("thinking-picker"),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (!directCustom) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        "思考方式",
-                                        Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = ConfigInk,
-                                    )
-                                    Box(
-                                        Modifier.clip(RoundedCornerShape(50))
-                                            .clickable(role = Role.Button) { customOpen = !customOpen }
-                                            .testTag("thinking-custom-toggle")
-                                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            if (showCustom) "收起自定义" else "自定义参数",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = ConfigGreen,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                                Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                        .background(ConfigBackground).padding(3.dp).selectableGroup(),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    modes.forEach { mode ->
-                                        val selected = shownMode == mode
-                                        val pillBg by animateColorAsState(
-                                            if (selected) Paper else Color.Transparent,
-                                            tween(160),
-                                            label = "思考档位底色",
-                                        )
-                                        val pillInk by animateColorAsState(
-                                            if (selected) ConfigInk else ConfigMuted,
-                                            tween(150),
-                                            label = "思考档位文字",
-                                        )
-                                        Box(
-                                            Modifier.weight(1f).heightIn(min = 38.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(pillBg)
-                                                .selectable(selected, role = Role.RadioButton) {
-                                                    thinkingMode = mode; changed()
-                                                }.testTag("thinking-${mode.key}")
-                                                .padding(horizontal = 2.dp, vertical = 6.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                thinkingTrackLabel(mode),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = pillInk,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    ThinkingFields.describe(draftNow),
-                                    Modifier.testTag("thinking-note"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ConfigMuted,
-                                )
-                                AnimatedVisibility(showCustom) {
-                                    Column(
-                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                            .background(ConfigBackground).padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        CustomThinkingEditor(
-                                            raw = thinkingCustom,
-                                            pair = thinkingPair,
-                                            error = issue,
-                                            protocol = protocolNow,
-                                            inlineMode = false,
-                                        ) { raw, pair ->
-                                            thinkingCustom = raw
-                                            thinkingPair = pair
-                                            changed()
-                                        }
-                                    }
-                                }
-                            } else {
-                                CustomThinkingEditor(
-                                    raw = thinkingCustom,
-                                    pair = thinkingPair,
-                                    error = issue,
-                                    protocol = protocolNow,
-                                    inlineMode = true,
-                                ) { raw, pair ->
-                                    thinkingCustom = raw
-                                    thinkingPair = pair
-                                    changed()
-                                }
-                                val noteText = ThinkingFields.describe(draftNow)
-                                if (noteText.isNotBlank()) {
-                                    Text(
-                                        noteText,
-                                        Modifier.testTag("thinking-note"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ConfigMuted,
-                                    )
-                                }
-                            }
-                        }
-                        ModelCardDivider()
-                        ReplyModeRow(streamReplies) { next -> if (next != streamReplies) { streamReplies = next; changed() } }
-                    }
+                    ThinkingConfigCard(
+                        configKey = draftId,
+                        draft = draftNow,
+                        modes = modes,
+                        shownMode = shownMode,
+                        issue = issue,
+                        protocol = ChatWireProtocol.of(draftNow),
+                        thinkingCustom = thinkingCustom,
+                        thinkingPair = thinkingPair,
+                        streamReplies = streamReplies,
+                        onModeChange = { thinkingMode = it; changed() },
+                        onCustomChange = { raw, pair -> thinkingCustom = raw; thinkingPair = pair; changed() },
+                        onStreamChange = { streamReplies = it; changed() },
+                    )
                 }
 
                 // 卡片 3：测试连接 + 高级设置（仅聊天模型显示，纯 Token 上限，内部同样无框）
@@ -738,65 +582,16 @@ private val chatPurposeLabels = listOf(
                             }
                         }
                         AnimatedVisibility(advanced) {
-                            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                                ModelCardDivider()
-                                ConfigTokenRow(
-                                    "上下文容量",
-                                    budgets.context,
-                                    { if (it.length <= 16) { budgets = budgets.manual(context = it); changed() } },
-                                    "config-context",
-                                    KeyboardType.Ascii,
-                                )
-                                if (ContextSize.parse(budgets.context) == null) {
-                                    Text(
-                                        "请输入 4096 到 2000000 之间的容量，如 512K。",
-                                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp).testTag("config-context-error"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ConfigErrorColor,
-                                    )
-                                }
-                                ModelCardDivider()
-                                ConfigTokenRow(
-                                    "聊天生成上限",
-                                    budgets.chat,
-                                    { budgets = budgets.manual(chat = it.filter(Char::isDigit).take(6)); changed() },
-                                    "config-output",
-                                )
-                                ModelCardDivider()
-                                ConfigTokenRow(
-                                    "记忆生成上限",
-                                    budgets.memory,
-                                    { budgets = budgets.manual(memory = it.filter(Char::isDigit).take(6)); changed() },
-                                    "config-memory-output",
-                                    hint = "填 0 沿用聊天上限",
-                                )
-                                val known = ModelTokenPolicy.capability(provider, base, model)
-                                val catalogEntry = state.catalogEntry(provider, base, model)
-                                val catalogDefaults = catalogEntry?.suggestedDefaults()
-                                if (known != null || catalogDefaults != null) {
-                                    ModelCardDivider()
-                                    val knownText = if (known != null) {
-                                        "已核对：上下文 ${known.context}，生成最多 ${known.maxOutput}。" +
-                                            (if (known.reasoning) "当前模型默认推理，推理与正文共用额度。" else "当前模型为非推理模型。")
-                                    } else {
-                                        "目录建议：上下文 ${catalogDefaults!!.context}，生成最多 ${catalogDefaults.chat}。"
-                                    }
-                                    Column(
-                                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(knownText, Modifier.testTag("config-budget-known"), style = MaterialTheme.typography.bodySmall, color = ConfigMuted)
-                                        SoftTextButton(
-                                            onClick = {
-                                                budgets = budgets.apply(provider, base, model, catalogEntry).withShortContext().copy(automatic = false)
-                                                changed()
-                                            },
-                                            enabled = !state.busy,
-                                            modifier = Modifier.testTag("config-budget-apply"),
-                                        ) { Text("使用模型建议（仅填入草稿）") }
-                                    }
-                                }
-                            }
+                            BudgetAdvancedPanel(
+                                budgets = budgets,
+                                onBudgets = { budgets = it },
+                                provider = provider,
+                                base = base,
+                                model = model,
+                                catalogEntry = state.catalogEntry(provider, base, model),
+                                busy = state.busy,
+                                onChanged = { changed() },
+                            )
                         }
                     }
                 }
@@ -818,6 +613,310 @@ private val chatPurposeLabels = listOf(
     deleting?.let{config->AlertDialog(onDismissRequest={deleting=null},title={Text("删除这份配置？")},text={Text("同时清除保存的密钥。聊天记录不受影响。")},confirmButton={SoftTextButton(onClick={state.delete(config);deleting=null;key="";reveal=false;screen="overview"}){Text("确认删除")}},dismissButton={SoftTextButton(onClick={deleting=null}){Text("取消")}})}
 }
 
+
+@Composable
+private fun ModelOverviewPanel(
+    saveForPurpose: ModelPurpose?,
+    tabs: PageTabs,
+    purposesScroll: androidx.compose.foundation.lazy.LazyListState,
+    servicesScroll: androidx.compose.foundation.lazy.LazyListState,
+    voiceScroll: androidx.compose.foundation.lazy.LazyListState,
+    imageScroll: androidx.compose.foundation.lazy.LazyListState,
+    state: ModelConfigState,
+    voiceGuideNotice: String?,
+    onPurposes: () -> Unit,
+    onAdd: (Boolean) -> Unit,
+    onEdit: (ModelConfig) -> Unit,
+    onVoiceStudio: () -> Unit,
+    onImageNotice: () -> Unit,
+) {
+    if (saveForPurpose == null) SlidingPageTabs(tabs, listOf("聊天", "向量", "语音", "画图"),
+        listOf("config-tab-chat", "config-tab-embedding", "config-tab-voice", "config-tab-image"),
+        "config-tab-indicator", inactive = ConfigGreen, labelStyle = MaterialTheme.typography.labelMedium)
+    if (saveForPurpose != null) {
+        LazyColumn(Modifier.fillMaxSize().testTag("config-overview"), state = purposesScroll, contentPadding = PaddingValues(UiSpace.page), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (state.status.isNotBlank()) item("status") { Notice(state.status, state.statusError) }
+            item("purposes") { PurposeSelection(state, only = saveForPurpose) }
+            if (saveForPurpose == ModelPurpose.CHAT) item("add-chat") {
+                ModelAddRow("添加聊天服务商", "config-add") { onAdd(false) }
+            }
+        }
+    } else {
+        // 四个用途各占一个 tab，每个 tab 只列这个用途的服务商；互相不看对方的列表。
+        PageTabContent(tabs) { tab ->
+            LazyColumn(Modifier.fillMaxSize().testTag("config-overview"), state = when (tab) { 0 -> servicesScroll; 1 -> purposesScroll; 2 -> voiceScroll; else -> imageScroll }, contentPadding = PaddingValues(UiSpace.page), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (state.status.isNotBlank()) item("status") { Notice(state.status, state.statusError) }
+                when (tab) {
+                    0 -> {
+                        val rows = state.configs.filterNot(ProviderCatalog::isEmbedding)
+                        item("chat-label") { ModelSectionHeader("聊天模型", "模型用途", "config-purposes-link") { onPurposes() } }
+                        if (rows.isEmpty()) item("chat-empty") {
+                            Column(Modifier.fillMaxWidth().heightIn(min = 180.dp).testTag("config-services-empty"), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                ControlIcon("services", ConfigMuted, 56.dp); Spacer(Modifier.height(16.dp))
+                                Text("还没有聊天服务", style = MaterialTheme.typography.titleMedium, color = ConfigMuted)
+                            }
+                        }
+                        item("chat-list") {
+                            ModelCard {
+                                rows.forEachIndexed { index, config ->
+                                    val roles = chatPurposeLabels.mapNotNull { (purpose, label) ->
+                                        label.takeIf {
+                                            state.purposes[purpose] == config.id &&
+                                                (purpose != ModelPurpose.AUX_VISION || state.auxiliaryVision)
+                                        }
+                                    }
+                                    ChatModelServiceRow(config, state.tests[config.id]?.ok == true, roles) { onEdit(config) }
+                                    if (index < rows.lastIndex) ModelCardDivider()
+                                }
+                                if (rows.isNotEmpty()) ModelCardDivider()
+                                ModelAddRow("添加聊天服务商", "config-add-chat") { onAdd(false) }
+                            }
+                        }
+                    }
+                    1 -> {
+                        val rows = state.configs.filter(ProviderCatalog::isEmbedding)
+                        item("emb-list") {
+                            ModelCard {
+                                rows.forEachIndexed { index, config ->
+                                    ModelServiceRow(config, state.tests[config.id]?.ok == true, state.purposes[ModelPurpose.EMBEDDING] == config.id) { onEdit(config) }
+                                    if (index < rows.lastIndex) ModelCardDivider()
+                                }
+                                if (rows.isNotEmpty()) ModelCardDivider()
+                                ModelAddRow("添加向量服务商", "config-add-embedding") { onAdd(true) }
+                            }
+                        }
+                        item("emb-hint") { Text("用于记住和回忆，不影响聊天。", Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = ConfigMuted) }
+                    }
+                    2 -> {
+                        voiceGuideNotice?.let { item("guide") { VoiceGuideBanner(it, "voice-guide-banner") } }
+                        item("voice") { BreezeVoiceServiceSection { onVoiceStudio() } }
+                    }
+                    else -> {
+                        item("img-list") {
+                            ModelCard {
+                                ModelRowShell(icon = "design", title = "画图服务", value = "尚未接入", tag = "config-add-image") { onImageNotice() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetAdvancedPanel(
+    budgets: ModelBudgetDraft,
+    onBudgets: (ModelBudgetDraft) -> Unit,
+    provider: String,
+    base: String,
+    model: String,
+    catalogEntry: ModelDirectoryEntry?,
+    busy: Boolean,
+    onChanged: () -> Unit,
+) {
+    val known = ModelTokenPolicy.capability(provider, base, model)
+    val recommendation = catalogEntry?.suggestedDefaults() ?: known?.let {
+        ModelTokenDefaults(
+            minOf(ModelTokenPolicy.DEFAULT_CONTEXT, it.context),
+            minOf(ModelTokenPolicy.DEFAULT_CHAT, it.maxOutput),
+            minOf(ModelTokenPolicy.DEFAULT_MEMORY, it.maxOutput),
+        )
+    }
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        ModelCardDivider()
+        ConfigTokenRow(
+            "上下文容量",
+            budgets.context,
+            { if (it.length <= 16) { onBudgets(budgets.manual(context = it)); onChanged() } },
+            "config-context",
+            KeyboardType.Ascii,
+        )
+        if (ContextSize.parse(budgets.context) == null) {
+            Text(
+                "请输入 4096 到 2000000 之间的容量，如 512K。",
+                Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp).testTag("config-context-error"),
+                style = MaterialTheme.typography.bodySmall,
+                color = ConfigErrorColor,
+            )
+        }
+        ModelCardDivider()
+        ConfigTokenRow(
+            "聊天生成上限",
+            budgets.chat,
+            { onBudgets(budgets.manual(chat = it.filter(Char::isDigit).take(6))); onChanged() },
+            "config-output",
+        )
+        ModelCardDivider()
+        ConfigTokenRow(
+            "记忆生成上限",
+            budgets.memory,
+            { onBudgets(budgets.manual(memory = it.filter(Char::isDigit).take(6))); onChanged() },
+            "config-memory-output",
+            hint = "填 0 沿用聊天上限",
+        )
+        if (recommendation != null) {
+            ModelCardDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "推荐 ${ContextSize.label(recommendation.context.toString())} / ${recommendation.chat}",
+                    Modifier.weight(1f).testTag("config-budget-known"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ConfigMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SoftChip("一键填入", "config-budget-apply", enabled = !busy) {
+                    val applied = budgets.apply(provider, base, model, catalogEntry)
+                    onBudgets(applied.copy(context = ContextSize.label(applied.context)).copy(automatic = false))
+                    onChanged()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingConfigCard(
+    configKey: String,
+    draft: ModelConfig,
+    modes: List<ThinkingMode>,
+    shownMode: ThinkingMode,
+    issue: String?,
+    protocol: ChatWireProtocol,
+    thinkingCustom: String,
+    thinkingPair: ThinkingPair?,
+    streamReplies: Boolean,
+    onModeChange: (ThinkingMode) -> Unit,
+    onCustomChange: (String, ThinkingPair?) -> Unit,
+    onStreamChange: (Boolean) -> Unit,
+) {
+    var customOpen by remember(configKey) { mutableStateOf(thinkingCustom.isNotBlank()) }
+    var thinkingHelp by remember(configKey) { mutableStateOf(false) }
+    val directCustom = modes.size <= 1
+    val showCustom = directCustom || customOpen || (thinkingCustom.isNotBlank() && issue != null)
+    ModelCard {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).testTag("thinking-picker"),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!directCustom) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button, onClickLabel = if (thinkingHelp) "收起说明" else "查看说明") { thinkingHelp = !thinkingHelp }
+                            .testTag("thinking-info"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "思考方式",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = ConfigInk,
+                        )
+                        ControlIcon("info", ConfigMuted, 16.dp)
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .clickable(role = Role.Button) { customOpen = !customOpen }
+                            .testTag("thinking-custom-toggle")
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (showCustom) "收起自定义" else "自定义参数",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ConfigGreen,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                AnimatedVisibility(thinkingHelp) {
+                    Text(
+                        ThinkingFields.describe(draft),
+                        Modifier.testTag("thinking-note"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ConfigMuted,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(ConfigBackground).padding(3.dp).selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    modes.forEach { mode ->
+                        val selected = shownMode == mode
+                        val pillBg by animateColorAsState(
+                            if (selected) Paper else Color.Transparent,
+                            tween(160),
+                            label = "思考档位底色",
+                        )
+                        val pillInk by animateColorAsState(
+                            if (selected) ConfigInk else ConfigMuted,
+                            tween(150),
+                            label = "思考档位文字",
+                        )
+                        Box(
+                            Modifier.weight(1f).heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(pillBg)
+                                .selectable(selected, role = Role.RadioButton) {
+                                    onModeChange(mode)
+                                }.testTag("thinking-${mode.key}")
+                                .padding(horizontal = 2.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                thinkingTrackLabel(mode),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = pillInk,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                AnimatedVisibility(showCustom) {
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(ConfigBackground).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CustomThinkingEditor(
+                            raw = thinkingCustom,
+                            pair = thinkingPair,
+                            error = issue,
+                            protocol = protocol,
+                            inlineMode = false,
+                        ) { raw, pair -> onCustomChange(raw, pair) }
+                    }
+                }
+            } else {
+                CustomThinkingEditor(
+                    raw = thinkingCustom,
+                    pair = thinkingPair,
+                    error = issue,
+                    protocol = protocol,
+                    inlineMode = true,
+                    description = ThinkingFields.describe(draft),
+                    helpExpanded = thinkingHelp,
+                    onToggleHelp = { thinkingHelp = !thinkingHelp },
+                ) { raw, pair -> onCustomChange(raw, pair) }
+            }
+        }
+        ModelCardDivider()
+        ReplyModeRow(streamReplies) { next -> if (next != streamReplies) onStreamChange(next) }
+    }
+}
 
 // Keep the editor and advanced fields in separate DEX methods from the navigation branches.
 @Composable
@@ -913,6 +1012,9 @@ private fun CustomThinkingEditor(
     error: String?,
     protocol: ChatWireProtocol,
     inlineMode: Boolean,
+    description: String = "",
+    helpExpanded: Boolean = false,
+    onToggleHelp: () -> Unit = {},
     update: (String, ThinkingPair?) -> Unit,
 ) {
     val recovered = remember(raw) { ThinkingPair.from(raw) }
@@ -923,13 +1025,31 @@ private fun CustomThinkingEditor(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            if (inlineMode) "思考方式" else "推理参数",
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = ConfigInk,
-        )
+        if (inlineMode) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = if (helpExpanded) "收起说明" else "查看说明") { onToggleHelp() }
+                    .testTag("thinking-info"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "思考方式",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = ConfigInk,
+                )
+                ControlIcon("info", ConfigMuted, 16.dp)
+            }
+        } else {
+            Text(
+                "推理参数",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = ConfigInk,
+            )
+        }
         if (hasContent) {
             Box(
                 Modifier.clip(RoundedCornerShape(50))
@@ -958,11 +1078,14 @@ private fun CustomThinkingEditor(
         }
     }
     if (inlineMode) {
-        Text(
-            "留空按模型默认；点常用写法一键填入（可直接改值）：",
-            style = MaterialTheme.typography.bodySmall,
-            color = ConfigMuted,
-        )
+        AnimatedVisibility(helpExpanded) {
+            Text(
+                description,
+                Modifier.testTag("thinking-note"),
+                style = MaterialTheme.typography.bodySmall,
+                color = ConfigMuted,
+            )
+        }
     }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1006,19 +1129,23 @@ private fun CustomThinkingEditor(
         )
     } else {
         fun change(next: ThinkingPair) { update(next.encode().orEmpty(), next) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            ThinkingUnderlineField(
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(13.dp)).background(ConfigBackground).testTag("thinking-pair"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ThinkingSoftField(
                 label = "字段名",
                 value = pair.name,
-                placeholder = templates.firstOrNull()?.field?.let { "如 $it" } ?: "字段名",
+                placeholder = "留空按默认",
                 tag = "thinking-field",
                 modifier = Modifier.weight(1.45f),
                 onChange = { if (it.length <= 4000) change(pair.copy(name = it)) },
             )
-            ThinkingUnderlineField(
+            Box(Modifier.width(1.dp).fillMaxHeight().background(ConfigLine).testTag("thinking-pair-divider"))
+            ThinkingSoftField(
                 label = "值",
                 value = pair.value,
-                placeholder = templates.firstOrNull()?.value?.let { "如 $it" } ?: "值",
+                placeholder = "如 high",
                 tag = "thinking-value",
                 modifier = Modifier.weight(0.85f),
                 onChange = { if (it.length <= 4000) change(pair.copy(value = it)) },
@@ -1034,7 +1161,7 @@ private fun CustomThinkingEditor(
 }
 
 @Composable
-private fun ThinkingUnderlineField(
+private fun ThinkingSoftField(
     label: String,
     value: String,
     placeholder: String,
@@ -1042,8 +1169,7 @@ private fun ThinkingUnderlineField(
     modifier: Modifier = Modifier,
     onChange: (String) -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = ConfigMuted)
         BasicTextField(
             value = value,
@@ -1056,8 +1182,7 @@ private fun ThinkingUnderlineField(
             ),
             cursorBrush = SolidColor(ConfigGreen),
             modifier = Modifier.fillMaxWidth()
-                .heightIn(min = 28.dp)
-                .onFocusChanged { focused = it.isFocused }
+                .heightIn(min = 24.dp)
                 .testTag(tag)
                 .semantics { contentDescription = label },
             decorationBox = { inner ->
@@ -1074,10 +1199,6 @@ private fun ThinkingUnderlineField(
                     inner()
                 }
             },
-        )
-        HorizontalDivider(
-            thickness = if (focused) 1.5.dp else 1.dp,
-            color = if (focused) ConfigGreen.copy(alpha = .7f) else ConfigLine,
         )
     }
 }

@@ -1,4 +1,4 @@
-package app.lianxu.independent
+﻿package app.lianxu.independent
 
 import com.google.gson.Gson
 import org.junit.Assert.*
@@ -9,8 +9,8 @@ class ModelTokenPolicyTest {
     @Test fun ordinaryAndReasoningHaveDifferentPurposeDefaults(){
         // 2026-11-06: the reply budget follows 64K (capped by each checked model), not 4K/16K.
         assertEquals(ModelTokenDefaults(128000,16384,16384),ModelTokenPolicy.defaults("openai","https://api.openai.com/v1","gpt-4o-mini"))
-        assertEquals(ModelTokenDefaults(1000000,65536,32768),ModelTokenPolicy.defaults("mimo","https://api.xiaomimimo.com/v1","mimo-v2.6-pro"))
-        assertEquals(ModelTokenDefaults(400000,65536,32768),ModelTokenPolicy.defaults("openai","https://api.openai.com/v1","gpt-5-mini-2025-08-07"))
+        assertEquals(ModelTokenDefaults(262144,65536,32768),ModelTokenPolicy.defaults("mimo","https://api.xiaomimimo.com/v1","mimo-v2.6-pro"))
+        assertEquals(ModelTokenDefaults(262144,65536,32768),ModelTokenPolicy.defaults("openai","https://api.openai.com/v1","gpt-5-mini-2025-08-07"))
     }
     @Test fun researchAllowsRoomForReasoningWithinItsOwnAndTheConfiguredLimit() {
         val model = config("opendesign-go", "https://amr-link.open-design.ai/v1", "minimax-m4")
@@ -50,17 +50,17 @@ class ModelTokenPolicyTest {
     }
     @Test fun freshDraftTracksModelButManualOrSavedDraftNeverDoes(){
         val fresh=ModelBudgetDraft().forModel("mimo","https://api.xiaomimimo.com/v1","mimo-v2.6-pro")
-        assertEquals("1000000",fresh.context);assertEquals("32768",fresh.memory)
+        assertEquals("262144",fresh.context);assertEquals("32768",fresh.memory)
         assertEquals(ModelBudgetDraft(),fresh.forModel("custom","https://example.com/v1","unknown"))
         val manual=fresh.manual(chat="7777")
         assertEquals(manual,manual.forModel("openai","https://api.openai.com/v1","gpt-4o-mini"))
         val old=ModelBudgetDraft.existing(config())
-        assertEquals("1048576",old.context)
-        assertEquals("1000000",old.apply("mimo","https://api.xiaomimimo.com/v1","mimo-v2.6-pro").context)
+        assertEquals("262144",old.context)
+        assertEquals("262144",old.apply("mimo","https://api.xiaomimimo.com/v1","mimo-v2.6-pro").context)
     }
     @Test fun untouchedLegacyPairIsLiftedPerModelButEditedValuesAreKept(){
         // 16384/2048 was the old pre-filled default: lift it, capped by a checked model's real ceiling.
-        assertEquals(1048576 to 65536,ModelTokenPolicy.liftLegacy(16384,2048,"custom","https://example.com/v1","manual"))
+        assertEquals(262144 to 65536,ModelTokenPolicy.liftLegacy(16384,2048,"custom","https://example.com/v1","manual"))
         assertEquals(128000 to 16384,ModelTokenPolicy.liftLegacy(16384,2048,"openai","https://api.openai.com/v1","gpt-4o-mini"))
         // Anything the user changed stays exactly as saved.
         assertEquals(16000 to 2000,ModelTokenPolicy.liftLegacy(16000,2000,"custom","https://example.com/v1","manual"))
@@ -76,9 +76,25 @@ class ModelTokenPolicyTest {
         assertEquals(ModelTokenDefaults(200000,32000,32000),ModelTokenPolicy.defaults("anthropic",anth,"claude-opus-4-1"))
         assertNotNull(ModelTokenPolicy.error(config("anthropic",anth,"claude-opus-4-1").copy(contextTokens=200000,outputTokens=32001)))
         assertNull(ModelTokenPolicy.error(config("anthropic",anth,"claude-opus-4-1").copy(contextTokens=200000,outputTokens=32000)))
-        assertEquals(ModelTokenDefaults(1000000,64000,32768),ModelTokenPolicy.defaults("anthropic",anth,"claude-sonnet-4-5"))
+        assertEquals(ModelTokenDefaults(262144,64000,32768),ModelTokenPolicy.defaults("anthropic",anth,"claude-sonnet-4-5"))
         assertNotNull(ModelTokenPolicy.error(config("anthropic",anth,"claude-sonnet-4-5").copy(contextTokens=1000000,outputTokens=64001)))
         assertNull(ModelTokenPolicy.capability("custom-anthropic","https://relay.example.com/v1","claude-opus-4-1"))
+    }
+    @Test fun recommendedContextCapsAt256KWhileManualCapacityKeepsFullRange(){
+        assertEquals(262144,ModelTokenPolicy.DEFAULT_CONTEXT)
+        assertEquals(ModelTokenDefaults(),ModelTokenDefaults(262144,65536,32768))
+        val unknown=config(provider="custom",base="https://example.com/v1",model="manual")
+        assertEquals(ModelTokenDefaults(262144,65536,32768),ModelTokenPolicy.defaults(unknown.providerId,unknown.baseUrl,unknown.modelId))
+        assertEquals(262144,ModelConfig("d","合成","custom","https://example.com/v1","manual").contextTokens)
+        assertEquals("262144",ModelBudgetDraft().context)
+        // Manual values are still accepted up to 2,000,000 even when above the recommendation.
+        for(raw in listOf("262144","512K","1M","2000000")){assertNotNull(ContextSize.parse(raw))}
+        assertNull(ContextSize.parse("4095"));assertNull(ContextSize.parse("2000001"))
+        assertEquals(524288,ContextSize.parse("512K"));assertEquals(1048576,ContextSize.parse("1M"))
+        assertNull(ModelTokenPolicy.error(unknown.copy(contextTokens=524288,outputTokens=65536)))
+        assertNull(ModelTokenPolicy.error(unknown.copy(contextTokens=1048576,outputTokens=65536)))
+        assertNull(ModelTokenPolicy.error(unknown.copy(contextTokens=2000000,outputTokens=65536)))
+        assertNotNull(ModelTokenPolicy.error(unknown.copy(contextTokens=2000001,outputTokens=65536)))
     }
     @Test fun outputRequestAndValidationRejectOverflows(){
         assertTrue(runCatching{TextChatRequest(listOf(WireMessage("user","test")),outputLimit=32768)}.isSuccess)

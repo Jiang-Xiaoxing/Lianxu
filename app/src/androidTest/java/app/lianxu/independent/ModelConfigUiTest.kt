@@ -127,12 +127,16 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("thinking-tpl-effort").assertExists()
         ui.onNodeWithTag("thinking-tpl-enable").assertExists()
         ui.onNodeWithTag("thinking-tpl-thinking").assertExists()
+        ui.onNodeWithTag("thinking-note").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-info").performScrollTo().assertHasClickAction().performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextContains("原档位不适用", substring = true)
         ui.onNodeWithTag("thinking-note").assertTextContains("未提供推理强度调节", substring = true)
         ui.onNodeWithTag("config-save").performClick()
         ui.waitUntil(10000) { state.configs.any { it.id == "thinking-fixture" && it.thinkingMode == "default" } && !state.saving }
         edit("thinking-fixture")
         ui.onNodeWithTag("thinking-field").assertExists()
+        ui.onNodeWithTag("thinking-note").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-info").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals(
             "该模型在此接口未提供推理强度调节，请求里不写思考参数，使用服务默认。")
         thinkingShot("opendesign-mimo-default")
@@ -153,6 +157,7 @@ class ModelConfigUiTest {
         thinkingShot("opendesign-minimax-rail")
         ui.onNodeWithTag("thinking-medium").performClick()
         ui.onNodeWithTag("thinking-medium").assertIsSelected()
+        ui.onNodeWithTag("thinking-info").performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 reasoning_effort=medium。")
         thinkingShot("opendesign-minimax-medium")
         ui.onNodeWithTag("config-name").performScrollTo()
@@ -192,6 +197,7 @@ class ModelConfigUiTest {
         thinkingShot("mimo-direct-rail")
         ui.onNodeWithTag("thinking-on").performClick()
         ui.onNodeWithTag("thinking-on").assertIsSelected()
+        ui.onNodeWithTag("thinking-info").performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 thinking={type:enabled}。")
         thinkingShot("mimo-direct-on")
         assertEquals(0, client.calls.get() + chat.calls.get())
@@ -286,7 +292,10 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-context").performScrollTo().assertTextContains("64K",substring=true)
         ui.onNodeWithTag("config-output").performScrollTo().assertTextContains("3333",substring=true)
         ui.onNodeWithTag("config-memory-output").performScrollTo().assertTextContains("3333",substring=true)
-        ui.onNodeWithTag("config-budget-apply").performScrollTo().performClick()
+        ui.onNodeWithTag("config-budget-known").performScrollTo().assertTextEquals("推荐 256K / 65536")
+        screen("v214-budget-recommendation")
+        ui.onNodeWithTag("config-budget-apply").performScrollTo().assertTextEquals("一键填入").performClick()
+        ui.onNodeWithTag("config-context").performScrollTo().assertTextContains("256K",substring=true)
         ui.onNodeWithTag("config-output").performScrollTo().assertTextContains("65536",substring=true)
         ui.onNodeWithTag("config-memory-output").performScrollTo().assertTextContains("32768",substring=true)
         assertEquals(c,vault.list().single{it.id==c.id});back()
@@ -294,20 +303,20 @@ class ModelConfigUiTest {
         edit(c.id);ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
         ui.onNodeWithTag("config-budget-apply").performScrollTo().performClick();ui.onNodeWithTag("config-save").performClick();waitSaved(3)
         val saved=vault.list().single{it.id==c.id}
-        assertEquals(1000000,saved.contextTokens);assertEquals(65536,saved.outputTokens);assertEquals(32768,saved.memoryOutputTokens);assertEquals(0,client.calls.get())
+        assertEquals(262144,saved.contextTokens);assertEquals(65536,saved.outputTokens);assertEquals(32768,saved.memoryOutputTokens);assertEquals(0,client.calls.get())
     }
     @Test fun newModelDefaultsRespectManualBudgetsAndNextNewDraftStartsClean(){
         ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("mimo");ui.onNodeWithTag("provider-mimo").performClick()
         ui.onNodeWithTag("config-model").performScrollTo().performTextInput("mimo-v2.6-pro");hideKeyboard()
         ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
-        ui.onNodeWithTag("config-context").performScrollTo().assertTextContains("1000000",substring=true)
+        ui.onNodeWithTag("config-context").performScrollTo().assertTextContains("256K",substring=true)
         ui.onNodeWithTag("config-output").performScrollTo().performTextReplacement("7777");hideKeyboard()
         ui.onNodeWithTag("config-model").performScrollTo().performTextReplacement("unknown-manual-model");hideKeyboard()
         ui.onNodeWithTag("config-output").performScrollTo().assertTextContains("7777",substring=true)
         ui.onNodeWithTag("config-budget-unknown").assertDoesNotExist();ui.onNodeWithTag("config-budget-apply").assertDoesNotExist()
         back();ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("mimo");ui.onNodeWithTag("provider-mimo").performClick()
         ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
-        ui.onNodeWithTag("config-context").performScrollTo().assertTextContains("1M",substring=true)
+        ui.onNodeWithTag("config-context").performScrollTo().assertTextContains("256K",substring=true)
         ui.onNodeWithTag("config-output").performScrollTo().assertTextContains("65536",substring=true)
         assertEquals(2,vault.list().size);assertEquals(0,client.calls.get())
     }
@@ -507,6 +516,44 @@ class ModelConfigUiTest {
         edit("ui-b")
         ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
         context.performScrollTo().assertTextContains("512K")
+        context.performScrollTo().performTextReplacement("1M")
+        hideKeyboard()
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) { vault.list().single { it.id == "ui-b" }.contextTokens == 1048576 && !state.saving }
+        edit("ui-b")
+        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        context.performScrollTo().assertTextContains("1M")
+    }
+
+    @Test fun thinkingInfoExpandsInPlaceAndCustomPairUsesOneSoftBar(){
+        editThinkingConfig("custom", "fixture")
+        ui.onNodeWithTag("thinking-picker").performScrollTo()
+        ui.onNodeWithTag("thinking-note").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-info").assertHasClickAction().performClick()
+        ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals(
+            "此模型或地址的推理参数尚未适配，请求里不写思考参数，使用服务默认。")
+        screen("v214-thinking-info-expanded")
+        ui.onNodeWithTag("thinking-info").performClick()
+        ui.onNodeWithTag("thinking-note").assertDoesNotExist()
+        val field=ui.onNodeWithTag("thinking-field").performScrollTo()
+        val value=ui.onNodeWithTag("thinking-value")
+        field.assertContentDescriptionEquals("字段名")
+        value.assertContentDescriptionEquals("值")
+        ui.onNodeWithText("留空按默认").assertExists()
+        ui.onNodeWithText("如 high").assertExists()
+        ui.onNodeWithTag("thinking-pair").assertExists()
+        ui.onNodeWithTag("thinking-pair-divider").assertExists()
+        val left=field.fetchSemanticsNode().boundsInRoot
+        val right=value.fetchSemanticsNode().boundsInRoot
+        assertTrue("two fields must sit on one horizontal row",kotlin.math.abs(left.top-right.top)<24f)
+        assertTrue("field column should be wider than value column",left.width>right.width)
+        ui.onNodeWithTag("thinking-tpl-effort").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-note").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-custom-clear").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-field").assertExists()
+        ui.onNodeWithText("留空按默认").assertExists()
+        ui.onNodeWithText("如 high").assertExists()
+        screen("v214-thinking-soft-bar")
     }
 
     @Test fun overviewShowsLastTestAndResetsToUntestedWhenModelOrKeyChanges(){

@@ -222,6 +222,7 @@ class Batch2ScreenshotsTest {
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("reasoning_effort")
         ui.onNodeWithTag("thinking-value").performScrollTo().performTextReplacement("low")
         hideKeyboard()
+        ui.onNodeWithTag("thinking-info").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo()
         // Move the section toward the center so the expanded editor sits fully above the navigation bar.
         ui.onNodeWithTag("config-editor").performTouchInput{swipeUp(startY=height*.72f,endY=height*.58f,durationMillis=250)}
