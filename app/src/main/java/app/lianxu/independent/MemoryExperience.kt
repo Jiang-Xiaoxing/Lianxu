@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -352,266 +354,39 @@ internal class MemoryNavigation(
                 onDelete={deleting=detail}
             )
         }else if(detail!=null){
-            val similarHits by produceState<List<SimilarMemoryHit>>(emptyList(),detail.id,detail.version,detail.text,vectorState?.configured,vectorState?.indexed){
-                value=runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,detail)}}.getOrDefault(emptyList())
-            }
-            Column(Modifier.fillMaxSize().padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)){
-                    Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
-                        Column(Modifier.fillMaxWidth().padding(22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                            Text(detail.text,style=MaterialTheme.typography.titleLarge)
-                            Text(when{
-                                detail.manual&&detail.evidence.isEmpty()->"我亲手写的"
-                                detail.evidence.isNotEmpty()&&detail.manual->"${friend.name}从聊天里记下的 · 已人工确认保护"
-                                else->"${friend.name}从聊天里记下的"
-                            },color=Muted,style=MaterialTheme.typography.bodySmall)
-                            detail.annualMonthDay?.let{Text("生日 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
-                            detail.dueDate?.let{Text("到期提醒 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
-                        }
-                    }
-                    Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
-                        Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
-                            Text("记下的时间　"+memoryUiDate(detail.createdAt),style=MaterialTheme.typography.bodyMedium)
-                            HorizontalDivider(color=Line)
-                            val value=clarity[detail.id]?:100.0
-                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                                Text("记得多清楚　● "+memoryUiClarityLabel(value),Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                                LinearProgressIndicator(progress={value.toFloat()/100},modifier=Modifier.width(64.dp).background(MaterialTheme.colorScheme.surfaceVariant,androidx.compose.foundation.shape.CircleShape).padding(2.dp),color=GreenText,trackColor=MaterialTheme.colorScheme.surfaceVariant)
-                            }
-                        }
-                    }
-                    if(detail.evidence.isNotEmpty()){
-                        val e=detail.evidence.first()
-                        Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
-                            Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                                Text("来自 "+memoryUiSourceDate(e.sourceAt)+"的聊天",color=Muted,style=MaterialTheme.typography.bodySmall)
-                                if(dialogue!=null){
-                                    Text(dialogue!!.user.text,Modifier.align(Alignment.End).background(SelectedBackground,androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
-                                    dialogue!!.assistant?.let{Text(it.text,Modifier.align(Alignment.Start).background(Chrome,androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)}
-                                }else Text(e.quote.ifBlank{e.snapshot},Modifier.background(Chrome).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
-                                if(memoryChatIndex(vm.messages,e.source) != null){
-                                    HorizontalDivider(color=Line,thickness=.5.dp)
-                                    SoftTextButton({scope.launch{if(!vm.jumpToMemoryChat(e.source)){error="那段聊天已经不在了"}}},modifier=Modifier.fillMaxWidth().testTag("memory-jump-chat")){
-                                        Text("跳到这段聊天 ›",color=MaterialTheme.colorScheme.primary)
-                                    }
-                                } else Text("那段聊天已经不在了",color=Muted,style=MaterialTheme.typography.bodySmall)
-
-                            }
-                        }
-                    }
-                    if(similarHits.isNotEmpty()){
-                        Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
-                            modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){
-                                detailStack=detailStack+("D|$mode|${detail.id}")
-                                similarAnchorId=detail.id
-                                mode="similar"
-                                detailId=null
-                            }.testTag("memory-similar-entry")){
-                            Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically){
-                                Text("意思相近的回忆 · ${similarHits.size} 条 ›",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=Ink)
-                            }
-                        }
-                    }
-                }
-                Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                if(detail.category.modern)SoftButton({openEditor(detail)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
-                    SoftOutlinedButton({deleting=detail},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
-                }
-            }
+            MemoryDetailPanel(
+                vm=vm,
+                friend=friend,
+                detail=detail,
+                clarity=clarity,
+                dialogue=dialogue,
+                vectorState=vectorState,
+                summarizing=summarizing,
+                busy=busy,
+                scope=scope,
+                onOpenSimilar={
+                    detailStack=detailStack+("D|$mode|${detail.id}")
+                    similarAnchorId=detail.id
+                    mode="similar"
+                    detailId=null
+                },
+                onEdit={openEditor(detail)},
+                onDelete={deleting=detail},
+                onMessage={error=it},
+            )
         }else if(shownMode=="candidates"){
-            val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
-            val oldInk=if(dark)Color(0xFF938A7E) else Color(0xFF9B9184)
-            val arrowColor=if(dark)Color(0xFF7D7366) else Color(0xFFB5AA9B)
-            val underlineColor=if(dark)Color(0xFF453D35) else Color(0xFFD7CEC0)
-            val keepBorder=if(dark)Color(0xFF3E3730) else Color(0xFFDFD6C8)
-            val useBg=if(dark)Color(0xFF24362B) else Color(0xFFE4EFE6)
-            val useBorder=if(dark)Color(0xFF375240) else Color(0xFFC6DCCB)
-            val useInk=if(dark)Color(0xFF9CD0AB) else Color(0xFF2F5B3E)
-            if(candidates.isEmpty()){
-                Box(Modifier.fillMaxSize().padding(28.dp),contentAlignment=Alignment.Center){
-                    Text("已全部确认完",color=Muted,style=MaterialTheme.typography.bodyMedium)
-                }
-            }else{
-                val idx=safeCandidateIdx
-                val c=candidates[idx]
-                val target=memories.firstOrNull{it.id==c.targetId}
-                var source by rememberSaveable(c.id){mutableStateOf(false)}
-                val isRetract=c.proposed.life==MemoryLife.RETRACTED
-                val keepLabel=if(target!=null)"保留原样" else "忽略"
-                val acceptLabel=when{
-                    isRetract->"确认撤回"
-                    target!=null->"采用新版"
-                    else->"记下这条"
-                }
-                fun resolve(accept:Boolean){
-                    action {
-                        repo.resolveCandidate(friend.id,c.id,accept,if(accept) target?.version else null)
-                    }
-                }
-                Column(
-                    Modifier.fillMaxSize().padding(horizontal=22.dp,vertical=16.dp).testTag("memory-candidates-page"),
-                    verticalArrangement=Arrangement.SpaceBetween
-                ){
-                    Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                        verticalArrangement=Arrangement.spacedBy(0.dp)
-                    ){
-                        Spacer(Modifier.height(14.dp))
-                        if(target!=null){
-                            Text(
-                                target.text,
-                                color=oldInk,
-                                style=MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize=14.5.sp,
-                                    lineHeight=25.sp,
-                                    textDecoration=TextDecoration.LineThrough
-                                )
-                            )
-                            Box(
-                                Modifier.fillMaxWidth().padding(vertical=18.dp),
-                                contentAlignment=Alignment.Center
-                            ){
-                                Canvas(Modifier.size(16.dp,22.dp)){
-                                    val cx=size.width*.5f
-                                    val stroke=Stroke(width=1.55.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
-                                    drawLine(arrowColor,Offset(cx,2.dp.toPx()),Offset(cx,19.dp.toPx()),strokeWidth=stroke.width,cap=StrokeCap.Round)
-                                    val head=Path().apply {
-                                        moveTo(3.5.dp.toPx(),14.5.dp.toPx())
-                                        lineTo(cx,19.5.dp.toPx())
-                                        lineTo(12.5.dp.toPx(),14.5.dp.toPx())
-                                    }
-                                    drawPath(head,arrowColor,style=stroke)
-                                }
-                            }
-                        }
-                        Text(
-                            if(isRetract)"将撤回并移除这条记忆" else c.proposed.text,
-                            color=Ink,
-                            style=MaterialTheme.typography.bodyLarge.copy(fontSize=16.sp,lineHeight=28.sp)
-                        )
-                        if(!isRetract && target!=null && c.proposed.life!=target.life){
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                "状态将改为：${lifeLabel(c.proposed.life)}",
-                                color=Muted,
-                                style=MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        if(!c.valid){
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "来源对不上",
-                                Modifier.testTag("candidate-state-${c.id}"),
-                                color=MaterialTheme.colorScheme.error,
-                                style=MaterialTheme.typography.labelMedium
-                            )
-                        }
-                        Spacer(Modifier.height(22.dp))
-                        if(c.proposed.evidence.isNotEmpty() || !c.valid){
-                            Box(
-                                Modifier.clip(RoundedCornerShape(6.dp))
-                                    .clickable(role=Role.Button){source=!source}
-                                    .drawBehind {
-                                        val y=size.height-1.dp.toPx()
-                                        drawLine(underlineColor,Offset(0f,y),Offset(size.width,y),strokeWidth=1.dp.toPx())
-                                    }
-                                    .padding(vertical=3.dp)
-                            ){
-                                Text(
-                                    if(source)"收起原话" else "查看原话",
-                                    color=Muted,
-                                    style=MaterialTheme.typography.bodySmall.copy(fontSize=13.sp)
-                                )
-                            }
-                            AnimatedVisibility(source){
-                                Column(Modifier.padding(top=14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                    if(c.proposed.evidence.isEmpty()){
-                                        Text("未附聊天原话",color=Muted,style=MaterialTheme.typography.bodySmall)
-                                    }else{
-                                        c.proposed.evidence.forEach{ev->
-                                            Text(
-                                                "“${ev.quote.ifBlank{ev.snapshot}}”",
-                                                color=Muted,
-                                                style=MaterialTheme.typography.bodySmall.copy(lineHeight=21.sp)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        "查看来源快照",
-                                        Modifier.clip(RoundedCornerShape(6.dp))
-                                            .clickable(role=Role.Button){evidence=c.proposed}
-                                            .padding(vertical=4.dp),
-                                        color=GreenText,
-                                        style=MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(20.dp))
-                    }
-                    Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                        if(candidates.size>1){
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement=Arrangement.SpaceBetween,
-                                verticalAlignment=Alignment.CenterVertically
-                            ){
-                                Text(
-                                    "‹ 上一条",
-                                    Modifier.clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled=idx>0,role=Role.Button){candidateIndex=(idx-1).coerceAtLeast(0)}
-                                        .padding(horizontal=6.dp,vertical=4.dp),
-                                    color=if(idx>0)Muted else Muted.copy(alpha=.3f),
-                                    style=MaterialTheme.typography.labelMedium
-                                )
-                                Text(
-                                    "下一条 ›",
-                                    Modifier.clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled=idx<candidates.lastIndex,role=Role.Button){candidateIndex=(idx+1).coerceAtMost(candidates.lastIndex)}
-                                        .padding(horizontal=6.dp,vertical=4.dp),
-                                    color=if(idx<candidates.lastIndex)Muted else Muted.copy(alpha=.3f),
-                                    style=MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                            val keepEnabled=!summarizing&&!busy
-                            val acceptEnabled=c.valid&&!busy&&!summarizing
-                            Surface(
-                                shape=RoundedCornerShape(12.dp),
-                                color=Paper,
-                                border=BorderStroke(1.dp,keepBorder),
-                                modifier=Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled=keepEnabled,role=Role.Button){resolve(false)}
-                            ){
-                                Box(Modifier.fillMaxWidth().padding(vertical=12.dp),contentAlignment=Alignment.Center){
-                                    Text(
-                                        keepLabel,
-                                        color=if(keepEnabled)Ink.copy(alpha=.78f) else Muted.copy(alpha=.45f),
-                                        style=MaterialTheme.typography.labelLarge.copy(fontWeight=FontWeight.Medium)
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape=RoundedCornerShape(12.dp),
-                                color=if(acceptEnabled)useBg else Paper,
-                                border=BorderStroke(1.dp,if(acceptEnabled)useBorder else keepBorder),
-                                modifier=Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled=acceptEnabled,role=Role.Button){resolve(true)}
-                                    .testTag("candidate-accept-${c.id}")
-                            ){
-                                Box(Modifier.fillMaxWidth().padding(vertical=12.dp),contentAlignment=Alignment.Center){
-                                    Text(
-                                        acceptLabel,
-                                        color=if(acceptEnabled)useInk else Muted.copy(alpha=.42f),
-                                        style=MaterialTheme.typography.labelLarge.copy(fontWeight=FontWeight.SemiBold)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            MemoryCandidatesPanel(
+                role=friend.id,
+                candidates=candidates,
+                memories=memories,
+                safeCandidateIdx=safeCandidateIdx,
+                summarizing=summarizing,
+                busy=busy,
+                repo=repo,
+                action=::action,
+                onCandidateIndex={candidateIndex=it},
+                onEvidence={evidence=it},
+            )
         }else if(shownMode=="manage"){
             MemoryManageScreen(vm,friend.id,task,summarizing,failure,reviews,budget,busy,error,summaryProgress[friend.id],candidates,
                 vectorState=vectorState,
@@ -644,174 +419,46 @@ internal class MemoryNavigation(
                 onBack={back()}
             )
         }else if(shownMode=="similar"){
-            val anchor=memories.firstOrNull{it.id==similarAnchorId}
-            val hits by produceState<List<SimilarMemoryHit>?>(null,anchor?.id,anchor?.version,anchor?.text,vectorState?.configured,vectorState?.indexed){
-                val target=anchor
-                value=null
-                value=if(target==null)emptyList() else runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,target,limit=5)}}.getOrDefault(emptyList())
-            }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page)
-                .testTag("memory-similar-page"),verticalArrangement=Arrangement.spacedBy(14.dp)){
-                Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper){
-                    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        Text("参考这条记忆",style=MaterialTheme.typography.labelSmall,color=Muted)
-                        Text(anchor?.text.orEmpty(),Modifier.testTag("memory-similar-anchor"),style=MaterialTheme.typography.bodyMedium,color=Ink,
-                            maxLines=2,overflow=TextOverflow.Ellipsis)
-                    }
-                }
-                val loadedHits=hits
-                if(loadedHits==null){
-                    Text("正在查找意思相近的记忆…",Modifier.padding(horizontal=4.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
-                }else if(loadedHits.isEmpty())Text("还没有找到更多意思相近的记忆。",Modifier.padding(horizontal=4.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
-                else loadedHits.forEach{hit->
-                    val percent=(hit.score*100).let{it.toInt()+if(it-it.toInt()>=0.5)1 else 0}.coerceIn(0,100)
-                    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
-                        modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){
-                            detailStack=detailStack+("S|${similarAnchorId.orEmpty()}")
-                            detailId=hit.memory.id
-                        }.testTag("similar-memory-${hit.memory.id}")){
-                        Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                            Text(hit.memory.text,style=MaterialTheme.typography.bodyLarge,color=Ink,maxLines=4,overflow=TextOverflow.Ellipsis)
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                Text("${hit.memory.category.label} · ${memoryUiDate(hit.memory.memoryDisplayTime())}",
-                                    Modifier.weight(1f),color=Muted,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                Text("$percent% 相似 ›",color=GreenText,style=MaterialTheme.typography.labelMedium,maxLines=1)
-                            }
-                        }
-                    }
-                }
-            }
+            MemorySimilarPanel(
+                vm=vm,
+                role=friend.id,
+                memories=memories,
+                similarAnchorId=similarAnchorId,
+                vectorState=vectorState,
+                onOpenHit={hitId->
+                    detailStack=detailStack+("S|${similarAnchorId.orEmpty()}")
+                    detailId=hitId
+                },
+            )
         }else{
-            Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
-                val focusManager=LocalFocusManager.current
-                val keyboard=LocalSoftwareKeyboardController.current
-                val searchFocus=remember{FocusRequester()}
-                val coreDark=MaterialTheme.colorScheme.surface.luminance()<0.5f
-                val coreBg=if(coreDark)Color(0xFF382D20) else Color(0xFFF6ECD9)
-                val coreFg=if(coreDark)Color(0xFFDEB274) else Color(0xFFA67B3E)
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    Row(Modifier.weight(1f).heightIn(min=42.dp).clip(RoundedCornerShape(50)).background(Paper)
-                        .border(.5.dp,Line.copy(alpha=.55f),RoundedCornerShape(50))
-                        .testTag("memory-search-capsule")
-                        .pointerInput(searchFocus){detectTapGestures(onTap={searchFocus.requestFocus();keyboard?.show()})}
-                        .padding(start=12.dp,end=4.dp),
-                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        ControlIcon("search",Muted,16.dp)
-                        Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart){
-                            if(query.isEmpty())Text(if(memories.isNotEmpty())"搜索 ${memories.size} 条记忆…" else "搜索记忆…",
-                                color=Muted.copy(alpha=.68f),style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            BasicTextField(query,{next->
-                                val value=next.take(80)
-                                if(value!=query){query=value;if(semanticMode)cancelSemanticSearch()}
-                            },Modifier.fillMaxWidth().focusRequester(searchFocus).testTag("memory-search"),singleLine=true,
-                                textStyle=MaterialTheme.typography.bodyMedium.copy(color=Ink),cursorBrush=SolidColor(GreenText),
-                                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
-                                keyboardActions=KeyboardActions(onSearch={if(semanticMode)triggerSemanticSearch();focusManager.clearFocus();keyboard?.hide()}))
-                        }
-                        if(query.isNotEmpty())Box(Modifier.size(32.dp).clip(CircleShape).clickable(role=Role.Button){query="";cancelSemanticSearch()}
-                            .testTag("memory-search-clear").semantics{contentDescription="清除搜索"},contentAlignment=Alignment.Center){
-                            Text("×",color=Muted,style=MaterialTheme.typography.titleMedium)
-                        }
-                    }
-                    if(vectorAvailable){
-                        val selected=semanticMode
-                        val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
-                        val bg=if(selected)(if(dark)Color(0xFF26352B) else Color(0xFFE5F0E7)) else Paper
-                        val fg=if(selected)(if(dark)Color(0xFF9ED0AC) else Color(0xFF3F6B4E)) else Muted
-                        Box(Modifier.heightIn(min=40.dp).clip(RoundedCornerShape(50)).background(bg)
-                            .border(.5.dp,if(selected)(if(dark)Color(0xFF3B5342) else Color(0xFFBFD8C4)) else Line.copy(alpha=.55f),RoundedCornerShape(50))
-                            .clickable(role=Role.Button){
-                                if(semanticMode){semanticMode=false;cancelSemanticSearch()}
-                                else{semanticMode=true;if(query.trim().isNotEmpty())triggerSemanticSearch()}
-                            }.testTag("memory-search-semantic-toggle")
-                            .semantics{contentDescription="按意思搜索";stateDescription=if(selected)"已开启按意思搜索" else "当前按字面筛选"},
-                            contentAlignment=Alignment.Center){
-                            Text(if(selected)"按意思" else "字面",Modifier.padding(horizontal=9.dp,vertical=8.dp),color=fg,style=MaterialTheme.typography.labelSmall,maxLines=1)
-                        }
-                    }
-                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled=!summarizing,role=Role.Button){openEditor(null)}
-                        .testTag("memory-add").semantics{contentDescription="写一条想让她记住的事"},contentAlignment=Alignment.Center){
-                        Box(Modifier.size(36.dp).clip(CircleShape).background(Paper).border(.5.dp,Line.copy(alpha=.55f),CircleShape),contentAlignment=Alignment.Center){
-                            ControlIcon("plus",GreenText,16.dp)
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(top=2.dp,bottom=4.dp),
-                    horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    listOf(0 to "全部",1 to "★ 核心",2 to "她记下的",3 to "我写的").forEach{(value,label)->
-                        val selected=memoryFilter==value
-                        val shape=RoundedCornerShape(50)
-                        val bg=if(selected){if(value==1)coreBg else Paper}else Color.Transparent
-                        val fg=if(selected){if(value==1)coreFg else Ink}else Muted
-                        Box(Modifier.clip(shape).background(bg,shape)
-                            .then(if(selected&&value==1)Modifier else Modifier.border(.5.dp,if(selected)Line else Line.copy(alpha=.5f),shape))
-                            .selectable(selected,role=Role.Tab){memoryFilter=value}
-                            .testTag(when(value){0->"memory-tab-all";1->"memory-filter-core";2->"memory-tab-hers";else->"memory-tab-mine"})
-                            .heightIn(min=36.dp).padding(horizontal=14.dp),contentAlignment=Alignment.Center){
-                            Text(label,color=fg,style=MaterialTheme.typography.labelMedium,maxLines=1)
-                        }
-                    }
-                }
-                val budgetNow=budget
-                if(memoryFilter==1&&budgetNow!=null){
-                    val over=budgetNow.overGoal
-                    Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(10.dp)).background(coreBg).padding(horizontal=10.dp,vertical=6.dp)
-                        .testTag("core-budget-strip"),verticalAlignment=Alignment.CenterVertically){
-                        if(over)Text("核心容量有点满（${budgetNow.used} / ${budgetNow.goal}）· 可直接取消核心",
-                            Modifier.weight(1f).testTag("core-budget-warning"),color=coreFg,style=MaterialTheme.typography.labelSmall,maxLines=2)
-                        else{
-                            Text("核心容量 ${budgetNow.used} / ${budgetNow.goal}",Modifier.weight(1f),color=coreFg,style=MaterialTheme.typography.labelSmall,maxLines=1)
-                            Text("点卡片可管理核心",color=coreFg.copy(alpha=.78f),style=MaterialTheme.typography.labelSmall,maxLines=1)
-                        }
-                    }
-                }
-                if(candidates.isNotEmpty())Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(10.dp))
-                    .clickable(role=Role.Button){candidatesReturn="browse";mode="candidates"}.testTag("memory-review-shortcut").padding(horizontal=8.dp,vertical=6.dp),
-                    verticalAlignment=Alignment.CenterVertically){
-                    Text("${candidates.size} 条待确认 · 去确认 ›",color=GreenText,style=MaterialTheme.typography.labelMedium)
-                }
-                if(failure!=null&&!summarizing)Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha=.45f)).clickable(role=Role.Button){mode="manage"}
-                    .testTag("memory-failure-banner").padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-                    Text("有一段聊天没总结成功　重试 ›",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.labelMedium,maxLines=1)
-                }
-                val trimmedQuery=query.trim()
-                val terms=remember(query){memorySearchTerms(query)}
-                val filtered=remember(memories,memoryFilter,query){filterMemories(memories,memoryFilter,query)}
-                val scoresForQuery=if(semanticMode&&trimmedQuery.isNotEmpty()&&semanticQuery==trimmedQuery)semanticScores else null
-                val semanticPending=semanticMode&&trimmedQuery.isNotEmpty()&&scoresForQuery==null
-                val semanticWaiting=semanticPending&&semanticRunning
-                val semanticPrompt=semanticPending&&!semanticRunning
-                val semanticHits=if(scoresForQuery!=null)remember(memories,memoryFilter,scoresForQuery){semanticSearchResults(memories,memoryFilter,scoresForQuery)} else emptyList()
-                val displayed=when{semanticPending->emptyList();scoresForQuery!=null->semanticHits.map{it.first};else->filtered}
-                val scoreMap=if(scoresForQuery!=null)semanticHits.associate{it.first.id to it.second} else null
-                val semanticEmpty=scoresForQuery!=null
-                val emptyText=when{
-                    semanticWaiting->"正在按意思查找…"
-                    semanticPrompt->"点键盘搜索，按意思查找「$trimmedQuery」"
-                    semanticEmpty->"没有找到意思相近的记忆"
-                    filtered.isEmpty()&&trimmedQuery.isNotEmpty()->"没有找到「$trimmedQuery」相关的记忆"
-                    memoryFilter==1->"还没有设为核心的记忆"
-                    memoryFilter==3->"写下希望记住的小事。"
-                    else->"还没有记下什么，多聊聊吧"
-                }
-                val trySemantic=!semanticMode&&trimmedQuery.isNotEmpty()&&filtered.isEmpty()&&vectorAvailable
-                MemoryTimeline(displayed,memories,edges,clarity,candidates.mapNotNull{it.targetId}.toSet(),memoryLists[memoryFilter],
-                    memoryFilter==3,!summarizing&&!busy,{detailStack=emptyList();similarAnchorId=null;detailId=it},query=trimmedQuery,
-                    searchTerms=if(semanticEmpty||semanticPending)emptyList() else terms,scoreById=scoreMap,
-                    emptyActionLabel=when{
-                        trySemantic->"试试按意思搜「$trimmedQuery」›"
-                        semanticPrompt&&vectorAvailable->"按意思搜「$trimmedQuery」›"
-                        else->null
-                    },
-                    onEmptyAction={
-                        if(trySemantic){semanticMode=true;triggerSemanticSearch()}
-                        else if(semanticPrompt&&vectorAvailable){focusManager.clearFocus();keyboard?.hide();triggerSemanticSearch()}
-                    },
-                    emptyText=emptyText,
-                    showCoreDemote=memoryFilter==1&&budget?.overGoal==true,onDemote={demote=it})
-            }
+            MemoryBrowsePanel(
+                memories=memories,
+                candidates=candidates,
+                edges=edges,
+                clarity=clarity,
+                memoryLists=memoryLists,
+                memoryFilter=memoryFilter,
+                onMemoryFilterChange={memoryFilter=it},
+                query=query,
+                onQueryChange={query=it},
+                semanticMode=semanticMode,
+                onSemanticModeChange={semanticMode=it},
+                semanticQuery=semanticQuery,
+                semanticScores=semanticScores,
+                semanticRunning=semanticRunning,
+                vectorAvailable=vectorAvailable,
+                summarizing=summarizing,
+                busy=busy,
+                budget=budget,
+                failure=failure,
+                onCancelSemanticSearch={cancelSemanticSearch()},
+                onTriggerSemanticSearch={triggerSemanticSearch()},
+                onAddMemory={openEditor(null)},
+                onOpenCandidates={candidatesReturn="browse";mode="candidates"},
+                onOpenManage={mode="manage"},
+                onOpenMemory={id->detailStack=emptyList();similarAnchorId=null;detailId=id},
+                onDemote={demote=it},
+            )
         }
         }
     }
@@ -878,6 +525,498 @@ internal class MemoryNavigation(
         }
     }
     sourceEdit?.let{s->SourceEditor(repo,s,{sourceEdit=null}){impact->action{SourceChanges(repo).confirm(impact);sourceEdit=null}}}
+}
+@Composable
+private fun MemoryDetailPanel(
+    vm: AppState,
+    friend: Friend,
+    detail: StoredMemory,
+    clarity: Map<String, Double>,
+    dialogue: SourceDialogue?,
+    vectorState: VectorBackfillState?,
+    summarizing: Boolean,
+    busy: Boolean,
+    scope: CoroutineScope,
+    onOpenSimilar: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    val similarHits by produceState<List<SimilarMemoryHit>>(emptyList(),detail.id,detail.version,detail.text,vectorState?.configured,vectorState?.indexed){
+        value=runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,detail)}}.getOrDefault(emptyList())
+    }
+    Column(Modifier.fillMaxSize().padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)){
+            Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
+                Column(Modifier.fillMaxWidth().padding(22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    Text(detail.text,style=MaterialTheme.typography.titleLarge)
+                    Text(when{
+                        detail.manual&&detail.evidence.isEmpty()->"我亲手写的"
+                        detail.evidence.isNotEmpty()&&detail.manual->"${friend.name}从聊天里记下的 · 已人工确认保护"
+                        else->"${friend.name}从聊天里记下的"
+                    },color=Muted,style=MaterialTheme.typography.bodySmall)
+                    detail.annualMonthDay?.let{Text("生日 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
+                    detail.dueDate?.let{Text("到期提醒 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
+                }
+            }
+            Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
+                Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+                    Text("记下的时间　"+memoryUiDate(detail.createdAt),style=MaterialTheme.typography.bodyMedium)
+                    HorizontalDivider(color=Line)
+                    val value=clarity[detail.id]?:100.0
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        Text("记得多清楚　● "+memoryUiClarityLabel(value),Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator(progress={value.toFloat()/100},modifier=Modifier.width(64.dp).background(MaterialTheme.colorScheme.surfaceVariant,androidx.compose.foundation.shape.CircleShape).padding(2.dp),color=GreenText,trackColor=MaterialTheme.colorScheme.surfaceVariant)
+                    }
+                }
+            }
+            if(detail.evidence.isNotEmpty()){
+                val e=detail.evidence.first()
+                Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
+                    Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                        Text("来自 "+memoryUiSourceDate(e.sourceAt)+"的聊天",color=Muted,style=MaterialTheme.typography.bodySmall)
+                        if(dialogue!=null){
+                            Text(dialogue!!.user.text,Modifier.align(Alignment.End).background(SelectedBackground,androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
+                            dialogue!!.assistant?.let{Text(it.text,Modifier.align(Alignment.Start).background(Chrome,androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)}
+                        }else Text(e.quote.ifBlank{e.snapshot},Modifier.background(Chrome).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
+                        if(memoryChatIndex(vm.messages,e.source) != null){
+                            HorizontalDivider(color=Line,thickness=.5.dp)
+                            SoftTextButton({scope.launch{if(!vm.jumpToMemoryChat(e.source)){onMessage("那段聊天已经不在了")}}},modifier=Modifier.fillMaxWidth().testTag("memory-jump-chat")){
+                                Text("跳到这段聊天 ›",color=MaterialTheme.colorScheme.primary)
+                            }
+                        } else Text("那段聊天已经不在了",color=Muted,style=MaterialTheme.typography.bodySmall)
+
+                    }
+                }
+            }
+            if(similarHits.isNotEmpty()){
+                Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
+                    modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){onOpenSimilar()}.testTag("memory-similar-entry")){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text("意思相近的回忆 · ${similarHits.size} 条 ›",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=Ink)
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        if(detail.category.modern)SoftButton({onEdit()},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
+            SoftOutlinedButton({onDelete()},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
+        }
+    }
+}
+
+@Composable
+private fun MemoryCandidatesPanel(
+    role: String,
+    candidates: List<ProcessingRepository.Candidate>,
+    memories: List<StoredMemory>,
+    safeCandidateIdx: Int,
+    summarizing: Boolean,
+    busy: Boolean,
+    repo: ProcessingRepository,
+    action: (suspend () -> Unit) -> Unit,
+    onCandidateIndex: (Int) -> Unit,
+    onEvidence: (StoredMemory) -> Unit,
+) {
+    val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
+    val oldInk=if(dark)Color(0xFF938A7E) else Color(0xFF9B9184)
+    val arrowColor=if(dark)Color(0xFF7D7366) else Color(0xFFB5AA9B)
+    val underlineColor=if(dark)Color(0xFF453D35) else Color(0xFFD7CEC0)
+    val keepBorder=if(dark)Color(0xFF3E3730) else Color(0xFFDFD6C8)
+    val useBg=if(dark)Color(0xFF24362B) else Color(0xFFE4EFE6)
+    val useBorder=if(dark)Color(0xFF375240) else Color(0xFFC6DCCB)
+    val useInk=if(dark)Color(0xFF9CD0AB) else Color(0xFF2F5B3E)
+    if(candidates.isEmpty()){
+        Box(Modifier.fillMaxSize().padding(28.dp),contentAlignment=Alignment.Center){
+            Text("已全部确认完",color=Muted,style=MaterialTheme.typography.bodyMedium)
+        }
+    }else{
+        val idx=safeCandidateIdx
+        val c=candidates[idx]
+        val target=memories.firstOrNull{it.id==c.targetId}
+        var source by rememberSaveable(c.id){mutableStateOf(false)}
+        val isRetract=c.proposed.life==MemoryLife.RETRACTED
+        val keepLabel=if(target!=null)"保留原样" else "忽略"
+        val acceptLabel=when{
+            isRetract->"确认撤回"
+            target!=null->"采用新版"
+            else->"记下这条"
+        }
+        fun resolve(accept:Boolean){
+            action {
+                repo.resolveCandidate(role,c.id,accept,if(accept) target?.version else null)
+            }
+        }
+        Column(
+            Modifier.fillMaxSize().padding(horizontal=22.dp,vertical=16.dp).testTag("memory-candidates-page"),
+            verticalArrangement=Arrangement.SpaceBetween
+        ){
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement=Arrangement.spacedBy(0.dp)
+            ){
+                Spacer(Modifier.height(14.dp))
+                if(target!=null){
+                    Text(
+                        target.text,
+                        color=oldInk,
+                        style=MaterialTheme.typography.bodyLarge.copy(
+                            fontSize=14.5.sp,
+                            lineHeight=25.sp,
+                            textDecoration=TextDecoration.LineThrough
+                        )
+                    )
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical=18.dp),
+                        contentAlignment=Alignment.Center
+                    ){
+                        Canvas(Modifier.size(16.dp,22.dp)){
+                            val cx=size.width*.5f
+                            val stroke=Stroke(width=1.55.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+                            drawLine(arrowColor,Offset(cx,2.dp.toPx()),Offset(cx,19.dp.toPx()),strokeWidth=stroke.width,cap=StrokeCap.Round)
+                            val head=Path().apply {
+                                moveTo(3.5.dp.toPx(),14.5.dp.toPx())
+                                lineTo(cx,19.5.dp.toPx())
+                                lineTo(12.5.dp.toPx(),14.5.dp.toPx())
+                            }
+                            drawPath(head,arrowColor,style=stroke)
+                        }
+                    }
+                }
+                Text(
+                    if(isRetract)"将撤回并移除这条记忆" else c.proposed.text,
+                    color=Ink,
+                    style=MaterialTheme.typography.bodyLarge.copy(fontSize=16.sp,lineHeight=28.sp)
+                )
+                if(!isRetract && target!=null && c.proposed.life!=target.life){
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "状态将改为：${lifeLabel(c.proposed.life)}",
+                        color=Muted,
+                        style=MaterialTheme.typography.bodySmall
+                    )
+                }
+                if(!c.valid){
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "来源对不上",
+                        Modifier.testTag("candidate-state-${c.id}"),
+                        color=MaterialTheme.colorScheme.error,
+                        style=MaterialTheme.typography.labelMedium
+                    )
+                }
+                Spacer(Modifier.height(22.dp))
+                if(c.proposed.evidence.isNotEmpty() || !c.valid){
+                    Box(
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                            .clickable(role=Role.Button){source=!source}
+                            .drawBehind {
+                                val y=size.height-1.dp.toPx()
+                                drawLine(underlineColor,Offset(0f,y),Offset(size.width,y),strokeWidth=1.dp.toPx())
+                            }
+                            .padding(vertical=3.dp)
+                    ){
+                        Text(
+                            if(source)"收起原话" else "查看原话",
+                            color=Muted,
+                            style=MaterialTheme.typography.bodySmall.copy(fontSize=13.sp)
+                        )
+                    }
+                    AnimatedVisibility(source){
+                        Column(Modifier.padding(top=14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            if(c.proposed.evidence.isEmpty()){
+                                Text("未附聊天原话",color=Muted,style=MaterialTheme.typography.bodySmall)
+                            }else{
+                                c.proposed.evidence.forEach{ev->
+                                    Text(
+                                        "“${ev.quote.ifBlank{ev.snapshot}}”",
+                                        color=Muted,
+                                        style=MaterialTheme.typography.bodySmall.copy(lineHeight=21.sp)
+                                    )
+                                }
+                            }
+                            Text(
+                                "查看来源快照",
+                                Modifier.clip(RoundedCornerShape(6.dp))
+                                    .clickable(role=Role.Button){onEvidence(c.proposed)}
+                                    .padding(vertical=4.dp),
+                                color=GreenText,
+                                style=MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+            Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                if(candidates.size>1){
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement=Arrangement.SpaceBetween,
+                        verticalAlignment=Alignment.CenterVertically
+                    ){
+                        Text(
+                            "‹ 上一条",
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled=idx>0,role=Role.Button){onCandidateIndex((idx-1).coerceAtLeast(0))}
+                                .padding(horizontal=6.dp,vertical=4.dp),
+                            color=if(idx>0)Muted else Muted.copy(alpha=.3f),
+                            style=MaterialTheme.typography.labelMedium
+                        )
+                        Text(
+                            "下一条 ›",
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled=idx<candidates.lastIndex,role=Role.Button){onCandidateIndex((idx+1).coerceAtMost(candidates.lastIndex))}
+                                .padding(horizontal=6.dp,vertical=4.dp),
+                            color=if(idx<candidates.lastIndex)Muted else Muted.copy(alpha=.3f),
+                            style=MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                    val keepEnabled=!summarizing&&!busy
+                    val acceptEnabled=c.valid&&!busy&&!summarizing
+                    Surface(
+                        shape=RoundedCornerShape(12.dp),
+                        color=Paper,
+                        border=BorderStroke(1.dp,keepBorder),
+                        modifier=Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled=keepEnabled,role=Role.Button){resolve(false)}
+                    ){
+                        Box(Modifier.fillMaxWidth().padding(vertical=12.dp),contentAlignment=Alignment.Center){
+                            Text(
+                                keepLabel,
+                                color=if(keepEnabled)Ink.copy(alpha=.78f) else Muted.copy(alpha=.45f),
+                                style=MaterialTheme.typography.labelLarge.copy(fontWeight=FontWeight.Medium)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape=RoundedCornerShape(12.dp),
+                        color=if(acceptEnabled)useBg else Paper,
+                        border=BorderStroke(1.dp,if(acceptEnabled)useBorder else keepBorder),
+                        modifier=Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled=acceptEnabled,role=Role.Button){resolve(true)}
+                            .testTag("candidate-accept-${c.id}")
+                    ){
+                        Box(Modifier.fillMaxWidth().padding(vertical=12.dp),contentAlignment=Alignment.Center){
+                            Text(
+                                acceptLabel,
+                                color=if(acceptEnabled)useInk else Muted.copy(alpha=.42f),
+                                style=MaterialTheme.typography.labelLarge.copy(fontWeight=FontWeight.SemiBold)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemorySimilarPanel(
+    vm: AppState,
+    role: String,
+    memories: List<StoredMemory>,
+    similarAnchorId: String?,
+    vectorState: VectorBackfillState?,
+    onOpenHit: (String) -> Unit,
+) {
+    val anchor=memories.firstOrNull{it.id==similarAnchorId}
+    val hits by produceState<List<SimilarMemoryHit>?>(null,anchor?.id,anchor?.version,anchor?.text,vectorState?.configured,vectorState?.indexed){
+        val target=anchor
+        value=null
+        value=if(target==null)emptyList() else runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(role,target,limit=5)}}.getOrDefault(emptyList())
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page)
+        .testTag("memory-similar-page"),verticalArrangement=Arrangement.spacedBy(14.dp)){
+        Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper){
+            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Text("参考这条记忆",style=MaterialTheme.typography.labelSmall,color=Muted)
+                Text(anchor?.text.orEmpty(),Modifier.testTag("memory-similar-anchor"),style=MaterialTheme.typography.bodyMedium,color=Ink,
+                    maxLines=2,overflow=TextOverflow.Ellipsis)
+            }
+        }
+        val loadedHits=hits
+        if(loadedHits==null){
+            Text("正在查找意思相近的记忆…",Modifier.padding(horizontal=4.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
+        }else if(loadedHits.isEmpty())Text("还没有找到更多意思相近的记忆。",Modifier.padding(horizontal=4.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
+        else loadedHits.forEach{hit->
+            val percent=(hit.score*100).let{it.toInt()+if(it-it.toInt()>=0.5)1 else 0}.coerceIn(0,100)
+            Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
+                modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){onOpenHit(hit.memory.id)}.testTag("similar-memory-${hit.memory.id}")){
+                Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text(hit.memory.text,style=MaterialTheme.typography.bodyLarge,color=Ink,maxLines=4,overflow=TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        Text("${hit.memory.category.label} · ${memoryUiDate(hit.memory.memoryDisplayTime())}",
+                            Modifier.weight(1f),color=Muted,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text("$percent% 相似 ›",color=GreenText,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryBrowsePanel(
+    memories: List<StoredMemory>,
+    candidates: List<ProcessingRepository.Candidate>,
+    edges: List<MemoryRecall.Edge>,
+    clarity: Map<String, Double>,
+    memoryLists: List<LazyListState>,
+    memoryFilter: Int,
+    onMemoryFilterChange: (Int) -> Unit,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    semanticMode: Boolean,
+    onSemanticModeChange: (Boolean) -> Unit,
+    semanticQuery: String,
+    semanticScores: Map<String, Double>?,
+    semanticRunning: Boolean,
+    vectorAvailable: Boolean,
+    summarizing: Boolean,
+    busy: Boolean,
+    budget: CoreBudgetState?,
+    failure: MemoryBatchRepository.Failure?,
+    onCancelSemanticSearch: () -> Unit,
+    onTriggerSemanticSearch: () -> Unit,
+    onAddMemory: () -> Unit,
+    onOpenCandidates: () -> Unit,
+    onOpenManage: () -> Unit,
+    onOpenMemory: (String) -> Unit,
+    onDemote: (StoredMemory) -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
+        val focusManager=LocalFocusManager.current
+        val keyboard=LocalSoftwareKeyboardController.current
+        val searchFocus=remember{FocusRequester()}
+        val coreDark=MaterialTheme.colorScheme.surface.luminance()<0.5f
+        val coreBg=if(coreDark)Color(0xFF382D20) else Color(0xFFF6ECD9)
+        val coreFg=if(coreDark)Color(0xFFDEB274) else Color(0xFFA67B3E)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(Modifier.weight(1f).heightIn(min=42.dp).clip(RoundedCornerShape(50)).background(Paper)
+                .border(.5.dp,Line.copy(alpha=.55f),RoundedCornerShape(50))
+                .testTag("memory-search-capsule")
+                .pointerInput(searchFocus){detectTapGestures(onTap={searchFocus.requestFocus();keyboard?.show()})}
+                .padding(start=12.dp,end=4.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                ControlIcon("search",Muted,16.dp)
+                Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart){
+                    if(query.isEmpty())Text(if(memories.isNotEmpty())"搜索 ${memories.size} 条记忆…" else "搜索记忆…",
+                        color=Muted.copy(alpha=.68f),style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    BasicTextField(query,{next->
+                        val value=next.take(80)
+                        if(value!=query){onQueryChange(value);if(semanticMode)onCancelSemanticSearch()}
+                    },Modifier.fillMaxWidth().focusRequester(searchFocus).testTag("memory-search"),singleLine=true,
+                        textStyle=MaterialTheme.typography.bodyMedium.copy(color=Ink),cursorBrush=SolidColor(GreenText),
+                        keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+                        keyboardActions=KeyboardActions(onSearch={if(semanticMode)onTriggerSemanticSearch();focusManager.clearFocus();keyboard?.hide()}))
+                }
+                if(query.isNotEmpty())Box(Modifier.size(32.dp).clip(CircleShape).clickable(role=Role.Button){onQueryChange("");onCancelSemanticSearch()}
+                    .testTag("memory-search-clear").semantics{contentDescription="清除搜索"},contentAlignment=Alignment.Center){
+                    Text("×",color=Muted,style=MaterialTheme.typography.titleMedium)
+                }
+            }
+            if(vectorAvailable){
+                val selected=semanticMode
+                val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
+                val bg=if(selected)(if(dark)Color(0xFF26352B) else Color(0xFFE5F0E7)) else Paper
+                val fg=if(selected)(if(dark)Color(0xFF9ED0AC) else Color(0xFF3F6B4E)) else Muted
+                Box(Modifier.heightIn(min=40.dp).clip(RoundedCornerShape(50)).background(bg)
+                    .border(.5.dp,if(selected)(if(dark)Color(0xFF3B5342) else Color(0xFFBFD8C4)) else Line.copy(alpha=.55f),RoundedCornerShape(50))
+                    .clickable(role=Role.Button){
+                        if(semanticMode){onSemanticModeChange(false);onCancelSemanticSearch()}
+                        else{onSemanticModeChange(true);if(query.trim().isNotEmpty())onTriggerSemanticSearch()}
+                    }.testTag("memory-search-semantic-toggle")
+                    .semantics{contentDescription="按意思搜索";stateDescription=if(selected)"已开启按意思搜索" else "当前按字面筛选"},
+                    contentAlignment=Alignment.Center){
+                    Text(if(selected)"按意思" else "字面",Modifier.padding(horizontal=9.dp,vertical=8.dp),color=fg,style=MaterialTheme.typography.labelSmall,maxLines=1)
+                }
+            }
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled=!summarizing,role=Role.Button){onAddMemory()}
+                .testTag("memory-add").semantics{contentDescription="写一条想让她记住的事"},contentAlignment=Alignment.Center){
+                Box(Modifier.size(36.dp).clip(CircleShape).background(Paper).border(.5.dp,Line.copy(alpha=.55f),CircleShape),contentAlignment=Alignment.Center){
+                    ControlIcon("plus",GreenText,16.dp)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(top=2.dp,bottom=4.dp),
+            horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            listOf(0 to "全部",1 to "★ 核心",2 to "她记下的",3 to "我写的").forEach{(value,label)->
+                val selected=memoryFilter==value
+                val shape=RoundedCornerShape(50)
+                val bg=if(selected){if(value==1)coreBg else Paper}else Color.Transparent
+                val fg=if(selected){if(value==1)coreFg else Ink}else Muted
+                Box(Modifier.clip(shape).background(bg,shape)
+                    .then(if(selected&&value==1)Modifier else Modifier.border(.5.dp,if(selected)Line else Line.copy(alpha=.5f),shape))
+                    .selectable(selected,role=Role.Tab){onMemoryFilterChange(value)}
+                    .testTag(when(value){0->"memory-tab-all";1->"memory-filter-core";2->"memory-tab-hers";else->"memory-tab-mine"})
+                    .heightIn(min=36.dp).padding(horizontal=14.dp),contentAlignment=Alignment.Center){
+                    Text(label,color=fg,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                }
+            }
+        }
+        val budgetNow=budget
+        if(memoryFilter==1&&budgetNow!=null){
+            val over=budgetNow.overGoal
+            Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(10.dp)).background(coreBg).padding(horizontal=10.dp,vertical=6.dp)
+                .testTag("core-budget-strip"),verticalAlignment=Alignment.CenterVertically){
+                if(over)Text("核心容量有点满（${budgetNow.used} / ${budgetNow.goal}）· 可直接取消核心",
+                    Modifier.weight(1f).testTag("core-budget-warning"),color=coreFg,style=MaterialTheme.typography.labelSmall,maxLines=2)
+                else{
+                    Text("核心容量 ${budgetNow.used} / ${budgetNow.goal}",Modifier.weight(1f),color=coreFg,style=MaterialTheme.typography.labelSmall,maxLines=1)
+                    Text("点卡片可管理核心",color=coreFg.copy(alpha=.78f),style=MaterialTheme.typography.labelSmall,maxLines=1)
+                }
+            }
+        }
+        if(candidates.isNotEmpty())Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(role=Role.Button){onOpenCandidates()}.testTag("memory-review-shortcut").padding(horizontal=8.dp,vertical=6.dp),
+            verticalAlignment=Alignment.CenterVertically){
+            Text("${candidates.size} 条待确认 · 去确认 ›",color=GreenText,style=MaterialTheme.typography.labelMedium)
+        }
+        if(failure!=null&&!summarizing)Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha=.45f)).clickable(role=Role.Button){onOpenManage()}
+            .testTag("memory-failure-banner").padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+            Text("有一段聊天没总结成功　重试 ›",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.labelMedium,maxLines=1)
+        }
+        val trimmedQuery=query.trim()
+        val terms=remember(query){memorySearchTerms(query)}
+        val filtered=remember(memories,memoryFilter,query){filterMemories(memories,memoryFilter,query)}
+        val scoresForQuery=if(semanticMode&&trimmedQuery.isNotEmpty()&&semanticQuery==trimmedQuery)semanticScores else null
+        val semanticPending=semanticMode&&trimmedQuery.isNotEmpty()&&scoresForQuery==null
+        val semanticWaiting=semanticPending&&semanticRunning
+        val semanticPrompt=semanticPending&&!semanticRunning
+        val semanticHits=if(scoresForQuery!=null)remember(memories,memoryFilter,scoresForQuery){semanticSearchResults(memories,memoryFilter,scoresForQuery)} else emptyList()
+        val displayed=when{semanticPending->emptyList();scoresForQuery!=null->semanticHits.map{it.first};else->filtered}
+        val scoreMap=if(scoresForQuery!=null)semanticHits.associate{it.first.id to it.second} else null
+        val semanticEmpty=scoresForQuery!=null
+        val emptyText=when{
+            semanticWaiting->"正在按意思查找…"
+            semanticPrompt->"点键盘搜索，按意思查找「$trimmedQuery」"
+            semanticEmpty->"没有找到意思相近的记忆"
+            filtered.isEmpty()&&trimmedQuery.isNotEmpty()->"没有找到「$trimmedQuery」相关的记忆"
+            memoryFilter==1->"还没有设为核心的记忆"
+            memoryFilter==3->"写下希望记住的小事。"
+            else->"还没有记下什么，多聊聊吧"
+        }
+        val trySemantic=!semanticMode&&trimmedQuery.isNotEmpty()&&filtered.isEmpty()&&vectorAvailable
+        MemoryTimeline(displayed,memories,edges,clarity,candidates.mapNotNull{it.targetId}.toSet(),memoryLists[memoryFilter],
+            memoryFilter==3,!summarizing&&!busy,{onOpenMemory(it)},query=trimmedQuery,
+            searchTerms=if(semanticEmpty||semanticPending)emptyList() else terms,scoreById=scoreMap,
+            emptyActionLabel=when{
+                trySemantic->"试试按意思搜「$trimmedQuery」›"
+                semanticPrompt&&vectorAvailable->"按意思搜「$trimmedQuery」›"
+                else->null
+            },
+            onEmptyAction={
+                if(trySemantic){onSemanticModeChange(true);onTriggerSemanticSearch()}
+                else if(semanticPrompt&&vectorAvailable){focusManager.clearFocus();keyboard?.hide();onTriggerSemanticSearch()}
+            },
+            emptyText=emptyText,
+            showCoreDemote=memoryFilter==1&&budget?.overGoal==true,onDemote=onDemote)
+    }
 }
 
 @Composable private fun MemoryManageScreen(
