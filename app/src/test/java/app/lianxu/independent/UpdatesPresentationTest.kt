@@ -4,6 +4,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release211(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.11",211)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.11"))
+        assertEquals(211L,note.code)
+        assertEquals("2.0.11",note.version)
+        assertEquals("恋叙 2.0.11",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(4,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(4,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(4,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"发送" in it&&"圆角" in it&&"胶囊" in it&&"停止按钮" in it})
+        assertTrue(note.changes.any{"无框清爽排版" in it&&"配置名称置顶" in it&&"服务商与更换" in it&&"服务地址与思考方式" in it&&"高级设置仅保留用量上限" in it})
+        assertTrue(note.changes.any{"服务地址" in it&&"不再自动清空" in it&&"API 密钥" in it&&"中转地址" in it&&"切换不同服务商" in it&&"重新输入密钥" in it})
+        assertTrue(note.changes.any{"自定义或未适配" in it&&"两栏" in it&&"当前协议" in it&&"一键常用写法" in it&&"thinking.type" in it&&"单层点号嵌套" in it&&"JSON" in it})
+        assertTrue(highlights.any{"发送" in it&&"圆角" in it&&"胶囊" in it&&"停止按钮" in it})
+        assertTrue(highlights.any{"无框清爽排版" in it&&"名称置顶" in it&&"服务商" in it&&"服务地址与思考方式" in it&&"高级设置" in it&&"用量上限" in it})
+        assertTrue(highlights.any{"修改服务地址" in it&&"不再清空" in it&&"API 密钥" in it&&"切换服务商" in it&&"重输密钥" in it})
+        assertTrue(highlights.any{"自定义或未适配" in it&&"两栏" in it&&"协议" in it&&"常用写法" in it&&"thinking.type" in it&&"单层点号嵌套" in it&&"JSON" in it})
+        assertTrue(summary.any{"发送" in it&&"圆角" in it&&"胶囊" in it&&"停止按钮" in it})
+        assertTrue(summary.any{"无框清爽排版" in it&&"配置名称置顶" in it&&"服务商与更换" in it&&"服务地址与思考方式" in it&&"高级设置仅保留用量上限" in it})
+        assertTrue(summary.any{"不再自动清空" in it&&"API 密钥" in it&&"中转地址" in it&&"切换不同服务商" in it&&"重新输入密钥" in it})
+        assertTrue(summary.any{"自定义或未适配" in it&&"两栏" in it&&"一键常用写法" in it&&"thinking.type" in it&&"单层点号嵌套" in it&&"JSON" in it})
+        assertTrue(note.limits.any{"超过两层嵌套" in it&&"多字段" in it&&"JSON 模式" in it&&"未填完整" in it&&"拦住保存" in it})
+        assertTrue(note.limits.any{"更换不同服务商" in it&&"本次编辑" in it&&"重新填入" in it&&"API 密钥" in it})
+        assertEquals(210L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.10",LocalReleaseNotes.forVersion(210)?.version)
+        assertEquals(210L,LocalReleaseNotes.forRelease("2.0.10")?.code)
+    }
+
     @Test fun release210(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.10",210)
         val note=requireNotNull(UpdatesPresentation.current(latest))

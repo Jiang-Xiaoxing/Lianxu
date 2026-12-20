@@ -7,6 +7,15 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(211,"2.0.11","恋叙 2.0.11",listOf(
+            "聊天输入框的发送按钮改为圆角「发送」胶囊，视觉更柔和顺手，回复期间仍保持圆形停止按钮。",
+            "模型配置编辑页重做为无框清爽排版：配置名称置顶突出、服务商与更换轻退下方，服务地址与思考方式移到主界面，高级设置仅保留用量上限。",
+            "修改模型服务地址时不再自动清空 API 密钥，方便直接修补网址或换中转地址；切换不同服务商时仍需重新输入密钥以防误发。",
+            "自定义或未适配模型的思考方式直接展开两栏填写，并按当前协议提供一键常用写法（支持 thinking.type 等单层点号嵌套），复杂 JSON 仍可随时切换编辑。"
+        ),listOf(
+            "超过两层嵌套或多字段的自定义推理参数仍需切换到 JSON 模式编辑，字段未填完整时会拦住保存。",
+            "编辑已有配置并更换不同服务商时，本次编辑仍需重新填入对应服务商的 API 密钥。"
+        )),
         LocalReleaseNote(210,"2.0.10","恋叙 2.0.10",listOf(
             "聊天右上角「工具」面板新增「辅助看图」快捷开关（默认常驻在所有角色区），与工具包里的「图片理解」实时共用同一开关；尚未选好辅助看图模型或未填密钥时点开启会就地提示并直达「图片理解」，配完按返回直接回到原聊天。",
             "聊天输入框的 Emoji 面板首个分类由「常用」改为「全部」，默认一口气连续展示全部 571 枚去重表情方便直接翻找，同时保留旁边 7 个主题分类供快捷跳转，切换分类自动回顶、点击插入不打乱排序。"

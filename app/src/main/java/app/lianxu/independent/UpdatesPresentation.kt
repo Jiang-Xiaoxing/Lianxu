@@ -20,6 +20,12 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        211L->listOf(
+            "发送按钮改为圆角「发送」胶囊，视觉更柔和顺手，回复期间仍为圆形停止按钮。",
+            "模型配置编辑页改为无框清爽排版：名称置顶、服务商轻退下方，服务地址与思考方式移到主界面，高级设置仅留用量上限。",
+            "修改服务地址不再清空 API 密钥，修补网址或换中转地址更顺手；切换服务商仍需重输密钥防误发。",
+            "自定义或未适配模型的思考方式直接展开两栏，并按协议提供一键常用写法（支持 thinking.type 等单层点号嵌套），复杂 JSON 仍可切换编辑。"
+        )
         210L->listOf(
             "工具面板新增「辅助看图」快捷开关：默认常驻所有角色区，与「图片理解」实时同步，未配模型或密钥时就地提示并直达设置，返回直接回聊天。",
             "Emoji 面板首分类改为「全部」：默认一口气展示全部 571 枚去重表情，同时保留 7 个主题分类，切换自动回顶、点击插入不打乱排序。"
@@ -125,6 +131,12 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        211L->listOf(
+            "聊天输入框的发送按钮改为圆角「发送」胶囊，视觉更柔和顺手，回复期间仍保持圆形停止按钮。",
+            "模型配置编辑页重做为无框清爽排版：配置名称置顶突出、服务商与更换轻退下方，服务地址与思考方式移到主界面，高级设置仅保留用量上限。",
+            "修改模型服务地址时不再自动清空 API 密钥，方便直接修补网址或换中转地址；切换不同服务商时仍需重新输入密钥以防误发。",
+            "自定义或未适配模型的思考方式直接展开两栏填写，并按当前协议提供一键常用写法（支持 thinking.type 等单层点号嵌套），复杂 JSON 仍可随时切换编辑。"
+        )
         210L->listOf(
             "聊天右上角「工具」面板新增「辅助看图」快捷开关：默认常驻在所有角色区，与工具包里的「图片理解」实时共用同一开关；尚未选好辅助看图模型或没填密钥时点开启会就地提示并直达「图片理解」，配完按返回直接回到原聊天。",
             "聊天输入框的 Emoji 面板首个分类由「常用」改为「全部」：默认一口气连续展示全部 571 枚去重表情方便直接翻找，同时保留旁边 7 个主题分类供快捷跳转，切换分类自动回顶、点击插入不打乱排序。"
