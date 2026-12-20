@@ -4,6 +4,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release209(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.9",209)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.9"))
+        assertEquals(209L,note.code)
+        assertEquals("2.0.9",note.version)
+        assertEquals("恋叙 2.0.9",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(3,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(3,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(3,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"暖灰竖向时间线" in it&&"最多两行正文" in it&&"原话发生时间倒序" in it&&"补记旧聊" in it&&"跨年记录" in it&&"完整年份" in it})
+        assertTrue(note.changes.any{"单条聚焦素雅排版" in it&&"删除线" in it&&"居中箭头" in it&&"展开原话核对" in it&&"多条翻页" in it&&"来源失效" in it&&"禁用采用" in it})
+        assertTrue(note.changes.any{"同源深空星穹" in it&&"星辉清晰度光带" in it&&"伴星弧线" in it&&"深空连跳" in it&&"逐级返回" in it&&"相似回忆加载" in it&&"空提示" in it})
+        assertTrue(highlights.any{"暖灰竖向时间线" in it&&"两行正文" in it&&"原话发生时间倒序" in it&&"跨年" in it&&"年份" in it})
+        assertTrue(highlights.any{"素雅单条对照" in it&&"划线旧文" in it&&"居中箭头" in it&&"展开原话" in it&&"多条翻页" in it&&"禁用采用" in it})
+        assertTrue(highlights.any{"深空星穹" in it&&"星辉清晰度光带" in it&&"伴星弧线" in it&&"深空连跳" in it&&"空提示" in it})
+        assertTrue(summary.any{"暖灰竖向时间线" in it&&"最多两行正文" in it&&"原话发生时间倒序" in it&&"完整年份" in it})
+        assertTrue(summary.any{"素雅单条聚焦排版" in it&&"去掉多余外框" in it&&"删除线旧文" in it&&"居中箭头" in it&&"展开原话核对" in it&&"多条翻页" in it&&"禁用采用" in it})
+        assertTrue(summary.any{"同源深空星穹" in it&&"星辉清晰度光带" in it&&"深空连跳伴星" in it&&"逐级返回" in it&&"相似回忆" in it})
+        assertTrue(note.limits.any{"本地离线计算" in it&&"不额外发起模型或联网请求" in it})
+        assertTrue(note.limits.any{"本地记忆向量" in it&&"嵌入模型" in it&&"不足 3 条" in it&&"配置与补建" in it})
+        assertEquals(208L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.8",LocalReleaseNotes.forVersion(208)?.version)
+        assertEquals(208L,LocalReleaseNotes.forRelease("2.0.8")?.code)
+    }
+
     @Test fun release208(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.8",208)
         val note=requireNotNull(UpdatesPresentation.current(latest))
