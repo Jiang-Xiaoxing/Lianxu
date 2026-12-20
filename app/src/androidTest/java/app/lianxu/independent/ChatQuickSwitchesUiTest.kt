@@ -319,6 +319,7 @@ class ChatQuickSwitchesUiTest {
         waitTag("send-message")
         ui.onNodeWithTag("send-message").assertIsEnabled()
         ui.onNodeWithTag("chat-send-face", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithTag("send-message").assertTextContains("发送")
         shot("composer-draft")
 
         ui.onNodeWithTag("message-input").performTextClearance()

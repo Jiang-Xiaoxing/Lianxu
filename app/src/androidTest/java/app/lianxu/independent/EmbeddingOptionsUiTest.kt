@@ -137,6 +137,7 @@ class EmbeddingOptionsUiTest {
         ui.onNodeWithTag("config-model").performTextReplacement(relay.modelId)
         ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement(relay.baseUrl)
         ui.onNodeWithTag("config-key").performScrollTo().performTextReplacement("synthetic-only")
+        ui.onNodeWithTag("config-advanced").assertDoesNotExist()
         ui.activityRule.scenario.onActivity { activity ->
             activity.getSystemService(InputMethodManager::class.java)
                 .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
@@ -152,6 +153,8 @@ class EmbeddingOptionsUiTest {
         ui.onNodeWithTag("config-tab-embedding").performClick()
         ui.onNodeWithTag("config-edit-${saved.id}").performScrollTo().performClick()
         ui.onNodeWithText("向量模型配置").assertIsDisplayed()
+        ui.onNodeWithTag("config-advanced").assertDoesNotExist()
+        ui.onNodeWithTag("config-url").performScrollTo().assertTextContains(relay.baseUrl, substring = true)
     }
 
     @Test fun longNameAndModelIdWrapWithoutClipping() {

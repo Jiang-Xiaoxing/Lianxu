@@ -35,7 +35,7 @@ class ProviderSelectionIncrementUiTest {
  @Test fun tencentRegionIsChosenWithinOneProviderGroup(){
   ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("腾讯")
   ui.onNodeWithTag("provider-tokenhub-cn").performClick();ui.onNodeWithTag("provider-region-tokenhub-intl").performClick()
-  ui.onNodeWithTag("config-advanced").performScrollTo().performClick();ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://tokenhub-intl.tencentmaas.com/v1");assertEquals(0,calls)
+  ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://tokenhub-intl.tencentmaas.com/v1");assertEquals(0,calls)
  }
  @Test fun embeddingDefaultHidesUnknownProvidersAndKeepsManualCustomRoute(){
   ui.onNodeWithTag("config-tab-embedding").performClick()
@@ -49,7 +49,7 @@ class ProviderSelectionIncrementUiTest {
  }
  @Test fun editedGoAddressShowsCompatibilityWarningWithoutSending(){
   ui.onNodeWithTag("config-add-chat").performScrollTo().performClick();ui.onNodeWithTag("provider-search").performTextInput("opencodego");ui.onNodeWithTag("provider-opencode-go").performClick()
-  ui.onNodeWithTag("config-advanced").performScrollTo().performClick();ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://example.invalid/v1")
+  ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://example.invalid/v1")
   ui.onNodeWithText(ProviderRequestMetadata.GO_UNVERIFIED_NOTICE).performScrollTo().assertIsDisplayed();ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://example.invalid/v1");assertEquals(0,calls)
  }
  @Test fun customResponsesSearchOpensManualRoute(){

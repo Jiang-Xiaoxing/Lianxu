@@ -104,6 +104,8 @@ class ChatInputSizingUiTest {
         val empty=measure("$name-empty",fontScale)
         ui.onNodeWithTag("message-input").performTextReplacement("中文")
         ui.waitUntil(5000){runCatching{ui.onNodeWithTag("send-message").assertExists()}.isSuccess}
+        ui.onNodeWithTag("send-message").assertTextContains("发送")
+        ui.onNodeWithText("发送", useUnmergedTree = true).assertIsDisplayed()
         val single=measure("$name-single",fontScale)
         assertEquals("Empty and one-line input keep the same height",empty,single,1f)
         if(compact&&fontScale==1f){

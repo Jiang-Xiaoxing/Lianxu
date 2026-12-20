@@ -92,6 +92,13 @@ class ModelConfigUiTest {
         val bitmap=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
         File(dir,"$name.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
     }
+    private fun screen(name:String){hideKeyboard();android.os.SystemClock.sleep(350);ui.waitForIdle()
+        val bitmap=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+        try{
+            val dir=File(context.getExternalFilesDir(null),"research-211-evidence").apply{mkdirs()}
+            File(dir,"$name.png").outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+        }finally{bitmap.recycle()}
+    }
     private fun edit(id:String="ui-a"){ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag("config-edit-$id"));ui.onNodeWithTag("config-edit-$id").performClick()}
     private fun editThinkingConfig(provider: String, model: String, savedMode: String = "default") {
         val config = ModelConfig("thinking-fixture", "合成推理设置", provider, ProviderPresets.get(provider).base.ifEmpty { "https://example.invalid/v1" },
@@ -100,7 +107,6 @@ class ModelConfigUiTest {
         ui.runOnIdle { state.refresh() }
         ui.waitUntil(10000) { state.configs.any { it.id == config.id } }
         edit(config.id)
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
     }
 
     private fun thinkingShot(name: String) {
@@ -110,14 +116,23 @@ class ModelConfigUiTest {
     @Test fun openDesignMiMoShowsStaticExplanationAndLegacySelection() {
         editThinkingConfig("opendesign-go", "mimo-v2.6-pro", "on")
         ui.onNodeWithTag("thinking-picker").performScrollTo().assertHasNoClickAction()
-        ui.onNode(hasAnyAncestor(hasTestTag("thinking-picker")) and hasText("跟随模型默认")).assertIsDisplayed()
-        ui.onNode(hasAnyAncestor(hasTestTag("thinking-picker")) and hasText("⌄")).assertDoesNotExist()
+        // 单档位模型不渲染分段滑轨或下拉箭头，直接摊开两栏与协议模板，不再藏进自定义开关。
+        ui.onNodeWithTag("thinking-default").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-off").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-on").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-picker-arrow", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithTag("thinking-custom-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-field").assertExists()
+        ui.onNodeWithTag("thinking-value").assertExists()
+        ui.onNodeWithTag("thinking-tpl-effort").assertExists()
+        ui.onNodeWithTag("thinking-tpl-enable").assertExists()
+        ui.onNodeWithTag("thinking-tpl-thinking").assertExists()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextContains("原档位不适用", substring = true)
         ui.onNodeWithTag("thinking-note").assertTextContains("未提供推理强度调节", substring = true)
         ui.onNodeWithTag("config-save").performClick()
         ui.waitUntil(10000) { state.configs.any { it.id == "thinking-fixture" && it.thinkingMode == "default" } && !state.saving }
         edit("thinking-fixture")
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-field").assertExists()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals(
             "该模型在此接口未提供推理强度调节，请求里不写思考参数，使用服务默认。")
         thinkingShot("opendesign-mimo-default")
@@ -127,38 +142,56 @@ class ModelConfigUiTest {
     @Test fun openDesignMiniMaxHasMediumAndResetsOnlyForARealModelChange() {
         editThinkingConfig("opendesign-go", "minimax-m4", "high")
         val picker = ui.onNodeWithTag("thinking-picker")
-        ui.onNodeWithTag("thinking-note").performScrollTo()
-        picker.performScrollTo().performClick()
+        picker.performScrollTo()
+        ui.onNodeWithTag("thinking-default").assertTextEquals("默认")
+        ui.onNodeWithTag("thinking-low").assertTextEquals("低")
         ui.onNodeWithTag("thinking-medium").assertTextEquals("中").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-high").assertTextEquals("高").assertIsSelected()
+        ui.onNodeWithTag("thinking-max").assertTextEquals("Max")
         ui.onNodeWithTag("thinking-off").assertDoesNotExist()
-        thinkingShot("opendesign-minimax-menu")
+        ui.onNodeWithTag("thinking-picker-arrow", useUnmergedTree = true).assertDoesNotExist()
+        thinkingShot("opendesign-minimax-rail")
         ui.onNodeWithTag("thinking-medium").performClick()
+        ui.onNodeWithTag("thinking-medium").assertIsSelected()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 reasoning_effort=medium。")
         thinkingShot("opendesign-minimax-medium")
+        ui.onNodeWithTag("config-name").performScrollTo()
+        val titleBounds = ui.onNodeWithTag("config-name").fetchSemanticsNode().boundsInRoot
+        val providerBounds = ui.onNodeWithTag("provider-picker").fetchSemanticsNode().boundsInRoot
+        assertTrue("配置名称应置顶在服务商行上方", titleBounds.bottom <= providerBounds.top + 1f)
+        ui.onNodeWithTag("provider-picker").assertTextContains("OpenDesign Go · OpenAI Chat Completions", substring = true)
+        ui.onNodeWithText("更换 ›").assertExists()
+        screen("02-model-editor-top")
+        screen("04-model-editor-hero-top")
         val model = ui.onNodeWithTag("config-model")
         model.performScrollTo().performTextReplacement("minimax-m4 ")
         hideKeyboard()
-        picker.performScrollTo().assertTextContains("中")
+        picker.performScrollTo()
+        ui.onNodeWithTag("thinking-medium").assertIsSelected()
         ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://amr-link.open-design.ai/v1/")
         hideKeyboard()
-        picker.performScrollTo().assertTextContains("中")
+        picker.performScrollTo()
+        ui.onNodeWithTag("thinking-medium").assertIsSelected()
         model.performScrollTo().performTextReplacement("glm-5.4")
         hideKeyboard()
-        picker.performScrollTo().assertTextContains("跟随模型默认")
+        picker.performScrollTo()
+        ui.onNodeWithTag("thinking-default").assertIsSelected()
+        ui.onNodeWithTag("thinking-medium").assertDoesNotExist()
         assertEquals(0, client.calls.get() + chat.calls.get())
     }
 
     @Test fun directMiMoHasOnlyItsTwoSwitchOptions() {
         editThinkingConfig("mimo", "mimo-v2.6-pro", "off")
-        ui.onNodeWithTag("thinking-note").performScrollTo()
-        ui.onNodeWithTag("thinking-picker").performScrollTo().performClick()
-        ui.onNodeWithTag("thinking-off").assertTextContains("不推理")
-        ui.onNodeWithTag("thinking-on").assertTextEquals("允许思考")
+        ui.onNodeWithTag("thinking-picker").performScrollTo()
+        ui.onNodeWithTag("thinking-default").assertTextEquals("默认")
+        ui.onNodeWithTag("thinking-off").assertTextEquals("关闭").assertIsSelected()
+        ui.onNodeWithTag("thinking-on").assertTextEquals("开启").assertIsDisplayed()
         ui.onNodeWithTag("thinking-low").assertDoesNotExist()
         ui.onNodeWithTag("thinking-medium").assertDoesNotExist()
         ui.onNodeWithTag("thinking-high").assertDoesNotExist()
-        thinkingShot("mimo-direct-menu")
+        thinkingShot("mimo-direct-rail")
         ui.onNodeWithTag("thinking-on").performClick()
+        ui.onNodeWithTag("thinking-on").assertIsSelected()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals("会发送 thinking={type:enabled}。")
         thinkingShot("mimo-direct-on")
         assertEquals(0, client.calls.get() + chat.calls.get())
@@ -297,12 +330,12 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-model").performScrollTo().performTextInput("synthetic-new-model")
         // IME must leave the focused field and the fixed header save action visible.
         ui.onNodeWithTag("config-model").assertIsDisplayed();ui.onNodeWithTag("config-save").assertIsDisplayed();ui.onNodeWithContentDescription("保存配置").assertHasClickAction()
-        hideKeyboard();ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        hideKeyboard()
         ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("http://example.invalid/v1")
         hideKeyboard();ui.onNodeWithTag("config-save").performClick()
         ui.onNodeWithTag("config-status").performScrollTo().assertTextContains("HTTPS",substring=true)
         ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://example.invalid/v1")
-        hideKeyboard();ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        hideKeyboard()
         ui.onNodeWithTag("config-key").performScrollTo().performTextReplacement("synthetic-key-only");hideKeyboard()
         ui.onNodeWithTag("config-name").performScrollTo();shot("03-editor-masked-real-app")
         ui.onNodeWithTag("config-save").performTouchInput{doubleClick()}
@@ -372,7 +405,7 @@ class ModelConfigUiTest {
 
     @Test fun incompleteCustomFieldCanOpenJsonAndFinishWithoutLosingItsName() {
         editThinkingConfig("custom", "fixture")
-        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-custom-toggle").assertDoesNotExist()
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("thinking")
         hideKeyboard()
         ui.onNodeWithTag("thinking-switch-format").performScrollTo().assertIsEnabled().performClick()
@@ -390,7 +423,6 @@ class ModelConfigUiTest {
 
     @Test fun nestedCustomValueOpensAsObjectAndReservedFieldsStayBlocked() {
         editThinkingConfig("custom", "fixture")
-        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("reasoning")
         ui.onNodeWithTag("thinking-value").performScrollTo().performTextReplacement("""{"effort":"high"}""")
         hideKeyboard()
@@ -404,7 +436,6 @@ class ModelConfigUiTest {
 
     @Test fun customFieldSavesBooleanAndReopensWithoutChangingType() {
         editThinkingConfig("custom", "fixture")
-        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
         val name = ui.onNodeWithTag("thinking-field")
         val value = ui.onNodeWithTag("thinking-value")
         name.performScrollTo().performTextReplacement("enable_thinking")
@@ -417,9 +448,47 @@ class ModelConfigUiTest {
             vault.list().single { it.id == "thinking-fixture" }.thinkingCustom == """{"enable_thinking":true}""" && !state.saving
         }
         edit("thinking-fixture")
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
         name.performScrollTo().assertTextContains("enable_thinking")
         value.assertTextContains("true")
+    }
+
+    @Test fun customThinkingInlineTemplatesFillPairPersistAndClear() {
+        editThinkingConfig("custom", "fixture")
+        ui.onNodeWithTag("thinking-picker").performScrollTo()
+        ui.onNodeWithTag("thinking-custom-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-custom-clear").assertDoesNotExist()
+        val field = ui.onNodeWithTag("thinking-field")
+        val value = ui.onNodeWithTag("thinking-value")
+        ui.onNodeWithTag("thinking-tpl-effort").performScrollTo().assertIsDisplayed().performClick()
+        field.assertTextContains("reasoning_effort")
+        value.assertTextContains("high")
+        ui.onNodeWithTag("config-thinking-custom").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-tpl-enable").performScrollTo().performClick()
+        field.assertTextContains("enable_thinking")
+        value.assertTextContains("true")
+        ui.onNodeWithTag("config-thinking-custom").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-tpl-thinking").performScrollTo().performClick()
+        field.assertTextContains("thinking.type")
+        value.assertTextContains("enabled")
+        ui.onNodeWithTag("config-thinking-custom").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-custom-clear").assertExists()
+        screen("05-model-editor-custom-thinking")
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) {
+            vault.list().single { it.id == "thinking-fixture" }.thinkingCustom == """{"thinking":{"type":"enabled"}}""" && !state.saving
+        }
+        edit("thinking-fixture")
+        ui.onNodeWithTag("thinking-field").performScrollTo().assertTextContains("thinking.type")
+        ui.onNodeWithTag("thinking-value").assertTextContains("enabled")
+        ui.onNodeWithTag("config-thinking-custom").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-custom-clear").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-field").assert(
+            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.EditableText,
+                androidx.compose.ui.text.AnnotatedString("")),
+        )
+        ui.onNodeWithTag("thinking-custom-clear").assertDoesNotExist()
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) { vault.list().single { it.id == "thinking-fixture" }.thinkingCustom.isEmpty() && !state.saving }
     }
 
     @Test fun shorthandCapacityAndCustomFieldsRoundTrip() {
@@ -431,6 +500,8 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-advanced").assertTextContains("256K", substring=true)
         context.performScrollTo().performTextReplacement("512K")
         hideKeyboard()
+        ui.onNodeWithTag("config-memory-output").performScrollTo()
+        screen("03-model-editor-advanced")
         ui.onNodeWithTag("config-save").performClick()
         ui.waitUntil(10000) { vault.list().single { it.id == "ui-b" }.contextTokens == 524288 && !state.saving }
         edit("ui-b")
@@ -478,7 +549,6 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-test").performScrollTo().performClick()
         ui.waitUntil(10000){state.probe.phase==ProbePhase.REACHABLE}
         back();light().assertExists();edit("ui-b")
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
         ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://other.example.invalid/v1")
         ui.onNodeWithTag("config-key").performScrollTo().performTextReplacement("synthetic-key-rotated")
         hideKeyboard();ui.onNodeWithTag("config-save").performClick()
@@ -520,8 +590,7 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("model-options").performScrollTo()
         ui.onNodeWithText("BAAI/bge-m3").performScrollTo().assertIsDisplayed().performClick()
         ui.onNodeWithTag("config-model").performScrollTo().assertTextContains("BAAI/bge-m3",substring=true)
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
-        ui.onNodeWithTag("config-advanced").assertTextContains("api.siliconflow.cn",substring=true)
+        ui.onNodeWithTag("config-advanced").assertDoesNotExist()
         ui.onNodeWithText("服务默认",substring=true).assertDoesNotExist()
         ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://api.siliconflow.cn/v1",substring=true)
         ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
@@ -599,7 +668,6 @@ class ModelConfigUiTest {
         ui.runOnIdle{state.refresh()}
         ui.waitUntil(10000){state.configs.any{it.id==config.id}}
         edit(config.id)
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("config-thinking-custom").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("config-save").assertIsEnabled()
         // Switching to a Responses model makes include a protected field; switch back clears the conflict.
@@ -666,29 +734,94 @@ class ModelConfigUiTest {
         assertNull(spoof.catalogEntry)
         assertNull(state.catalogEntry("opencode-go","https://opencode.ai.evil/inference/go/openai/v1","future-model"))
     }
-    @Test fun addressOrProviderChangeInvalidatesFetchAndCannotReuseSavedKey(){
-        edit();val late=client.pending()
-        ui.onNodeWithTag("config-key").performTextReplacement("synthetic-key-only");hideKeyboard()
+    @Test fun urlAndProviderChangeInvalidateInFlightFetchAndProviderClearsKey(){
+        edit()
+        ui.waitUntil(10000){ui.onNodeWithTag("config-key").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.InputText].text=="synthetic-key-only"}
+        val late=client.pending()
         ui.onNodeWithTag("config-fetch").performScrollTo().performClick();ui.waitUntil(10000){client.calls.get()==1}
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
         ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://changed.invalid/v1")
         hideKeyboard();assertFalse(state.testing)
-        ui.onNodeWithTag("config-key").performScrollTo().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.EditableText,androidx.compose.ui.text.AnnotatedString("")))
+        // 仅改地址不再清空密钥，也不再要求重新输入。
+        ui.onNodeWithTag("config-key").performScrollTo().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.InputText,androidx.compose.ui.text.AnnotatedString("synthetic-key-only")))
+        ui.onNodeWithTag("config-key-reentry").assertDoesNotExist()
         late.complete(ConfigResult.Success(listOf("stale-endpoint-model")));ui.waitForIdle()
+        ui.onNodeWithTag("model-options").assertDoesNotExist()
+        client.reply(ConfigResult.Success(listOf("fresh-endpoint-model")))
         ui.onNodeWithTag("config-fetch").performScrollTo().performClick()
-        ui.waitUntil(10000){!state.testing&&state.statusError};assertEquals(1,client.calls.get())
-        ui.onNodeWithTag("config-status").performScrollTo().assertTextContains("重新输入",substring=true)
+        ui.waitUntil(10000){state.models.any{it=="fresh-endpoint-model"}&&!state.testing};assertEquals(2,client.calls.get())
         ui.onNodeWithTag("provider-picker").performScrollTo().performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("provider-search").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("provider-search").performTextReplacement("mimo");ui.onNodeWithTag("provider-mimo").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("config-key").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("config-key-reentry").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("config-key").performScrollTo().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.InputText,androidx.compose.ui.text.AnnotatedString("")))
         ui.onNodeWithTag("config-key").performTextReplacement("synthetic-key-only");hideKeyboard()
         val oldProvider=client.pending();ui.onNodeWithTag("config-fetch").performScrollTo().performClick()
-        ui.waitUntil(10000){client.calls.get()==2}
+        ui.waitUntil(10000){client.calls.get()==3}
         ui.onNodeWithTag("provider-picker").performScrollTo().performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("provider-search").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("provider-search").performTextReplacement("minimax-intl");ui.onNodeWithTag("provider-minimax-intl").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("config-key").fetchSemanticsNodes().isNotEmpty()}
         oldProvider.complete(ConfigResult.Success(listOf("stale-provider-model")));ui.waitForIdle()
         ui.onNodeWithTag("model-options").assertDoesNotExist();assertFalse(state.testing)
         ui.onNodeWithTag("config-model").assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.EditableText,androidx.compose.ui.text.AnnotatedString("")))
         ui.onNodeWithTag("config-fetch").performScrollTo().performClick();ui.waitUntil(10000){!state.testing&&state.statusError}
-        assertEquals(2,client.calls.get());assertEquals(a,vault.list().single{it.id==a.id})
+        ui.onNodeWithTag("config-status").performScrollTo().assertTextContains("重新输入",substring=true)
+        assertEquals(3,client.calls.get());assertEquals(2,vault.list().size);assertEquals(a,vault.list().single{it.id==a.id})
+    }
+
+    @Test fun urlEditKeepsKeyAllowsFetchTestAndSaveAndResetsOldProbe(){
+        edit()
+        ui.waitUntil(10000){ui.onNodeWithTag("config-key").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.InputText].text=="synthetic-key-only"}
+        chat.reply(TextChatResult.Success("OK-url0"))
+        ui.onNodeWithTag("config-test").performScrollTo().performClick()
+        ui.waitUntil(10000){state.probe.phase==ProbePhase.REACHABLE}
+        ui.onNodeWithTag("config-url").performScrollTo().performTextReplacement("https://changed-url.example/v1")
+        hideKeyboard()
+        // 旧探针状态清零，但已存密钥保留且不再出现更换地址提示。
+        assertEquals(ProbePhase.UNTESTED,state.probe.phase)
+        ui.onNodeWithTag("config-probe-inline").performScrollTo().assertTextEquals("尚未测试")
+        ui.onNodeWithTag("config-key").performScrollTo().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.InputText,androidx.compose.ui.text.AnnotatedString("synthetic-key-only")))
+        ui.onNodeWithTag("config-key-reentry").assertDoesNotExist()
+        client.reply(ConfigResult.Success(listOf("changed-model-a")))
+        ui.onNodeWithTag("config-fetch").performScrollTo().performClick()
+        ui.waitUntil(10000){state.models.contains("changed-model-a")&&!state.testing}
+        assertEquals(1,client.calls.get())
+        chat.reply(TextChatResult.Success("OK-url1"))
+        ui.onNodeWithTag("config-test").performScrollTo().performClick()
+        ui.waitUntil(10000){state.probe.phase==ProbePhase.REACHABLE}
+        assertEquals(2,chat.calls.get())
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000){vault.list().single{it.id==a.id}.baseUrl=="https://changed-url.example/v1"&&!state.saving}
+        assertEquals("synthetic-key-only",vault.secret(a.id))
+        assertEquals("https://changed-url.example/v1",vault.list().single{it.id==a.id}.baseUrl)
+    }
+
+    @Test fun providerSwitchAtoBtoADoesNotReviveSavedKey(){
+        edit()
+        ui.waitUntil(10000){ui.onNodeWithTag("config-key").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.InputText].text=="synthetic-key-only"}
+        fun switchProvider(query:String,tag:String){
+            ui.onNodeWithTag("provider-picker").performScrollTo().performClick()
+            ui.waitUntil(10000){ui.onAllNodesWithTag("provider-search").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("provider-search").performTextReplacement(query)
+            ui.onNodeWithTag(tag).performClick()
+            ui.waitUntil(10000){ui.onAllNodesWithTag("config-key").fetchSemanticsNodes().isNotEmpty()}
+        }
+        switchProvider("mimo","provider-mimo")
+        ui.onNodeWithTag("config-key-reentry").assertExists()
+        ui.onNodeWithTag("config-key").performScrollTo().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.InputText,androidx.compose.ui.text.AnnotatedString("")))
+        switchProvider("DeepSeek","provider-deepseek")
+        ui.onNodeWithTag("provider-picker").performScrollTo().assertTextContains("DeepSeek",substring=true)
+        // 切回原服务商后本轮会话的切商锁仍生效：旧密钥不复活。
+        ui.onNodeWithTag("config-key-reentry").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("config-key").performScrollTo().assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.InputText,androidx.compose.ui.text.AnnotatedString("")))
+        ui.onNodeWithTag("config-fetch").performScrollTo().performClick()
+        ui.waitUntil(10000){!state.testing&&state.statusError}
+        assertEquals(0,client.calls.get())
+        ui.onNodeWithTag("config-status").performScrollTo().assertTextContains("重新输入",substring=true)
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000){!state.saving&&state.status.contains("API Key")}
+        assertEquals(a,vault.list().single{it.id==a.id})
+        assertEquals("synthetic-key-only",vault.secret(a.id))
     }
 }

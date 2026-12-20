@@ -470,4 +470,36 @@ class ThinkingFieldsTest {
         assertFalse(validModelMetadata(config("custom-responses", base, "m", DEFAULT, """{"store":false}""")))
         assertTrue(validModelMetadata(config("custom", customBase, "m", DEFAULT, """{"store":false}""")))
     }
+
+    @Test fun dotNestedCustomPairsApplyToChatResponsesAndAnthropicBodies() {
+        val chatThinkingRaw = requireNotNull(ThinkingPair("thinking.type", "enabled").encode())
+        val chatThinking = bodyOf(config("custom", customBase, "chat-model", DEFAULT, chatThinkingRaw))
+        assertEquals("chat-model", chatThinking.getString("model"))
+        assertEquals("enabled", chatThinking.getJSONObject("thinking").getString("type"))
+        val chatEffort = bodyOf(config("custom", customBase, "chat-model", DEFAULT,
+            requireNotNull(ThinkingPair("reasoning.effort", "high").encode())))
+        assertEquals("high", chatEffort.getJSONObject("reasoning").getString("effort"))
+
+        val responsesRaw = requireNotNull(ThinkingPair("reasoning.effort", "high").encode())
+        val responses = bodyOf(config("custom-responses", "https://relay.example.com/v1", "relay-model", DEFAULT, responsesRaw))
+        assertEquals("relay-model", responses.getString("model"))
+        assertEquals("high", responses.getJSONObject("reasoning").getString("effort"))
+        // Responses 协议把顶层 thinking 视为受保护字段：整段自定义不会写入请求体。
+        val blockedResponses = bodyOf(config("custom-responses", "https://relay.example.com/v1", "relay-model", DEFAULT, chatThinkingRaw))
+        assertFalse(blockedResponses.has("thinking"))
+        assertFalse(blockedResponses.has("reasoning"))
+
+        val anthropicAdaptiveRaw = requireNotNull(ThinkingPair("thinking.type", "adaptive").encode())
+        val anthropicAdaptive = bodyOf(config("custom-anthropic", "https://relay.example.com/anthropic", "relay-model", DEFAULT, anthropicAdaptiveRaw))
+        assertEquals("adaptive", anthropicAdaptive.getJSONObject("thinking").getString("type"))
+        val anthropicEffortRaw = requireNotNull(ThinkingPair("output_config.effort", "high").encode())
+        val anthropicEffort = bodyOf(config("custom-anthropic", "https://relay.example.com/anthropic", "relay-model", DEFAULT, anthropicEffortRaw))
+        assertEquals("high", anthropicEffort.getJSONObject("output_config").getString("effort"))
+        assertFalse(anthropicEffort.has("thinking"))
+
+        // 直接调用 ThinkingFields.apply 也写入同样的单层点号嵌套结构。
+        val direct = JSONObject().put("model", "relay-model")
+        ThinkingFields.apply(direct, config("custom-responses", "https://relay.example.com/v1", "relay-model", DEFAULT, responsesRaw))
+        assertEquals("high", direct.getJSONObject("reasoning").getString("effort"))
+    }
 }
