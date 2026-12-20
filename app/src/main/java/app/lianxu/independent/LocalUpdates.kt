@@ -7,6 +7,13 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(213,"2.0.13","恋叙 2.0.13",listOf(
+            "接入官方自有域名更新源（lianxu.jiangxiaoxing.win）作为首选节点，检查更新与下载安装包均无需访问 GitHub 页面；原有 CDN 与 GitHub 镜像继续保留作为自动兜底。",
+            "更新弹窗主按钮改为「下载新版」，点击后按清单版本号严格校验并直连官方对应版本 APK 开始下载；同时保持与 2.0.0～2.0.12 旧版检查更新清单完全兼容。"
+        ),listOf(
+            "直链下载自安装 2.0.13 后的下一次更新起生效；由 2.0.12 及更早版本升级到 2.0.13 时仍沿用旧版跳转逻辑或可直接前往官网 lianxu.jiangxiaoxing.win 下载覆盖安装。",
+            "下载仍通过系统浏览器完成，若系统未安装浏览器会保留弹窗并提示无法打开，覆盖安装前仍建议先做应用内完整备份。"
+        )),
         LocalReleaseNote(212,"2.0.12","恋叙 2.0.12",listOf(
             "修复 2.0.9～2.0.11 正式版打开「记忆与向量」时部分机型直接闪退的问题：将记忆页内多块子面板拆分为独立组件，彻底消除正式包编译字节码超限导致的系统校验失败（VerifyError）。",
             "保持全部记忆时间线、素雅待确认页、3D 记忆星图、深空星芒详情与返回栈体验原样不变，SQLite 仍维持 v28，可直接覆盖升级。"

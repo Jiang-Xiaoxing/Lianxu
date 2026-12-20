@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        213L->listOf(
+            "更新源首选官方自有域名 lianxu.jiangxiaoxing.win，检查更新与下载安装包无需访问 GitHub 页面，原 CDN 与 GitHub 镜像继续自动兜底。",
+            "更新弹窗主按钮改为「下载新版」，按清单版本号严格校验后直连官方对应版本 APK 下载，并保持与 2.0.0～2.0.12 旧清单完全兼容。"
+        )
         212L->listOf(
             "修复 2.0.9～2.0.11 正式版打开「记忆与向量」偶发直接闪退：记忆页多块子面板拆为独立组件，消除正式包字节码超限导致的系统校验失败（VerifyError）。",
             "记忆时间线、素雅待确认页、3D 记忆星图、深空星芒详情与返回栈原样保留，SQLite 维持 v28，可直接覆盖升级。"
@@ -135,6 +139,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        213L->listOf(
+            "接入官方自有域名更新源（lianxu.jiangxiaoxing.win）作为首选节点，检查更新与下载安装包均无需访问 GitHub 页面；原有 CDN 与 GitHub 镜像继续保留作为自动兜底。",
+            "更新弹窗主按钮改为「下载新版」，点击后按清单版本号严格校验并直连官方对应版本 APK 开始下载；同时保持与 2.0.0～2.0.12 旧版检查更新清单完全兼容。"
+        )
         212L->listOf(
             "修复 2.0.9～2.0.11 正式版打开「记忆与向量」时部分机型直接闪退的问题：将记忆页内多块子面板拆分为独立组件，彻底消除正式包编译字节码超限导致的系统校验失败（VerifyError）。",
             "保持全部记忆时间线、素雅待确认页、3D 记忆星图、深空星芒详情与返回栈体验原样不变，SQLite 仍维持 v28，可直接覆盖升级。"

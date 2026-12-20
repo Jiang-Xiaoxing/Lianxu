@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release213(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.13",213)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.13"))
+        assertEquals(213L,note.code)
+        assertEquals("2.0.13",note.version)
+        assertEquals("恋叙 2.0.13",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"lianxu.jiangxiaoxing.win" in it&&"首选节点" in it&&"无需访问 GitHub 页面" in it&&"CDN" in it&&"GitHub 镜像" in it&&"自动兜底" in it})
+        assertTrue(note.changes.any{"下载新版" in it&&"按清单版本号严格校验" in it&&"官方对应版本 APK" in it&&"2.0.0～2.0.12" in it&&"完全兼容" in it})
+        assertTrue(highlights.any{"lianxu.jiangxiaoxing.win" in it&&"首选" in it&&"无需访问 GitHub 页面" in it&&"CDN" in it&&"GitHub 镜像" in it&&"自动兜底" in it})
+        assertTrue(highlights.any{"下载新版" in it&&"严格校验" in it&&"官方对应版本 APK" in it&&"2.0.0～2.0.12" in it&&"完全兼容" in it})
+        assertTrue(summary.any{"lianxu.jiangxiaoxing.win" in it&&"首选节点" in it&&"无需访问 GitHub 页面" in it&&"CDN" in it&&"GitHub 镜像" in it&&"自动兜底" in it})
+        assertTrue(summary.any{"下载新版" in it&&"按清单版本号严格校验" in it&&"直连官方对应版本 APK" in it&&"2.0.0～2.0.12" in it&&"完全兼容" in it})
+        assertTrue(note.limits.any{"直链下载" in it&&"2.0.13 后的下一次更新" in it&&"2.0.12 及更早版本" in it&&"旧版跳转逻辑" in it&&"lianxu.jiangxiaoxing.win" in it&&"覆盖安装" in it})
+        assertTrue(note.limits.any{"系统浏览器" in it&&"未安装浏览器" in it&&"保留弹窗" in it&&"无法打开" in it&&"应用内完整备份" in it})
+        assertEquals(212L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.12",LocalReleaseNotes.forVersion(212)?.version)
+        assertEquals(212L,LocalReleaseNotes.forRelease("2.0.12")?.code)
+    }
+
     @Test fun release212(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.12",212)
         val note=requireNotNull(UpdatesPresentation.current(latest))
