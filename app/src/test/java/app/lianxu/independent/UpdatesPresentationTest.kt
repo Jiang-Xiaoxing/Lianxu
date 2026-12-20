@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release210(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.10",210)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.10"))
+        assertEquals(210L,note.code)
+        assertEquals("2.0.10",note.version)
+        assertEquals("恋叙 2.0.10",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"工具" in it&&"辅助看图" in it&&"默认常驻" in it&&"所有角色区" in it&&"图片理解" in it&&"实时共用同一开关" in it&&"未填密钥" in it&&"就地提示" in it&&"返回直接回到原聊天" in it})
+        assertTrue(note.changes.any{"Emoji" in it&&"常用" in it&&"全部" in it&&"571 枚去重表情" in it&&"7 个主题分类" in it&&"切换分类自动回顶" in it&&"不打乱排序" in it})
+        assertTrue(highlights.any{"工具面板" in it&&"辅助看图" in it&&"默认常驻" in it&&"图片理解" in it&&"实时同步" in it&&"就地提示" in it&&"直达设置" in it&&"回聊天" in it})
+        assertTrue(highlights.any{"Emoji" in it&&"全部" in it&&"571 枚去重表情" in it&&"7 个主题分类" in it&&"自动回顶" in it&&"不打乱排序" in it})
+        assertTrue(summary.any{"聊天右上角" in it&&"工具" in it&&"辅助看图" in it&&"默认常驻" in it&&"图片理解" in it&&"实时共用同一开关" in it&&"没填密钥" in it&&"就地提示" in it&&"回到原聊天" in it})
+        assertTrue(summary.any{"Emoji" in it&&"常用" in it&&"全部" in it&&"571 枚去重表情" in it&&"7 个主题分类" in it&&"切换分类自动回顶" in it&&"不打乱排序" in it})
+        assertTrue(note.limits.any{"编辑" in it&&"保留你的自定义顺序" in it&&"更多开关" in it&&"把「辅助看图」钉到主面板" in it})
+        assertTrue(note.limits.any{"辅助看图模型并保存密钥" in it&&"本地离线展示" in it&&"不联网" in it})
+        assertEquals(209L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.9",LocalReleaseNotes.forVersion(209)?.version)
+        assertEquals(209L,LocalReleaseNotes.forRelease("2.0.9")?.code)
+    }
+
     @Test fun release209(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.9",209)
         val note=requireNotNull(UpdatesPresentation.current(latest))

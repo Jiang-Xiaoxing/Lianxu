@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        210L->listOf(
+            "工具面板新增「辅助看图」快捷开关：默认常驻所有角色区，与「图片理解」实时同步，未配模型或密钥时就地提示并直达设置，返回直接回聊天。",
+            "Emoji 面板首分类改为「全部」：默认一口气展示全部 571 枚去重表情，同时保留 7 个主题分类，切换自动回顶、点击插入不打乱排序。"
+        )
         209L->listOf(
             "记忆列表升级为暖灰竖向时间线：每条精简日期与最多两行正文，严格按原话发生时间倒序，补记旧聊不再排到最新，跨年自动显示年份。",
             "待确认页改为素雅单条对照：划线旧文与居中箭头直对新版，可展开原话核对与多条翻页，来源失效自动禁用采用。",
@@ -121,6 +125,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        210L->listOf(
+            "聊天右上角「工具」面板新增「辅助看图」快捷开关：默认常驻在所有角色区，与工具包里的「图片理解」实时共用同一开关；尚未选好辅助看图模型或没填密钥时点开启会就地提示并直达「图片理解」，配完按返回直接回到原聊天。",
+            "聊天输入框的 Emoji 面板首个分类由「常用」改为「全部」：默认一口气连续展示全部 571 枚去重表情方便直接翻找，同时保留旁边 7 个主题分类供快捷跳转，切换分类自动回顶、点击插入不打乱排序。"
+        )
         209L->listOf(
             "记忆列表升级暖灰竖向时间线：每条精简展示日期与最多两行正文（超长自动省略，点开看全文），严格按原话发生时间倒序排列，补记旧聊不再排到最新记忆前面，跨年记录自动显示完整年份。",
             "待确认页改为素雅单条聚焦排版：去掉多余外框与技术原话拼接，用删除线旧文和居中箭头直观对照建议新版，支持展开原话核对、多条翻页，来源失效时自动禁用采用。",
