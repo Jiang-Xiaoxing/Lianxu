@@ -1,9 +1,10 @@
 {
-  "versionCode": 212,
-  "versionName": "2.0.12",
+  "versionCode": 213,
+  "versionName": "2.0.13",
   "highlights": [
-    "紧急修复 2.0.9～2.0.11 正式版打开「记忆与向量」直接闪退（VerifyError）问题：拆分记忆页子面板消除正式包字节码寄存器超限，强烈建议直接覆盖升级。",
-    "记忆时间线、素雅待确认页、3D 离线记忆星图、深空星芒详情、发送胶囊、无框模型配置页与改址保留密钥等体验全部原样保留，SQLite 仍维持 v28 零迁库。"
+    "接入官方自有域名更新源（lianxu.jiangxiaoxing.win）作为首选节点，检查更新与下载安装包均无需访问 GitHub 页面；原有 CDN 与 GitHub 镜像继续保留自动兜底。",
+    "更新弹窗主按钮改为「下载新版」，点击后按清单版本号严格校验并直连官方对应版本 APK 开始下载；保持 SQLite v28 零迁库，建议备份后直接覆盖安装。"
   ],
-  "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest"
+  "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.0.13.apk"
 }
