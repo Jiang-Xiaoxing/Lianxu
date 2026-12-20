@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        212L->listOf(
+            "修复 2.0.9～2.0.11 正式版打开「记忆与向量」偶发直接闪退：记忆页多块子面板拆为独立组件，消除正式包字节码超限导致的系统校验失败（VerifyError）。",
+            "记忆时间线、素雅待确认页、3D 记忆星图、深空星芒详情与返回栈原样保留，SQLite 维持 v28，可直接覆盖升级。"
+        )
         211L->listOf(
             "发送按钮改为圆角「发送」胶囊，视觉更柔和顺手，回复期间仍为圆形停止按钮。",
             "模型配置编辑页改为无框清爽排版：名称置顶、服务商轻退下方，服务地址与思考方式移到主界面，高级设置仅留用量上限。",
@@ -131,6 +135,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        212L->listOf(
+            "修复 2.0.9～2.0.11 正式版打开「记忆与向量」时部分机型直接闪退的问题：将记忆页内多块子面板拆分为独立组件，彻底消除正式包编译字节码超限导致的系统校验失败（VerifyError）。",
+            "保持全部记忆时间线、素雅待确认页、3D 记忆星图、深空星芒详情与返回栈体验原样不变，SQLite 仍维持 v28，可直接覆盖升级。"
+        )
         211L->listOf(
             "聊天输入框的发送按钮改为圆角「发送」胶囊，视觉更柔和顺手，回复期间仍保持圆形停止按钮。",
             "模型配置编辑页重做为无框清爽排版：配置名称置顶突出、服务商与更换轻退下方，服务地址与思考方式移到主界面，高级设置仅保留用量上限。",

@@ -4,6 +4,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release212(){
+        val latest=InstalledBuild("app.lianxu.independent","2.0.12",212)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.0.12"))
+        assertEquals(212L,note.code)
+        assertEquals("2.0.12",note.version)
+        assertEquals("恋叙 2.0.12",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(1,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertTrue(note.changes.any{"2.0.9～2.0.11" in it&&"记忆与向量" in it&&"闪退" in it&&"子面板" in it&&"独立组件" in it&&"字节码超限" in it&&"VerifyError" in it})
+        assertTrue(note.changes.any{"时间线" in it&&"素雅待确认页" in it&&"3D 记忆星图" in it&&"深空星芒详情" in it&&"返回栈" in it&&"原样不变" in it&&"SQLite" in it&&"v28" in it&&"覆盖升级" in it})
+        assertTrue(highlights.any{"2.0.9～2.0.11" in it&&"记忆与向量" in it&&"闪退" in it&&"子面板" in it&&"独立组件" in it&&"字节码超限" in it&&"VerifyError" in it})
+        assertTrue(highlights.any{"时间线" in it&&"素雅待确认页" in it&&"3D 记忆星图" in it&&"深空星芒详情" in it&&"返回栈" in it&&"SQLite" in it&&"v28" in it&&"覆盖升级" in it})
+        assertTrue(summary.any{"2.0.9～2.0.11" in it&&"记忆与向量" in it&&"部分机型" in it&&"闪退" in it&&"子面板" in it&&"独立组件" in it&&"彻底消除" in it&&"字节码超限" in it&&"系统校验失败" in it&&"VerifyError" in it})
+        assertTrue(summary.any{"全部记忆时间线" in it&&"素雅待确认页" in it&&"3D 记忆星图" in it&&"深空星芒详情" in it&&"返回栈" in it&&"原样不变" in it&&"SQLite 仍维持 v28" in it&&"可直接覆盖升级" in it})
+        assertTrue(note.limits.any{"稳定性急救修复" in it&&"未改动记忆数据结构或数据库版本" in it&&"覆盖安装前" in it&&"应用内完整备份" in it})
+        assertEquals(211L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.0.11",LocalReleaseNotes.forVersion(211)?.version)
+        assertEquals(211L,LocalReleaseNotes.forRelease("2.0.11")?.code)
+    }
+
     @Test fun release211(){
         val latest=InstalledBuild("app.lianxu.independent","2.0.11",211)
         val note=requireNotNull(UpdatesPresentation.current(latest))

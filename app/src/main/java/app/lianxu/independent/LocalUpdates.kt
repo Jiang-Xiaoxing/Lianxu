@@ -7,6 +7,12 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(212,"2.0.12","恋叙 2.0.12",listOf(
+            "修复 2.0.9～2.0.11 正式版打开「记忆与向量」时部分机型直接闪退的问题：将记忆页内多块子面板拆分为独立组件，彻底消除正式包编译字节码超限导致的系统校验失败（VerifyError）。",
+            "保持全部记忆时间线、素雅待确认页、3D 记忆星图、深空星芒详情与返回栈体验原样不变，SQLite 仍维持 v28，可直接覆盖升级。"
+        ),listOf(
+            "本次为稳定性急救修复，未改动记忆数据结构或数据库版本，覆盖安装前仍建议先做一次应用内完整备份。"
+        )),
         LocalReleaseNote(211,"2.0.11","恋叙 2.0.11",listOf(
             "聊天输入框的发送按钮改为圆角「发送」胶囊，视觉更柔和顺手，回复期间仍保持圆形停止按钮。",
             "模型配置编辑页重做为无框清爽排版：配置名称置顶突出、服务商与更换轻退下方，服务地址与思考方式移到主界面，高级设置仅保留用量上限。",
