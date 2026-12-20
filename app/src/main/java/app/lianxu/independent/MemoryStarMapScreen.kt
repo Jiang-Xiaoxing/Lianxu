@@ -1,6 +1,10 @@
 package app.lianxu.independent
 
 import android.animation.ValueAnimator
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -21,9 +25,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -2213,5 +2221,618 @@ private fun DrawScope.drawCrossGalaxyBridge(
                 )
             }
         }
+    }
+}
+
+/**
+ * Seamless deep-space detail view opened from Memory Star Map.
+ * Keeps the user inside the same obsidian starry sky: zoomed-in hero star,
+ * luminous clarity filament, tappable/swipeable companion star orbit arc, and borderless actions.
+ */
+@Composable internal fun StarMapCosmicDetailScreen(
+    memory: StoredMemory,
+    clarityValue: Double,
+    dialogue: SourceDialogue?,
+    canJumpChat: Boolean,
+    similarHits: List<SimilarMemoryHit>?,
+    editable: Boolean,
+    busy: Boolean,
+    onBack: () -> Unit,
+    onToggleCore: () -> Unit,
+    onToggleLock: () -> Unit,
+    onOpenSnapshot: () -> Unit,
+    onJumpChat: (SourceRef) -> Unit,
+    onOpenCompanion: (StoredMemory) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val motion = rememberStarMapMotion()
+    val ambientPhase = rememberStarMapPhase(motion)
+    var menuOpen by remember(memory.id) { mutableStateOf(false) }
+    var activeCompanion by remember(memory.id) { mutableIntStateOf(0) }
+    val starColor = starCategoryColor(memory.category)
+    val displayAt = memory.memoryDisplayTime()
+    val hits = similarHits.orEmpty()
+    val safeCompanion = if (hits.isEmpty()) 0 else activeCompanion.coerceIn(0, hits.lastIndex)
+    LaunchedEffect(hits.size) {
+        if (hits.isNotEmpty() && activeCompanion !in hits.indices) activeCompanion = 0
+    }
+
+    Box(Modifier.fillMaxSize().background(SpaceObsidianTop).testTag("starmap-cosmic-detail")) {
+        StarMapDeepSpaceBackdrop(
+            bandAngleDeg = -22f,
+            phase = ambientPhase,
+            motion = motion,
+            seed = (starHashValue(memory.id) and 0xFF) + 31,
+            modifier = Modifier.matchParentSize()
+        )
+        Column(Modifier.fillMaxSize()) {
+            // Minimal borderless top bar
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xCC030610), Color.Transparent)))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onBack)
+                        .testTag("back")
+                        .semantics { contentDescription = "返回" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "‹",
+                        color = StarInk.copy(alpha = .90f),
+                        fontSize = 28.sp,
+                        lineHeight = 28.sp,
+                        style = MaterialTheme.typography.titleLarge.copy(shadow = StarTextShadow),
+                        modifier = Modifier.offset(y = (-1).dp)
+                    )
+                }
+                Box {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape)
+                            .clickable(role = Role.Button) { menuOpen = true }
+                            .testTag("memory-detail-menu")
+                            .semantics { contentDescription = "更多选项" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "⋮",
+                            color = StarMuted.copy(alpha = .82f),
+                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleMedium.copy(shadow = StarTextShadow)
+                        )
+                    }
+                    DropdownMenu(menuOpen, { menuOpen = false }) {
+                        DropdownMenuItem(
+                            { Text(if (memory.core) "改为普通记忆" else "设为核心") },
+                            { menuOpen = false; onToggleCore() },
+                            enabled = editable
+                        )
+                        DropdownMenuItem(
+                            { Text(if (memory.locked) "解锁" else "锁定") },
+                            { menuOpen = false; onToggleLock() },
+                            enabled = editable,
+                            modifier = Modifier.testTag("memory-lock-toggle")
+                        )
+                        DropdownMenuItem(
+                            { Text("查看来源快照") },
+                            { menuOpen = false; onOpenSnapshot() }
+                        )
+                    }
+                }
+            }
+
+            Column(
+                Modifier.weight(1f).fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Zoomed-in hero optical star
+                Canvas(Modifier.fillMaxWidth().height(98.dp)) {
+                    val c = Offset(size.width * .5f, size.height * .5f)
+                    val breath = if (motion) .94f + .06f * sin(2 * PI * ambientPhase * 2.8f).toFloat() else 1f
+                    val spin = if (motion) ambientPhase * 360f * .22f else 18f
+                    drawCircle(StarChampagne.copy(alpha = .14f), 38.dp.toPx(), c, style = Stroke(.8.dp.toPx()))
+                    rotate(-spin, c) {
+                        drawCircle(
+                            StarPortalCyan.copy(alpha = .15f),
+                            25.dp.toPx(),
+                            c,
+                            style = Stroke(.7.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 6.dp.toPx()), 0f))
+                        )
+                    }
+                    drawOpticalStar(c, (if (memory.core) 9.8f else 8.4f).dp.toPx() * breath, starColor, hero = true, brightness = 1.12f)
+                }
+
+                // Category + date whisper
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (memory.core) {
+                        Text("✧", color = StarChampagne, style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text(
+                        "${memory.category.label} · ${memoryUiDate(displayAt)}",
+                        color = StarMuted.copy(alpha = .72f),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // Centered full memory text
+                Text(
+                    memory.text,
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    color = StarInk,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 17.sp,
+                        lineHeight = 29.sp,
+                        shadow = StarTextShadow
+                    ),
+                    textAlign = TextAlign.Center
+                )
+
+                val extraNotes = buildList {
+                    memory.annualMonthDay?.let { add("生日 $it") }
+                    memory.dueDate?.let { add("到期提醒 $it") }
+                }
+                if (extraNotes.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        extraNotes.joinToString(" · "),
+                        color = StarChampagne.copy(alpha = .78f),
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                // Luminous hairline clarity filament progress bar
+                val fraction = (clarityValue / 100.0).toFloat().coerceIn(0.06f, 1f)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp).testTag("starmap-clarity-bar")) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "星辉清晰度",
+                            color = StarMuted.copy(alpha = .58f),
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.5.sp)
+                        )
+                        Text(
+                            memoryCosmicClarityLabel(clarityValue),
+                            color = StarChampagne.copy(alpha = .88f),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+                        val cy = size.height * .5f
+                        val pad = 3.dp.toPx()
+                        val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
+                        val tipX = pad + trackW * fraction
+                        drawLine(
+                            StarMuted.copy(alpha = .16f),
+                            Offset(pad, cy),
+                            Offset(size.width - pad, cy),
+                            strokeWidth = 1.8.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            Brush.horizontalGradient(
+                                listOf(StarPortalCyan.copy(alpha = .36f), StarChampagne.copy(alpha = .90f), Color.White),
+                                startX = pad,
+                                endX = tipX
+                            ),
+                            Offset(pad, cy),
+                            Offset(tipX, cy),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawCircle(
+                            Brush.radialGradient(
+                                listOf(Color.White, StarChampagne.copy(alpha = .58f), Color.Transparent),
+                                center = Offset(tipX, cy),
+                                radius = 7.dp.toPx()
+                            ),
+                            radius = 7.dp.toPx(),
+                            center = Offset(tipX, cy)
+                        )
+                        drawCircle(Color.White, 2.3.dp.toPx(), Offset(tipX, cy))
+                    }
+                }
+
+                // Optional source chat whisper directly in deep space
+                val firstEvidence = memory.evidence.firstOrNull()
+                if (firstEvidence != null) {
+                    Spacer(Modifier.height(18.dp))
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val quoteText = dialogue?.user?.text ?: firstEvidence.quote.ifBlank { firstEvidence.snapshot }
+                        if (quoteText.isNotBlank()) {
+                            Text(
+                                "“${quoteText.replace('\n', ' ').trim()}”",
+                                color = StarMuted.copy(alpha = .68f),
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        if (canJumpChat) {
+                            Text(
+                                "跳到这段聊天 ›",
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .clickable(role = Role.Button) { onJumpChat(firstEvidence.source) }
+                                    .testTag("memory-jump-chat")
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = StarPortalCyan.copy(alpha = .86f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                // Interactive curved satellite orbit arc (tap OR swipe / slide across stars!)
+                when {
+                    similarHits == null -> {
+                        Text(
+                            "正在感应附近共鸣星芒…",
+                            Modifier.padding(vertical = 18.dp),
+                            color = StarMuted.copy(alpha = .52f),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    hits.isNotEmpty() -> {
+                        StarMapCompanionOrbit(
+                            memoryId = memory.id,
+                            hits = hits,
+                            selectedIndex = safeCompanion,
+                            ambientPhase = ambientPhase,
+                            motion = motion,
+                            onSelect = { activeCompanion = it },
+                            onOpen = onOpenCompanion
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+            }
+
+            // Borderless cosmic bottom actions
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.35f to Color(0xCC030610),
+                            1f to Color(0xFA030610)
+                        )
+                    )
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                Canvas(Modifier.fillMaxWidth().height(1.dp)) {
+                    drawLine(
+                        Brush.horizontalGradient(listOf(Color.Transparent, StarChampagne.copy(alpha = .18f), Color.Transparent)),
+                        Offset.Zero,
+                        Offset(size.width, 0f),
+                        strokeWidth = .8.dp.toPx()
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    if (memory.category.modern) {
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(50))
+                                .clickable(enabled = editable && !busy, role = Role.Button, onClick = onEdit)
+                                .testTag("memory-edit")
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "修改",
+                                color = if (editable && !busy) StarChampagne else StarMuted.copy(alpha = .35f),
+                                style = MaterialTheme.typography.labelLarge.copy(shadow = StarGoldGlowShadow),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Box(Modifier.width(1.dp).height(14.dp).background(StarMuted.copy(alpha = .18f)))
+                    }
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(50))
+                            .clickable(enabled = editable && !busy, role = Role.Button, onClick = onDelete)
+                            .testTag("memory-delete")
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "删除",
+                            color = if (editable && !busy) Color(0xFFF0A29A) else StarMuted.copy(alpha = .35f),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Interactive curved satellite orbit arc:
+ * - Tap any satellite star on the arc to illuminate its memory whisper.
+ * - Press and slide horizontally across the arc to smoothly scrub from star to star.
+ * - Swipe left/right across the quote area below to step to adjacent companion stars.
+ */
+@Composable private fun StarMapCompanionOrbit(
+    memoryId: String,
+    hits: List<SimilarMemoryHit>,
+    selectedIndex: Int,
+    ambientPhase: Float,
+    motion: Boolean,
+    onSelect: (Int) -> Unit,
+    onOpen: (StoredMemory) -> Unit
+) {
+    val density = LocalDensity.current
+    var orbitSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestHits by rememberUpdatedState(hits)
+    val latestSelected by rememberUpdatedState(selectedIndex)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val markerHalf = with(density) { 16.dp.toPx() }
+
+    fun starOffsets(width: Float, height: Float, count: Int): List<Offset> {
+        if (width <= 1f || height <= 1f || count <= 0) return emptyList()
+        val start = Offset(width * .09f, height * .68f)
+        val control = Offset(width * .50f, height * .10f)
+        val end = Offset(width * .91f, height * .68f)
+        return List(count) { idx ->
+            val t = if (count == 1) .5f else (.08f + idx.toFloat() / (count - 1) * .84f)
+            quadPoint(start, control, end, t)
+        }
+    }
+
+    val points = remember(orbitSize, hits.size) {
+        starOffsets(orbitSize.width.toFloat(), orbitSize.height.toFloat(), hits.size)
+    }
+    val latestPoints by rememberUpdatedState(points)
+
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            if (hits.size > 1) "附近 ${hits.size} 颗共鸣伴星 · 轻点或滑动切换" else "附近 1 颗共鸣伴星",
+            color = StarMuted.copy(alpha = .58f),
+            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp)
+        )
+        Spacer(Modifier.height(4.dp))
+        Box(
+            Modifier.fillMaxWidth().height(64.dp)
+                .testTag("starmap-companion-orbit")
+                .onSizeChanged { orbitSize = it }
+                .pointerInput(memoryId, hits.size) {
+                    fun nearestIndex(pos: Offset): Int? {
+                        val pts = latestPoints
+                        if (pts.isEmpty()) return null
+                        return pts.indices.minByOrNull { i -> abs(pts[i].x - pos.x) }
+                    }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.isConsumed || latestPoints.isEmpty()) return@awaitEachGesture
+                        var lastPos = down.position
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var scrubbing = false
+                        var lifted = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                lastPos = change.position
+                                lifted = true
+                                break
+                            }
+                            val dx = change.position.x - lastPos.x
+                            val dy = change.position.y - lastPos.y
+                            lastPos = change.position
+                            totalDx += dx
+                            totalDy += dy
+                            if (!scrubbing && abs(totalDx) > viewConfiguration.touchSlop * .6f && abs(totalDx) >= abs(totalDy)) {
+                                scrubbing = true
+                            }
+                            if (scrubbing) {
+                                change.consume()
+                                nearestIndex(change.position)?.let { idx ->
+                                    if (idx != latestSelected) latestOnSelect(idx)
+                                }
+                            }
+                        }
+                        if (!scrubbing && lifted) {
+                            nearestIndex(lastPos)?.let { idx ->
+                                if (idx != latestSelected) latestOnSelect(idx)
+                            }
+                        }
+                    }
+                }
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val start = Offset(w * .09f, h * .68f)
+                val control = Offset(w * .50f, h * .10f)
+                val end = Offset(w * .91f, h * .68f)
+                val arcPath = Path().apply {
+                    moveTo(start.x, start.y)
+                    quadraticTo(control.x, control.y, end.x, end.y)
+                }
+                drawPath(
+                    arcPath,
+                    StarPortalCyan.copy(alpha = .22f),
+                    style = Stroke(
+                        width = .95.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.5.dp.toPx()), 0f)
+                    )
+                )
+                val pts = starOffsets(w, h, hits.size)
+                val sel = selectedIndex.coerceIn(0, hits.lastIndex)
+                val selPt = pts.getOrNull(sel)
+                if (selPt != null) {
+                    drawLine(
+                        Brush.verticalGradient(
+                            listOf(StarChampagne.copy(alpha = .58f), StarChampagne.copy(alpha = .08f)),
+                            startY = selPt.y + 8.dp.toPx(),
+                            endY = h
+                        ),
+                        Offset(selPt.x, selPt.y + 8.dp.toPx()),
+                        Offset(selPt.x, h),
+                        strokeWidth = .9.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+                pts.forEachIndexed { idx, pt ->
+                    val hit = hits[idx]
+                    val col = starCategoryColor(hit.memory.category)
+                    val active = idx == sel
+                    val pulse = if (motion) .94f + .06f * sin(2 * PI * (ambientPhase * 2.4f + idx * .31f)).toFloat() else 1f
+                    if (active) {
+                        drawCircle(StarChampagne.copy(alpha = .46f), 11.dp.toPx(), pt, style = Stroke(.85.dp.toPx()))
+                        drawOpticalStar(pt, 5.2.dp.toPx() * pulse, col, hero = true, brightness = 1.16f)
+                    } else {
+                        drawOpticalStar(pt, 3.1.dp.toPx() * pulse, col, hero = false, brightness = .78f)
+                    }
+                }
+            }
+            // Accessibility & test semantic nodes for each satellite star
+            if (orbitSize != IntSize.Zero) {
+                points.forEachIndexed { idx, pt ->
+                    val hit = hits[idx]
+                    Box(
+                        Modifier.offset {
+                            IntOffset((pt.x - markerHalf).roundToInt(), (pt.y - markerHalf).roundToInt())
+                        }.size(32.dp)
+                            .testTag("starmap-companion-${hit.memory.id}")
+                            .semantics {
+                                contentDescription = "共鸣伴星 ${idx + 1}"
+                                role = Role.Button
+                                onClick(label = "切换到这颗伴星") {
+                                    onSelect(idx)
+                                    true
+                                }
+                            }
+                    )
+                }
+            }
+        }
+
+        val currentHit = hits[selectedIndex.coerceIn(0, hits.lastIndex)]
+        val swipeModifier = Modifier.fillMaxWidth()
+            .testTag("starmap-companion-whisper")
+            .pointerInput(memoryId, hits.size) {
+                val threshold = 42.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed || latestHits.size <= 1) return@awaitEachGesture
+                    var lastPos = down.position
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var horizontal = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val dx = change.position.x - lastPos.x
+                        val dy = change.position.y - lastPos.y
+                        lastPos = change.position
+                        totalDx += dx
+                        totalDy += dy
+                        if (!horizontal && abs(totalDx) > viewConfiguration.touchSlop && abs(totalDx) > abs(totalDy) * 1.1f) {
+                            horizontal = true
+                        }
+                        if (horizontal) change.consume()
+                    }
+                    if (horizontal && abs(totalDx) >= threshold) {
+                        val count = latestHits.size
+                        val next = if (totalDx < 0f) (latestSelected + 1).coerceAtMost(count - 1)
+                        else (latestSelected - 1).coerceAtLeast(0)
+                        if (next != latestSelected) latestOnSelect(next)
+                    }
+                }
+            }
+
+        Box(swipeModifier.padding(top = 6.dp, bottom = 4.dp)) {
+            if (motion) {
+                AnimatedContent(
+                    targetState = currentHit,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                    label = "伴星切换"
+                ) { hit ->
+                    StarMapCompanionWhisperBody(hit, onOpen)
+                }
+            } else {
+                StarMapCompanionWhisperBody(currentHit, onOpen)
+            }
+        }
+    }
+}
+
+@Composable private fun StarMapCompanionWhisperBody(
+    hit: SimilarMemoryHit,
+    onOpen: (StoredMemory) -> Unit
+) {
+    val percent = (hit.score * 100).let { it.toInt() + if (it - it.toInt() >= 0.5) 1 else 0 }.coerceIn(0, 100)
+    val hitDate = hit.memory.memoryDisplayTime()
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "${memoryTimelineDate(hitDate)} · $percent% 共鸣",
+            color = StarPortalCyan.copy(alpha = .84f),
+            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.4.sp)
+        )
+        Text(
+            "“${hit.memory.text.replace('\n', ' ').trim()}”",
+            color = StarInk.copy(alpha = .88f),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 13.5.sp,
+                lineHeight = 22.sp,
+                shadow = StarTextShadow
+            ),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            "前往这颗星芒 ›",
+            Modifier.clip(RoundedCornerShape(50))
+                .clickable(role = Role.Button) { onOpen(hit.memory) }
+                .testTag("starmap-companion-open")
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            color = StarChampagne,
+            style = MaterialTheme.typography.labelMedium.copy(shadow = StarGoldGlowShadow),
+            fontWeight = FontWeight.Medium
+        )
     }
 }

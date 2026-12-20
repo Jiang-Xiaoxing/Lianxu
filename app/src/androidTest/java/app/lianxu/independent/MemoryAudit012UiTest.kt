@@ -61,7 +61,7 @@ class MemoryAudit012UiTest {
         assertEquals(1,calls.get())
         ui.onNodeWithTag("manage-goto-core").performScrollTo().performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("core-budget-warning").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("core-budget-warning").performScrollTo();shot("02-core-over-goal-real-app")
+        ui.onNodeWithTag("core-budget-warning").assertIsDisplayed();shot("02-core-over-goal-real-app")
         ui.onNodeWithTag("core-demote-$memoryId").performScrollTo().performClick();ui.onNodeWithText("取消",useUnmergedTree=true).performClick();assertTrue(runBlocking{repo.memories("audit-ui").single().core})
         ui.onNodeWithTag("core-demote-$memoryId").performClick();ui.onNodeWithTag("core-demote-confirm").performClick();ui.waitUntil(10000){runBlocking{!repo.memories("audit-ui").single().core}}
         runBlocking{
@@ -70,7 +70,7 @@ class MemoryAudit012UiTest {
         }
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-review-shortcut").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-review-shortcut").performClick()
-        ui.onNodeWithText("来源对不上").performScrollTo().assertIsDisplayed();ui.onNodeWithTag("candidate-accept-withdrawn-ui").performScrollTo().assertIsNotEnabled();ui.onNodeWithText("查看原话来源").performClick();shot("03-invalid-candidate-real-app")
+        ui.onNodeWithText("来源对不上").assertIsDisplayed();ui.onNodeWithTag("candidate-accept-withdrawn-ui").assertIsNotEnabled();ui.onNodeWithText("查看原话").performClick();shot("03-invalid-candidate-real-app")
         val m=runBlocking{repo.memories("audit-ui").single()};assertTrue(m.manual&&m.locked);assertEquals("人工修正：喜欢安静的花园。",m.text);assertEquals(1,calls.get())
     }
 }
