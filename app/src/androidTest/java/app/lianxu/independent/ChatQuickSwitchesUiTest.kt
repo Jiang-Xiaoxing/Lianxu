@@ -1,8 +1,9 @@
 package app.lianxu.independent
 
 import android.graphics.Bitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import android.os.SystemClock
+import android.view.KeyEvent
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.activity.compose.setContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -98,8 +99,10 @@ class ChatQuickSwitchesUiTest {
         ui.onNodeWithText("所有角色").assertExists()
         ui.onNodeWithTag("quick-role-voice").assertExists()
         ui.onNodeWithTag("quick-role-contact").assertExists()
-        listOf("search", "read", "browser", "theater").forEach { ui.onNodeWithTag("quick-switch-$it").assertExists() }
-        // 初始只常驻四项共用工具，后两项在「更多开关」里。
+        listOf("search", "read", "browser", "theater", "vision").forEach { ui.onNodeWithTag("quick-switch-$it").assertExists() }
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().assertIsDisplayed()
+        shot("tools-panel-vision")
+        // 初始只常驻五项共用工具，后两项在「更多开关」里。
         ui.onNodeWithTag("quick-switch-recall").assertDoesNotExist()
         ui.onNodeWithTag("quick-switch-record").assertDoesNotExist()
         shot("panel-default")
@@ -136,6 +139,78 @@ class ChatQuickSwitchesUiTest {
         ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
         ui.waitUntil(5_000) { runCatching { ui.onNodeWithTag("chat-tools-panel").assertDoesNotExist() }.isSuccess }
         shot("panel-closed")
+    }
+
+    @Test fun visionWithoutModelDoesNotEnableAndSetupReturnsToSameChat() {
+        val host = openChat()
+        val store = host.processing.store
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+        ui.onNodeWithTag("chat-tools").performClick()
+        waitTag("quick-switch-vision")
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
+        waitTag("quick-missing-vision")
+        ui.onNodeWithTag("quick-missing-vision").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("还没选辅助看图模型或没填密钥。").assertExists()
+        ui.onNodeWithTag("quick-setup-vision").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("quick-switch-vision").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已关闭"),
+        )
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+        shot("vision-missing")
+        ui.onNodeWithTag("quick-setup-vision").performClick()
+        ui.waitUntil(8_000) { vm.page == "toolbox-image" }
+        waitTag("toolbox-image-page")
+        assertEquals("seed-lin", vm.activeId)
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(8_000) { vm.page == "chat" }
+        assertEquals("seed-lin", vm.activeId)
+        waitTag("chat-role-detail")
+
+        // 系统返回键同样回到原聊天。
+        ui.onNodeWithTag("chat-tools").performClick()
+        waitTag("quick-switch-vision")
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
+        waitTag("quick-setup-vision")
+        ui.onNodeWithTag("quick-setup-vision").performClick()
+        ui.waitUntil(8_000) { vm.page == "toolbox-image" }
+        waitTag("toolbox-image-page")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        ui.waitForIdle()
+        ui.waitUntil(8_000) { vm.page == "chat" }
+        assertEquals("seed-lin", vm.activeId)
+        waitTag("chat-role-detail")
+    }
+
+    @Test fun visionWithKeyedModelTogglesOnAndOffAndPersists() {
+        val host = openChat()
+        val store = host.processing.store
+        val vault = ModelVault(ui.activity, fixture.namespace)
+        vault.save(ModelConfig("vision-aux", "合成看图服务", "custom", "https://example.invalid/v1", "synthetic-vision-model"), "synthetic-key-only")
+        vault.setPurpose(ModelPurpose.AUX_VISION, "vision-aux")
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+        ui.onNodeWithTag("chat-tools").performClick()
+        waitTag("quick-switch-vision")
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
+        ui.waitUntil(8_000) { runBlocking { ChatImages.enabled(store.readableDatabase) } }
+        ui.waitUntil(8_000) {
+            runCatching {
+                ui.onNodeWithTag("quick-switch-vision").assert(
+                    SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已开启"),
+                )
+            }.isSuccess
+        }
+        ui.onNodeWithTag("quick-missing-vision").assertDoesNotExist()
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().assertIsDisplayed()
+        shot("panel-vision-on")
+        ui.onNodeWithTag("quick-switch-vision").performClick()
+        ui.waitUntil(8_000) { runBlocking { !ChatImages.enabled(store.readableDatabase) } }
+        ui.waitUntil(8_000) {
+            runCatching {
+                ui.onNodeWithTag("quick-switch-vision").assert(
+                    SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已关闭"),
+                )
+            }.isSuccess
+        }
     }
 
     @Test fun dragDelayInExpandedPanelPersistsAndTapStillOpensTheExactEditor() {
