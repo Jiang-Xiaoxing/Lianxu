@@ -63,7 +63,7 @@ class MemoryV2UiTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-review-shortcut").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("1 条待确认",substring=true).assertIsDisplayed()
         ui.onNodeWithTag("memory-review-shortcut").performClick()
-        ui.onNodeWithTag("candidate-accept-overview-proposal").performScrollTo().assertExists()
+        ui.onNodeWithTag("candidate-accept-overview-proposal").assertIsDisplayed()
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("memory-tab-all").assertIsSelected()
         ui.onNodeWithTag("memory-tab-mine").assertExists()

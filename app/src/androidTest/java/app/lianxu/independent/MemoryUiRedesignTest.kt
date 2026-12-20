@@ -77,8 +77,8 @@ class MemoryUiRedesignTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-tab-all").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-tab-hers").performClick()
         ui.onNodeWithText("周六一起去看展").assertIsDisplayed()
-        ui.onAllNodesWithText("★ 核心").onLast().assertIsDisplayed()
-        ui.onNodeWithText("现状与事实").assertIsDisplayed()
+        ui.onAllNodesWithText("· 核心").onLast().assertIsDisplayed()
+        ui.onNodeWithTag("memory-timeline").assertIsDisplayed()
         ui.onNodeWithTag("memory-tab-mine").performClick()
         ui.onNodeWithText("周六一起去看展").assertDoesNotExist()
         ui.onNodeWithText("喜欢清淡的茶").assertIsDisplayed()
@@ -205,8 +205,8 @@ class MemoryUiRedesignTest {
         openMemory(role)
         ui.onNodeWithTag("memory-tab-hers").performClick()
         ui.waitForIdle()
-        ui.onAllNodesWithText("★ 核心").onLast().assertIsDisplayed()
-        ui.onNodeWithText("现状与事实").assertIsDisplayed()
+        ui.onAllNodesWithText("· 核心").onLast().assertIsDisplayed()
+        ui.onNodeWithTag("memory-timeline").assertIsDisplayed()
         shot("memory-tabs-light")
     }
 }

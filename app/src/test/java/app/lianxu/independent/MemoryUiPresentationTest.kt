@@ -17,4 +17,25 @@ class MemoryUiPresentationTest {
    val at=java.time.LocalDateTime.of(2026,11,11,hour,0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
    assertEquals("11月11日"+period,memoryUiSourceDate(at))
   }
- }}
+ }
+ @Test fun timelineDateSameYearOmitsYearAndCrossYearIncludesYear(){
+  val zone=ZoneId.of("Asia/Shanghai")
+  fun at(y:Int,m:Int,d:Int,h:Int=12)=java.time.LocalDateTime.of(y,m,d,h,0).atZone(zone).toInstant().toEpochMilli()
+  val now=at(2026,12,20)
+  assertEquals("3月5日",memoryTimelineDate(at(2026,3,5),now,zone))
+  assertEquals("12月20日",memoryTimelineDate(at(2026,12,20)+60_000L,now,zone))
+  assertEquals("2025年12月31日",memoryTimelineDate(at(2025,12,31),now,zone))
+  assertEquals("1月1日",memoryTimelineDate(at(2026,1,1),now,zone))
+  assertEquals("2024年2月29日",memoryTimelineDate(at(2024,2,29),now,zone))
+ }
+ @Test fun cosmicClarityLabelsMatchFourLevels(){
+  assertEquals("明亮",memoryCosmicClarityLabel(100.0))
+  assertEquals("明亮",memoryCosmicClarityLabel(80.0))
+  assertEquals("澄澈",memoryCosmicClarityLabel(79.9))
+  assertEquals("澄澈",memoryCosmicClarityLabel(50.0))
+  assertEquals("微朦",memoryCosmicClarityLabel(49.9))
+  assertEquals("微朦",memoryCosmicClarityLabel(20.0))
+  assertEquals("渐淡",memoryCosmicClarityLabel(19.9))
+  assertEquals("渐淡",memoryCosmicClarityLabel(0.0))
+ }
+}
