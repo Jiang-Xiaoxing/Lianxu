@@ -103,19 +103,19 @@ class ModelConfigState @JvmOverloads constructor(
     /** Invalidate UI requests on edits, back, disposal and background; keep an explicit disk commit. */
     fun clearResult()=AppMutationGate.read{requestVersion++;requestJob?.cancel();requestJob=null;testing=false;fetching=false;probe=ProbeDisplay();probeStamp=null;pendingTest=null;models=emptyList();status="";statusError=false}
     fun cancelFetch(){if(fetching){clearResult();message("已取消获取，当前模型未更改。")}}
-    private suspend fun credential(config:ModelConfig,entered:String):RequestCredential = withContext(Dispatchers.IO){AppMutationGate.read{
-        val resolved=ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,entered){vault.secret(config.id)}
+    private suspend fun credential(config:ModelConfig,entered:String,allowSaved:Boolean=true):RequestCredential = withContext(Dispatchers.IO){AppMutationGate.read{
+        val resolved=ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,entered,{vault.secret(config.id)},allowSaved)
         RequestCredential(resolved,vault.recordStamp(config.id))
     }}
     suspend fun savedKey(config:ModelConfig):String = withContext(Dispatchers.IO) {
-        try { AppMutationGate.read{ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,""){vault.secret(config.id)}} } catch(e:CancellationException) { throw e }
+        try { AppMutationGate.read{ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,"",saved={vault.secret(config.id)})} } catch(e:CancellationException) { throw e }
         catch(_:Exception) { "" }
     }
     // Ephemeral fingerprint, never persisted or logged.
     private fun ModelConfig.probeTarget() = copy(name = "", memoryOutputTokens = 0)
     private fun stamp(config:ModelConfig,key:String)=MessageDigest.getInstance("SHA-256").digest(listOf(config.probeTarget().toString(),key).joinToString("\u0000").toByteArray()).joinToString(""){"%02x".format(it)}
-    fun save(config:ModelConfig,key:String,purpose:ModelPurpose?=null,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
-        saveConfig(config,key,purpose,false,original,originalRevision,onSaved)
+    fun save(config:ModelConfig,key:String,purpose:ModelPurpose?=null,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],allowSavedKey:Boolean=true,onSaved:()->Unit){
+        saveConfig(config,key,purpose,false,original,originalRevision,allowSavedKey,onSaved)
     }
     fun duplicate(source: ModelConfig, onDuplicated: (ModelConfig) -> Unit) {
         if (busy) return
@@ -156,10 +156,10 @@ class ModelConfigState @JvmOverloads constructor(
     }
 
     private class DuplicateInput(val reason: String) : Exception()
-    internal fun saveChatFromCreation(config:ModelConfig,key:String,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
-        saveConfig(config,key,ModelPurpose.CHAT,true,original,originalRevision,onSaved)
+    internal fun saveChatFromCreation(config:ModelConfig,key:String,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],allowSavedKey:Boolean=true,onSaved:()->Unit){
+        saveConfig(config,key,ModelPurpose.CHAT,true,original,originalRevision,allowSavedKey,onSaved)
     }
-    private fun saveConfig(input:ModelConfig,key:String,purpose:ModelPurpose?,protectOthers:Boolean,original:ModelConfig?,originalRevision:String?,onSaved:()->Unit){
+    private fun saveConfig(input:ModelConfig,key:String,purpose:ModelPurpose?,protectOthers:Boolean,original:ModelConfig?,originalRevision:String?,allowSavedKey:Boolean,onSaved:()->Unit){
         val config=if(purpose==ModelPurpose.EMBEDDING&&!input.embedding)bindCatalog(input.copy(embedding=true))else input
         if(busy)return;saving=true;status=""
         viewModelScope.launch {
@@ -172,7 +172,7 @@ class ModelConfigState @JvmOverloads constructor(
                 if(old!=original)throw StaleModelEditor()
                 if(old!=null&&key.isNotEmpty()&&(originalRevision==null||vault.recordStamp(config.id)!=originalRevision))throw StaleModelEditor()
                 oldKey=if(old!=null)vault.secret(config.id)else""
-                resolved=ModelKeyDraft.resolve(old,config,key){oldKey}
+                resolved=ModelKeyDraft.resolve(old,config,key,{oldKey},allowSavedKey)
                 ConfigRules.validate(config,resolved)?.let{return@read it}
                 if (purpose == ModelPurpose.EMBEDDING && ProviderCatalog.modelKind(config) == ProviderModelKind.OTHER_PROTOCOL) {
                     return@read "此模型未提供兼容的文本向量接口。"
@@ -212,11 +212,11 @@ class ModelConfigState @JvmOverloads constructor(
             else->"保存失败，请重试。"
         },true)}finally{saving=false}}
     }
-    fun testEmbedding(config:ModelConfig,key:String){
+    fun testEmbedding(config:ModelConfig,key:String,allowSavedKey:Boolean=true){
         if(busy)return;clearResult();val version=requestVersion;testing=true
         probe=ProbeDisplay(ProbePhase.TESTING,"正在测试向量接口…")
         requestJob=viewModelScope.launch {var resolved:RequestCredential?=null;try {
-            val selected=credential(config,key);resolved=selected
+            val selected=credential(config,key,allowSavedKey);resolved=selected
             val invalid=ConfigRules.validate(config,selected.key)
             if(invalid!=null){probe=ProbeDisplay(ProbePhase.FAILED,invalid);return@launch}
             val started=System.nanoTime()
@@ -274,13 +274,13 @@ class ModelConfigState @JvmOverloads constructor(
             else "服务没有返回可用的文本回复，检查模型 ID 和兼容接口地址。"
         else->result.reason.display
     }
-    fun request(config:ModelConfig,key:String,fetch:Boolean){
+    fun request(config:ModelConfig,key:String,fetch:Boolean,allowSavedKey:Boolean=true){
         if(busy)return;clearResult();val version=requestVersion;testing=true;fetching=fetch
         if(!fetch)probe=ProbeDisplay(ProbePhase.TESTING,"正在让模型回一句话…") else message("正在获取模型…")
         requestJob=viewModelScope.launch {try {
-            val resolved=credential(config,key)
+            val resolved=credential(config,key,allowSavedKey)
             if(version!=requestVersion)return@launch
-            val invalid=ConfigRules.urlError(config.baseUrl)?:if(resolved.key.isBlank())"请填写 API Key；地址或服务商改变后需重新输入。" else null
+            val invalid=ConfigRules.urlError(config.baseUrl)?:if(resolved.key.isBlank())"请填写 API Key；更换服务商后需重新输入。" else null
             if(invalid!=null){if(fetch)message(invalid,true) else probe=ProbeDisplay(ProbePhase.FAILED,invalid);return@launch}
             if(fetch){
                 val result=diagnosticClient.request(config,resolved.key,true)
