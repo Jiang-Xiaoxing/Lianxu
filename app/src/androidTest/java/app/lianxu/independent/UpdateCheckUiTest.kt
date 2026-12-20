@@ -32,6 +32,7 @@ class UpdateCheckUiTest {
     private val dark = InstrumentationRegistry.getArguments().getString("updateTheme") == "dark"
     private val theme get() = if (dark) "dark" else "light"
     private val installed get() = InstalledBuild.read(context)
+    private val directDownloadUrl = "https://lianxu.jiangxiaoxing.win/Lianxu-99.0.0.apk"
     private val release get() = ReleaseManifest(
         installed.versionCode + 2, "1.0.9",
         listOf(
@@ -59,8 +60,13 @@ class UpdateCheckUiTest {
             previous = AppServices.releaseFeed
             AppServices.releaseFeed = {
                 if (!online) throw IOException("合成更新源不可达")
-                if (method == "upToDateRowIsReportedWithoutADialog") release.copy(code = installed.versionCode)
-                else release
+                when (method) {
+                    "upToDateRowIsReportedWithoutADialog" -> release.copy(code = installed.versionCode)
+                    "officialDirectDownloadOpensAndDismissesDialog" -> release.copy(version = "99.0.0", url = directDownloadUrl)
+                    "illegalReleaseUrlDoesNotOpenOrDismissDialog" ->
+                        release.copy(url = "https://lianxu.jiangxiaoxing.win/Lianxu-99.0.0.apk")
+                    else -> release
+                }
             }
         }
 
@@ -109,7 +115,7 @@ class UpdateCheckUiTest {
         awaitDialog()
         ui.onNodeWithText("有新版本 v1.0.9 可以更新").assertIsDisplayed()
         release.highlights.forEach { ui.onNodeWithText(it).assertIsDisplayed() }
-        ui.onNodeWithTag("release-download").assertHeightIsAtLeast(48.dp).assertTextContains("去 GitHub 下载新版")
+        ui.onNodeWithTag("release-download").assertHeightIsAtLeast(48.dp).assertTextContains("下载新版")
         ui.onNodeWithTag("release-later").assertTextContains("稍后再说")
         ui.onNodeWithTag("release-skip").assertTextContains("跳过此版本")
         shot("available")
@@ -189,9 +195,32 @@ class UpdateCheckUiTest {
             override fun openUri(uri: String) { opened += uri }
         })
         awaitDialog()
-        ui.onNodeWithTag("release-download").performClick()
+        ui.onNodeWithTag("release-download").assertTextContains("下载新版").performClick()
         noDialog()
         ui.runOnIdle { assertEquals(listOf(release.url), opened) }
+    }
+
+    @Test fun officialDirectDownloadOpensAndDismissesDialog() {
+        val opened = mutableListOf<String>()
+        useTheme(object : UriHandler {
+            override fun openUri(uri: String) { opened += uri }
+        })
+        awaitDialog()
+        ui.onNodeWithText("有新版本 v99.0.0 可以更新").assertIsDisplayed()
+        ui.onNodeWithTag("release-download").assertTextContains("下载新版").performClick()
+        noDialog()
+        ui.runOnIdle { assertEquals(listOf(directDownloadUrl), opened) }
+    }
+
+    @Test fun illegalReleaseUrlDoesNotOpenOrDismissDialog() {
+        val opened = mutableListOf<String>()
+        useTheme(object : UriHandler {
+            override fun openUri(uri: String) { opened += uri }
+        })
+        awaitDialog()
+        ui.onNodeWithTag("release-download").performClick()
+        ui.onNodeWithTag("new-release-dialog").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(opened.isEmpty()) }
     }
 
     @Test fun missingBrowserShowsTheFallbackLine() {

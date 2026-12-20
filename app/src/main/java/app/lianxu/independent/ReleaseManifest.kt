@@ -14,7 +14,13 @@ internal data class ReleaseManifest(val code: Long, val version: String, val hig
     companion object {
         // Accept only canonical release pages. Encoded separators, user info and redirects are unnecessary here.
         private val releasePage = Regex("""https://github\.com/Jiang-Xiaoxing/Lianxu/releases/(latest|tag/[A-Za-z0-9][A-Za-z0-9._-]{0,99})""")
-        fun allowed(url: String) = releasePage.matches(url)
+        private val versionPattern = Regex("""[0-9][0-9A-Za-z.+-]{0,31}""")
+        fun directDownloadUrl(version: String) = "https://lianxu.jiangxiaoxing.win/Lianxu-$version.apk"
+        fun allowedReleasePage(url: String) = releasePage.matches(url)
+        fun allowedDirectDownload(url: String, version: String) =
+            versionPattern.matches(version) && url == directDownloadUrl(version)
+        fun allowed(url: String, version: String? = null): Boolean =
+            allowedReleasePage(url) || (version != null && allowedDirectDownload(url, version))
         private fun string(value: JsonElement?): String {
             require(value != null && value.isJsonPrimitive && value.asJsonPrimitive.isString)
             return value.asString
@@ -29,14 +35,21 @@ internal data class ReleaseManifest(val code: Long, val version: String, val hig
             require(number != null && number.isNumber)
             val code = requireNotNull(number.asString.toIntOrNull()).also { require(it > 0) }
             val version = string(root["versionName"])
-            require(version.matches(Regex("""[0-9][0-9A-Za-z.+-]{0,31}""")))
+            require(versionPattern.matches(version))
             val items = root.getAsJsonArray("highlights")
             require(items != null && items.size() in 1..12)
             val highlights = items.map { string(it).trim().also { line ->
                 require(line.length in 1..200 && line.none(Char::isISOControl))
             } }
-            val url = string(root["releaseUrl"])
-            require(allowed(url))
+            val releaseUrl = string(root["releaseUrl"])
+            require(allowedReleasePage(releaseUrl))
+            val url = if (root.has("downloadUrl")) {
+                val downloadUrl = string(root["downloadUrl"])
+                require(allowedDirectDownload(downloadUrl, version))
+                downloadUrl
+            } else {
+                releaseUrl
+            }
             return ReleaseManifest(code.toLong(), version, highlights, url)
         }
     }
@@ -61,12 +74,13 @@ internal class ReleaseFeed(private val wire: PublicWebTransport = defaultWire) {
     }
     companion object {
         internal val mirrors = listOf(
+            "https://lianxu.jiangxiaoxing.win/latest-release.json",
             "https://cdn.jsdelivr.net/gh/Jiang-Xiaoxing/Lianxu@main/latest-release.json",
             "https://fastly.jsdelivr.net/gh/Jiang-Xiaoxing/Lianxu@main/latest-release.json",
             "https://raw.githubusercontent.com/Jiang-Xiaoxing/Lianxu/main/latest-release.json"
         )
         private val defaultWire by lazy {
-            // The three fixed HTTPS endpoints use the device's normal VPN/proxy route.
+            // The four fixed HTTPS endpoints use the device's normal VPN/proxy route.
             PublicWebTransport(OkHttpClient.Builder()
                 .followRedirects(false)
                 .followSslRedirects(false)
