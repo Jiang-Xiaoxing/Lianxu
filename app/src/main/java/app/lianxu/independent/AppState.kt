@@ -845,6 +845,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             return
         }
         if (page == "toolbox-stickers" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
+        if (page == "toolbox-image" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
         if (page == "chat" && memoryChatReturnRole != null && memoryChatReturnRole == activeId) {
             val role = activeId
             val returnPage = memoryChatReturnProcessingReturn
