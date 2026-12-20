@@ -20,6 +20,12 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        214L->listOf(
+            "修复单边删除助手回复后同轮用户原话被误藏的问题，做到屏幕看得见的内容 AI 看得到、删掉的就看不到；单边删用户后残留的助手回复会随总结退休，并在切小窗口时按最早记录优雅裁剪，不卡死发送。",
+            "修复静默写记忆或预约时伴随正文容易出现重复回复与未拆分工具前文的问题：已弹出的回复直接收尾不再多问一遍，未展示的草稿在最终回复（含带字表情包/语音）到达时自动清理。",
+            "精简模型配置页说明文案：「思考方式」改为点击标题旁 ⓘ 就地展开，自定义参数升级为暖灰软底一体栏；高级设置推荐行精简并默认按 256K 伴侣实用上限推荐（手输仍支持到 2M）。",
+            "聊天表情面板支持手指左右滑动在 Emoji 与表情包之间切换，并与底部标签及偏好记忆同步。"
+        )
         213L->listOf(
             "更新源首选官方自有域名 lianxu.jiangxiaoxing.win，检查更新与下载安装包无需访问 GitHub 页面，原 CDN 与 GitHub 镜像继续自动兜底。",
             "更新弹窗主按钮改为「下载新版」，按清单版本号严格校验后直连官方对应版本 APK 下载，并保持与 2.0.0～2.0.12 旧清单完全兼容。"
@@ -139,6 +145,12 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        214L->listOf(
+            "修复单边删除助手回复后同轮用户原话被误藏的问题，做到屏幕看得见的内容 AI 看得到、删掉的就看不到；单边删用户后残留的助手回复会随总结退休，并在切小窗口时按最早记录优雅裁剪，不卡死发送。",
+            "修复静默写记忆或预约时伴随正文容易出现重复回复与未拆分工具前文的问题：已弹出的回复直接收尾不再多问一遍，未展示的草稿在最终回复（含带字表情包/语音）到达时自动清理。",
+            "精简模型配置页说明文案：「思考方式」改为点击标题旁 ⓘ 就地展开，自定义参数升级为暖灰软底一体栏；高级设置推荐行精简并默认按 256K 伴侣实用上限推荐（手输仍支持到 2M）。",
+            "聊天表情面板支持手指左右滑动在 Emoji 与表情包之间切换，并与底部标签及偏好记忆同步。"
+        )
         213L->listOf(
             "接入官方自有域名更新源（lianxu.jiangxiaoxing.win）作为首选节点，检查更新与下载安装包均无需访问 GitHub 页面；原有 CDN 与 GitHub 镜像继续保留作为自动兜底。",
             "更新弹窗主按钮改为「下载新版」，点击后按清单版本号严格校验并直连官方对应版本 APK 开始下载；同时保持与 2.0.0～2.0.12 旧版检查更新清单完全兼容。"

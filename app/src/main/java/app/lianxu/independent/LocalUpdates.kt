@@ -7,6 +7,15 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(214,"2.0.14","恋叙 2.0.14",listOf(
+            "修复单边删除助手回复后同轮用户原话被误藏的问题，做到屏幕看得见的内容 AI 看得到、删掉的就看不到；单边删用户后残留的助手回复会随总结退休，并在切小窗口时按最早记录优雅裁剪，不卡死发送。",
+            "修复静默写记忆或预约时伴随正文容易出现重复回复与未拆分工具前文的问题：已弹出的回复直接收尾不再多问一遍，未展示的草稿在最终回复（含带字表情包/语音）到达时自动清理。",
+            "精简模型配置页说明文案：「思考方式」改为点击标题旁 ⓘ 就地展开，自定义参数升级为暖灰软底一体栏；高级设置推荐行精简并默认按 256K 伴侣实用上限推荐（手输仍支持到 2M）。",
+            "聊天表情面板支持手指左右滑动在 Emoji 与表情包之间切换，并与底部标签及偏好记忆同步。"
+        ),listOf(
+            "沿用既有 SQLite v28 结构，直接覆盖升级无须重装；若此前已有自定义上下文大于 256K 的已保存模型配置，会保持原值不变。",
+            "256K 仅作为新配置的推荐上限，手动输入仍支持到 2M；单边删除后的裁剪只影响本次发送上下文，不会删除账本原消息。"
+        )),
         LocalReleaseNote(213,"2.0.13","恋叙 2.0.13",listOf(
             "接入官方自有域名更新源（lianxu.jiangxiaoxing.win）作为首选节点，检查更新与下载安装包均无需访问 GitHub 页面；原有 CDN 与 GitHub 镜像继续保留作为自动兜底。",
             "更新弹窗主按钮改为「下载新版」，点击后按清单版本号严格校验并直连官方对应版本 APK 开始下载；同时保持与 2.0.0～2.0.12 旧版检查更新清单完全兼容。"
