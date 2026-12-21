@@ -314,8 +314,17 @@ private val theaterCard = ToolboxCard("小剧场", "独立戏台，不影响日�
 
 @Composable internal fun ToolboxImageScreen(vm:AppState,state:ModelConfigState=viewModel()){
     LaunchedEffect(state.vaultVersion){state.refresh()}
+    val role=vm.activeId
+    val pageToken=remember(vm,role){vm.visionPageToken(role)}
     ToolboxPage("图片理解",{vm.back()},"toolbox-image-page"){
-        PurposeSelection(state,only=ModelPurpose.AUX_VISION)
+        PurposeSelection(
+            state,
+            only=ModelPurpose.AUX_VISION,
+            onVisionChoiceStarted={id->pageToken?.let{vm.visionChoiceStarted(it,id)}},
+            onVisionChoiceSaved={choice,id->vm.visionChoiceSaved(choice,id)},
+            onVisionChoiceFailed={choice->vm.visionChoiceFailed(choice)},
+            onAuxVisionDisabled={ vm.cancelVisionAuto() },
+        )
         if(state.status.isNotBlank())Text(state.status,style=MaterialTheme.typography.bodySmall,color=if(state.statusError)MaterialTheme.colorScheme.error else GreenText)
     }
 }

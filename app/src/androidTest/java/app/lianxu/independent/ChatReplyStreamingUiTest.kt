@@ -72,7 +72,8 @@ class ChatReplyStreamingUiTest {
                     val prose="已经记下啦。"
                     onEvent(TextStreamEvent.Content(prose+"\n\n"))
                     allowBody.await()
-                    val input=request.messages.last{it.role=="user"}.content
+                    val user=request.messages.last{it.role=="user"}
+                    val input=user.content.substring(user.sourcePrefix)
                     val args=JSONObject().put("op","add").put("category","PREFERENCE_BOUNDARY").put("about","USER")
                         .put("content",input).put("quote",input).toString()
                     return TextChatResult.Success(prose,listOf(ChatToolCall("synthetic-write","agent_memory_update",args)))
@@ -467,9 +468,8 @@ class ChatReplyStreamingUiTest {
         ui.onNodeWithTag("top-slot-capsule").performClick()
         ui.onNodeWithTag("top-slot-step-${vm.chatPreview!!.tools.single().id}").assertExists()
         ui.onNodeWithText("失败").assertExists()
-        assertEquals(1,ui.onAllNodesWithText("删好了。").fetchSemanticsNodes().size)
+        assertEquals(0,ui.onAllNodesWithText("删好了。").fetchSemanticsNodes().size)
         assertEquals(TurnState.PENDING,vm.turns.single{it.id==turn.id}.state)
-        ui.onNodeWithText("删好了。").assertExists()
         ui.onNodeWithText("刚才没删掉，还没有找到那条消息。").assertExists()
         screenshot("05-real-chat-tool-failure-continuation")
         finish.complete(Unit)
@@ -504,7 +504,7 @@ class ChatReplyStreamingUiTest {
         ui.onNodeWithTag("top-slot-capsule").performClick()
         ui.onNodeWithTag("top-slot-step-${preview.tools.single().id}").assertExists()
         ui.onNodeWithText("失败").assertExists()
-        assertEquals(1,ui.onAllNodesWithText("删好了。").fetchSemanticsNodes().size)
+        assertEquals(0,ui.onAllNodesWithText("删好了。").fetchSemanticsNodes().size)
         assertEquals(TurnState.PENDING,vm.turns.single{it.id==turn.id}.state)
         screenshot("07-thinking-continues-after-tool")
         finish.complete(Unit)

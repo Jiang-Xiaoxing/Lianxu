@@ -561,7 +561,7 @@ class ChatDeletionAndroidTest {
         assertFalse(plain.request.messages.any { it.content == oldLong })
         assertTrue(plain.request.messages.any { it.content == middleLong })
         assertTrue(plain.request.messages.any { it.content == newer })
-        assertTrue(plain.request.messages.any { it.role == "user" && it.content == "短消息" })
+        assertTrue(plain.request.messages.any { it.role == "user" && it.sourcePrefix > 0 && it.content.substring(it.sourcePrefix) == "短消息" })
 
         var adaptiveCapacity = 4096
         while (AdaptiveContext.inputLimit(adaptiveCapacity, output) < target) adaptiveCapacity += 256
@@ -641,12 +641,12 @@ class ChatDeletionAndroidTest {
             assertEquals("failure=${completedTurn.failure} detail=${completedTurn.failureDetail}", TurnState.COMPLETED, completedTurn.state)
             assertNull(completedTurn.failure)
             assertEquals("短消息已收到。", requireNotNull(store.message(requireNotNull(completedTurn.assistantMessageId))).text)
-            val chat = requests.last { req -> req.messages.any { it.role == "user" && it.content == "短消息" } }
+            val chat = requests.last { req -> req.messages.any { it.role == "user" && it.sourceMessageId.isNotBlank() && it.content.substring(it.sourcePrefix) == "短消息" } }
             val body = chat.messages.joinToString("\n") { it.content }
             assertFalse("earliest orphan must be trimmed from the outgoing prompt", body.contains(oldest))
             assertFalse("runner must trim again when the planner/first-packet budget still blocks", body.contains(middle))
             assertTrue("the newest fitting orphan assistant reply must remain", body.contains(newest))
-            assertTrue(chat.messages.any { it.role == "user" && it.content == "短消息" })
+            assertTrue(chat.messages.any { it.role == "user" && it.sourceMessageId.isNotBlank() && it.content.substring(it.sourcePrefix) == "短消息" })
             val retained = store.messagesFor("a").filter { it.id in setOf(a1, a2, a3) }
             assertEquals(3, retained.size)
             assertTrue("prompt trimming must never delete ledger messages", retained.none { it.deleted })

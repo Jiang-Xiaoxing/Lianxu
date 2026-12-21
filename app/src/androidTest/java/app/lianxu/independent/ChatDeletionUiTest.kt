@@ -1,7 +1,9 @@
 package app.lianxu.independent
 
+import android.content.ContentValues
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -45,11 +47,26 @@ class ChatDeletionUiTest {
         return all().single { it.id == t.id }
     }
 
+    private fun seedMergedGroup(repo: ProcessingRepository, count: Int = 24): List<Long> {
+        val db = repo.store.writableDatabase
+        val base = (System.currentTimeMillis() / 60_000L) * 60_000L + 1_000L
+        return (1..count).map { i ->
+            db.insertOrThrow("messages", null, ContentValues().apply {
+                put("friend_id", role)
+                put("body", "合并气泡${i}上段。\n\n合并气泡${i}下段。")
+                put("mine", 0)
+                put("created", base + i * 100L)
+            })
+        }
+    }
+
     private fun hold(id: Long, segment: Int = 0) {
         ui.onNodeWithTag("bubble-$id-$segment", true).performScrollTo().performTouchInput { longClick() }
     }
 
     private fun tag(name: String) = ui.onNodeWithTag(name)
+    private fun waitTag(name: String, timeout: Long = 10_000) =
+        ui.waitUntil(timeout) { runCatching { ui.onNodeWithTag(name).assertExists() }.isSuccess }
 
     private fun shot(name: String, suffix: String? = captureMode) {
         val mode = captureMode ?: return
@@ -345,5 +362,142 @@ class ChatDeletionUiTest {
         tag("chat-delete-confirm").performClick()
         ui.waitUntil(7000) { vm.messages.any { it.id == secondId && !it.deleted && it.text == "多选保留另一段。" } }
         tag("chat-composer-quote").assertDoesNotExist()
+    }
+
+    @Test fun cancelledSelectionRestoreDoesNotStickAnchorAndNewMessageFollowsBottom() {
+        val turns = open { ledger, _ ->
+            (1..14).map { i -> ledger.spoken("填充消息$i。", "回复内容$i。\n\n第二段$i。") }
+        }
+        val first = requireNotNull(turns.first().assistantMessageId)
+        ui.onNodeWithTag("chat-history").performScrollToIndex(0)
+        ui.waitForIdle()
+        ui.onNodeWithTag("bubble-$first-0", true).assertIsDisplayed()
+        hold(first, 0)
+        tag("chat-menu-select").performClick()
+        waitTag("chat-selection-count")
+        // Exit selection and immediately drag: the user gesture takes ownership and cancels the restore.
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithTag("chat-history").performTouchInput {
+            val cx = center.x
+            val cy = height * 0.72f
+            down(Offset(cx, cy))
+            moveBy(Offset(0f, -280f), delayMillis = 80)
+            moveBy(Offset(0f, -140f), delayMillis = 40)
+            up()
+        }
+        ui.waitForIdle()
+        ui.waitUntil(5_000) { runCatching { ui.onNodeWithTag("chat-selection-count").assertDoesNotExist() }.isSuccess }
+        val newId = runBlocking {
+            val id = vm.processing.store.writableDatabase.insertOrThrow("messages", null, ContentValues().apply {
+                put("friend_id", role)
+                put("body", "新消息应该滚到底部。")
+                put("mine", 1)
+                put("created", System.currentTimeMillis())
+            })
+            withContext(Dispatchers.Main) { vm.refreshChat() }
+            id
+        }
+        ui.waitUntil(7_000) { runCatching { ui.onNodeWithTag("bubble-$newId-0", true).assertIsDisplayed() }.isSuccess }
+    }
+
+    @Test fun longMergedGroupMultiSelectAndDeleteAnchorVisibleBubble() {
+        val ids = mutableListOf<Long>()
+        open { _, repo ->
+            ids += seedMergedGroup(repo, 24)
+            emptyList()
+        }
+        val target = ids[11]
+        val node = ui.onNodeWithTag("bubble-$target-0", true)
+        node.performScrollTo()
+        ui.waitForIdle()
+        node.assertIsDisplayed()
+        val before = node.getUnclippedBoundsInRoot()
+        hold(target, 0)
+        tag("chat-menu-select").performClick()
+        waitTag("chat-select-$target-text-0")
+        ui.waitForIdle()
+        // The selection timeline turns the long merged group into standalone rows; the visible bubble stays put.
+        ui.onNodeWithTag("chat-select-$target-text-0").assertIsDisplayed()
+        tag("chat-delete-selected").performClick()
+        ui.onNodeWithText("删除所选 1 条气泡？").assertIsDisplayed()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7_000) { vm.messages.any { it.id == target && !it.deleted && it.text == "合并气泡12下段。" } }
+        ui.waitForIdle()
+        val afterNode = ui.onNodeWithTag("bubble-$target-0", true)
+        afterNode.assertIsDisplayed()
+        val after = afterNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "长合并组删除后应保持原可见区域 before=${before.top} after=${after.top}",
+            kotlin.math.abs(after.top.value - before.top.value) < 160f,
+        )
+    }
+
+    @Test fun jumpToBottomThenSelectAndDeleteKeepsBottomViewport() {
+        val turns = open { ledger, _ ->
+            (1..23).map { i -> ledger.spoken("历史消息$i。", "回复历史$i。\n\n第二段$i。") } +
+                ledger.spoken("历史消息24。", "底部最后一条。")
+        }
+        val old = requireNotNull(turns[2].assistantMessageId)
+        val bottomTurn = turns.last()
+        val bottom = requireNotNull(bottomTurn.assistantMessageId)
+        val previous = bottomTurn.userMessageId
+        ui.onNodeWithTag("chat-history").performScrollToIndex(6)
+        ui.waitForIdle()
+        ui.onNodeWithTag("bubble-$old-0", true).assertIsDisplayed()
+        // Jump from the old page to the bottom; the old bubbles are recycled with stale bounds left behind.
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-jump-bottom").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("chat-jump-bottom").performClick()
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithTag("bubble-$bottom-0", true).assertIsDisplayed() }.isSuccess }
+        ui.waitForIdle()
+        hold(bottom, 0)
+        tag("chat-menu-select").performClick()
+        waitTag("chat-select-$bottom")
+        ui.waitForIdle()
+        ui.onNodeWithTag("chat-select-$bottom").assertIsDisplayed()
+        tag("chat-delete-selected").performClick()
+        ui.onNodeWithText("删除所选 1 条消息？").assertIsDisplayed()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7_000) { vm.messages.any { it.id == bottom && it.deleted } }
+        ui.waitForIdle()
+        ui.waitUntil(5_000) { runCatching { ui.onNodeWithTag("bubble-$previous-0", true).assertIsDisplayed() }.isSuccess }
+        assertTrue(
+            "旧气泡残留坐标不得在多选/删除后把视口拉回旧页",
+            runCatching { ui.onNodeWithTag("bubble-$old-0", true).assertIsDisplayed() }.isFailure,
+        )
+    }
+
+    @Test fun deletingAllVisibleMessagesAnchorsTheNextSurvivingNeighborNearTheTop() {
+        val turns = open { ledger, _ ->
+            (1..14).map { i -> ledger.spoken("历史用户$i。", "历史回复$i。") }
+        }
+        val ids = turns.flatMap { listOfNotNull(it.userMessageId, it.assistantMessageId) }
+        assertEquals(28, ids.size)
+        ui.onNodeWithTag("chat-history").performScrollToIndex(10)
+        ui.waitForIdle()
+        val firstVisible = ids.first { runCatching { ui.onNodeWithTag("bubble-$it-0", true).assertIsDisplayed() }.isSuccess }
+        hold(firstVisible, 0)
+        tag("chat-menu-select").performClick()
+        waitTag("chat-selection-count")
+        ui.waitForIdle()
+        val visible = ids.filter { runCatching { ui.onNodeWithTag("chat-select-$it").assertIsDisplayed() }.isSuccess }
+        assertTrue("middle viewport must expose several messages: $visible", visible.size >= 3)
+        assertTrue("first message must be offscreen", ids.first() !in visible)
+        for (id in visible) {
+            if (id != firstVisible) tag("chat-select-$id").performClick()
+        }
+        tag("chat-selection-count").assertTextEquals("已选 ${visible.size} 条")
+        tag("chat-delete-selected").performClick()
+        ui.onNodeWithText("删除所选 ${visible.size} 条消息？").assertIsDisplayed()
+        tag("chat-delete-confirm").performClick()
+        ui.waitUntil(7_000) { visible.all { id -> vm.messages.any { it.id == id && it.deleted } } }
+        ui.waitForIdle()
+        val lastVisiblePos = visible.maxOf { ids.indexOf(it) }
+        val nextId = ids[lastVisiblePos + 1]
+        val next = ui.onNodeWithTag("bubble-$nextId-0", true)
+        next.assertIsDisplayed()
+        val historyTop = ui.onNodeWithTag("chat-history").getUnclippedBoundsInRoot().top
+        val nextTop = next.getUnclippedBoundsInRoot().top
+        assertTrue("紧邻幸存邻居应锚定在视口顶部附近，historyTop=$historyTop nextTop=$nextTop", nextTop.value - historyTop.value < 140f)
+        assertTrue("不得跳回列表顶部", runCatching { ui.onNodeWithTag("bubble-${ids.first()}-0", true).assertIsDisplayed() }.isFailure)
     }
 }

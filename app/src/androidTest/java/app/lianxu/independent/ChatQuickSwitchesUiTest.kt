@@ -141,37 +141,32 @@ class ChatQuickSwitchesUiTest {
         shot("panel-closed")
     }
 
-    @Test fun visionWithoutModelDoesNotEnableAndSetupReturnsToSameChat() {
+    @Test fun visionWithoutModelOpensImageSetupDirectlyAndBackNeverEnables() {
         val host = openChat()
         val store = host.processing.store
         assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
         ui.onNodeWithTag("chat-tools").performClick()
         waitTag("quick-switch-vision")
         ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
-        waitTag("quick-missing-vision")
-        ui.onNodeWithTag("quick-missing-vision").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("还没选辅助看图模型或没填密钥。").assertExists()
-        ui.onNodeWithTag("quick-setup-vision").assertIsDisplayed().assertHasClickAction()
-        ui.onNodeWithTag("quick-switch-vision").assert(
-            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已关闭"),
-        )
-        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
-        shot("vision-missing")
-        ui.onNodeWithTag("quick-setup-vision").performClick()
+        // 未配看图模型时不再停在缺失提示行，而是收起面板直接进入图片理解页。
         ui.waitUntil(8_000) { vm.page == "toolbox-image" }
         waitTag("toolbox-image-page")
         assertEquals("seed-lin", vm.activeId)
+        ui.waitUntil(5_000) { runCatching { ui.onNodeWithTag("chat-tools-panel").assertDoesNotExist() }.isSuccess }
+        ui.onNodeWithTag("quick-missing-vision").assertDoesNotExist()
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+        shot("vision-setup-direct")
         ui.onNodeWithTag("back").performClick()
         ui.waitUntil(8_000) { vm.page == "chat" }
         assertEquals("seed-lin", vm.activeId)
         waitTag("chat-role-detail")
+        ui.waitForIdle()
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
 
-        // 系统返回键同样回到原聊天。
+        // 系统返回键同样回到原聊天且未选模型不会自动开启。
         ui.onNodeWithTag("chat-tools").performClick()
         waitTag("quick-switch-vision")
         ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
-        waitTag("quick-setup-vision")
-        ui.onNodeWithTag("quick-setup-vision").performClick()
         ui.waitUntil(8_000) { vm.page == "toolbox-image" }
         waitTag("toolbox-image-page")
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -179,6 +174,84 @@ class ChatQuickSwitchesUiTest {
         ui.waitUntil(8_000) { vm.page == "chat" }
         assertEquals("seed-lin", vm.activeId)
         waitTag("chat-role-detail")
+        ui.waitForIdle()
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+    }
+
+    @Test fun visionSetupSelectingModelThenReturningAutoEnablesOnce() {
+        val host = openChat()
+        val store = host.processing.store
+        val vault = ModelVault(ui.activity, fixture.namespace)
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+        ui.onNodeWithTag("chat-tools").performClick()
+        waitTag("quick-switch-vision")
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
+        ui.waitUntil(8_000) { vm.page == "toolbox-image" }
+        waitTag("toolbox-image-page")
+        waitTag("purpose-select-aux-vision")
+        ui.onNodeWithTag("purpose-select-aux-vision").performScrollTo().performClick()
+        waitTag("purpose-sheet")
+        waitTag("purpose-option-aux-vision-fixture")
+        ui.onNodeWithTag("purpose-option-aux-vision-fixture").performScrollTo().performClick()
+        ui.waitUntil(8_000) { runBlocking { vault.purposeId(ModelPurpose.AUX_VISION) == "fixture" } }
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithTag("purpose-sheet").assertDoesNotExist() }.isSuccess }
+        // 等异步落库与状态刷新完成，再返回原聊天。
+        ui.waitUntil(8_000) { runBlocking { store.preference(ModelPurpose.AUX_VISION.key, "") == "fixture" } || runCatching { ui.onNodeWithText("用途选择已保存", substring = true).assertExists() }.isSuccess }
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(8_000) { vm.page == "chat" && vm.activeId == "seed-lin" }
+        ui.waitUntil(8_000) { runBlocking { ChatImages.enabled(store.readableDatabase) } }
+        waitTag("chat-role-detail")
+        assertTrue(runBlocking { ChatImages.enabled(store.readableDatabase) })
+    }
+
+    @Test fun visionSetupManualOffOrSwitchAwayInvalidatesThePendingAutoEnable() {
+        val host = openChat()
+        val store = host.processing.store
+        val vault = ModelVault(ui.activity, fixture.namespace)
+        // 1) 选模型后手动把辅助看图关掉，返回不自动开启。
+        ui.onNodeWithTag("chat-tools").performClick()
+        waitTag("quick-switch-vision")
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
+        ui.waitUntil(8_000) { vm.page == "toolbox-image" }
+        waitTag("purpose-select-aux-vision")
+        ui.onNodeWithTag("purpose-select-aux-vision").performScrollTo().performClick()
+        waitTag("purpose-sheet")
+        waitTag("purpose-option-aux-vision-fixture")
+        ui.onNodeWithTag("purpose-option-aux-vision-fixture").performScrollTo().performClick()
+        ui.waitUntil(8_000) { runBlocking { vault.purposeId(ModelPurpose.AUX_VISION) == "fixture" } }
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithTag("purpose-sheet").assertDoesNotExist() }.isSuccess }
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("用途选择已保存", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.waitForIdle()
+        waitTag("auxiliary-vision-switch")
+        ui.onNodeWithTag("auxiliary-vision-switch").performClick()
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithText("先用看图模型理解画面，再交给聊天模型").assertExists() }.isSuccess }
+        ui.waitUntil(8_000) { runBlocking { ChatImages.enabled(store.readableDatabase) } }
+        ui.onNodeWithTag("auxiliary-vision-switch").performClick()
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithText("直接将图片交给聊天模型").assertExists() }.isSuccess }
+        ui.waitUntil(8_000) { runBlocking { !ChatImages.enabled(store.readableDatabase) } }
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(8_000) { vm.page == "chat" }
+        ui.waitForIdle()
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+        // 2) 中途切到无关页面，令牌作废（先清掉看图用途，让面板再次直达选模型页）。
+        runBlocking { vault.setPurpose(ModelPurpose.AUX_VISION, "") }
+        runBlocking { vm.refreshProcessing() }
+        ui.onNodeWithTag("chat-tools").performClick()
+        waitTag("quick-switch-vision")
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
+        ui.waitUntil(8_000) { vm.page == "toolbox-image" }
+        waitTag("purpose-select-aux-vision")
+        ui.onNodeWithTag("purpose-select-aux-vision").performScrollTo().performClick()
+        waitTag("purpose-option-aux-vision-fixture")
+        ui.onNodeWithTag("purpose-option-aux-vision-fixture").performScrollTo().performClick()
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithTag("purpose-sheet").assertDoesNotExist() }.isSuccess }
+        ui.runOnIdle { vm.open("detail", "seed-lin") }
+        ui.waitUntil(8_000) { vm.page == "detail" }
+        ui.runOnIdle { vm.open("chat", "seed-lin") }
+        ui.waitUntil(8_000) { vm.page == "chat" }
+        ui.waitForIdle()
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
     }
 
     @Test fun visionWithKeyedModelTogglesOnAndOffAndPersists() {
@@ -367,5 +440,179 @@ class ChatQuickSwitchesUiTest {
         ui.waitUntil(5000) { runBlocking { ToolRegistry(host.processing.store).snapshot().read } }
         ui.mainClock.advanceTimeBy(500)
         shot("panel-dark", "night")
+    }
+
+    private fun saveVisionModels(): Pair<Store, ModelVault> {
+        val store = vm.processing.store
+        val vault = ModelVault(ui.activity, fixture.namespace)
+        runBlocking {
+            ChatImages.setEnabled(store.writableDatabase, false)
+            vault.save(ModelConfig("vision-race-a", "合成看图 A", "custom", "https://example.invalid/v1", "vision-model-a"), "synthetic-key-a")
+            vault.save(ModelConfig("vision-race-b", "合成看图 B", "custom", "https://example.invalid/v1", "vision-model-b"), "synthetic-key-b")
+            vault.setPurpose(ModelPurpose.AUX_VISION, "")
+        }
+        return store to vault
+    }
+
+    @Test fun lateOldVisionChoiceCallbackCannotEnableANewSetupPage() {
+        val host = openChat()
+        val (store, vault) = saveVisionModels()
+        var token1: AppState.VisionAutoToken? = null
+        var choice1: VisionChoice? = null
+        ui.runOnIdle {
+            host.beginVisionAutoEnable("seed-lin")
+            host.open("toolbox-image", "seed-lin")
+            token1 = host.visionPageToken("seed-lin")
+            choice1 = host.visionChoiceStarted(requireNotNull(token1), "vision-race-a")
+        }
+        waitTag("toolbox-image-page")
+        // The old page's slow save lands after we already left it.
+        runBlocking { vault.setPurpose(ModelPurpose.AUX_VISION, "vision-race-a") }
+        ui.runOnIdle { host.back() }
+        ui.waitUntil(8_000) { host.page == "chat" }
+        ui.waitForIdle()
+        var token2: AppState.VisionAutoToken? = null
+        ui.runOnIdle {
+            host.beginVisionAutoEnable("seed-lin")
+            host.open("toolbox-image", "seed-lin")
+            token2 = host.visionPageToken("seed-lin")
+        }
+        waitTag("toolbox-image-page")
+        ui.runOnIdle {
+            host.visionChoiceSaved(choice1, "vision-race-a")
+            assertFalse("迟到旧回调不得替新页面标记完成", requireNotNull(token2).choiceDone)
+            assertFalse("迟到旧回调不得完成新页面的 deferred", requireNotNull(token2).resolved.isCompleted)
+        }
+        ui.runOnIdle { host.back() }
+        ui.waitUntil(8_000) { host.page == "chat" }
+        repeat(12) { SystemClock.sleep(50); ui.waitForIdle() }
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+    }
+
+    @Test fun visionChoiceChangesResetCompletionAndNeverReuseEarlierSuccess() {
+        val host = openChat()
+        val (store, vault) = saveVisionModels()
+        var token: AppState.VisionAutoToken? = null
+        ui.runOnIdle {
+            host.beginVisionAutoEnable("seed-lin")
+            host.open("toolbox-image", "seed-lin")
+            token = host.visionPageToken("seed-lin")
+        }
+        waitTag("toolbox-image-page")
+        // 1) A succeeds, then clear is picked: completion must reset and immediate return must not reuse A.
+        var choiceA: VisionChoice? = null
+        runBlocking { vault.setPurpose(ModelPurpose.AUX_VISION, "vision-race-a") }
+        ui.runOnIdle {
+            val t = requireNotNull(token)
+            choiceA = host.visionChoiceStarted(t, "vision-race-a")
+            host.visionChoiceSaved(choiceA, "vision-race-a")
+            assertTrue(t.choiceDone)
+        }
+        var choiceClear: VisionChoice? = null
+        ui.runOnIdle {
+            val t = requireNotNull(token)
+            choiceClear = host.visionChoiceStarted(t, "")
+            assertFalse("新选择必须重置 choiceDone", t.choiceDone)
+            assertEquals(null, t.selectedId)
+        }
+        ui.runOnIdle { host.back() }
+        ui.waitUntil(8_000) { host.page == "chat" }
+        repeat(8) { SystemClock.sleep(50); ui.waitForIdle() }
+        assertFalse("清空未落库即返回不得误开", runBlocking { ChatImages.enabled(store.readableDatabase) })
+        runBlocking { vault.setPurpose(ModelPurpose.AUX_VISION, "") }
+        ui.runOnIdle { host.visionChoiceSaved(choiceClear, "") }
+        repeat(8) { SystemClock.sleep(50); ui.waitForIdle() }
+        assertFalse(runBlocking { ChatImages.enabled(store.readableDatabase) })
+
+        // 2) A succeeds, then slow B is picked: returning must wait for B, not reuse A.
+        ui.runOnIdle {
+            host.beginVisionAutoEnable("seed-lin")
+            host.open("toolbox-image", "seed-lin")
+            token = host.visionPageToken("seed-lin")
+        }
+        waitTag("toolbox-image-page")
+        runBlocking { vault.setPurpose(ModelPurpose.AUX_VISION, "vision-race-a") }
+        var choiceB: VisionChoice? = null
+        ui.runOnIdle {
+            val t = requireNotNull(token)
+            val a = host.visionChoiceStarted(t, "vision-race-a")
+            host.visionChoiceSaved(a, "vision-race-a")
+            assertTrue(t.choiceDone)
+            choiceB = host.visionChoiceStarted(t, "vision-race-b")
+            assertFalse("改选 B 必须重置 choiceDone", t.choiceDone)
+            assertEquals(null, t.selectedId)
+        }
+        ui.runOnIdle { host.back() }
+        ui.waitUntil(8_000) { host.page == "chat" }
+        repeat(8) { SystemClock.sleep(50); ui.waitForIdle() }
+        assertFalse("改选 B 未落库即返回不得用 A 误开", runBlocking { ChatImages.enabled(store.readableDatabase) })
+        runBlocking { vault.setPurpose(ModelPurpose.AUX_VISION, "vision-race-b") }
+        ui.runOnIdle { host.visionChoiceSaved(choiceB, "vision-race-b") }
+        ui.waitUntil(8_000) { runBlocking { ChatImages.enabled(store.readableDatabase) } }
+        assertTrue(runBlocking { ChatImages.enabled(store.readableDatabase) })
+    }
+
+    @Test fun visionAutoEnableCancelledWhileWaitingForWriteLockStaysOffAndNormalPathStillEnables() {
+        val host = openChat()
+        val store = host.processing.store
+        val vault = ModelVault(ui.activity, fixture.namespace)
+        runBlocking { ChatImages.setEnabled(store.writableDatabase, false) }
+        ui.onNodeWithTag("chat-tools").performClick()
+        waitTag("quick-switch-vision")
+        ui.onNodeWithTag("quick-switch-vision").performScrollTo().performClick()
+        ui.waitUntil(8_000) { host.page == "toolbox-image" }
+        waitTag("toolbox-image-page")
+        waitTag("purpose-select-aux-vision")
+        ui.onNodeWithTag("purpose-select-aux-vision").performScrollTo().performClick()
+        waitTag("purpose-sheet")
+        waitTag("purpose-option-aux-vision-fixture")
+        ui.onNodeWithTag("purpose-option-aux-vision-fixture").performScrollTo().performClick()
+        ui.waitUntil(8_000) { runBlocking { vault.purposeId(ModelPurpose.AUX_VISION) == "fixture" } }
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithTag("purpose-sheet").assertDoesNotExist() }.isSuccess }
+        ui.waitUntil(8_000) { runCatching { ui.onNodeWithText("用途选择已保存", substring = true).assertExists() }.isSuccess }
+        // Another connection holds the SQLite write lock while the return auto-enable tries to write.
+        val blocker = android.database.sqlite.SQLiteDatabase.openDatabase(
+            ui.activity.getDatabasePath(fixture.database).absolutePath, null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+        )
+        blocker.beginTransactionNonExclusive()
+        var reachedLockedWrite = false
+        try {
+            ui.onNodeWithTag("back").performClick()
+            ui.waitUntil(8_000) { host.page == "chat" }
+            ui.waitUntil(8_000) {
+                Thread.getAllStackTraces().values.any { frames ->
+                    frames.any { it.className == ChatImages::class.java.name && it.methodName == "setEnabledIf" }
+                }
+            }
+            reachedLockedWrite = true
+            // Switching away while the write lock is held must cancel before the commit is claimed.
+            ui.runOnIdle { host.open("detail", "seed-lin") }
+        } finally {
+            blocker.endTransaction()
+            blocker.close()
+        }
+        assertTrue("auto enable must reach the locked SQLite transaction", reachedLockedWrite)
+        repeat(12) { SystemClock.sleep(50); ui.waitForIdle() }
+        assertFalse("撤销后放锁不得写入自动开启", runBlocking { ChatImages.enabled(store.readableDatabase) })
+
+        // Normal uncancelled path still enables after returning to the original chat.
+        runBlocking { vault.setPurpose(ModelPurpose.AUX_VISION, "fixture") }
+        var normalToken: AppState.VisionAutoToken? = null
+        ui.runOnIdle {
+            host.open("chat", "seed-lin")
+            host.beginVisionAutoEnable("seed-lin")
+            host.open("toolbox-image", "seed-lin")
+            val token = requireNotNull(host.visionPageToken("seed-lin"))
+            normalToken = token
+            val choice = host.visionChoiceStarted(token, "fixture")
+            host.visionChoiceSaved(choice, "fixture")
+        }
+        waitTag("toolbox-image-page")
+        ui.runOnIdle { host.back() }
+        ui.waitUntil(8_000) { host.page == "chat" && host.activeId == "seed-lin" }
+        ui.waitUntil(8_000) { runBlocking { ChatImages.enabled(store.readableDatabase) } }
+        assertTrue(requireNotNull(normalToken).committed)
+        assertTrue(runBlocking { ChatImages.enabled(store.readableDatabase) })
     }
 }

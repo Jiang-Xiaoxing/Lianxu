@@ -16,8 +16,11 @@ internal class ReplyDelivery {
     private var stopped = false
     private var restored = emptyList<String>()
     val completed = CompletableDeferred<Unit>()
+    var responseGen: Int = 1
+        private set
     val bubbles get() = earlier + current
     val visible get() = if (orderedParts == null) earlier.size + shown else orderedShown
+    val earlierCount get() = earlier.size
     /** Confirmed bubbles of the response currently being streamed (excludes earlier rounds). */
     val responseShown get() = shown
     val pacingSegments get() = orderedParts?.map { it.text } ?: bubbles
@@ -29,6 +32,48 @@ internal class ReplyDelivery {
         check(earlier.isEmpty()&&current.isEmpty())
         restored = ChatBubbleSegments.split(text)
         earlier += restored
+    }
+
+    /**
+     * Locked branch-2 answer: the confirmed prefix already lives in [earlier] after nextResponse.
+     * Verify it strictly matches the locked answer and expose only the unseen tail.
+     */
+    fun finishLockedPrefix(text:String,priorConfirmed:Int,confirmedOfLocked:Int):Boolean {
+        if(stopped||orderedParts!=null)return false
+        val parts=ChatBubbleSegments.split(text)
+        if(confirmedOfLocked !in 0..parts.size)return false
+        if(earlier.size!=priorConfirmed+confirmedOfLocked)return false
+        if(confirmedOfLocked>0&&earlier.takeLast(confirmedOfLocked)!=parts.take(confirmedOfLocked))return false
+        if(current.isNotEmpty()||shown!=0)return false
+        current=parts.drop(confirmedOfLocked)
+        shown=0
+        finished=true
+        settle()
+        return true
+    }
+
+    /**
+     * Locked branch with a deferred sticker: keep the complete ordered layout (already shown prefix,
+     * unseen tail and sticker slot) while exposing only the unseen tail.
+     */
+    fun finishLockedOrdered(text:String,priorConfirmed:Int,confirmedOfLocked:Int,extra:List<ReplyPart>):List<ReplyPart>? {
+        if(stopped||orderedParts!=null||extra.isEmpty()||extra.none{it.sticker})return null
+        val textParts=ChatBubbleSegments.split(text).map{ReplyPart(it,false)}
+        if(confirmedOfLocked !in 0..textParts.size)return null
+        if(earlier.size!=priorConfirmed+confirmedOfLocked)return null
+        if(confirmedOfLocked>0&&earlier.takeLast(confirmedOfLocked)!=textParts.take(confirmedOfLocked).map{it.text})return null
+        if(current.isNotEmpty()||shown!=0)return null
+        val tailParts=textParts.drop(confirmedOfLocked)+extra
+        val fullParts=earlier.map{ReplyPart(it,false)}+tailParts
+        val body=OrderedChatReply.body(fullParts)
+        if(body.length>16_000||OrderedChatReply.decode(body,OrderedChatReply.encode(fullParts))==null)return null
+        current=tailParts.filterNot{it.sticker}.map{it.text}
+        orderedParts=fullParts
+        orderedShown=earlier.size
+        shown=0
+        finished=true
+        settle()
+        return fullParts
     }
 
     /** The ledger restored the already shown prefix before the durable tail becomes displayable. */
@@ -149,6 +194,7 @@ internal class ReplyDelivery {
         if (stopped) return
         earlier += current.take(shown)
         current = emptyList(); shown = 0; finished = false
+        responseGen++
     }
     fun acknowledge(count: Int, ordered: Boolean = orderedParts != null) {
         if (stopped || ordered != (orderedParts != null)) return

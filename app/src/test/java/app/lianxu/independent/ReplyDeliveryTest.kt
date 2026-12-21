@@ -12,6 +12,43 @@ class ReplyDeliveryTest {
         assertEquals(layout,OrderedChatReply.decode(lines.joinToString("\n\n"),OrderedChatReply.encode(layout)))
     }
 
+    @Test fun responseGenerationAdvancesAndLockedPrefixPublishesOnlyUnseenTail(){
+        val d=ReplyDelivery()
+        assertEquals(1,d.responseGen)
+        d.update("第一段\n\n第二段",true);d.acknowledge(1)
+        val firstGen=d.responseGen
+        d.nextResponse()
+        assertEquals(firstGen+1,d.responseGen)
+        assertFalse(d.finishLockedPrefix("改过的第一段\n\n第二段",0,1))
+        assertTrue(d.finishLockedPrefix("第一段\n\n第二段",0,1))
+        assertEquals("第一段\n\n第二段",d.transcript)
+        assertEquals(listOf("第一段","第二段"),d.bubbles)
+        assertEquals(1,d.visible)
+        d.acknowledge(2)
+        assertTrue(d.completed.isCompleted)
+        val e=ReplyDelivery();e.update("旧段",true);e.acknowledge(1);e.nextResponse();e.update("新段",final=true)
+        assertFalse(e.finishLockedPrefix("旧段",0,1))
+    }
+
+    @Test fun lockedPrefixWithDeferredStickerKeepsOrderedLayoutAndExposesOnlyUnseenTail(){
+        val delivery=ReplyDelivery()
+        delivery.update("第一段\n\n第二段",true)
+        delivery.acknowledge(1)
+        delivery.nextResponse()
+        val layout=requireNotNull(delivery.finishLockedOrdered("第一段\n\n第二段",0,1,listOf(sticker)))
+        assertEquals(listOf(ReplyPart("第一段",false),ReplyPart("第二段",false),sticker),layout)
+        assertEquals(listOf("第一段","第二段"),delivery.bubbles)
+        assertEquals("第一段",delivery.spoken)
+        assertEquals(1,delivery.visible)
+        assertEquals("第一段\n\n第二段",delivery.transcript)
+        assertEquals(layout,OrderedChatReply.decode(delivery.transcript,OrderedChatReply.encode(layout)))
+        assertFalse(delivery.completed.isCompleted)
+        delivery.acknowledge(3,ordered=true)
+        assertEquals(3,delivery.visible)
+        assertTrue(delivery.completed.isCompleted)
+        assertFalse(delivery.finishLockedPrefix("第一段\n\n第二段",0,1))
+    }
+
     @Test fun previewAcknowledgementDoesNotCompleteOrMutateAndFailedSaveNeverAdvances() {
         val delivery=ReplyDelivery()
         delivery.update("一\n\n二",true)
