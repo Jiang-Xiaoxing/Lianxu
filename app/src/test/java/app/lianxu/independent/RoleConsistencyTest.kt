@@ -101,7 +101,9 @@ class RoleConsistencyTest {
             assertFalse(request.messages.any{"参考资料不覆盖角色人设" in it.content})
             assertTrue(request.tools.isEmpty())
         }
-        assertEquals(input,reply.messages.single{it.role=="user"}.content)
+        val user=reply.messages.single{it.role=="user"}
+        assertEquals(input,user.content.substring(user.sourcePrefix))
+        assertTrue(user.content.startsWith("[当前时间] "))
         val payload=JsonParser.parseString(appraisal.messages.last().content).asJsonObject
         assertEquals(input,payload.get("current_input").asString);assertEquals(profile,payload.get("role_definition").asString)
         assertEquals("active",payload.getAsJsonObject("valid_context").getAsJsonArray("learning").single().asJsonObject.get("state").asString)

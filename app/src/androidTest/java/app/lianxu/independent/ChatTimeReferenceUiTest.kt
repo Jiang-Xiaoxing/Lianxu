@@ -28,22 +28,28 @@ class ChatTimeReferenceUiTest {
             val store=Store(context,mock.database)
             try{
                 val originals=store.messagesFor("seed-lin").associateBy{it.id.toString()}
-                sourced.forEach{m->assertEquals(originals.getValue(m.sourceMessageId).text,m.content);assertEquals(0,m.sourcePrefix)}
+                sourced.forEach{m->
+                    val original=originals.getValue(m.sourceMessageId).text
+                    if(m===current){assertTrue(m.sourcePrefix>0);assertEquals(original,m.content.substring(m.sourcePrefix));assertTrue(m.content.startsWith("[当前时间] "))}
+                    else{assertEquals(original,m.content);assertEquals(0,m.sourcePrefix)}
+                }
             }finally{store.close()}
-            val reference=request.messages.single{it.turnContext};assertEquals("system",reference.role);assertEquals(reference,request.messages.last())
-            assertTrue(reference.content.contains("仅供感受时间节奏"))
-            assertTrue(request.messages.last().turnContext)
-            assertFalse(request.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
+            val reference=current.content
+            assertTrue(request.messages.none{it.turnContext||it.thinkingContext})
+            assertTrue(reference.contains("[当前时间]")&&reference.contains("仅供感受时间节奏").not())
+            assertTrue(reference.startsWith("[当前时间] "))
+            assertFalse(current.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
             assertEquals(1,request.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
-            assertTrue(request.messages.last().content.contains("[思考语言]"))
-            assertTrue(request.messages.last().content.contains(CompanionPrompt.thinkingLanguage("林间","旅人")))
+            val head=request.messages.first().content
+            assertTrue(head.contains("[思考语言]"))
+            assertTrue(head.contains(CompanionPrompt.thinkingLanguage("林间","旅人")))
             val index=inputs.indexOf(request.latestUserText());assertTrue(index>=0)
             assertEquals(index*2,history.size);histories+=history.size
             if(index==0&&request.tools.any{toolNameOf(it)=="agent_recall_search"}){
                 if(request.messages.none{it.role=="tool"&&it.name=="agent_recall_search"})return TextChatResult.Success("",listOf(ChatToolCall("time-recall","agent_recall_search","""{"query":"合成陶杯"}""")))
                 afterRecall.incrementAndGet()
             }
-            if(index==1){val time=requireNotNull(Regex("时间] [^\\n]*?([0-9]{2}:[0-9]{2})").find(reference.content)).groupValues[1];replies[1]="现在是 $time。"}
+            if(index==1){val time=requireNotNull(Regex("时间] [^\\n]*?([0-9]{2}:[0-9]{2})").find(reference)).groupValues[1];replies[1]="现在是 $time。"}
             return TextChatResult.Success(replies[index])
         }
     }

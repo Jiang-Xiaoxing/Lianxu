@@ -216,13 +216,15 @@ class ResponsesWireTest {
         assertEquals("已发送", output.getString("output"))
     }
 
-    @Test fun multiStepToolTurnAnchorsTurnContextAndPreservesEncryptedReasoning() {
-        val timeNote = WireMessage("system", "[当前时间] 2026年12月11日 星期五 11:00", turnContext = true)
-        val step0 = TextChatRequest(listOf(WireMessage("system", "系统规则"), WireMessage("user", "帮我查记忆"), timeNote), tools = listOf(OrderedChatReply.definition), outputLimit = 256)
+    @Test fun multiStepToolTurnKeepsUserTimeHeadAndPreservesEncryptedReasoning() {
+        val timeHead = "[当前时间] 2026年12月11日 星期五 11:00\n"
+        val user = WireMessage("user", timeHead + "帮我查记忆", sourcePrefix = timeHead.length)
+        val step0 = TextChatRequest(listOf(WireMessage("system", "系统规则"), user), tools = listOf(OrderedChatReply.definition), outputLimit = 256)
         val step0Body = ChatWire.body(custom, step0, false)
         assertEquals("系统规则", step0Body.getString("instructions"))
         val firstInput = step0Body.getJSONArray("input")
         assertEquals("user", firstInput.getJSONObject(0).getString("role"))
+        assertTrue(firstInput.getJSONObject(0).toString().contains("帮我查记忆"))
 
         val interleaved = """{"id":"resp_2","status":"completed","output":[
             {"type":"reasoning","id":"rs_1","encrypted_content":"enc-1","summary":[{"type":"summary_text","text":"先查一下"}]},
@@ -236,20 +238,19 @@ class ResponsesWireTest {
 
         val step1 = step0.copy(messages = listOf(
             WireMessage("system", "系统规则"),
-            WireMessage("user", "帮我查记忆"),
+            user,
             WireMessage("assistant", first.text, toolCalls = first.toolCalls, continuation = first.continuation),
-            WireMessage("tool", """{"ok":true}""", toolCallId = "call_m1", name = OrderedChatReply.TOOL_NAME),
-            timeNote
+            WireMessage("tool", """{"ok":true}""", toolCallId = "call_m1", name = OrderedChatReply.TOOL_NAME)
         ))
         val step1Body = ChatWire.body(custom, step1, false)
         assertEquals(step0Body.getString("instructions"), step1Body.getString("instructions"))
         val input = step1Body.getJSONArray("input")
         val types = (0 until input.length()).map { input.getJSONObject(it).optString("type").ifEmpty { input.getJSONObject(it).optString("role") } }
-        assertEquals(listOf("user", "user", "reasoning", "message", "reasoning", "function_call", "function_call_output"), types)
-        assertEquals("enc-1", input.getJSONObject(2).getString("encrypted_content"))
-        assertEquals("commentary", input.getJSONObject(3).getString("phase"))
-        assertEquals("msg_1", input.getJSONObject(3).getString("id"))
-        assertEquals("enc-2", input.getJSONObject(4).getString("encrypted_content"))
+        assertEquals(listOf("user", "reasoning", "message", "reasoning", "function_call", "function_call_output"), types)
+        assertEquals("enc-1", input.getJSONObject(1).getString("encrypted_content"))
+        assertEquals("commentary", input.getJSONObject(2).getString("phase"))
+        assertEquals("msg_1", input.getJSONObject(2).getString("id"))
+        assertEquals("enc-2", input.getJSONObject(3).getString("encrypted_content"))
         val visible = ResponsesWire.visibleInput(input)
         assertTrue((0 until visible.length()).none { visible.getJSONObject(it).optString("type") == "reasoning" })
 

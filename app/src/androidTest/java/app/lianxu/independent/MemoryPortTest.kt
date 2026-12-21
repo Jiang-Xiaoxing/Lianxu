@@ -417,8 +417,12 @@ class MemoryPortTest {
         withTimeout(10000){while(runner.sending.isNotEmpty())delay(20)}
         assertEquals(2,calls);assertEquals(1,repo.memories("a").size);assertEquals(TurnState.COMPLETED,ChatLedger(store).all().single().state)
         // Assertions stay on the instrumentation thread; a mismatch must fail this test, not kill its process.
-        assertEquals(0,structuredCalls);assertTrue(firstReply!!.messages.single{it.turnContext}.content.contains("时间"));assertTrue(firstReply!!.messages.last().turnContext)
-        assertEquals("我喜欢花园",firstReply!!.messages.last{it.role=="user"}.content)
+        assertEquals(0,structuredCalls)
+        val first=firstReply!!
+        val firstUser=first.messages.last{it.role=="user"}
+        assertTrue(first.messages.first().content.contains("[思考语言]"))
+        assertTrue(first.messages.none{it.turnContext||it.thinkingContext})
+        assertEquals("我喜欢花园",firstUser.content.substring(firstUser.sourcePrefix))
         assertEquals("Synthetic final",store.messages().single{!it.mine}.text)
     }
     @Test fun relativeDateRenderingKeepsUnknownsAndCrossYearDatesExplicit(){
@@ -443,7 +447,8 @@ class MemoryPortTest {
                 assertEquals(recall,CompanionRecallBudget.QUERY_RULES in r.messages.first().content)
                 assertFalse("[记忆工具编号]" in system)
                 assertFalse("S1 ->" in system)
-                assertTrue(r.messages.single{it.turnContext}.content.contains("[当前时间]"));assertTrue(r.messages.last().turnContext);assertFalse(r.messages.last().content.contains("内部判断提示"))
+                val user=r.messages.last{it.role=="user"}
+                assertTrue(user.content.startsWith("[当前时间] "));assertTrue(r.messages.none{it.turnContext||it.thinkingContext});assertFalse(user.content.contains("内部判断提示"))
                 TextChatResult.Success("final")
             })
             assertTrue(result is TextChatResult.Success);assertTrue(ChatLedger(store).finish(t.id,t.attempt,"final"))
@@ -454,8 +459,9 @@ class MemoryPortTest {
             repo.saveMemoryRules(MemoryRules(proactiveRecall=true,recallRounds=2))
             val t=ChatLedger(store).begin("a","garden",config.id);val original=assembled();var calls=0
             val result=runtime(t).run(config,"synthetic-only",original,client{r->
-                assertEquals(original.messages.last(),r.messages.last());assertEquals(1,r.messages.count{it.turnContext});assertTrue(r.messages.none{it.thinkingContext})
-                assertFalse(r.messages.last().content.contains("内部判断提示"))
+                assertTrue(r.messages.none{it.turnContext||it.thinkingContext})
+                val user=r.messages.last{it.role=="user"};assertEquals("garden",user.content.substring(user.sourcePrefix))
+                assertFalse(user.content.contains("内部判断提示"))
                 val pairs=r.messages.filter{it.role=="assistant"||it.role=="tool"}
                 assertEquals(calls*2,pairs.size)
                 pairs.chunked(2).forEach{pair->assertEquals(pair[0].toolCalls.single().id,pair[1].toolCallId)}

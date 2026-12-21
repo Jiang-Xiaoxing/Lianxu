@@ -92,7 +92,9 @@ class UserPersonaAndroidTest {
             assertTrue(stages.none{r->r.messages.any{"[companion.interpret.v2]" in it.content}})
             assertEquals(1,Regex(Regex.escape(persona.introduction)).findAll(stages.first().messages.joinToString("\n"){it.content}).count())
             // One foreground reply; profile appears once, with no lookup or foreground accounting call.
-            assertTrue(request.messages.single{it.turnContext}.content.contains("[当前时间]"));assertTrue(request.messages.last().turnContext);assertEquals(1,calls);assertTrue(f.repo.memories("a").isEmpty())
+            val currentUser=request.messages.last{it.role=="user"}
+            assertTrue(currentUser.content.startsWith("[当前时间] "));assertEquals("你好",currentUser.content.substring(currentUser.sourcePrefix))
+            assertTrue(request.messages.none{it.turnContext||it.thinkingContext});assertEquals(1,calls);assertTrue(f.repo.memories("a").isEmpty())
             assertEquals("你好",f.repo.sources("a").single().user.text)
         }finally{scope.cancel()}
     }

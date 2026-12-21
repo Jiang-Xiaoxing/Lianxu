@@ -70,17 +70,8 @@ internal object ResponsesWire {
     private fun conversation(messages: List<WireMessage>): Pair<String, JSONArray> {
         val leading = messages.takeWhile { it.role == "system" }
         val rest = messages.drop(leading.size).toMutableList()
-        // CompanionPrompt.forSend moves turnContext after tool results on OpenAI routes; on Responses
-        // anchor it back to the triggering user turn so the prefix before reasoning stays identical.
-        if (rest.size >= 3 && rest.last().role == "system" && rest.last().turnContext) {
-            val lastUser = rest.indexOfLast { it.role == "user" }
-            if (lastUser in 0 until rest.lastIndex - 1 &&
-                rest.subList(lastUser + 1, rest.lastIndex).any { it.role == "tool" || (it.role == "assistant" && it.toolCalls.isNotEmpty()) }
-            ) {
-                val tail = rest.removeAt(rest.lastIndex)
-                rest.add(lastUser + 1, tail)
-            }
-        }
+        // CompanionPrompt.forSend keeps history, tool pairs and the current user message in place;
+        // Responses receives the user's time head inside that same user item.
         val input = JSONArray()
         for (m in rest) {
             when (m.role) {

@@ -33,7 +33,8 @@ class OrphanAssistantHistoryTest {
         plain as PromptBuild.Ready
         val plainIds=plain.request.messages.filter{it.sourceMessageId.isNotBlank()}.map{it.sourceMessageId.toLong()}
         assertEquals(listOf(2L,3L),plainIds)
-        assertEquals("短消息",plain.request.messages.last{it.role=="user"&&it.sourceMessageId.isEmpty()}.content)
+        val current=plain.request.messages.last{it.role=="user"&&it.sourceMessageId.isEmpty()}
+        assertEquals("短消息",current.content.substring(current.sourcePrefix))
         assertFalse(plain.request.messages.any{it.content==orphanA})
         assertTrue(plain.request.messages.any{it.content==orphanB})
         assertTrue(plain.request.messages.any{it.content==orphanC})

@@ -107,11 +107,10 @@ class JointReplyAndroidTest {
         assertFalse(followUp.messages.any{it.role=="tool"&&it.name==CompanionRecord.NAME})
         assertTrue(followUp.messages.any{ReviewBatchModel.HEADING in it.content})
         assertFalse(followUp.messages.any{"[思考语言]" in it.content})
-        assertEquals(listOf("你好"),requests.first().messages.filter{it.role=="user"}.map{it.content})
+        assertEquals(listOf("你好"),requests.first().messages.filter{it.role=="user"}.map{it.content.substring(it.sourcePrefix)})
         assertEquals(1,requests.first().messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
-        assertTrue("[思考语言]" in requests.first().messages.last().content)
-        assertTrue(requests.first().messages.none{it.thinkingContext})
-        assertTrue(requests.first().messages.last().turnContext)
+        assertTrue("[思考语言]" in requests.first().messages.first().content)
+        assertTrue(requests.first().messages.none{it.thinkingContext||it.turnContext})
         assertTrue(requests.first().messages.any{"只属于角色设定" in it.content})
         val joined=requests.first().messages.joinToString("\n"){it.content}
         assertTrue("当前权限与交流边界" in joined)
@@ -246,13 +245,13 @@ class JointReplyAndroidTest {
             assertEquals("合成实时思考",r.previews["a"]!!.reasoning);assertTrue(r.previews["a"]!!.tools.isEmpty())
             proceed[0].complete(Unit);withTimeout(10000){shown[1].await()}
             assertEquals(listOf("failed"),r.previews["a"]!!.tools.map{it.state})
-            assertEquals("安排好了。",r.previews["a"]!!.tools.single().before)
+            assertEquals("",r.previews["a"]!!.tools.single().before)
             assertEquals("刚才没安排好，我再试一次。",r.previews["a"]!!.text)
             proceed[1].complete(Unit);withTimeout(10000){shown[2].await()}
             // Only the control receipts are asserted here; the record round adds its own write receipt.
             val controls=r.previews["a"]!!.tools.filter{it.kind==ChatToolActivity.OTHER}
             assertEquals(listOf("failed","success"),controls.map{it.state})
-            assertEquals(listOf("安排好了。","刚才没安排好，我再试一次。"),controls.map{it.before})
+            assertEquals(listOf("",""),controls.map{it.before})
             // The record receipt stays staged until the turn commits; only then does it turn green.
             assertTrue(r.previews["a"]!!.tools.none{it.tool==CompanionRecord.NAME})
             assertEquals("这次处理好了。",r.previews["a"]!!.text)
@@ -260,9 +259,9 @@ class JointReplyAndroidTest {
         assertEquals(TurnState.COMPLETED,done().state);withTimeout(10000){while("a" in r.sending)delay(10)}
         val t=ChatLedger(store).all().last();val controls=t.toolActivities.filter{it.kind==ChatToolActivity.OTHER}
         assertEquals(listOf("failed","success"),controls.map{it.state})
-        assertEquals(listOf("安排好了。",""),controls.map{it.before})
+        assertEquals(listOf("",""),controls.map{it.before})
         assertEquals(0,t.toolActivities.count{it.tool==CompanionRecord.NAME})
-        assertTrue(store.messages().none{it.text=="安排好了。"});assertTrue(CompanionRepository(store).experiences("a").isEmpty())
+        assertTrue(store.messages().none{it.text=="安排好了。"});assertTrue(store.messages().none{it.text=="刚才没安排好，我再试一次。"});assertTrue(CompanionRepository(store).experiences("a").isEmpty())
         // Same restart rule as above: stop background work before the database is closed.
         scope.cancel();withContext(Dispatchers.IO){Thread.sleep(300)}
         store.close();store=Store(context,"$name.db")
@@ -298,7 +297,7 @@ class JointReplyAndroidTest {
         val messages=requests.first().messages
         val current=messages.indexOfLast{it.role=="user"}
         assertFalse(CompanionPrompt.REMEMBERING_EMPTY in messages.first().content)
-        assertEquals("哎",messages[current].content)
+        assertEquals("哎",messages[current].content.substring(messages[current].sourcePrefix))
         assertEquals("assistant",messages[current-1].role)
         assertEquals(1,messages.indexOfFirst{CompanionPrompt.REMEMBERING_EMPTY in it.content})
         assertFalse(messages.any{"[手机保存的经历]" in it.content})

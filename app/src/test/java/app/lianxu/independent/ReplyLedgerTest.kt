@@ -48,13 +48,17 @@ class ReplyLedgerTest {
         val messages=prepared()
         assertTrue("规矩和人设在同一条开头系统消息里",messages.first().role=="system"&&"[companion.reply.v1]" in messages.first().content)
         assertEquals("规矩只出现一次",1,messages.count{"[companion.reply.v1]" in it.content})
-        assertEquals("用户原话", "在吗？美女",messages.last{it.role=="user"}.content)
-        assertEquals("时间参考",messages.last(),messages.single{it.turnContext})
-        assertTrue("[思考语言]" in messages.last().content)
+        val user=messages.last{it.role=="user"}
+        assertEquals("用户原话", "在吗？美女",user.content.substring(user.sourcePrefix))
+        assertTrue(user.content.startsWith("[当前时间] "))
+        assertTrue("[思考语言]" in messages.first().content)
+        assertTrue(messages.none{it.turnContext||it.thinkingContext})
         val sent=CompanionPrompt.forSend(TextChatRequest(messages),emptyList()).messages
-        assertEquals("发送时用户原话保持原样","在吗？美女",sent.last{it.role=="user"}.content)
-        assertEquals("末尾保留唯一时间参考",sent.last(),sent.single{it.turnContext})
-        assertTrue("[思考语言]" in sent.last().content)
+        val sentUser=sent.last{it.role=="user"}
+        assertEquals("发送时用户原话保持原样","在吗？美女",sentUser.content.substring(sentUser.sourcePrefix))
+        assertEquals("发送后仍以当前用户原话结尾","user",sent.last().role)
+        assertTrue(sent.none{it.turnContext})
+        assertTrue("[思考语言]" in sent.first().content)
     }
 
     @Test fun notesArePlainChineseWithoutJsonOrCodes(){

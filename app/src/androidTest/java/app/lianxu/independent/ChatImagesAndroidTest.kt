@@ -136,8 +136,11 @@ class ChatImagesAndroidTest {
             assertEquals(1,vision.size);assertEquals(2,chat.size);assertTrue(vision.all{decodedHashes(it)==listOf(chosen.hash)});assertTrue(chat.all{decodedHashes(it).isEmpty()&&!it.contains("data:image")})
             val rows=JSONObject(chat.last()).getJSONArray("messages")
             val content=(0 until rows.length()).map{rows.getJSONObject(it).getString("content")}
-            assertTrue(content[content.indexOf("先说主体")+1].contains("辅助模型图片观察"))
-            assertFalse(content.drop(content.indexOf("哎")+1).any{"辅助模型图片观察" in it})
+            val firstUserRow=content.single{it.endsWith("先说主体")}
+            assertTrue("辅助模型图片观察" in firstUserRow)
+            val currentIdx=content.indexOfLast{it.endsWith("\n哎")}
+            assertTrue(currentIdx>=0)
+            assertFalse(content.drop(currentIdx).any{"辅助模型图片观察" in it})
             assertTrue(content.last().startsWith("[当前时间]"))
             val sources=repo.sources("a");assertEquals(listOf(1,0),sources.map{it.imageObservations.size});assertEquals("先说主体",sources[0].user.text)
             assertEquals("image",MemoryNumberedReferences(sources,emptyList()).sourceRows().getJSONObject(2).getString("side"))
@@ -518,7 +521,8 @@ class ChatImagesAndroidTest {
         assertEquals(note+"\n先说主体",hist.content)
         assertEquals(note.length+1,hist.sourcePrefix)
         assertEquals("先说主体",hist.content.substring(hist.sourcePrefix))
-        assertTrue(req3.messages.last{it.role=="user"}.content=="换个话题聊聊")
+        val current3=req3.messages.last{it.role=="user"}
+        assertEquals("换个话题聊聊",current3.content.substring(current3.sourcePrefix))
         // 无附文的纯图轮：前缀独占正文，sourcePrefix 覆盖整个程序前缀。
         send("",image(),role="b")
         send("继续",null,role="b")
