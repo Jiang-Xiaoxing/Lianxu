@@ -61,9 +61,26 @@ class OrderedChatReplyTest {
     @Test fun voiceToolDescriptionGuidesNaturalPunctuationPositively() {
         val description=JSONObject(com.google.gson.Gson().toJson(OrderedChatReply.definition))
             .getJSONObject("function").getString("description")
-        val exact="语音段只写角色能直接说出口的原话，贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。"
+        val exact="语音段贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。"
         assertTrue("语音工具说明应精确包含定稿正向引导", exact in description)
         assertFalse("旧的负面表述应已移除", "别念书面语、括弧动作或标点" in description)
+    }
+
+    @Test fun voiceAndStickerDescriptionsGuideAlternatingTextAndSpeechPositively() {
+        val gson = com.google.gson.Gson()
+        val ordered = JSONObject(gson.toJson(OrderedChatReply.definition))
+            .getJSONObject("function").getString("description")
+        val sticker = JSONObject(gson.toJson(SendSticker.definition(true)))
+            .getJSONObject("function").getString("description")
+        val orderedGuide = "需要文字和语音穿插（如动作、神态或场景叙述配口语台词）时，在同一组 segments 里按顺序交替放入 type=text（写叙述、动作或普通文字）与 type=voice（写直接说出口的台词），整轮回复全部装进 segments 一次发完。语音段贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。只写要发出的原话，不另发正文，不写类型标签。"
+        val stickerGuide = "这组里含语音时，整轮所有文字（包括动作、场景叙述，填 type=text）、口语台词（填 type=voice）和表情（填 type=sticker）按实际顺序全部交替放入这同一次调用的 segments 里一次发出。"
+        assertTrue("语音回复工具需要正向说明文字/语音交替混排", orderedGuide in ordered)
+        assertTrue("带语音表情工具需要正向说明文字/语音/表情交替混排", stickerGuide in sticker)
+        for (desc in listOf(ordered, sticker)) {
+            for (forbidden in listOf("不要", "禁止", "严禁", "切勿", "不得")) {
+                assertFalse("正向工具说明不应出现负面词：$forbidden", forbidden in desc)
+            }
+        }
     }
 
     @Test fun stickerGuidanceOnlyAppearsWithStickerOfferAndOccupiesExactSlot() {

@@ -184,6 +184,6 @@ class V135ChatPerfAndUnreadTest {
             }
         }
         assertTrue(voiceDesc.contains("type=voice"))
-        assertTrue(voiceDesc.contains("口语原话 text"))
+        assertTrue(voiceDesc.contains("口语台词（填 type=voice）"))
     }
 }
