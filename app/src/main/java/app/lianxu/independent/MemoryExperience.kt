@@ -306,12 +306,18 @@ internal class MemoryNavigation(
             }
         }else if(!cosmicHost)AppTopBar(topTitle,{back()},extra={
             when{
-                detail!=null->Box{
-                    SoftTextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
-                    DropdownMenu(detailMenu,{detailMenu=false}){
-                        DropdownMenuItem({Text(if(detail.core)"改为普通记忆" else "设为核心")},{detailMenu=false;if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},enabled=!summarizing)
-                        DropdownMenuItem({Text(if(detail.locked)"解锁" else "锁定")},{detailMenu=false;action{repo.setLock(friend.id,detail.id,!detail.locked)}},enabled=!summarizing,modifier=Modifier.testTag("memory-lock-toggle"))
-                        DropdownMenuItem({Text("查看来源快照")},{detailMenu=false;evidence=detail})
+                detail!=null->Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    MemoryCoreToggleChip(
+                        core=detail.core, enabled=!summarizing&&!busy,
+                        onClick={if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},
+                        tag="memory-detail-core-chip",
+                    )
+                    Box{
+                        SoftTextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
+                        DropdownMenu(detailMenu,{detailMenu=false}){
+                            DropdownMenuItem({Text(if(detail.locked)"解锁" else "锁定")},{detailMenu=false;action{repo.setLock(friend.id,detail.id,!detail.locked)}},enabled=!summarizing,modifier=Modifier.testTag("memory-lock-toggle"))
+                            DropdownMenuItem({Text("查看来源快照")},{detailMenu=false;evidence=detail})
+                        }
                     }
                 }
                 mode=="candidates"&&candidates.isNotEmpty()->Text(
@@ -457,6 +463,7 @@ internal class MemoryNavigation(
                 onOpenCandidates={candidatesReturn="browse";mode="candidates"},
                 onOpenManage={mode="manage"},
                 onOpenMemory={id->detailStack=emptyList();similarAnchorId=null;detailId=id},
+                onChooseCore={m->action{repo.chooseCore(friend.id,m.id,m.version,true)}},
                 onDemote={demote=it},
             )
         }
@@ -885,6 +892,7 @@ private fun MemoryBrowsePanel(
     onOpenCandidates: () -> Unit,
     onOpenManage: () -> Unit,
     onOpenMemory: (String) -> Unit,
+    onChooseCore: (StoredMemory) -> Unit,
     onDemote: (StoredMemory) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
@@ -1015,7 +1023,7 @@ private fun MemoryBrowsePanel(
                 else if(semanticPrompt&&vectorAvailable){focusManager.clearFocus();keyboard?.hide();onTriggerSemanticSearch()}
             },
             emptyText=emptyText,
-            showCoreDemote=memoryFilter==1&&budget?.overGoal==true,onDemote=onDemote)
+            showCoreDemote=memoryFilter==1&&budget?.overGoal==true,onDemote=onDemote,onChooseCore=onChooseCore)
     }
 }
 

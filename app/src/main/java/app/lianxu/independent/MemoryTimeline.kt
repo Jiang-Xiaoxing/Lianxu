@@ -16,6 +16,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -103,6 +106,51 @@ internal fun memoryHighlightRanges(text:String,terms:List<String>):List<IntRange
     return merged
 }
 
+/** 普通记忆详情与星图深空详情共用的星标胶囊：显性展示并一键切换核心状态。 */
+@Composable
+internal fun MemoryCoreToggleChip(
+    core: Boolean, enabled: Boolean, onClick: () -> Unit,
+    modifier: Modifier = Modifier, dark: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
+    tag: String = "memory-core-chip",
+) {
+    val shape = RoundedCornerShape(50)
+    val accent = if (dark) Color(0xFFDEB274) else Color(0xFFB3803B)
+    val bg = when {
+        core -> if (dark) Color(0xFF362C20) else Color(0xFFF6ECE0)
+        dark -> Color(0xFF1A2233).copy(alpha = 0.72f)
+        else -> Paper
+    }
+    val borderColor = when {
+        core -> accent.copy(alpha = if (dark) 0.85f else 0.55f)
+        dark -> Color.White.copy(alpha = 0.22f)
+        else -> Line
+    }
+    val fg = when {
+        core -> accent
+        dark -> Color(0xFFC8D3E6)
+        else -> Muted
+    }
+    Box(
+        modifier.clip(shape).background(bg, shape)
+            .border(if (core) 1.dp else .5.dp, borderColor, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = if (core) "已为核心，点按改为普通记忆" else "设为核心记忆"
+                stateDescription = if (core) "已为核心" else "普通记忆"
+            }
+            .testTag(tag).heightIn(min = 32.dp).padding(horizontal = 11.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (core) "★ 已为核心" else "☆ 设为核心",
+            color = fg.copy(alpha = if (enabled) 1f else .5f),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (core) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable internal fun MemoryTimeline(
     shown:List<StoredMemory>,all:List<StoredMemory>,edges:List<MemoryRecall.Edge>,
     clarity:Map<String,Double>,pending:Set<String>,list:LazyListState,mineTab:Boolean,editable:Boolean,open:(String)->Unit,
@@ -110,7 +158,7 @@ internal fun memoryHighlightRanges(text:String,terms:List<String>):List<IntRange
     scoreById:Map<String,Double>? = null,
     emptyActionLabel:String? = null,onEmptyAction:(()->Unit)? = null,
     emptyText:String = if(mineTab) "写下希望记住的小事。" else "还没有记下什么，多聊聊吧",
-    showCoreDemote:Boolean=false,onDemote:(StoredMemory)->Unit={}
+    showCoreDemote:Boolean=false,onDemote:(StoredMemory)->Unit={},onChooseCore:(StoredMemory)->Unit={}
 ) {
     val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
     fun tone(light:Long,night:Long)=Color(if(dark)night else light)
@@ -134,6 +182,7 @@ internal fun memoryHighlightRanges(text:String,terms:List<String>):List<IntRange
                 }
             }
             itemsIndexed(shown,key={_,it->it.id}){index,m->
+                var menu by remember(m.id){mutableStateOf(false)}
                 val isFirst=index==0
                 val isLast=index==shown.lastIndex
                 val dateAt=m.memoryDisplayTime()
@@ -152,7 +201,13 @@ internal fun memoryHighlightRanges(text:String,terms:List<String>):List<IntRange
                 Row(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable{open(m.id)}
+                        .combinedClickable(
+                            onClickLabel = "查看详情",
+                            role = Role.Button,
+                            onLongClickLabel = if (editable) "切换核心记忆" else null,
+                            onLongClick = if (editable) ({ menu = true }) else null,
+                            onClick = { open(m.id) },
+                        )
                         .testTag("memory-${m.id}")
                         .drawBehind {
                             val railX=10.dp.toPx()
@@ -209,6 +264,21 @@ internal fun memoryHighlightRanges(text:String,terms:List<String>):List<IntRange
                         links[m.id].orEmpty().distinct().mapNotNull(byId::get).forEach{other->
                             Text("↪ 牵连："+other.text,Modifier.clickable{open(other.id)}.testTag("memory-link-${m.id}-${other.id}").padding(top=2.dp),
                                 color=GreenText,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                    Box {
+                        DropdownMenu(menu,{menu=false}) {
+                            if (m.core) DropdownMenuItem(
+                                { Text("★ 改为普通记忆", color = gold) },
+                                { menu = false; onDemote(m) },
+                                enabled = editable,
+                                modifier = Modifier.testTag("memory-long-core-${m.id}"),
+                            ) else DropdownMenuItem(
+                                { Text("☆ 设为核心", color = gold) },
+                                { menu = false; onChooseCore(m) },
+                                enabled = editable,
+                                modifier = Modifier.testTag("memory-long-core-${m.id}"),
+                            )
                         }
                     }
                 }
