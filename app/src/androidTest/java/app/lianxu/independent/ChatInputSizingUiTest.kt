@@ -1,7 +1,16 @@
 package app.lianxu.independent
 
+import android.app.Activity
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.requiredWidth
@@ -90,8 +99,27 @@ class ChatInputSizingUiTest {
         ui.runOnIdle{app=ViewModelProvider(ui.activity)[AppState::class.java]}
         ui.waitUntil(15000){app.ready}
         val density=ui.density.density
+        var permissionLaunches=0
+        var pickerLaunches=0
+        val resultOwner=object:ActivityResultRegistryOwner{
+            override val activityResultRegistry=object:ActivityResultRegistry(){
+                override fun <I,O> onLaunch(requestCode:Int,contract:ActivityResultContract<I,O>,input:I,options:ActivityOptionsCompat?){
+                    when(contract){
+                        is ActivityResultContracts.RequestMultiplePermissions->{
+                            permissionLaunches++
+                            Handler(Looper.getMainLooper()).post{dispatchResult(requestCode,emptyMap<String,Boolean>())}
+                        }
+                        is ActivityResultContracts.PickVisualMedia->{
+                            pickerLaunches++
+                            Handler(Looper.getMainLooper()).post{dispatchResult(requestCode,Activity.RESULT_CANCELED,null)}
+                        }
+                        else->throw AssertionError("unexpected contract $contract")
+                    }
+                }
+            }
+        }
         ui.activityRule.scenario.onActivity{it.setContent{
-            LianxuTheme(dark){CompositionLocalProvider(LocalDensity provides Density(density,fontScale)){
+            LianxuTheme(dark){CompositionLocalProvider(LocalActivityResultRegistryOwner provides resultOwner, LocalDensity provides Density(density,fontScale)){
                 Box(Modifier.requiredWidth(width.dp).fillMaxHeight()){Lianxu(app)}
             }}
         }}
@@ -147,8 +175,12 @@ class ChatInputSizingUiTest {
         ui.onNodeWithTag("message-input").performTextReplacement("")
         assertEquals("Clearing the field restores its compact height",empty,measure("$name-cleared",fontScale),1f)
         ui.onNodeWithTag("chat-attach").performClick()
-        cancelNativeImagePicker()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        // New drawer flow asks for media permission first; denying it auto-falls back to the system picker.
+        ui.waitUntil(5000){permissionLaunches==1&&pickerLaunches==1}
+        ui.waitForIdle()
+        assertEquals(1,permissionLaunches)
+        assertEquals(1,pickerLaunches)
         ui.waitUntil(5000) {
             instrumentation.uiAutomation.rootInActiveWindow?.packageName == instrumentation.targetContext.packageName
         }

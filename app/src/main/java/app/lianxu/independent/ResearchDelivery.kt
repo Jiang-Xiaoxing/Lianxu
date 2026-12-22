@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.Job
 import org.json.JSONObject
 
 /** 查完后是独立的一条助手消息。绝不改写提问那一轮的布局或语音。 */
@@ -108,23 +109,39 @@ internal object ResearchDelivery {
         } else Stickers.attachAssistant(db, task.role, message, index, item)
     }
 
-    suspend fun publishVoice(store: Store, task: ResearchTask) {
-        val turn = task.forPlayback() ?: return
-        val stamp = task.media?.optString("voice")?.takeIf { it.isNotBlank() } ?: return
-        val parts = OrderedChatReply.decode(task.answer, task.layout) ?: return
+    data class VoiceBatch(val keys: List<String>, val newJobs: List<Job> = emptyList())
+
+    /** Current layout's voice audio keys, used for waiting on already submitted synthesis without re-triggering it. */
+    internal fun voiceKeys(task: ResearchTask): List<String> {
+        val turn = task.forPlayback() ?: return emptyList()
+        val parts = OrderedChatReply.decode(task.answer, task.layout) ?: return emptyList()
+        return parts.mapIndexedNotNull { index, part ->
+            if (part.voice) OrderedChatReply.audioKey(turn, task.answer, index, part) else null
+        }
+    }
+
+    suspend fun publishVoice(store: Store, task: ResearchTask): VoiceBatch {
+        val turn = task.forPlayback() ?: return VoiceBatch(emptyList())
+        val stamp = task.media?.optString("voice")?.takeIf { it.isNotBlank() } ?: return VoiceBatch(emptyList())
+        val parts = OrderedChatReply.decode(task.answer, task.layout) ?: return VoiceBatch(emptyList())
+        if(parts.none{it.voice})return VoiceBatch(emptyList())
         val app = store.applicationContext
+        val database = store.databaseName
         val account = BreezeVoiceAccount(app)
         val target = account.target(task.role)?.takeIf { stableDigest(it.toString()) == stamp }
         if(target==null){
             parts.forEachIndexed { index, part ->
-                if(part.voice)VoiceFallback.downgradeResearch(store,task.id,task.attempt,part.text,OrderedChatReply.audioKey(turn,task.answer,index,part))
+                if(part.voice)Store(app,database).use { fallback ->
+                    VoiceFallback.downgradeResearch(fallback,task.id,task.attempt,part.text,OrderedChatReply.audioKey(turn,task.answer,index,part))
+                }
             }
-            return
+            return VoiceBatch(emptyList())
         }
         val last = parts.indexOfLast { it.voice }
         val ids = parts.mapIndexedNotNull { index, part ->
             if (part.voice) OrderedChatReply.audioKey(turn, task.answer, index, part) else null
         }
+        val newJobs = mutableListOf<Job>()
         fun JsonArrayValues(array: org.json.JSONArray?): List<Any?> = array?.let { list ->
             List(list.length()) { index -> list.opt(index).takeUnless { it == JSONObject.NULL } }
         }.orEmpty()
@@ -138,14 +155,17 @@ internal object ResearchDelivery {
             val aiTone = tones.getOrNull(voiceIndex)
             val aiGuidance = guidances.getOrNull(voiceIndex)
             val key = OrderedChatReply.audioKey(turn, task.answer, index, part)
-            val database=store.databaseName
             ChatVoiceDelivery.submit(app, task.role, key, valid = {
-                account.target(task.role) == target && store.readableDatabase.rawQuery(
-                    """SELECT 1 FROM research_tasks r JOIN messages m ON m.id=r.message_id
-                    WHERE r.id=? AND m.id=? AND m.friend_id=? AND m.body=? AND r.state='done'
-                    AND NOT EXISTS(SELECT 1 FROM message_state WHERE message_id IN(m.id,r.source_id) AND deleted=1)""",
-                    arrayOf(task.id, task.message.toString(), task.role, task.answer)
-                ).use { it.moveToFirst() }
+                account.target(task.role) == target && runCatching {
+                    Store(app, database).use { fresh ->
+                        fresh.readableDatabase.rawQuery(
+                            """SELECT 1 FROM research_tasks r JOIN messages m ON m.id=r.message_id
+                            WHERE r.id=? AND m.id=? AND m.friend_id=? AND m.body=? AND r.state='done'
+                            AND NOT EXISTS(SELECT 1 FROM message_state WHERE message_id IN(m.id,r.source_id) AND deleted=1)""",
+                            arrayOf(task.id, task.message.toString(), task.role, task.answer)
+                        ).use { it.moveToFirst() }
+                    }
+                }.getOrDefault(false)
             }, trace = VoiceTrace(turn.id, turn.attempt, target.provider, index), onFallback = {
                 Store(app,database).use { fallback ->
                     VoiceFallback.downgradeResearch(fallback,task.id,task.attempt,part.text,key)
@@ -153,8 +173,9 @@ internal object ResearchDelivery {
             }) {
                 val direction = resolveVoiceDirection(account.voiceDirector(task.role), aiTone, aiGuidance)
                 account.synthesize(task.role, RequestedVoiceReply(part.text, target, direction.instructions, direction.guidanceScale), moreVoiceParts = index < last)
-            }
+            }?.let { newJobs += it }
         }
+        return VoiceBatch(ids, newJobs)
     }
 }
 

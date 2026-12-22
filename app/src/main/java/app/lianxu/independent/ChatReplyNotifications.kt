@@ -72,10 +72,18 @@ internal object ChatReplyNotifications {
     }
 
     suspend fun post(store: Store, turn: ChatTurn, messageId: Long, reading: ((String) -> Boolean)?): LocalResult {
-        return post(store,turn.friendId,turn.id,messageId,reading)
+        return post(store,turn,messageId,reading,null)
+    }
+
+    suspend fun post(store: Store, turn: ChatTurn, messageId: Long, reading: ((String) -> Boolean)?, playbackTurn: ChatTurn?): LocalResult {
+        return post(store,turn.friendId,turn.id,messageId,reading,playbackTurn ?: turn)
     }
 
     suspend fun post(store:Store,role:String,anchor:String,messageId:Long,reading:((String)->Boolean)?):LocalResult {
+        return post(store,role,anchor,messageId,reading,null)
+    }
+
+    suspend fun post(store:Store,role:String,anchor:String,messageId:Long,reading:((String)->Boolean)?,playbackTurn:ChatTurn?):LocalResult {
         val context = store.applicationContext
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return LocalResult.APP_DISABLED
@@ -92,7 +100,7 @@ internal object ChatReplyNotifications {
         val pending = PendingIntent.getActivity(context, messageId.toInt(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val message = store.message(messageId)?.takeIf { it.friendId == role && !it.deleted } ?: return LocalResult.NO_SAVED_MESSAGE
         val name = store.friends().find { it.id == role }?.name
-        val notification = MessageNotifications.build(store, message, name, pending)
+        val notification = MessageNotifications.build(store, message, name, pending, playbackTurn)
         val result=withContext(Dispatchers.Main.immediate) {
             if (reading?.invoke(role) == true) LocalResult.VISIBLE else {
                 MessageNotifications.post(manager,TAG,message,notification)

@@ -17,7 +17,21 @@ import java.util.concurrent.atomic.AtomicInteger
 /** One live draft and its submission receipt survive an Activity rebuild together. */
 internal class ChatDraftState(text:String="",version:Long=0){
     val quote=mutableStateOf<ChatReplyQuote?>(null)
-    val image=mutableStateOf<PendingChatImage?>(null)
+    /** Up to nine prepared photos or one prepared video, kept in selection order. */
+    val images=mutableStateOf<List<PendingChatImage>>(emptyList())
+    /** Compatibility single-image view for old call sites and tests. */
+    val image:MutableState<PendingChatImage?> = object : MutableState<PendingChatImage?> {
+        override var value: PendingChatImage?
+            get() = images.value.singleOrNull()
+            set(next) {
+                val old = images.value
+                if (old.size == 1 && old[0] === next) return
+                images.value = if (next == null) emptyList() else listOf(next)
+                old.forEach { if (it !== next) it.close() }
+            }
+        override operator fun component1(): PendingChatImage? = value
+        override operator fun component2(): (PendingChatImage?) -> Unit = { value = it }
+    }
     val importing=mutableStateOf(false)
     /** 按次「发原图」勾选：每次新选图、移除或发送后复位，不做全局常开开关。 */
     val sendOriginal=mutableStateOf(false)
@@ -42,7 +56,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(imagePickerRole==role)imagePickerRole=null
         chatDrafts.remove(role)?.apply{
             text.value="";selection.value=androidx.compose.ui.text.TextRange(0);composition.value=null
-            quote.value=null;image.value?.close();image.value=null;sendOriginal.value=false
+            quote.value=null;images.value.forEach{it.close()};images.value=emptyList();sendOriginal.value=false
             importing.value=false;version.longValue++
         }
     }
@@ -52,7 +66,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         synchronized(starMapLock){starMapGen++;starMapDirtyRole=null;starMapJob?.cancel();starMapJob=null;starMapJobRole=null;starMapCache=null}
         val jobs=synchronized(vectorBackfillLock){vectorBackfillJobs.values.toList()}
         jobs.forEach{it.cancel()}
-        chatBinding.detach(this);chatDrafts.values.forEach{it.image.value?.close()};super.onCleared()
+        chatBinding.detach(this);chatDrafts.values.forEach{it.images.value.forEach{it.close()}};super.onCleared()
     }
     internal var imagePickerRole:String?=null
     private val store = Store(application,AppServices.databaseName)
@@ -585,6 +599,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     var searchRequirements by mutableStateOf(""); private set
     var candidateId by mutableStateOf(""); private set
     private var saving by mutableStateOf(false)
+    internal val isSaving: Boolean get() = saving
     var error by mutableStateOf(""); private set
     var persona by mutableStateOf(UserPersona());private set
     val nickname get()=persona.displayName
@@ -1032,9 +1047,12 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }
     }
     fun send(text:String,onPersisted:()->Unit={}):Boolean=sendImage(text,null,onPersisted=onPersisted)
-    fun sendImage(text:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,sendOriginal:Boolean=false,onPersisted:()->Unit={}):Boolean {
+    fun sendImage(text:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,sendOriginal:Boolean=false,onFailed:()->Unit={},onPersisted:()->Unit={}):Boolean =
+        sendImages(text,listOfNotNull(image),quote,sendOriginal,onFailed,onPersisted)
+    internal fun sendImages(text:String,images:List<PendingChatImage>,quote:ChatReplyQuote?=null,sendOriginal:Boolean=false,onFailed:()->Unit={},onPersisted:()->Unit={}):Boolean {
         if(saving||friends.none{it.id==activeId}||summaryGuard(activeId, false).sendBlocked)return false
-        return runner.sendImage(activeId,text,image,quote,sendOriginal,onPersisted=onPersisted)
+        if(ChatPhotoDrawerRules.batchProblem(images, sendOriginal)!=null)return false
+        return runner.sendImages(activeId,text,images,quote,sendOriginal,onFailed,onPersisted)
     }
     fun resendMessage(message:Message):Boolean {
         if(saving || message.friendId!=activeId ||

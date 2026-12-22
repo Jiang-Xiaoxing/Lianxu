@@ -19,11 +19,11 @@ internal class ChatRunnerBinding private constructor(private val key:Pair<String
             val binding=bindings.getOrPut(key){ChatRunnerBinding(key)}
             binding.host=host
             if(!binding::runner.isInitialized){
-                binding.memory=MemoryEngine(binding.scope,processing,ModelAccess(vault),client,{withContext(Dispatchers.Main.immediate){binding.host?.refreshChat()}})
-                binding.runner=ConversationRunner(binding.scope,store,vault,client,processing,binding.memory,{binding.host?.refreshChat()},
-                    {binding.host?.chatNotice(it)},{binding.host?.settleCompanion()},displayReplies=true,ownForegroundRequests=true,
-                    isReadingChat={role -> binding.host?.isReadingChat(role) == true},
-                    appInForeground={binding.host?.chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)==true},onIdle=binding::releaseIfDetached)
+                binding.memory=MemoryEngine(binding.scope,processing,ModelAccess(vault),client,{withContext(Dispatchers.Main.immediate){bindings[key]?.host?.refreshChat()}})
+                binding.runner=ConversationRunner(binding.scope,store,vault,client,processing,binding.memory,{bindings[key]?.host?.refreshChat()},
+                    {bindings[key]?.host?.chatNotice(it)},{bindings[key]?.host?.settleCompanion()},displayReplies=true,ownForegroundRequests=true,
+                    isReadingChat={role -> bindings[key]?.host?.isReadingChat(role) == true},
+                    appInForeground={bindings[key]?.host?.chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)==true},onIdle=binding::releaseIfDetached)
             }
             return binding
         }

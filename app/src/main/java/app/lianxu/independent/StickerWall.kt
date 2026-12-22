@@ -17,9 +17,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -40,11 +46,66 @@ import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.*
 
 @Composable internal fun StickerFace(color:Color){
+    Canvas(Modifier.size(21.dp)){
+        val sx=size.width/24f;val sy=size.height/24f;val pen=1.8f*sx
+        drawCircle(color,9f*sx,Offset(12f*sx,12f*sy),style=Stroke(pen))
+        drawCircle(color,1.05f*sx,Offset(9f*sx,10.2f*sy))
+        drawCircle(color,1.05f*sx,Offset(15f*sx,10.2f*sy))
+        val smile=Path().apply{
+            moveTo(8.8f*sx,14.3f*sy)
+            cubicTo(9.6f*sx,15.7f*sy,10.8f*sx,16.3f*sy,12f*sx,16.3f*sy)
+            cubicTo(13.2f*sx,16.3f*sy,14.4f*sx,15.7f*sy,15.2f*sx,14.3f*sy)
+        }
+        drawPath(smile,color,style=Stroke(pen,cap=StrokeCap.Round))
+    }
+}
+
+@Composable private fun StickerHeartIcon(color:Color){
+    Canvas(Modifier.size(21.dp)){
+        val sx=size.width/24f;val sy=size.height/24f;val pen=1.8f*sx
+        val heart=Path().apply{
+            moveTo(12f*sx,20.2f*sy)
+            cubicTo(12f*sx,20.2f*sy,4f*sx,15.1f*sy,4f*sx,9.3f*sy)
+            cubicTo(4f*sx,6.5f*sy,6.2f*sx,4.4f*sy,8.8f*sx,4.4f*sy)
+            cubicTo(10.3f*sx,4.4f*sy,11.4f*sx,5.1f*sy,12f*sx,6.2f*sy)
+            cubicTo(12.6f*sx,5.1f*sy,13.7f*sx,4.4f*sy,15.2f*sx,4.4f*sy)
+            cubicTo(17.8f*sx,4.4f*sy,20f*sx,6.5f*sy,20f*sx,9.3f*sy)
+            cubicTo(20f*sx,15.1f*sy,12f*sx,20.2f*sy,12f*sx,20.2f*sy)
+            close()
+        }
+        drawPath(heart,color,style=Stroke(pen,cap=StrokeCap.Round,join=StrokeJoin.Round))
+    }
+}
+
+@Composable private fun ManageGridIcon(color:Color){
     Canvas(Modifier.size(22.dp)){
-        val pen=1.8.dp.toPx()
-        drawCircle(color, size.minDimension/2-pen,style=Stroke(pen))
-        for(x in listOf(.35f,.65f))drawCircle(color,pen*.7f,androidx.compose.ui.geometry.Offset(size.width*x,size.height*.39f))
-        drawArc(color,22f,136f,false,androidx.compose.ui.geometry.Offset(size.width*.26f,size.height*.38f),androidx.compose.ui.geometry.Size(size.width*.48f,size.height*.34f),style=Stroke(pen))
+        val sx=size.width/24f;val sy=size.height/24f;val pen=1.75f*sx
+        val tile=Size(6.5f*sx,6.5f*sy);val r=CornerRadius(1.8f*sx,1.8f*sy)
+        drawRoundRect(color,Offset(4f*sx,4f*sy),tile,r,style=Stroke(pen))
+        drawRoundRect(color,Offset(13.5f*sx,4f*sy),tile,r,style=Stroke(pen))
+        drawRoundRect(color,Offset(4f*sx,13.5f*sy),tile,r,style=Stroke(pen))
+        drawLine(color,Offset(16.75f*sx,14f*sy),Offset(16.75f*sx,19.5f*sy),pen,StrokeCap.Round)
+        drawLine(color,Offset(14f*sx,16.75f*sy),Offset(19.5f*sx,16.75f*sy),pen,StrokeCap.Round)
+    }
+}
+
+@Composable private fun BackspaceVectorIcon(color:Color){
+    Canvas(Modifier.size(20.dp)){
+        val sx=size.width/24f;val sy=size.height/24f;val pen=1.8f*sx
+        val outline=Path().apply{
+            moveTo(20f*sx,6f*sy)
+            lineTo(9.2f*sx,6f*sy)
+            lineTo(3.5f*sx,12f*sy)
+            lineTo(9.2f*sx,18f*sy)
+            lineTo(20f*sx,18f*sy)
+            cubicTo(21.1f*sx,18f*sy,22f*sx,17.1f*sy,22f*sx,16f*sy)
+            lineTo(22f*sx,8f*sy)
+            cubicTo(22f*sx,6.9f*sy,21.1f*sx,6f*sy,20f*sx,6f*sy)
+            close()
+        }
+        drawPath(outline,color,style=Stroke(pen,cap=StrokeCap.Round,join=StrokeJoin.Round))
+        drawLine(color,Offset(12f*sx,9.8f*sy),Offset(16.4f*sx,14.2f*sy),pen,StrokeCap.Round)
+        drawLine(color,Offset(16.4f*sx,9.8f*sy),Offset(12f*sx,14.2f*sy),pen,StrokeCap.Round)
     }
 }
 
@@ -58,7 +119,7 @@ import kotlinx.coroutines.*
             Column(Modifier.fillMaxWidth().clickable(enabled=!organize,onClick=first).testTag(if(manager)"sticker-import" else "sticker-manage"),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).drawBehind{drawRoundRect(line,cornerRadius=CornerRadius(12.dp.toPx()),style=Stroke(1.dp.toPx(),pathEffect=PathEffect.dashPathEffect(floatArrayOf(8f,6f))))}
                     .clip(shape),contentAlignment=Alignment.Center){
-                    Text(if(manager)"＋" else "▦",fontSize=25.sp,color=Muted)
+                    if(manager) Text("＋",fontSize=24.sp,color=Muted) else ManageGridIcon(Muted)
                 }
                 Text(if(manager)"添加" else "管理",Modifier.fillMaxWidth().padding(horizontal=2.dp),color=Muted,fontSize=11.sp,lineHeight=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
             }
@@ -121,8 +182,11 @@ import kotlinx.coroutines.*
         scope.launch{pagerState.animateScrollToPage(if(next=="emoji")0 else 1)}
     }
     val dark=Paper.luminance()<.5f
-    val selectedBg=if(dark)Color(0xFF2B3A30) else Color(0xFFE7F0E8)
-    val selectedFg=if(dark)Color(0xFF9ED0AC) else Color(0xFF3F6B4E)
+    val selectedBg=if(dark)Color(0xFF332E29) else Color(0xFFEFE8E0)
+    val selectedFg=Ink
+    val trayBarBg=if(dark)Color(0xFF1E1B18) else Color(0xFFF7F3EE)
+    val activeTabBg=if(dark)Color(0xFF312C27) else Color.White
+    val activeTabShadow=if(dark)Color(0x55000000) else Color(0x1428231F)
     // 旧保存态里的「常用」等已下线分类自动回落到「全部」。
     val activeCategory=EmojiCategories.firstOrNull{it.first==category}?.first?:"全部"
     val shownEmojis=EmojiCategories.firstOrNull{it.first==activeCategory}?.second?:EmojiAll
@@ -160,21 +224,35 @@ import kotlinx.coroutines.*
             }
         }
         HorizontalDivider(color=Line,thickness=.5.dp)
-        Row(Modifier.fillMaxWidth().height(44.dp).background(Paper).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(48.dp).background(trayBarBg).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-                TrayTabChip("😊 Emoji",tab=="emoji","tray-tab-emoji",selectedBg,selectedFg){selectTab("emoji")}
-                TrayTabChip("🖼️ 表情包",tab=="stickers","tray-tab-stickers",selectedBg,selectedFg){selectTab("stickers")}
+                TrayIconTab(
+                    selected=tab=="emoji",
+                    tag="tray-tab-emoji",
+                    label="Emoji",
+                    activeBg=activeTabBg,
+                    activeShadow=activeTabShadow,
+                    onClick={selectTab("emoji")},
+                ){ iconColor -> StickerFace(iconColor) }
+                TrayIconTab(
+                    selected=tab=="stickers",
+                    tag="tray-tab-stickers",
+                    label="表情包",
+                    activeBg=activeTabBg,
+                    activeShadow=activeTabShadow,
+                    onClick={selectTab("stickers")},
+                ){ iconColor -> StickerHeartIcon(iconColor) }
             }
             Spacer(Modifier.weight(1f))
             if(tab=="emoji"){
                 val enabled=!draftEmpty
-                Box(Modifier.heightIn(min=36.dp).clip(RoundedCornerShape(50)).clickable(enabled=enabled,role=Role.Button,onClick=onBackspace)
+                Box(Modifier.size(width=40.dp,height=34.dp).clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled=enabled,role=Role.Button,onClick=onBackspace)
                     .testTag("emoji-backspace").semantics{
                         contentDescription="退格"
                         stateDescription=if(enabled)"删除前一个字符" else "草稿为空，无需退格"
                     },contentAlignment=Alignment.Center){
-                    Text("⌫ 退格",color=if(enabled)Muted else Muted.copy(alpha=.35f),style=MaterialTheme.typography.labelMedium,maxLines=1,
-                        modifier=Modifier.padding(horizontal=10.dp,vertical=6.dp))
+                    BackspaceVectorIcon(if(enabled)Muted else Muted.copy(alpha=.35f))
                 }
             } else {
                 Text("轻点发送 · 长按预览",color=Muted.copy(alpha=.78f),style=MaterialTheme.typography.labelSmall,maxLines=1)
@@ -184,11 +262,23 @@ import kotlinx.coroutines.*
     preview?.let{StickerEditor(store,it,false,{preview=null})}
 }
 
-@Composable private fun TrayTabChip(label:String,selected:Boolean,tag:String,selectedBg:Color,selectedFg:Color,onClick:()->Unit) {
-    Box(Modifier.clip(RoundedCornerShape(50)).background(if(selected)selectedBg else Color.Transparent)
-        .selectable(selected,role=Role.Tab,onClick=onClick).testTag(tag)
-        .heightIn(min=32.dp).padding(horizontal=10.dp,vertical=6.dp),contentAlignment=Alignment.Center){
-        Text(label,color=if(selected)selectedFg else Muted,style=MaterialTheme.typography.labelMedium,maxLines=1)
+@Composable private fun TrayIconTab(
+    selected:Boolean,tag:String,label:String,activeBg:Color,activeShadow:Color,
+    onClick:()->Unit,icon:@Composable (Color)->Unit,
+) {
+    val shape=RoundedCornerShape(10.dp)
+    val iconColor=if(selected)Ink else Muted
+    Box(
+        Modifier.size(width=44.dp,height=34.dp)
+            .then(if(selected)Modifier.shadow(2.dp,shape,ambientColor=activeShadow,spotColor=activeShadow) else Modifier)
+            .clip(shape)
+            .background(if(selected)activeBg else Color.Transparent,shape)
+            .selectable(selected,role=Role.Tab,onClick=onClick)
+            .semantics{contentDescription=label}
+            .testTag(tag),
+        contentAlignment=Alignment.Center,
+    ){
+        icon(iconColor)
     }
 }
 

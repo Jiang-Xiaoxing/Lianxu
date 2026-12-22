@@ -335,7 +335,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val valid={check(lease.isActive()){ "导入已取消" };checkpoint()}
         // Only a full replace puts the package's keys to use, so only then is the backup password needed.
         val keysRoot=if(plan.mode=="REPLACE"&&pack.all&&BackupKeySeal.sealed(pack.root)) BackupKeySeal.open(pack.root,password) else pack.root
-        AppMutationGate.read {
+        val imported = AppMutationGate.read {
         require(plan.mode!="REPLACE"||confirmed){"覆盖需要明确确认"};if(plan.mode=="REPLACE"){if(pack.all)store.memorySummary.requireAllEditable()else store.memorySummary.requireEditable(requireNotNull(plan.target))};val db=store.writableDatabase;var staged:ModelVault.Prepared?=null
         val newStickerFiles = mutableSetOf<String>()
         db.beginTransaction();var committed=false
@@ -389,7 +389,12 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 if(!committed)staged?.let{if(vault.isActive(it)==false)vault.abort(it)}
             }
         }
-    }}
+        }
+        try { ToolRegistry.purgeBilibiliAuthKeysAfterRestore(store) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { Diagnostics.failure("backup.cleanup.failed", e) }
+        imported
+    }
     // Each cleanup runs independently after publication so its failure cannot hide a committed restore.
     private inline fun finishRestoreStep(action:()->Unit) {
         try { action() } catch(e:Exception) { runCatching { Diagnostics.failure("backup.cleanup.failed",e) } }

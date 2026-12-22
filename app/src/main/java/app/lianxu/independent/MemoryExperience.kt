@@ -283,7 +283,6 @@ internal class MemoryNavigation(
     val detail=memories.firstOrNull{it.id==detailId}
     val safeCandidateIdx=if(candidates.isEmpty())0 else candidateIndex.coerceIn(0,candidates.lastIndex)
     var deleting by remember{mutableStateOf<StoredMemory?>(null)}
-    var detailMenu by remember{mutableStateOf(false)}
     var dialogue by remember(detailId){mutableStateOf<SourceDialogue?>(null)}
     LaunchedEffect(detail,vm.processingRevision){dialogue=detail?.evidence?.firstOrNull()?.let{e->repo.sources(friend.id).let{memorySourceDialogue(it,e)}}}
     val cosmicHost=mode=="starmap"
@@ -306,18 +305,22 @@ internal class MemoryNavigation(
             }
         }else if(!cosmicHost)AppTopBar(topTitle,{back()},extra={
             when{
-                detail!=null->Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    MemoryCoreToggleChip(
-                        core=detail.core, enabled=!summarizing&&!busy,
-                        onClick={if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},
-                        tag="memory-detail-core-chip",
-                    )
-                    Box{
-                        SoftTextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
-                        DropdownMenu(detailMenu,{detailMenu=false}){
-                            DropdownMenuItem({Text(if(detail.locked)"解锁" else "锁定")},{detailMenu=false;action{repo.setLock(friend.id,detail.id,!detail.locked)}},enabled=!summarizing,modifier=Modifier.testTag("memory-lock-toggle"))
-                            DropdownMenuItem({Text("查看来源快照")},{detailMenu=false;evidence=detail})
+                detail!=null->Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                    if(detail.category.modern){
+                        SoftTextButton(
+                            onClick={openEditor(detail)},
+                            enabled=!summarizing&&!busy,
+                            modifier=Modifier.testTag("memory-edit"),
+                        ){
+                            Text("修改",color=if(!summarizing&&!busy) Muted else Muted.copy(alpha=.38f),style=MaterialTheme.typography.labelLarge)
                         }
+                    }
+                    SoftTextButton(
+                        onClick={deleting=detail},
+                        enabled=!summarizing&&!busy,
+                        modifier=Modifier.testTag("memory-delete"),
+                    ){
+                        Text("删除",color=if(!summarizing&&!busy) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.error.copy(alpha=.38f),style=MaterialTheme.typography.labelLarge)
                     }
                 }
                 mode=="candidates"&&candidates.isNotEmpty()->Text(
@@ -376,8 +379,9 @@ internal class MemoryNavigation(
                     mode="similar"
                     detailId=null
                 },
-                onEdit={openEditor(detail)},
-                onDelete={deleting=detail},
+                onToggleCore={if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},
+                onToggleLock={action{repo.setLock(friend.id,detail.id,!detail.locked)}},
+                onOpenSnapshot={evidence=detail},
                 onMessage={error=it},
             )
         }else if(shownMode=="candidates"){
@@ -545,70 +549,177 @@ private fun MemoryDetailPanel(
     busy: Boolean,
     scope: CoroutineScope,
     onOpenSimilar: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onToggleCore: () -> Unit,
+    onToggleLock: () -> Unit,
+    onOpenSnapshot: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val similarHits by produceState<List<SimilarMemoryHit>>(emptyList(),detail.id,detail.version,detail.text,vectorState?.configured,vectorState?.indexed){
         value=runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,detail)}}.getOrDefault(emptyList())
     }
-    Column(Modifier.fillMaxSize().padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)){
-            Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
-                Column(Modifier.fillMaxWidth().padding(22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                    Text(detail.text,style=MaterialTheme.typography.titleLarge)
-                    Text(when{
-                        detail.manual&&detail.evidence.isEmpty()->"我亲手写的"
-                        detail.evidence.isNotEmpty()&&detail.manual->"${friend.name}从聊天里记下的 · 已人工确认保护"
-                        else->"${friend.name}从聊天里记下的"
-                    },color=Muted,style=MaterialTheme.typography.bodySmall)
-                    detail.annualMonthDay?.let{Text("生日 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
-                    detail.dueDate?.let{Text("到期提醒 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
-                }
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val quoteRule = if (dark) Color(0x2EECE4DE) else Color(0x386B5847)
+    val originLabel = when {
+        detail.manual && detail.evidence.isEmpty() -> "我亲手写的"
+        detail.evidence.isNotEmpty() && detail.manual -> "${friend.name}从聊天里记下的 · 已人工确认保护"
+        else -> "${friend.name}从聊天里记下的"
+    }
+    val clarityVal = clarity[detail.id] ?: 100.0
+    Column(Modifier.fillMaxSize().background(ChatBackground)) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    memoryUiDate(detail.createdAt),
+                    color = Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    originLabel,
+                    color = Muted.copy(alpha = 0.80f),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
-                Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
-                    Text("记下的时间　"+memoryUiDate(detail.createdAt),style=MaterialTheme.typography.bodyMedium)
-                    HorizontalDivider(color=Line)
-                    val value=clarity[detail.id]?:100.0
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                        Text("记得多清楚　● "+memoryUiClarityLabel(value),Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                        LinearProgressIndicator(progress={value.toFloat()/100},modifier=Modifier.width(64.dp).background(MaterialTheme.colorScheme.surfaceVariant,androidx.compose.foundation.shape.CircleShape).padding(2.dp),color=GreenText,trackColor=MaterialTheme.colorScheme.surfaceVariant)
+            Spacer(Modifier.height(18.dp))
+            Text(
+                detail.text,
+                color = Ink,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 19.sp,
+                    lineHeight = 33.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.15.sp,
+                ),
+            )
+            val specialNotes = buildList {
+                detail.annualMonthDay?.let { add("生日 $it") }
+                detail.dueDate?.let { add("到期提醒 $it") }
+            }
+            if (specialNotes.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    specialNotes.joinToString(" · "),
+                    color = GreenText.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+            MemoryDetailClarityLine(
+                label = memoryUiClarityLabel(clarityVal),
+                clarityValue = clarityVal,
+            )
+            if (detail.evidence.isNotEmpty()) {
+                val e = detail.evidence.first()
+                Spacer(Modifier.height(28.dp))
+                Column(
+                    Modifier.fillMaxWidth()
+                        .drawBehind {
+                            drawLine(
+                                quoteRule,
+                                Offset(0f, 3.dp.toPx()),
+                                Offset(0f, size.height - 3.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                        .padding(start = 13.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    val primaryQuote = dialogue?.user?.text ?: e.quote.ifBlank { e.snapshot }
+                    if (primaryQuote.isNotBlank()) {
+                        Text(
+                            "“${primaryQuote.trim()}”",
+                            color = Muted,
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    dialogue?.assistant?.text?.takeIf { it.isNotBlank() }?.let { reply ->
+                        Text(
+                            "${friend.name}：${reply.trim()}",
+                            color = Muted.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "来自 ${memoryUiSourceDate(e.sourceAt)} 的聊天",
+                            color = Muted.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        if (memoryChatIndex(vm.messages, e.source) != null) {
+                            Text(
+                                "跳到原处 ›",
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button) {
+                                        scope.launch {
+                                            if (!vm.jumpToMemoryChat(e.source)) onMessage("那段聊天已经不在了")
+                                        }
+                                    }
+                                    .testTag("memory-jump-chat")
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        } else {
+                            Text(
+                                "那段聊天已经不在了",
+                                color = Muted.copy(alpha = 0.65f),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
                     }
                 }
             }
-            if(detail.evidence.isNotEmpty()){
-                val e=detail.evidence.first()
-                Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
-                    Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                        Text("来自 "+memoryUiSourceDate(e.sourceAt)+"的聊天",color=Muted,style=MaterialTheme.typography.bodySmall)
-                        if(dialogue!=null){
-                            Text(dialogue!!.user.text,Modifier.align(Alignment.End).background(SelectedBackground,androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
-                            dialogue!!.assistant?.let{Text(it.text,Modifier.align(Alignment.Start).background(Chrome,androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)}
-                        }else Text(e.quote.ifBlank{e.snapshot},Modifier.background(Chrome).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
-                        if(memoryChatIndex(vm.messages,e.source) != null){
-                            HorizontalDivider(color=Line,thickness=.5.dp)
-                            SoftTextButton({scope.launch{if(!vm.jumpToMemoryChat(e.source)){onMessage("那段聊天已经不在了")}}},modifier=Modifier.fillMaxWidth().testTag("memory-jump-chat")){
-                                Text("跳到这段聊天 ›",color=MaterialTheme.colorScheme.primary)
-                            }
-                        } else Text("那段聊天已经不在了",color=Muted,style=MaterialTheme.typography.bodySmall)
-
-                    }
+            if (similarHits.isNotEmpty()) {
+                Spacer(Modifier.height(24.dp))
+                HorizontalDivider(color = Line, thickness = 0.5.dp)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(role = Role.Button) { onOpenSimilar() }
+                        .testTag("memory-similar-entry")
+                        .padding(vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("意思相近的回忆", color = Ink, style = MaterialTheme.typography.bodyMedium)
+                    Text("${similarHits.size} 条 ›", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if(similarHits.isNotEmpty()){
-                Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
-                    modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){onOpenSimilar()}.testTag("memory-similar-entry")){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text("意思相近的回忆 · ${similarHits.size} 条 ›",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=Ink)
-                    }
-                }
-            }
+            Spacer(Modifier.height(18.dp))
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-        if(detail.category.modern)SoftButton({onEdit()},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
-            SoftOutlinedButton({onDelete()},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
-        }
+        MemoryDetailFloatingDock(
+            core = detail.core,
+            locked = detail.locked,
+            showSource = detail.evidence.isNotEmpty() || !detail.category.modern,
+            enabled = !summarizing && !busy,
+            lockEnabled = !summarizing,
+            theme = if (dark) MemoryDockTheme.DARK else MemoryDockTheme.LIGHT,
+            coreTag = "memory-detail-core-chip",
+            onToggleCore = onToggleCore,
+            onToggleLock = onToggleLock,
+            onOpenSource = onOpenSnapshot,
+            modifier = Modifier.navigationBarsPadding().padding(bottom = 6.dp),
+        )
     }
 }
 

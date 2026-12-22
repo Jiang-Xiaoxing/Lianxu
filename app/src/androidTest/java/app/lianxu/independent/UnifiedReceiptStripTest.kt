@@ -234,4 +234,24 @@ class UnifiedReceiptStripTest {
         ui.waitUntil(5000){loaded==listOf("zz-damaged")}
         ui.onNodeWithText("详情不可用").assertIsDisplayed()
     }
+
+    @Test fun appointmentReceiptShowsTimeAndOpensDetails(){
+        val appointment=ChatToolActivity(
+            id="apt-1",attempt=1,title="已安排联系",state="success",
+            detail="时间：2026-12-23 07:50（每日重复）\n内容：明早七点五十第一声问候",
+            kind=ChatToolActivity.OTHER,tool=AppointmentTool.NAME,operation="set",
+        )
+        ui.setContent { LianxuTheme {
+            var open by remember{mutableStateOf(false)}
+            val receipt=rememberReplyReceipt(listOf(appointment),null,emptyList())
+            Column { ReceiptChip(receipt,"apt-receipt"){open=true} }
+            if(open) ReplyReceiptSheet(receipt,{emptyList()},{null},{MemoryPillDetails.Unavailable}){open=false}
+        }}
+        ui.onNodeWithText("已安排联系 · 12月23日 07:50").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("receipt-sheet").assertExists()
+        ui.onNodeWithText("这条回复的联系安排").assertIsDisplayed()
+        ui.onNodeWithText("时间：2026-12-23 07:50（每日重复）",substring=true).assertIsDisplayed()
+        ui.onNodeWithText("内容：明早七点五十第一声问候",substring=true).assertIsDisplayed()
+        ui.onNodeWithTag("receipt-close").performClick()
+    }
 }

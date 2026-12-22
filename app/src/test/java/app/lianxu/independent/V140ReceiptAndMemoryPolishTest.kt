@@ -133,4 +133,39 @@ class V140ReceiptAndMemoryPolishTest {
         assertEquals(listOf("act-1"),full.absorbedBeforeIds)
         assertEquals(mapOf("failed" to "digest"),full.recoveredWrites)
     }
+
+    @Test fun appointmentReceiptMovesBelowReplyWithFormattedDetailsAndFiltersRecoveredRetry() {
+        val call = ChatToolCall("c1", AppointmentTool.NAME, """{"action":"set","when":"明天早上七点五十","content":"提醒吃早饭"}""")
+        val started = ChatToolJournal.start(call, attempt = 1, before = "")
+        assertFalse("running appointment stays in top slot", started.belowReply())
+        assertTrue(started.topSlotEligible())
+        assertEquals("set", started.operation)
+
+        val failed = ChatToolJournal.result(started, mapOf("success" to false, "error" to "INVALID_APPOINTMENT"))
+        assertTrue("settled failed appointment moves below reply", failed.belowReply())
+        assertEquals("没安排好", failed.label())
+
+        val okStart = ChatToolJournal.start(call, attempt = 1, before = "")
+        val succeeded = ChatToolJournal.result(
+            okStart,
+            mapOf("success" to true, "id" to "R1", "action" to "set", "when" to "2026-12-23 07:50", "content" to "明早七点五十问候", "repeat" to "daily"),
+        )
+        assertTrue(succeeded.belowReply())
+        assertEquals("已安排联系", succeeded.label())
+        assertTrue(succeeded.detail.contains("时间：2026-12-23 07:50（每日重复）"))
+        assertTrue(succeeded.detail.contains("内容：明早七点五十问候"))
+
+        // Same-attempt failed retry is suppressed once a later appointment succeeded.
+        val filtered = replyReceiptAppointments(listOf(failed, succeeded))
+        assertEquals(listOf(succeeded.id), filtered.map { it.id })
+        val receipt = ReplyReceipt(emptyList(), emptyList(), emptyList(), emptyList(), filtered)
+        assertFalse(receipt.isEmpty)
+        assertTrue(receipt.hasDetails)
+        assertEquals("已安排联系 · 12月23日 07:50", receipt.summary)
+
+        // Backup validation accepts the formatted detail strictly within limits.
+        val backupJson = ChatToolJournal.forBackup(com.google.gson.Gson().toJson(listOf(succeeded)), emptySet())
+        ChatToolJournal.validateBackup(backupJson, emptySet())
+        assertEquals("1140654673", AppInformation.QQ_GROUP)
+    }
 }

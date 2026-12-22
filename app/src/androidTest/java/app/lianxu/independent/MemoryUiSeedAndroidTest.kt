@@ -53,8 +53,9 @@ class MemoryUiSeedAndroidTest {
   ui.onNodeWithTag("memory-maintenance").performClick();shot("after_manage");ui.dismissMemoryMaintenance()
   ui.onNodeWithText("我写的").performClick();shot("after_mine")
   ui.onNodeWithText("她记下的").performClick();ui.onNodeWithTag("memory-$detailId").performClick();shot("after_detail")
-  ui.onNodeWithTag("memory-detail-menu").performClick();shot("after_more")
-  ui.onNodeWithText("查看来源快照").performClick();ui.onNodeWithText("关闭").performClick()
+  ui.onNodeWithTag("memory-detail-menu").assertDoesNotExist()
+  ui.onNodeWithTag("memory-source-snapshot").performClick();shot("after_more")
+  ui.onNodeWithText("关闭").performClick()
   ui.onNodeWithText("删除").performClick();shot("after_delete_confirm");ui.onNodeWithText("取消").performClick()
   ui.onNodeWithTag("memory-jump-chat").performScrollTo().assertIsDisplayed()
   ui.mainClock.autoAdvance=false
@@ -98,7 +99,7 @@ class MemoryUiSeedAndroidTest {
   ui.runOnIdle{vm.open("processing-role",role)}
   ui.waitUntil(15000){ui.onAllNodesWithTag("memory-$id").fetchSemanticsNodes().isNotEmpty()}
   ui.onNodeWithTag("memory-$id").performClick()
-  ui.waitUntil(15000){ui.onAllNodesWithText(recorded).fetchSemanticsNodes().isNotEmpty()}
+  ui.waitUntil(15000){ui.onAllNodesWithText(recorded,substring=true).fetchSemanticsNodes().isNotEmpty()}
   Assert.assertTrue("来源卡不能显示改后的话",ui.onAllNodesWithText(edited).fetchSemanticsNodes().isEmpty())
   ui.waitUntil(15000){ui.onAllNodesWithTag("memory-jump-chat").fetchSemanticsNodes().isNotEmpty()}
   ui.waitForIdle();Thread.sleep(500)

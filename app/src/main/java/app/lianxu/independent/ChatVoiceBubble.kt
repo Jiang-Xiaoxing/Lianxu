@@ -9,7 +9,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -23,9 +22,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -82,15 +79,15 @@ private fun wholeSecondsLeft(milliseconds: Long) = (milliseconds + 999) / 1000
 
 internal fun voiceBubbleWidth(durationMs: Long?, available: Dp, label: Dp = 0.dp): Dp {
     val seconds = (durationMs ?: 0L).coerceAtLeast(0L) / 1000f
-    val desired = if (seconds <= 8f) {
-        84.dp + 7.dp * (seconds - 2f).coerceAtLeast(0f)
+    val desired = if (seconds <= 12f) {
+        68.dp + 3.8.dp * (seconds - 2f).coerceAtLeast(0f)
     } else {
-        126.dp + (74.dp / 12f) * (seconds - 8f)
+        106.dp + 2.0.dp * (seconds - 12f)
     }
-    // Includes both insets, the speaker, and a little separation at larger font scales.
-    val minimum = maxOf(84.dp, 58.dp + label)
+    // Includes both insets, the three-arc speaker, and a little separation at larger font scales.
+    val minimum = maxOf(68.dp, 52.dp + label)
     val limit = (available - 12.dp).coerceAtLeast(minimum).coerceAtMost(available)
-    return desired.coerceAtMost(224.dp).coerceAtLeast(minimum).coerceAtMost(limit)
+    return desired.coerceAtMost(142.dp).coerceAtLeast(minimum).coerceAtMost(limit)
 }
 
 private fun Modifier.voiceWidth(durationMs: Long?, label: Dp = 0.dp) = layout { child, constraints ->
@@ -298,11 +295,11 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
     }
     var broken by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(50)
+    val shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
     val milliseconds = duration
     if (milliseconds == null) {
         Box(
-            Modifier.voiceWidth(null).heightIn(min = 40.dp).background(ChatRoleBubble, shape).border(1.dp, Line, shape)
+            Modifier.widthIn(min = 112.dp).heightIn(min = 40.dp).background(ChatRoleBubble, shape)
                 .padding(horizontal = 14.dp),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -327,7 +324,7 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            Modifier.voiceWidth(milliseconds, labelWidth).heightIn(min = 40.dp).clip(shape).background(ChatRoleBubble).border(1.dp, Line, shape)
+            Modifier.voiceWidth(milliseconds, labelWidth).heightIn(min = 40.dp).clip(shape).background(ChatRoleBubble)
                 .bubbleActions(original,"voice",expanded,transcript={ expanded=!expanded },segmentIndex=segmentIndex,fallback={ expanded=true }, click={ playback.toggle(file, milliseconds, { broken = true }, anchor) }, isVoiceBar=true)
                 .semantics {
                     contentDescription = if (playing || state == VoicePlaybackState.Paused) {
@@ -336,12 +333,18 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
                     stateDescription = state.description
                     if (expanded) collapse("收起原文") { expanded = false; true }
                     else expand("展开原文") { expanded = true; true }
-                }.testTag("chat-voice-bubble").padding(horizontal = 14.dp, vertical = 6.dp),
+                }.testTag("chat-voice-bubble").padding(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             VoiceSpeaker(playing)
-            Text("${seconds}″", Modifier.widthIn(min = labelWidth), style = labelStyle, color = Muted, textAlign = TextAlign.End)
+            Text(
+                "${seconds}″",
+                Modifier.widthIn(min = labelWidth),
+                style = labelStyle,
+                color = if (playing) MaterialTheme.colorScheme.primary else ChatRoleText.copy(alpha = 0.86f),
+                textAlign = TextAlign.Start,
+            )
         }
         if (expanded) VoiceTranscript(original, manage, segmentIndex, close = { expanded = false })
     }
@@ -353,35 +356,39 @@ internal fun VoiceSpeaker(playing: Boolean) {
     val phase = if (playing && !reducedMotion) {
         rememberInfiniteTransition(label = "语音播放").animateFloat(
             initialValue = 0f, targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "声弧"
+            animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing)), label = "声波"
         )
     } else null
-    val ink = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.size(24.dp)) {
+    val activeInk = MaterialTheme.colorScheme.primary
+    val ink = if (playing) activeInk else ChatRoleText.copy(alpha = 0.72f)
+    Canvas(Modifier.size(18.dp)) {
         val unit = size.minDimension / 24f
-        val stroke = Stroke(1.6f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val speaker = Path().apply {
-            moveTo(2.5f * unit, 9f * unit)
-            lineTo(6f * unit, 9f * unit)
-            lineTo(11f * unit, 5f * unit)
-            lineTo(11f * unit, 19f * unit)
-            lineTo(6f * unit, 15f * unit)
-            lineTo(2.5f * unit, 15f * unit)
-            close()
-        }
-        drawPath(speaker, ink, style = stroke)
-        fun arc(radius: Float, alpha: Float) {
+        val cx = 6f * unit
+        val cy = 12f * unit
+        drawCircle(ink, radius = 1.5f * unit, center = Offset(cx, cy))
+        val stroke = Stroke(2.1f * unit, cap = StrokeCap.Round)
+        fun arc(radius: Float, alpha: Float = 1f) {
             val r = radius * unit
-            drawArc(ink, -34f, 68f, false, Offset(9f * unit - r, center.y - r),
-                Size(2 * r, 2 * r), alpha = alpha, style = stroke)
+            drawArc(ink, startAngle = -42f, sweepAngle = 84f, useCenter = false,
+                topLeft = Offset(cx - r, cy - r), size = Size(2 * r, 2 * r), alpha = alpha, style = stroke)
         }
-        if (phase == null) {
-            arc(7f, 1f)
-            if (playing) arc(12f, 0.8f)
-        } else {
-            repeat(2) { index ->
-                val step = (phase.value + index * 0.5f) % 1f
-                arc(5.5f + 8f * step, minOf(step * 8f, 1f) * (1f - step))
+        val p = phase?.value
+        when {
+            p == null -> {
+                arc(5.2f)
+                arc(9.4f)
+            }
+            p < 0.33f -> {
+                arc(5.2f, 0.20f)
+                arc(9.4f, 0.20f)
+            }
+            p < 0.66f -> {
+                arc(5.2f)
+                arc(9.4f, 0.20f)
+            }
+            else -> {
+                arc(5.2f)
+                arc(9.4f)
             }
         }
     }

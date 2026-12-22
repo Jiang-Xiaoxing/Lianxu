@@ -65,9 +65,10 @@ class ToolboxStage3UiTest {
         ui.onNodeWithTag("external-add-bilibili").performClick()
         ready("external-enabled")
         assertEquals(1, probes)
-        ui.onNodeWithText("手机直连适配器").assertIsDisplayed()
-        ui.onNodeWithText("● 已连上").assertIsDisplayed()
-        ui.onNodeWithText("按 BV 号或 B 站链接读公开字幕，仅限文字").assertExists()
+        ui.onNodeWithText("允许她查 B 站").assertIsDisplayed()
+        ui.onNodeWithText("已连上 · 匿名访问").assertIsDisplayed()
+        ui.onNodeWithText("小号扫码登录").assertIsDisplayed()
+        ui.onNodeWithText("重新检测连接").assertIsDisplayed()
         shot("bilibili-detail")
         ui.onNodeWithTag("back").performClick()
         ready("tool-card-network")
@@ -91,7 +92,7 @@ class ToolboxStage3UiTest {
         ui.onNodeWithTag("external-enabled").performScrollTo().performClick()
         ui.waitUntil(8000) { registry.snapshot().plugins.single().status == "disabled" }
         ready("external-enabled")
-        ui.onNodeWithText("○ 未启用").assertIsDisplayed()
+        ui.onNodeWithText("未启用").assertIsDisplayed()
         shot("bilibili-disabled")
         ui.onNodeWithTag("external-reconnect").performScrollTo().performClick()
         ui.waitUntil(8000) { ui.onAllNodesWithText("检测通过，插件仍未启用。").fetchSemanticsNodes().isNotEmpty() }

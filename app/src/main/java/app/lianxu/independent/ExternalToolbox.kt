@@ -125,6 +125,10 @@ import androidx.compose.ui.unit.dp
 @Composable internal fun ExternalToolPage(vm:AppState,id:String) {
     val state=rememberToolSettings(vm.processing.store)
     val tool=state.settings?.plugins?.firstOrNull{it.id==id}
+    if(tool?.builtIn==true){
+        BilibiliToolPage(vm,id,state,tool)
+        return
+    }
     var removing by rememberSaveable(id){mutableStateOf(false)}
     var reconnecting by remember(id){mutableStateOf(false)}
     var checkedWhileDisabled by remember(id,tool?.status){mutableStateOf(false)}

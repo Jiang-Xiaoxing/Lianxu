@@ -51,6 +51,40 @@ class ChatToolBackupTest {
         rejected(json(row("x","success","memory-other")))
         rejected(Gson().toJson((1..201).map{row("r$it","failed")}),emptySet())
     }
+    @Test fun appointmentOperationOnlyAcceptsFourLegalActionsAndBackupCleansHistory() {
+        for (legal in listOf("set", "list", "update", "cancel")) {
+            val started = ChatToolJournal.start(
+                ChatToolCall("id-$legal", AppointmentTool.NAME, """{"action":"$legal"}"""), 1, "",
+            )
+            assertEquals("legal action must be kept", legal, started.operation)
+        }
+        val invalid = ChatToolJournal.start(ChatToolCall("id-bad", AppointmentTool.NAME, """{"action":"delete"}"""), 1, "")
+        assertNull("invalid appointment action must be null", invalid.operation)
+        val oversized = ChatToolJournal.start(ChatToolCall("id-long", AppointmentTool.NAME, """{"action":"${"x".repeat(300)}"}"""), 1, "")
+        assertNull("oversized appointment action must be null", oversized.operation)
+        val nulled = ChatToolJournal.result(invalid, mapOf("success" to true, "action" to "evil"))
+        assertNull("invalid result action must not be written to operation", nulled.operation)
+        val legalResult = ChatToolJournal.result(invalid, mapOf("success" to true, "action" to "cancel"))
+        assertEquals("cancel", legalResult.operation)
+
+        // Historical stored values may be invalid/long; forBackup must clean them so validateBackup accepts.
+        val legacy = Gson().toJson(listOf(
+            ChatToolActivity("a", 1, "安排联系", "success", tool = AppointmentTool.NAME, operation = "bogus"),
+            ChatToolActivity("b", 1, "安排联系", "success", tool = AppointmentTool.NAME, operation = "z".repeat(300)),
+            ChatToolActivity("c", 1, "记住", "success", tool = "agent_memory_update", operation = "y".repeat(201)),
+            ChatToolActivity("d", 1, "记住", "success", tool = "agent_memory_update", operation = "legal-op"),
+            ChatToolActivity("e", 1, "取消预约", "success", tool = AppointmentTool.NAME, operation = "cancel"),
+        ))
+        val cleaned = ChatToolJournal.forBackup(legacy, emptySet())
+        val rows = JsonParser.parseString(cleaned).asJsonArray.map { it.asJsonObject }
+        assertFalse(rows[0].has("operation"))
+        assertFalse(rows[1].has("operation"))
+        assertFalse(rows[2].has("operation"))
+        assertEquals("legal-op", rows[3]["operation"].asString)
+        assertEquals("cancel", rows[4]["operation"].asString)
+        ChatToolJournal.validateBackup(cleaned, emptySet())
+    }
+
     @Test fun restoreFollowsTheNewMemoryIdsAndDropsLinksWithoutARow(){
         val raw=json(row("a","success","memory-a"),row("b","success","memory-b"),row("c","failed"))
         val out=JsonParser.parseString(ChatToolJournal.remapBackup(raw,mapOf("memory-a" to "new-a"))).asJsonArray.map{it.asJsonObject}

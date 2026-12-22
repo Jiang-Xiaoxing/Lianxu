@@ -70,10 +70,12 @@ class MemoryUiRedesignTest {
         ui.onNodeWithTag("memory-chat1").performClick()
         ui.onNodeWithText("从聊天里记下的",substring=true).assertIsDisplayed()
         ui.onNodeWithTag("memory-detail-core-chip").assertIsDisplayed()
-        ui.onNodeWithText("☆ 设为核心").assertExists()
+        ui.onNodeWithTag("memory-detail-core-chip").assertTextEquals("核心")
+        ui.onNodeWithTag("memory-detail-core-chip").assertContentDescriptionEquals("设为核心记忆")
         ui.onNodeWithTag("memory-detail-core-chip").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="chat1"}.core}}
-        ui.onNodeWithText("★ 已为核心").assertExists()
+        ui.onNodeWithTag("memory-detail-core-chip").assertTextEquals("核心")
+        ui.onNodeWithTag("memory-detail-core-chip").assertContentDescriptionEquals("已为核心，点按改为普通记忆")
         ui.onNodeWithText("已人工确认保护",substring=true).assertIsDisplayed()
         ui.onNodeWithTag("back").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-tab-all").fetchSemanticsNodes().isNotEmpty()}
@@ -202,17 +204,24 @@ class MemoryUiRedesignTest {
         openMemory(role)
         ui.onNodeWithTag("memory-chip-1").performClick()
         ui.waitUntil(10000){runCatching{ui.onNodeWithTag("memory-detail-core-chip").assertExists()}.isSuccess}
-        ui.onNodeWithText("☆ 设为核心").assertExists()
+        ui.onNodeWithTag("memory-detail-menu").assertDoesNotExist()
+        ui.onNodeWithTag("memory-detail-dock").assertIsDisplayed()
+        ui.onNodeWithTag("memory-source-snapshot").assertDoesNotExist()
+        ui.onNodeWithTag("memory-detail-core-chip").assertTextEquals("核心")
+        ui.onNodeWithTag("memory-detail-core-chip").assertContentDescriptionEquals("设为核心记忆")
         shot("memory-detail-plain")
         ui.onNodeWithTag("memory-detail-core-chip").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="chip-1"}.core}}
-        ui.onNodeWithText("★ 已为核心").assertExists()
+        ui.onNodeWithTag("memory-detail-core-chip").assertTextEquals("核心")
+        ui.onNodeWithTag("memory-detail-core-chip").assertContentDescriptionEquals("已为核心，点按改为普通记忆")
+        ui.onNodeWithTag("memory-lock-toggle").performClick()
+        ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="chip-1"}.locked}}
         shot("memory-detail-core")
         ui.onNodeWithTag("memory-detail-core-chip").performClick()
         ui.waitUntil(5000){ui.onAllNodesWithTag("core-demote-confirm").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("core-demote-confirm").performClick()
         ui.waitUntil(10000){runBlocking{!repo.memories(role).first{it.id=="chip-1"}.core}}
-        ui.onNodeWithText("☆ 设为核心").assertExists()
+        ui.onNodeWithTag("memory-detail-core-chip").assertContentDescriptionEquals("设为核心记忆")
     }
 
     @Test fun timelineLongPressTogglesCoreWithoutOpeningDetail(){
