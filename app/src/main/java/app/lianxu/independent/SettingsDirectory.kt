@@ -1,5 +1,7 @@
 package app.lianxu.independent
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
@@ -24,6 +26,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 
 private val SettingsPaper:androidx.compose.ui.graphics.Color @Composable get()=Chrome
 private val SettingsInk:androidx.compose.ui.graphics.Color @Composable get()=Ink
@@ -133,6 +136,13 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
     val context=LocalContext.current
     val build=remember(context){runCatching{InstalledBuild.read(context)}.getOrNull()}
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    var qqCopied by remember { mutableStateOf(false) }
+    LaunchedEffect(qqCopied) {
+        if (qqCopied) {
+            delay(2000)
+            qqCopied = false
+        }
+    }
     SettingsPage("关于恋叙",onBack) {
         Column(Modifier.fillMaxWidth().testTag("settings-info-page").padding(vertical=24.dp),
             horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -149,6 +159,17 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
         }
         DirectoryGroup {
             InformationRow("作者", AppInformation.AUTHOR)
+            InformationRow(
+                "交流反馈 QQ 群",
+                if (qqCopied) "${AppInformation.QQ_GROUP} · 已复制" else "${AppInformation.QQ_GROUP} · 复制",
+                tag = "settings-qq-group",
+            ) {
+                runCatching {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("恋叙交流反馈 QQ 群", AppInformation.QQ_GROUP))
+                }
+                qqCopied = true
+            }
             InformationRow("开源许可", AppInformation.LICENSE)
             InformationRow("项目源码", "›") { uri.openUri(AppInformation.REPOSITORY) }
             InformationRow("查看许可", "›") { uri.openUri(AppInformation.LICENSE_URL) }
@@ -282,8 +303,10 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
     }
 }
 
-@Composable private fun InformationRow(title:String,value:String,last:Boolean=false,open:(()->Unit)?=null) {
-    Row(Modifier.fillMaxWidth().then(if(open==null) Modifier else Modifier.clickable(role=Role.Button,onClick=open))
+@Composable private fun InformationRow(title:String,value:String,last:Boolean=false,tag:String="",open:(()->Unit)?=null) {
+    Row(Modifier.fillMaxWidth()
+        .then(if(open==null) Modifier else Modifier.clickable(role=Role.Button,onClick=open))
+        .then(if(tag.isEmpty()) Modifier else Modifier.testTag(tag))
         .heightIn(min=UiSpace.action).padding(horizontal=16.dp), verticalAlignment=Alignment.CenterVertically) {
         Text(title,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=Ink)
         Text(value,style=MaterialTheme.typography.bodyMedium,color=Muted)
