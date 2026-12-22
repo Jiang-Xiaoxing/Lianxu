@@ -14,6 +14,8 @@ internal object ChatPlaybackProbe {
 
 /** Test-only hooks for acknowledgement timing; production leaves them null. */
 internal object ChatReplyTestProbe {
+    @Volatile internal var beforeBeginBatch: (suspend () -> Unit)?=null
+    @Volatile internal var afterCommitBeforeVoiceDispatch: (() -> Unit)?=null
     @Volatile internal var beforeRecordSpoken: (suspend () -> Unit)?=null
     @Volatile internal var onHopShownMiss: (() -> Unit)?=null
     @Volatile internal var onHopShown: ((Boolean) -> Unit)?=null
@@ -55,6 +57,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     private val leases=mutableMapOf<String,ChatAttemptLease>()
     private val attempts=mutableMapOf<String,AttemptState>()
     private val inputs=ChatInputQueue<AttemptState>(scope)
+    /** Reply voice wait/notification work must outlive the role lock, sending lease and disposable UI. */
+    private val replyVoiceNotifications=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private data class Auth(val config:ModelConfig,val key:String,val configVersion:Long)
     private sealed interface AuthOutcome {
         data class Ready(val auth:Auth):AuthOutcome
@@ -78,14 +82,17 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             return false
         }
         stop(friendId,"new_message")
-        launch(friendId,"",null,onPersisted,quote=quote,sticker=sticker,onFailed=onFailed)
-        return true
+        return launch(friendId,"",null,onPersisted,quote=quote,sticker=sticker,onFailed=onFailed)
     }
     fun send(friendId:String,input:String,onPersisted:()->Unit):Boolean=sendImage(friendId,input,null,onPersisted=onPersisted)
-    fun sendImage(friendId:String,input:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,sendOriginal:Boolean=false,onFailed:()->Unit={},onPersisted:()->Unit):Boolean {
-        if((input.isBlank()&&image==null)||input.length>2000)return false
+    fun sendImage(friendId:String,input:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,sendOriginal:Boolean=false,onFailed:()->Unit={},onPersisted:()->Unit):Boolean =
+        sendImages(friendId,input,listOfNotNull(image),quote,sendOriginal,onFailed,onPersisted)
+    fun sendImages(friendId:String,input:String,images:List<PendingChatImage>,quote:ChatReplyQuote?=null,sendOriginal:Boolean=false,onFailed:()->Unit={},onPersisted:()->Unit):Boolean {
+        if((input.isBlank()&&images.isEmpty())||input.length>2000||images.size>ChatPhotoDrawerRules.MAX_IMAGES)return false
+        if(images.size>1&&images.any{VideoPolicy.isVideo(it.mime)})return false
+        if(ChatPhotoDrawerRules.batchTooLarge(images,sendOriginal))return false
         stop(friendId,"new_message")
-        launch(friendId,input,null,onPersisted,image,quote=quote,sendOriginal=sendOriginal,onFailed=onFailed);return true
+        return launch(friendId,input,null,onPersisted,images=images,quote=quote,sendOriginal=sendOriginal,onFailed=onFailed)
     }
     fun stop(friendId:String,origin:String="user_stop"){
         attempts[friendId]?.let{it.keepSpoken=true;it.replacedByInput=origin=="new_message";it.delivery.stop()}
@@ -169,12 +176,13 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     fun retry(turn:ChatTurn,allowEmptySuperseded:Boolean=false,useStickerLabel:Boolean=false):Boolean {
         if(turn.friendId in sending)return false
         if(useStickerLabel && turn.assistantMessageId!=null)return false
-        launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded,
+        return launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded,
             labelOnlyAttempt=turn.attempt.takeIf { useStickerLabel })
-        return true
     }
     fun cancel(friendId:String,origin:String="caller"){
-        val lease=leases.remove(friendId)?:return;lease.cancel()
+        val lease=leases.remove(friendId)?:return
+        lease.cancel()
+        val committed=lease.wasCommitted()
         // A cancelled transport can return late. Its revoked lease cannot publish or run tools;
         // do not make the next reply wait for that transport to acknowledge cancellation.
         val lock=CompanionRuntime.mutex(friendId)
@@ -182,7 +190,18 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         foregroundRequests.remove(friendId)
         val state=attempts[friendId]
         val partialReasoning=state?.partialReasoning.orEmpty()
-        jobs.remove(friendId)?.cancel(ChatRequestCancellation(origin));sending=sending-friendId;replying=replying-friendId
+        val oldJob=jobs.remove(friendId)
+        sending=sending-friendId;replying=replying-friendId
+        if(committed){
+            // The durable reply already won the lease. Let its coroutine finish dispatchSavedReply ->
+            // keepVoiceAlive and release st.owner in its own finally; do not cancel it or run ledger.fail/cancel.
+            activeTurns.remove(friendId)?.let{turn->
+                if(previews[friendId]?.let{it.turnId==turn.id&&it.attempt==turn.attempt}==true)previews=previews-friendId
+                shownSnapshots.remove("${turn.id}:${turn.attempt}")
+            }
+            return
+        }
+        oldJob?.cancel(ChatRequestCancellation(origin))
         ChatRequestOwner.release(state?.owner)
         activeTurns.remove(friendId)?.let{turn->scope.launch(NonCancellable+Dispatchers.Main.immediate){
             state?.displaySave?.join()
@@ -234,8 +253,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         ledger.waitingTurns().filterNot { it.friendId in sending }.forEach { turn -> launch(turn.friendId,null,null,{},waitingTurn=turn) }
         ledger.claimReceived().forEach{(turn,result)->launch(turn.friendId,null,null,{},recovered=turn to result)}
     }
-    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,waitingTurn:ChatTurn?=null,labelOnlyAttempt:Int?=null,sendOriginal:Boolean=false,onFailed:()->Unit={}){
-        val imageHold=image?.retain()
+    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,images:List<PendingChatImage> = emptyList(),recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,waitingTurn:ChatTurn?=null,labelOnlyAttempt:Int?=null,sendOriginal:Boolean=false,onFailed:()->Unit={}):Boolean {
+        val imageHolds=mutableListOf<java.io.Closeable>()
+        try{ images.forEach{ imageHolds += it.retain() } }catch(e:Exception){ imageHolds.forEach{runCatching{it.close()}}; return false }
         // Bind the default chat model and its exact on-disk record at enqueue; explicit retry reads
         // the latest pair at retry time. A delayed wait must not silently use an edited endpoint.
         val boundConfigId=AppMutationGate.read { vault.purposeId(ModelPurpose.CHAT) }
@@ -257,12 +277,13 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             var persisted=false
             try{
             if(st.epoch!=AppMutationGate.dataEpoch()){runCatching{onFailed()};return@submit st}
+            ChatReplyTestProbe.beforeBeginBatch?.invoke()
             previous?.displaySave?.join()
             if(previous?.keepSpoken==true&&previous.epoch==AppMutationGate.dataEpoch())interrupt(previous)
             st.delaySeconds=if(input!=null) ReplyDelay.seconds(store) else 0
             st.turn=waitingTurn?:recovered?.first?:run{
                 companion.beginInput(friendId)
-                if(retryId==null)ledger.begin(friendId,input!!,boundConfigId,UUID.randomUUID().toString(),st.epoch,image,quote,sticker,st.delaySeconds>0,previous?.turn?.id,sendOriginal)
+                if(retryId==null)ledger.beginBatch(friendId,input!!,boundConfigId,UUID.randomUUID().toString(),st.epoch,images,quote,sticker,st.delaySeconds>0,previous?.turn?.id,sendOriginal)
                 else ledger.retry(retryId,boundConfigId,st.epoch,allowEmptySuperseded,resendArchivedText=allowEmptySuperseded,labelOnlyAttempt=labelOnlyAttempt)
             }
             st.turn?.let{t->
@@ -279,7 +300,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             if(!persisted)runCatching{onFailed()}
             runCatching{changed()};st
             }catch(e:Exception){if(!persisted)runCatching{onFailed()};throw e}
-            finally{imageHold?.close()}
+            finally{imageHolds.forEach{runCatching{it.close()}}}
         }
         val ownerContext=st.owner?.job?:kotlin.coroutines.EmptyCoroutineContext
         jobs[friendId]=scope.launch(ownerContext+Diagnostics.context("chat"),start=CoroutineStart.UNDISPATCHED){
@@ -346,6 +367,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 if(attempts.isEmpty())onIdle()
             }
         }
+        return true
     }
     private suspend fun interrupt(st:AttemptState) {
         val turn=st.turn ?: return
@@ -447,9 +469,12 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         return st.delivery.transcript
     }
 
-    private fun submitVoiceParts(turn:ChatTurn,reply:ReceivedChatReply,body:String,owner:ChatRequestOwner.Attempt?) {
-        val target=reply.voiceTarget ?: return
-        val parts=OrderedChatReply.decode(body,reply.replyLayout) ?: return
+    private data class VoiceSubmission(val audioKeys:List<String>,val jobs:List<Job>)
+
+    private fun submitVoiceParts(turn:ChatTurn,reply:ReceivedChatReply,body:String):VoiceSubmission {
+        val target=reply.voiceTarget ?: return VoiceSubmission(emptyList(),emptyList())
+        val parts=OrderedChatReply.decode(body,reply.replyLayout) ?: return VoiceSubmission(emptyList(),emptyList())
+        if(parts.none{it.voice})return VoiceSubmission(emptyList(),emptyList())
         val app=store.applicationContext
         val account=BreezeVoiceAccount(app)
         val lastVoice=parts.indexOfLast { it.voice }
@@ -495,16 +520,19 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }?.let{newJobs+=it}
             }
         }
-        keepVoiceAlive(owner,newJobs)
+        return VoiceSubmission(ids,newJobs)
     }
-    private fun keepVoiceAlive(owner:ChatRequestOwner.Attempt?,jobs:List<Job>){
-        val tracked=jobs.filter{!it.isCompleted}
+    /** Keep the foreground slot until every new synthesis job and the post-wait notification decision finish. */
+    private fun keepVoiceAlive(owner:ChatRequestOwner.Attempt?,synthJobs:List<Job>,completionJobs:List<Job> = emptyList()){
+        val trackedSynth=synthJobs.filter{!it.isCompleted}
+        val trackedCompletion=completionJobs.filter{!it.isCompleted}
+        val tracked=trackedSynth+trackedCompletion
         if(tracked.isEmpty())return
         val chat=owner?:return
         if(ChatRequestOwner.active[chat.id]!==chat||!chat.promoted())return
         val remaining=java.util.concurrent.atomic.AtomicInteger(tracked.size)
-        val slot=ChatRequestOwner.attach("正在生成语音"){ _ -> tracked.forEach{it.cancel()} }?:return
-        if(ChatRequestOwner.active[slot.id]!==slot){tracked.forEach{it.cancel()};return}
+        val slot=ChatRequestOwner.attach("正在生成语音"){ _ -> trackedSynth.forEach{it.cancel()} }?:return
+        if(ChatRequestOwner.active[slot.id]!==slot){trackedSynth.forEach{it.cancel()};return}
         val release={
             if(remaining.decrementAndGet()==0){
                 val action={
@@ -515,6 +543,84 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             }
         }
         tracked.forEach{job->job.invokeOnCompletion{release()}}
+    }
+
+    private fun voiceNotificationStillValid(app:android.content.Context,databaseName:String,turn:ChatTurn,messageId:Long,expectedBody:String,expectedSourceBody:String):Boolean{
+        if(!app.getDatabasePath(databaseName).isFile)return false
+        return runCatching{
+            Store(app,databaseName).use { fresh ->
+                val db=fresh.readableDatabase
+                val friend=db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(turn.friendId)).use{it.moveToFirst()}
+                if(!friend)return@use false
+                db.rawQuery("""SELECT t.state,t.attempt,t.assistant_message_id,t.user_message_id,m.mine,m.body,
+                    COALESCE((SELECT deleted FROM message_state WHERE message_id=m.id),0),
+                    COALESCE((SELECT deleted FROM message_state WHERE message_id=t.user_message_id),0),
+                    u.body
+                    FROM chat_turns t JOIN messages m ON m.id=t.assistant_message_id
+                    LEFT JOIN messages u ON u.id=t.user_message_id
+                    WHERE t.id=? AND t.friend_id=?""",arrayOf(turn.id,turn.friendId)).use { c ->
+                    if(!c.moveToFirst())false else
+                        c.getString(0)=="COMPLETED" && c.getInt(1)==turn.attempt && c.getLong(2)==messageId &&
+                        c.getInt(4)==0 && c.getString(5)==expectedBody &&
+                        c.getInt(6)==0 && c.getInt(7)==0 && c.getString(8)==expectedSourceBody
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    /** After voice pending clears, revalidate on IO and only then make the visibility/permission decision on Main. */
+    private suspend fun waitVoiceReadyAndNotify(
+        app:android.content.Context,databaseName:String,turn:ChatTurn,messageId:Long,
+        expectedBody:String,expectedSourceBody:String,keys:List<String>,readingCheck:((String)->Boolean)?,
+    ){
+        val role=turn.friendId
+        ChatVoiceDelivery.pendingByRole.first { current ->
+            val active=current[role].orEmpty()
+            keys.none { it in active }
+        }
+        val readingAvailable=readingCheck ?: return
+        val valid=withContext(Dispatchers.IO){voiceNotificationStillValid(app,databaseName,turn,messageId,expectedBody,expectedSourceBody)}
+        if(!valid)return
+        val reading=withContext(Dispatchers.Main.immediate){readingAvailable(role)}
+        if(reading)return
+        val manager=app.getSystemService(android.app.NotificationManager::class.java)
+        if(!manager.areNotificationsEnabled())return
+        MessageNotifications.ensureChannel(manager)
+        if(manager.getNotificationChannel(CompanionNotifications.CHANNEL)?.importance==android.app.NotificationManager.IMPORTANCE_NONE)return
+        if(!app.getDatabasePath(databaseName).isFile)return
+        Store(app,databaseName).use { fresh ->
+            val result=ChatReplyNotifications.post(fresh,role,turn.id,messageId,{ r -> readingAvailable(r) },playbackTurn=turn)
+            if(result==LocalResult.SUBMITTED){
+                val stillValid=withContext(Dispatchers.IO){voiceNotificationStillValid(app,databaseName,turn,messageId,expectedBody,expectedSourceBody)}
+                if(!stillValid)MessageNotifications.cancelMessages(fresh,role,setOf(messageId))
+            }
+        }
+    }
+
+    /** Shared post-commit split for live replies and cold-restored pending receipts. */
+    private suspend fun dispatchSavedReply(
+        turn:ChatTurn,reply:ReceivedChatReply,body:String,pace:Boolean,
+        staged:ChatReplyNotifications.Paced?,owner:ChatRequestOwner.Attempt?,
+        messageId:Long,sourceInput:String,
+    ){
+        val submission=submitVoiceParts(turn,reply,body)
+        if(submission.audioKeys.isEmpty()){
+            notifySavedReply(turn,pace,staged)
+            return
+        }
+        // No suspension from submitVoiceParts through attaching/starting the wait job: a new_message stop
+        // arriving immediately after commit must not leave synthesis jobs without keepalive or notification.
+        val app=store.applicationContext
+        val databaseName=store.databaseName
+        val readingCheck=isReadingChat
+        val waitJob=replyVoiceNotifications.launch(start=CoroutineStart.LAZY){
+            try{
+                waitVoiceReadyAndNotify(app,databaseName,turn,messageId,body,sourceInput,submission.audioKeys,readingCheck)
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){Diagnostics.failure("chat.reply.notification.failed",e)}
+        }
+        keepVoiceAlive(owner,submission.jobs,listOf(waitJob))
+        waitJob.start()
     }
 
     private suspend fun notifySavedReply(turn: ChatTurn, pace:Boolean, staged:ChatReplyNotifications.Paced?) {
@@ -569,26 +675,28 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             phase=ChatReplyPhase.REPLYING,tools=activities,bubbles=st.delivery.pacingSegments,visible=st.delivery.visible,
             sticker=st.sticker,stickerIndex=st.delivery.orderedParts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen))
         val transcript=finalTranscript(turn,st,pace,::current){ReferenceStamp.until(referencesStamp)}
+        var committedMessageId:Long?=null
         val saved=ledger.finishWithMemory(turn.id,turn.attempt,transcript,lease,reply.contextStamp,{db->
             route.commit(db,reply.images)
             val memorySaved=tools.commit(db,reply.memory,reply.recoveredWrites.orEmpty())
             companion.finishReply(db,turn,reply.companion)
-            finishDelivery(db, turn, reply, memorySaved)
-        },reply.reasoning,reply.sticker,reply.replyLayout,::current)
+            committedMessageId=finishDelivery(db, turn, reply, memorySaved)
+        },reply.reasoning,reply.sticker,reply.replyLayout,configUnchanged=::current)
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.settled.committed=true
-        submitVoiceParts(turn,reply,transcript,st.owner)
-        notifySavedReply(turn,pace,st.notifications)
+        dispatchSavedReply(turn,reply,transcript,pace,st.notifications,st.owner,requireNotNull(committedMessageId),context.input)
         changed()
     }
     // Complete both live and restored replies in the reply transaction. Memory writes must
     // link their staged receipts first so observers of COMPLETED always see the final result.
-    private fun finishDelivery(db: SQLiteDatabase, turn: ChatTurn, reply: ReceivedChatReply, memorySaved: Boolean) {
+    private fun finishDelivery(db: SQLiteDatabase, turn: ChatTurn, reply: ReceivedChatReply, memorySaved: Boolean):Long? {
         OrderedChatReply.save(db, turn.id, reply.replyLayout)
         ContactSchedule.followup(db, turn, reply.followMinutes, AppServices.companionClock(), reply.companion.policyVersion)
         reply.absorbedBeforeIds.orEmpty().distinct().forEach{id->ChatToolJournal.clearBefore(db,turn.id,turn.attempt,id)}
         ChatToolJournal.settle(db, turn.id, turn.attempt, committed = true,
             recordSaved = reply.recordAccepted, memorySaved = memorySaved)
+        return db.rawQuery("SELECT assistant_message_id FROM chat_turns WHERE id=? AND attempt=?",
+            arrayOf(turn.id,turn.attempt.toString())).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
     }
 
     private class Settlement {
@@ -731,7 +839,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         // Snapshot once per attempt: every MemoryTools instance in this turn shares the same revoke epochs.
         turnStartRecallEpoch=processing.recallRevokeEpoch()
         turnStartWriteEpoch=processing.writeRevokeEpoch()
-        batchFirst=st.batchFirst ?: retryId?.let { store.preference(ReplyDelay.BATCH_PREFIX+it,"").toLongOrNull() } ?: current.userMessageId
+        batchFirst=st.batchFirst?.takeIf{it>0} ?: store.preference(ReplyDelay.BATCH_PREFIX+current.id,"").toLongOrNull() ?: retryId?.let { store.preference(ReplyDelay.BATCH_PREFIX+it,"").toLongOrNull() } ?: current.userMessageId
         imageRoute=ChatImageRoute(store,vault,client,current,credentials.config,st.epoch,batchFirst){lease.isActive()}
         st.sourceValid=::modelSourceValid
         st.current=::modelCurrent
@@ -1218,11 +1326,12 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
 
                 val transcript=finalTranscript(current,st,pace,::receivedCurrent){ReferenceStamp.until(refs.stamp)}
+                var committedMessageId:Long?=null
                 val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.legacyStamp,{db->
                     imageRoute.commit(db)
                     val memorySaved=tools.commit(db,receipt.memory,receipt.recoveredWrites.orEmpty())
                     companion.finishReply(db,current,companionState)
-                    finishDelivery(db, current, receipt, memorySaved)
+                    committedMessageId=finishDelivery(db, current, receipt, memorySaved)
                 },displayReasoning=result.displayReasoning,sticker=receipt.sticker,layout=receipt.replyLayout){
                     receivedCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)
                 }
@@ -1237,8 +1346,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                             }))
                         }
                     }
-                    submitVoiceParts(current,receipt,transcript,st.owner)
-                    notifySavedReply(current,pace,st.notifications)
+                    ChatReplyTestProbe.afterCommitBeforeVoiceDispatch?.invoke()
+                    dispatchSavedReply(current,receipt,transcript,pace,st.notifications,st.owner,requireNotNull(committedMessageId),context.input)
                     memory.afterChat(friendId)
                     settled()
                 }

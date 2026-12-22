@@ -11,7 +11,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,8 +22,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -105,6 +111,84 @@ private fun formatPendingSize(bytes:Long):String=when{
             thumb()
             if(!video)Text(when{tooLarge->"高清压缩";selected->"原图";else->"高清压缩"},color=if(selected)amber else Muted,style=MaterialTheme.typography.labelSmall)
         }
+    }
+}
+
+@Composable internal fun PendingImageStrip(
+    images: List<PendingChatImage>,
+    onRemove: (Int) -> Unit,
+    onView: (PendingChatImage) -> Unit,
+    onAdd: () -> Unit,
+) {
+    if (images.isEmpty()) return
+    val hasVideo = images.any { VideoPolicy.isVideo(it.mime) }
+    val canAdd = !hasVideo && images.size < ChatPhotoDrawerRules.MAX_IMAGES
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(start = 54.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
+            .testTag("pending-image-strip"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        images.forEachIndexed { index, image ->
+            PendingStripItem(image, index, onRemove, onView)
+        }
+        if (canAdd) PendingStripAdd(onAdd)
+    }
+}
+
+@Composable private fun PendingStripItem(
+    image: PendingChatImage,
+    index: Int,
+    onRemove: (Int) -> Unit,
+    onView: (PendingChatImage) -> Unit,
+) {
+    val video = VideoPolicy.isVideo(image.mime)
+    val size = ChatPhotoDrawerRules.formatSize(image.source.size)
+    Box(Modifier.size(64.dp)) {
+        Box(
+            Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
+                .background(Line.copy(alpha = .25f))
+                .clickable(role = Role.Button) { onView(image) }
+                .testTag("pending-image-$index"),
+        ) {
+            ChatSourcePicture(image.source, Modifier.fillMaxSize(), if (video) "待发送视频" else "待发送图片", ContentScale.Crop, video)
+        }
+        Box(
+            Modifier.align(Alignment.BottomStart).padding(4.dp).clip(RoundedCornerShape(4.dp))
+                .background(Color.Black.copy(alpha = .58f)).padding(horizontal = 4.dp, vertical = 1.dp),
+        ) {
+            Text(size, color = Color.White, fontSize = 9.sp, lineHeight = 10.sp, maxLines = 1)
+        }
+        Box(
+            Modifier.align(Alignment.TopEnd).size(24.dp).clip(CircleShape)
+                .clickable(role = Role.Button) { onRemove(index) }
+                .testTag("pending-image-remove-$index"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(17.dp).clip(CircleShape).background(Color.Black.copy(alpha = .58f)), contentAlignment = Alignment.Center) {
+                Text("×", color = Color.White, fontSize = 12.sp, lineHeight = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable private fun PendingStripAdd(onAdd: () -> Unit) {
+    val line = Muted.copy(alpha = .55f)
+    Box(
+        Modifier.size(64.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onAdd)
+            .testTag("pending-image-add"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRoundRect(
+                color = line,
+                cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                style = Stroke(1.2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 6f))),
+            )
+        }
+        Text("＋", color = Muted, fontSize = 22.sp, lineHeight = 24.sp)
     }
 }
 

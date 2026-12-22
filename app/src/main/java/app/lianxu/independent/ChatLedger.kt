@@ -165,52 +165,80 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         for((t,_) in results)db.update("chat_turns",ContentValues().apply{put("owner_session",session)},"id=? AND attempt=?",arrayOf(t.id,t.attempt.toString()))
         results
     }}
-    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null,waiting:Boolean=false,previousWaitId:String?=null,sendOriginal:Boolean=false):ChatTurn = withContext(Dispatchers.IO){atomic{db->
+    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null,waiting:Boolean=false,previousWaitId:String?=null,sendOriginal:Boolean=false):ChatTurn =
+        beginBatch(friendId,input,configId,id,expectedEpoch,listOfNotNull(image),quote,sticker,waiting,previousWaitId,sendOriginal)
+    /** One atomic message+turn transaction for 0..9 ordered media (nine photos or one video). */
+    suspend fun beginBatch(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,images:List<PendingChatImage> = emptyList(),quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null,waiting:Boolean=false,previousWaitId:String?=null,sendOriginal:Boolean=false):ChatTurn = withContext(Dispatchers.IO){atomic{db->
         check(expectedEpoch==null||expectedEpoch==AppMutationGate.dataEpoch())
-        if(turn(db,id)!=null)return@atomic begin(db,friendId,input,configId,id,image,quote,sticker,sendOriginal)
+        val existing=turn(db,id)
+        if(existing!=null)return@atomic beginExisting(db,existing,friendId,input,quote,sticker,images)
         val key=ReplyDelay.WAIT_PREFIX+friendId
-        val prior=previousWaitId?.let { ChatImages.setting(db,key).substringAfter(it+":","").toLongOrNull() }
+        val waitValue=ChatImages.setting(db,key)
+        val prior=previousWaitId?.let { waitValue.substringAfter(it+":","").toLongOrNull() }
         if(prior!=null)db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE id=? AND friend_id=? AND state='PENDING'",arrayOf(previousWaitId,friendId))
-        val t=begin(db,friendId,input,configId,id,image,quote,sticker,sendOriginal)
-        if(waiting)db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,t.id+":"+(prior?:t.userMessageId)))
-        else db.delete("preferences","key=?",arrayOf(key))
-        t
-    }}
-    private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?,sticker:StickerSnapshot?=null,sendOriginal:Boolean=false):ChatTurn {
-        require((input.isNotBlank()||image!=null||sticker!=null)&&input.length<=2000)
-        turn(db,id)?.let { old ->
-            val stored = readQuote(db,id)
-            require(old.friendId==friendId && stored==ChatReplyQuote.decode(quote?.encode()))
-            require(Stickers.snapshot(db,old.userMessageId)==sticker)
-            require(ChatImages.ref(db,old.userMessageId)?.hash==image?.hash)
-            require(db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(old.userMessageId.toString())).use { it.moveToFirst() && it.getString(0)==input })
-            return old.copy(replyQuote=stored)
-        }
-        check(!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",arrayOf(friendId)).use{it.moveToFirst()})
-        // Once a new input follows, the old failed/recovered turn is immutable history, not retryable.
-        // Its real user text and optional spoken prefix must then be eligible for memory compaction.
-        db.execSQL("DELETE FROM preferences WHERE key=(SELECT ?||id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1)",arrayOf(ReplyDelay.BATCH_PREFIX,friendId))
+        val previousBatchStart=db.rawQuery("SELECT CAST(p.value AS INTEGER) FROM preferences p JOIN chat_turns t ON p.key=?||t.id WHERE t.friend_id=? AND t.assistant_message_id IS NULL ORDER BY t.user_message_id DESC LIMIT 1",arrayOf(ReplyDelay.BATCH_PREFIX,friendId)).use{if(it.moveToFirst())it.getLong(0)else null}
+        val inheritedStart=prior?:previousBatchStart
+        db.execSQL("DELETE FROM preferences WHERE key IN (SELECT ?||id FROM chat_turns WHERE friend_id=?)",arrayOf(ReplyDelay.BATCH_PREFIX,friendId))
         db.execSQL("DELETE FROM preferences WHERE key=(SELECT ?||id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1)",arrayOf(PARTIAL_REASONING_PREFIX,friendId))
         db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE friend_id=? AND user_message_id=(SELECT MAX(user_message_id) FROM chat_turns WHERE friend_id=?) AND state IN ('FAILED','CANCELLED','INTERRUPTED')",arrayOf(friendId,friendId))
-        val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",input);put("mine",1);put("created",System.currentTimeMillis())})
-        ContactSchedule.newInput(db,friendId,AppServices.companionClock())
-        // Inside this same transaction: a new user message closes every earlier proactive receipt,
-        // whether or not the message was ever scrolled into view.
-        CompanionRepository.markReadBefore(db,friendId,message,AppServices.companionClock())
-        sticker?.let{Stickers.attach(db,friendId,message,it)}
-        image?.let{ChatImages.put(db,friendId,message,it)}
-        // 「发原图」按次授权：仅非视频图片、显式勾选且文件不超过 20 MB 时，在同一事务写入偏好键。
-        if(sendOriginal&&image!=null&&!VideoPolicy.isVideo(image.mime)&&image.source.size<=ImagePolicy.ORIGINAL_LIMIT.toLong())ChatImageOriginals.set(db,id)
-        db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",capturedZone(java.time.ZoneId.systemDefault()))})
-        quote?.takeUnless { deleted(db,it.messageId) }?.let {
-            require(db.rawQuery("SELECT 1 FROM messages WHERE friend_id=? AND id=? AND mine=?",arrayOf(friendId,it.messageId.toString(),if(it.mine)"1" else "0")).use { c -> c.moveToFirst() })
+        val created=createBatch(db,friendId,input,configId,id,images,quote,sticker,sendOriginal,inheritedStart)
+        if(waiting)db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,id+":"+created.second))
+        else db.delete("preferences","key=?",arrayOf(key))
+        created.first
+    }}
+    private fun beginExisting(db:SQLiteDatabase,old:ChatTurn,friendId:String,input:String,quote:ChatReplyQuote?,sticker:StickerSnapshot?,images:List<PendingChatImage>):ChatTurn {
+        val stored=readQuote(db,old.id)
+        require(old.friendId==friendId&&stored==ChatReplyQuote.decode(quote?.encode()))
+        require(Stickers.snapshot(db,old.userMessageId)==sticker)
+        if(images.size<=1)require(ChatImages.ref(db,old.userMessageId)?.hash==images.firstOrNull()?.hash)
+        require(db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(old.userMessageId.toString())).use{it.moveToFirst()&&it.getString(0)==input})
+        return old.copy(replyQuote=stored)
+    }
+    private fun createBatch(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,images:List<PendingChatImage>,quote:ChatReplyQuote?,sticker:StickerSnapshot?,sendOriginal:Boolean,inheritedStart:Long?):Pair<ChatTurn,Long> {
+        require((input.isNotBlank()||images.isNotEmpty()||sticker!=null)&&input.length<=2000)
+        require(images.size<=ChatPhotoDrawerRules.MAX_IMAGES)
+        require(images.none{VideoPolicy.isVideo(it.mime)}||images.size==1)
+        require(images.all{it.source.size>0})
+        check(!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",arrayOf(friendId)).use{it.moveToFirst()})
+        val now=AppServices.companionClock()
+        val created=System.currentTimeMillis()
+        val zone=capturedZone(java.time.ZoneId.systemDefault())
+        val messageIds=mutableListOf<Long>()
+        if(images.isEmpty()){
+            val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",input);put("mine",1);put("created",created)})
+            sticker?.let{Stickers.attach(db,friendId,message,it)}
+            db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("user_message_id",message);put("state",TurnState.PENDING.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",zone)})
+            messageIds+=message
+        }else{
+            images.forEachIndexed { index, image ->
+                val last=index==images.lastIndex
+                val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",if(last)input else "");put("mine",1);put("created",created)})
+                ChatImages.put(db,friendId,message,image)
+                val turnId=if(last)id else UUID.randomUUID().toString()
+                db.insertOrThrow("chat_turns",null,ContentValues().apply{put("id",turnId);put("friend_id",friendId);put("user_message_id",message);put("state",if(last)TurnState.PENDING.name else TurnState.SUPERSEDED.name);put("attempt",1);put("config_id",configId);put("owner_session",session);put("source_zone",zone)})
+                if(sendOriginal&&!VideoPolicy.isVideo(image.mime)&&image.source.size<=ImagePolicy.ORIGINAL_LIMIT.toLong())ChatImageOriginals.set(db,turnId)
+                messageIds+=message
+            }
+        }
+        val finalMessage=messageIds.last()
+        ContactSchedule.newInput(db,friendId,now)
+        // Inside this same transaction: a new user message closes every earlier proactive receipt.
+        CompanionRepository.markReadBefore(db,friendId,finalMessage,now)
+        if(sticker!=null&&images.isNotEmpty())Stickers.attach(db,friendId,finalMessage,sticker)
+        quote?.takeUnless{deleted(db,it.messageId)}?.let{
+            require(db.rawQuery("SELECT 1 FROM messages WHERE friend_id=? AND id=? AND mine=?",arrayOf(friendId,it.messageId.toString(),if(it.mine)"1" else "0")).use{c->c.moveToFirst()})
             db.execSQL("INSERT INTO preferences(key,value) VALUES(?,?)",arrayOf(ChatReplyQuote.PREFIX+id,it.encode()))
         }
         // Fence stale model output while preserving existing reminders for a fresh decision.
         CompanionRepository.bump(db,friendId,keepAppointments=true)
         ReplyAccountingQueue.enqueue(db,id)
-        return turn(db,id)!!.copy(replyQuote=readQuote(db,id))
+        val batchStart=inheritedStart?:messageIds.first()
+        if(images.size>1||inheritedStart!=null)
+            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(ReplyDelay.BATCH_PREFIX+id,batchStart.toString()))
+        return turn(db,id)!!.copy(replyQuote=readQuote(db,id)) to batchStart
     }
+    private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?,sticker:StickerSnapshot?=null,sendOriginal:Boolean=false):ChatTurn =
+        createBatch(db,friendId,input,configId,id,listOfNotNull(image),quote,sticker,sendOriginal,null).first
     suspend fun retry(id:String,configId:String,expectedEpoch:Long?=null,allowEmptySuperseded:Boolean=false,
                       resendArchivedText:Boolean=false,labelOnlyAttempt:Int?=null):ChatTurn?=withContext(Dispatchers.IO){atomic{db->
         if(expectedEpoch!=null&&expectedEpoch!=AppMutationGate.dataEpoch())return@atomic null

@@ -201,47 +201,43 @@ private fun TrayButton(tray: Boolean, importingImage: Boolean, onToggleTray: () 
 
 @Composable
 private fun ComposerTrayIcon(tray: Boolean) {
-    val ink = if (tray) GreenText else Muted
-    val iconModifier = if (tray) Modifier.size(width = 21.dp, height = 15.dp) else Modifier.size(21.dp)
-    Canvas(iconModifier) {
-        val pen = 1.8.dp.toPx()
+    val ink = if (tray) Ink else Muted
+    Canvas(Modifier.size(22.dp)) {
+        val sx = size.width / 24f
+        val sy = size.height / 24f
+        val pen = 1.75f * sx
         if (!tray) {
-            drawCircle(ink, size.minDimension / 2 - pen / 2, style = Stroke(pen))
-            drawCircle(ink, 1.35.dp.toPx(), Offset(size.width * .36f, size.height * .38f))
-            drawCircle(ink, 1.35.dp.toPx(), Offset(size.width * .64f, size.height * .38f))
-            drawArc(
-                ink, 24f, 132f, false,
-                topLeft = Offset(size.width * .29f, size.height * .34f),
-                size = androidx.compose.ui.geometry.Size(size.width * .42f, size.height * .28f),
-                style = Stroke(pen, cap = StrokeCap.Round),
-            )
+            drawCircle(ink, 9.2f * sx, Offset(12f * sx, 12f * sy), style = Stroke(pen))
+            drawCircle(ink, 1.05f * sx, Offset(8.8f * sx, 10.2f * sy))
+            drawCircle(ink, 1.05f * sx, Offset(15.2f * sx, 10.2f * sy))
+            val smile = androidx.compose.ui.graphics.Path().apply {
+                moveTo(8.6f * sx, 14.3f * sy)
+                cubicTo(9.5f * sx, 15.8f * sy, 10.7f * sx, 16.4f * sy, 12f * sx, 16.4f * sy)
+                cubicTo(13.3f * sx, 16.4f * sy, 14.5f * sx, 15.8f * sy, 15.4f * sx, 14.3f * sy)
+            }
+            drawPath(smile, ink, style = Stroke(pen, cap = StrokeCap.Round))
         } else {
-            val left = pen / 2
-            val top = pen / 2
-            val right = size.width - pen / 2
-            val bottom = size.height - pen / 2
-            val radius = 3.dp.toPx()
             drawRoundRect(
-                ink, topLeft = Offset(left, top),
-                size = androidx.compose.ui.geometry.Size(right - left, bottom - top),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+                ink,
+                topLeft = Offset(2.8f * sx, 5.5f * sy),
+                size = androidx.compose.ui.geometry.Size(18.4f * sx, 13.0f * sy),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.8f * sx, 2.8f * sy),
                 style = Stroke(pen),
             )
-            val dot = 0.85.dp.toPx()
-            repeat(2) { row ->
-                repeat(3) { col ->
-                    drawCircle(
-                        ink, dot,
-                        Offset(
-                            left + (right - left) * (0.22f + col * 0.28f),
-                            top + (bottom - top) * (0.34f + row * 0.26f),
-                        ),
-                    )
-                }
+            val keyR = 0.9f * sx
+            listOf(7.0f, 10.3f, 13.7f, 17.0f).forEach { cx ->
+                drawCircle(ink, keyR, Offset(cx * sx, 9.5f * sy))
             }
-            val spaceY = bottom - (bottom - top) * 0.18f
-            drawLine(ink, Offset(left + (right - left) * 0.28f, spaceY),
-                Offset(right - (right - left) * 0.28f, spaceY), pen, StrokeCap.Round)
+            listOf(7.8f, 11.2f, 14.6f).forEach { cx ->
+                drawCircle(ink, keyR, Offset(cx * sx, 12.5f * sy))
+            }
+            drawLine(
+                ink,
+                Offset(8.2f * sx, 15.4f * sy),
+                Offset(15.8f * sx, 15.4f * sy),
+                pen,
+                StrokeCap.Round,
+            )
         }
     }
 }
@@ -258,8 +254,8 @@ private fun SendFace(
 ) {
     val stopping = action == ChatComposerAction.STOP
     val reduced = motionReduced()
-    val primary = MaterialTheme.colorScheme.primary
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    // Only the chat send capsule and the photo drawer use WeChat green; STOP keeps warm red.
+    val weChat = if (dark) Color(0xFF19B865) else Color(0xFF07C160)
     val stopFace = if (dark) Color(0xFF573A38) else Color(0xFFF1D6D2)
     val stopIcon = if (dark) Color(0xFFE9B6B1) else Color(0xFF915753)
     val interaction = remember { MutableInteractionSource() }
@@ -271,10 +267,10 @@ private fun SendFace(
     )
     val faceColor by animateColorAsState(
         when {
-            !enabled -> primary.copy(alpha = .14f)
+            !enabled -> weChat.copy(alpha = if (dark) .32f else .28f)
             stopping -> if (pressed) stopFace.copy(alpha = .86f) else stopFace
-            pressed -> primary.copy(alpha = .86f)
-            else -> primary
+            pressed -> weChat.copy(alpha = .86f)
+            else -> weChat
         },
         if (reduced) snap() else tween(120),
         label = "发送底色",
@@ -313,7 +309,7 @@ private fun SendFace(
                     fontSize = sendTextSize,
                     lineHeight = (13.5f * fontScale.coerceAtMost(1.22f) / fontScale + 4f).sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (enabled) onPrimary else primary.copy(alpha = .5f),
+                    color = Color.White.copy(alpha = if (enabled) 1f else .72f),
                     maxLines = 1,
                     softWrap = false,
                 )

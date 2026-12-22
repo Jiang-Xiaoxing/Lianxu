@@ -352,10 +352,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var toolsOpen by remember(friend.id){mutableStateOf(false)}
     var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
     var editSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
-    var selectedImage by draftState.image
-    var sendOriginal by draftState.sendOriginal
-    var importingImage by draftState.importing
-    var imageError by remember(friend.id){mutableStateOf("")}
+    val photo=rememberChatPhotoController(vm,friend.id,draftState)
     var viewedImage by remember(friend.id){mutableStateOf<ChatMediaPreview?>(null)}
     val voicePlayback = rememberChatVoicePlayback()
     val speechAccount = rememberBreezeAccount()
@@ -393,26 +390,6 @@ private suspend fun LazyListState.showEndOf(index:Int){
     LaunchedEffect(friend.id,vm.page){ if(vm.page!="chat") voicePlayback.cancelChain() }
     val imageScope=rememberCoroutineScope()
     val inputFocus=remember(friend.id){FocusRequester()}
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()){uri->
-        val selectedFor=vm.imagePickerRole;vm.imagePickerRole=null
-        if(uri!=null&&selectedFor==friend.id&&!importingImage){
-            importingImage=true
-            imageScope.launch{var candidate:PendingChatImage?=null;try{
-                withContext(kotlinx.coroutines.Dispatchers.IO){
-                    val video=VideoPolicy.isVideo(context.contentResolver.getType(uri).orEmpty())
-                    val extract=video&&ToolboxPreferences.videoMode(vm.processing.store)==ToolboxPreferences.VideoMode.FRAMES
-                    val jobContext=kotlinx.coroutines.currentCoroutineContext()
-                    candidate=context.contentResolver.openInputStream(uri)?.let{if(video)ChatVideos.prepare(it,context.cacheDir,extract){jobContext.ensureActive()}else ChatImages.prepare(it,context.cacheDir)}?:error("无法打开图片或视频")
-                }
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if(vm.chatDrafts[friend.id]!==draftState)return@launch
-                selectedImage?.close();selectedImage=requireNotNull(candidate);candidate=null;sendOriginal=false;draftVersion++;imageError=""
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){imageError=e.message?:"无法读取图片或视频，请重新选择"}
-            finally{candidate?.close();importingImage=false}}
-
-        }
-    }
     var menu by remember(friend.id) { mutableStateOf<BubbleAction?>(null) }
     var notice by remember(friend.id) { mutableStateOf<Pair<Long,String>?>(null) }
     var deletion by remember(friend.id){mutableStateOf<ChatDeletion?>(null)}
@@ -602,8 +579,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         trayOpen=tray,
         toolsOpen=toolsOpen,
         selecting=selecting,
-        hasAttachment=selectedImage!=null,
-        importingImage=importingImage,
+        hasAttachment=draftState.images.value.isNotEmpty(),
+        importingImage=draftState.importing.value,
         sendBlocked=guard.sendBlocked,
         inputAvailable=vm.chatInputAvailable,
         menuOpen=menu!=null,
@@ -616,9 +593,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
     }
     val suggestionsVisible = suggestedStickers.isNotEmpty()
     var keyboardWasVisible by remember(friend.id){mutableStateOf(false)}
-    LaunchedEffect(imeVisible,selectedImage){
+    LaunchedEffect(imeVisible,draftState.images.value.isNotEmpty()){
         if(imeVisible)keyboardWasVisible=true
-        else if(keyboardWasVisible){if(selectedImage!=null)focusManager.clearFocus();keyboardWasVisible=false}
+        else if(keyboardWasVisible){if(draftState.images.value.isNotEmpty())focusManager.clearFocus();keyboardWasVisible=false}
     }
     val colors=MaterialTheme.colorScheme
     // A receipt's opened card reads the stored row as it is now; it never replays tool arguments or the reply.
@@ -655,29 +632,46 @@ private suspend fun LazyListState.showEndOf(index:Int){
     // Snapshot values for lazy-item lambdas; reading the delegates there would not invalidate their content.
     val pacedShownNow=pacedShown
     val viewportNow=viewport
-    fun send(sent:String=draft,version:Long=draftVersion){if(!guard.sendBlocked&&(sent.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable&&
-        (version>submittedVersion||version==submittedVersion&&!vm.chatSending&&version>persistedVersion)){
+    fun send(){
+        val sentText=draft
+        val version=draftVersion
+        val images=draftState.images.value
+        if(guard.sendBlocked||draftState.importing.value||vm.isSaving||!vm.chatInputAvailable||sentText.length>2000||(sentText.isBlank()&&images.isEmpty()))return
+        if(!(version>submittedVersion||version==submittedVersion&&!vm.chatSending&&version>persistedVersion))return
+        val sentOriginal=draftState.sendOriginal.value
+        ChatPhotoDrawerRules.batchProblem(images,sentOriginal)?.let{photo.error=it;return}
         val previous=submittedVersion
-        // 捕获本次入队的附件/引用/原图勾选；入队成功即消费，等待落库期间的续打不会复用旧附件。
-        val sentImage=selectedImage
         val sentQuote=draftState.quote.value
-        val sentOriginal=sendOriginal
+        val sentImages=images
+        draftState.images.value=emptyList()
+        draftState.quote.value=null
         submittedVersion=version
-        if(vm.sendImage(sent,sentImage,sentQuote,sentOriginal){
-            persistedVersion=maxOf(persistedVersion,version)
-            if(draftVersion==version)clearField()
-            // 仅安全关闭本次入队的图片句柄；不覆盖期间用户新选的图片/新勾选/新引用。
-            sentImage?.close()
-        }){
-            // 注意此处绝不提前 close：入队协程仍会读取 sentImage，稍后由 onPersisted 关闭句柄。
-            selectedImage=null;sendOriginal=false;draftState.quote.value=null
-            submittedAt=android.os.SystemClock.uptimeMillis()
-            speech.stop()
-            voicePlayback.cancelChain()
-            followPanelResize=true
+        var restored=false
+        val restore={
+            if(!restored){
+                restored=true
+                if(vm.chatDrafts[friend.id]===draftState&&draftState.images.value.isEmpty()&&draftState.text.value.isEmpty()&&draftState.version.longValue==version){
+                    draftState.text.value=sentText
+                    draftState.selection.value=TextRange(sentText.length)
+                    draftState.images.value=sentImages
+                    draftState.quote.value=sentQuote
+                    draftState.sendOriginal.value=sentOriginal
+                    draftState.version.longValue++
+                }else sentImages.forEach{runCatching{it.close()}}
+            }
         }
-        else submittedVersion=previous
-    }}
+        val accepted=vm.sendImages(sentText,sentImages,sentQuote,sentOriginal,onFailed={restore()},onPersisted={
+            persistedVersion=maxOf(persistedVersion,version)
+            sentImages.forEach{runCatching{it.close()}}
+        })
+        if(restored||!accepted){submittedVersion=previous;restore();return}
+        draftState.sendOriginal.value=false
+        if(draftVersion==version)clearField()
+        submittedAt=android.os.SystemClock.uptimeMillis()
+        speech.stop()
+        voicePlayback.cancelChain()
+        followPanelResize=true
+    }
     LaunchedEffect(messages.lastOrNull()?.id,vm.notificationTarget,notificationTargetReady){
         if(vm.notificationTarget!=null && vm.notificationTarget !in messageById){
             vm.notificationShown()
@@ -853,7 +847,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
             LazyColumn(Modifier.fillMaxSize().chatFrostBlur(toolsOpen).drawWithContent {
                 if(capsuleClearance<=0.dp) drawContent() else clipRect(top=capsuleClearance.toPx()) { this@drawWithContent.drawContent() }
-            }.then(if(selectedImage==null)Modifier else Modifier.pointerInput(friend.id){detectTapGestures(onTap={focusManager.clearFocus();keyboardController?.hide()})}).testTag("chat-history"),state=cd.aList,contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,top=if(capsuleClearance>0.dp)capsuleClearance else 20.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            }.then(if(draftState.images.value.isEmpty())Modifier else Modifier.pointerInput(friend.id){detectTapGestures(onTap={focusManager.clearFocus();keyboardController?.hide()})}).testTag("chat-history"),state=cd.aList,contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,top=if(capsuleClearance>0.dp)capsuleClearance else 20.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 items(cd.aTimeline,key={it.key}){row->when(row){
                     is ChatRow.Date->{
                         val label=if(row.created==0L){val date=LocalDate.ofEpochDay(row.day);if(date==LocalDate.now())"今天" else date.format(DateTimeFormatter.ofPattern("M月d日"))}else formatChatTimeDivider(row.created)
@@ -1321,10 +1315,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
             stickerRows=stickerRows,setStickerRows={ stickerRows=it },
             focused=focused,setFocused={ focused=it },
             inputFocus=inputFocus,openMedia={ source,mime->openMedia(source,mime) },
-            importingImage=importingImage,imageError=imageError,
+            photo=photo,
             toolsOpen=toolsOpen,setToolsOpen={ toolsOpen=it },
             followPanelResize=followPanelResize,setFollowPanelResize={ followPanelResize=it },
-            onPickMedia={ vm.imagePickerRole=friend.id;picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
             onSend={ send() },panelHeight=panelHeight,keyboardHandoff=keyboardHandoff,imageScope=imageScope,
             stopSpeech={ speech.stop();voicePlayback.cancelChain() },
             focusManager=focusManager,keyboardController=keyboardController,openTurnId=openTurn?.id,list=cd.aList,
@@ -1396,6 +1389,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
         }
     }
+    ChatPhotoDrawerHost(photo,draftState)
     viewedImage?.let{ChatMediaViewer(it){viewedImage=null}}
 }
 
@@ -1470,11 +1464,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
     blankSticker:StickerEntry?,setBlankSticker:(StickerEntry?)->Unit,
     stickerRows:List<StickerEntry>?,setStickerRows:(List<StickerEntry>?)->Unit,
     focused:Boolean,setFocused:(Boolean)->Unit,
-    inputFocus:FocusRequester,openMedia:(ImageSource,String)->Unit,
-    importingImage:Boolean,imageError:String,
+    inputFocus:FocusRequester,openMedia:(ImageSource,String)->Unit,photo:ChatPhotoController,
     toolsOpen:Boolean,setToolsOpen:(Boolean)->Unit,
     followPanelResize:Boolean?,setFollowPanelResize:(Boolean?)->Unit,
-    onPickMedia:()->Unit,onSend:()->Unit,panelHeight:androidx.compose.ui.unit.Dp,keyboardHandoff:Boolean,
+    onSend:()->Unit,panelHeight:androidx.compose.ui.unit.Dp,keyboardHandoff:Boolean,
     imageScope:kotlinx.coroutines.CoroutineScope,stopSpeech:()->Unit,
     focusManager:androidx.compose.ui.focus.FocusManager,keyboardController:androidx.compose.ui.platform.SoftwareKeyboardController?,
     openTurnId:String?,list:LazyListState,
@@ -1489,14 +1482,30 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
     editSticker?.let{StickerEditor(vm.processing.store,it,true,{setEditSticker(null)},{setBlankSticker(null);setStickerRows(null)})}
     blankSticker?.let{entry->Row(verticalAlignment=Alignment.CenterVertically){Text("这张未补标签，纯文字模式下看不到画面",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodySmall,color=Muted);SoftTextButton({setEditSticker(entry)}){Text("补标签")}}}
-    draftState.image.value?.let{image->PendingPicture(image,focused,{inputFocus.requestFocus()},{openMedia(image.source,image.mime)},{draftState.image.value?.close();draftState.image.value=null;draftState.sendOriginal.value=false;draftState.version.longValue++},draftState.sendOriginal.value,{if(!VideoPolicy.isVideo(image.mime))draftState.sendOriginal.value=!draftState.sendOriginal.value})}
-    if(importingImage)Text("正在读取图片或视频…",Modifier.padding(horizontal=56.dp),style=MaterialTheme.typography.bodySmall,color=Muted)
-    if(imageError.isNotBlank())Text(imageError,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+    val draftImages=draftState.images.value
+    PendingImageStrip(
+        images=draftImages,
+        onRemove={index->
+            val current=draftState.images.value
+            val removed=current.getOrNull(index)
+            if(removed!=null){
+                draftState.images.value=current.toMutableList().also{it.removeAt(index)}
+                removed.close()
+                if(draftState.images.value.isEmpty()||VideoPolicy.isVideo(removed.mime))draftState.sendOriginal.value=false
+                photo.error=""
+                draftState.version.longValue++
+            }
+        },
+        onView={image->openMedia(image.source,image.mime)},
+        onAdd={photo.openFromPlus()},
+    )
+    if(draftState.importing.value)Text("正在读取图片或视频…",Modifier.padding(horizontal=56.dp),style=MaterialTheme.typography.bodySmall,color=Muted)
+    if(photo.error.isNotBlank())Text(photo.error,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
     vm.foregroundChatRequest?.let { request -> key(request) { ChatNotificationHint(vm) } }
         ChatComposerBar(
             draft=chatFieldValue(draftState.text.value,draftState.selection.value,draftState.composition.value),
             onDraftChange={value->updateField(value)},
-            attachment=draftState.image.value!=null,
+            attachment=draftState.images.value.isNotEmpty(),
             tray=tray,
             onToggleTray={
                 val opening = !tray
@@ -1510,7 +1519,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     keyboardController?.show()
                 }
             },
-            importingImage=importingImage,
+            importingImage=draftState.importing.value,
             sendBlocked=guard.sendBlocked,
             inputAvailable=vm.chatInputAvailable,
             replyStarted=vm.chatReplyStarted,
@@ -1524,7 +1533,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     if(tray) setTray(false,true)
                     else setFollowPanelResize(!list.canScrollForward && !list.isScrollInProgress)
                 }},
-            onPickMedia=onPickMedia,
+            onPickMedia={photo.openFromPlus()},
             onSend=onSend,
             onStop={vm.stopReply(friend.id)},
         )
@@ -1535,7 +1544,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             onBackspace={updateField(backspaceChatCluster(chatFieldValue(draftState.text.value,draftState.selection.value,draftState.composition.value)))}
         ){entry->
             if(!guard.sendBlocked && vm.chatInputAvailable){
-                val preserveDraft=draftState.text.value.isNotBlank() || draftState.image.value!=null
+                val preserveDraft=draftState.text.value.isNotBlank() || draftState.images.value.isNotEmpty()
                 val sentQuote=if(preserveDraft)null else draftState.quote.value
                 if(vm.sendSticker(StickerSnapshot(entry.hash,entry.label,entry.origin),quote=sentQuote)){
                     if(!preserveDraft)draftState.quote.value=null

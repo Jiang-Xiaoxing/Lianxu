@@ -66,7 +66,7 @@ class ChatSendColorsUiTest {
         waitFor{ui.onAllNodesWithText("林间").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("林间").performClick()
         val name=if(dark)"dark"else"light"
-        val sendFace=if(dark)Color(0xFFD0B9A3)else Color(0xFF6B5847)
+        val sendFace=if(dark)Color(0xFF19B865)else Color(0xFF07C160)
         ui.onNodeWithTag("send-message").assertDoesNotExist()
         ui.onNodeWithTag("chat-send-face", useUnmergedTree=true).assertDoesNotExist()
         shot("$name-empty")
