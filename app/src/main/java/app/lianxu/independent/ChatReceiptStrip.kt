@@ -27,7 +27,7 @@ import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.unit.dp
 import java.net.URI
 
-private enum class ReceiptIcon { Recall, Write, Source, Chevron }
+private enum class ReceiptIcon { Recall, Write, Appointment, Source, Chevron }
 
 @Composable private fun ReceiptGlyph(kind:ReceiptIcon,ink:Color,modifier:Modifier=Modifier) {
     Canvas(modifier.size(if(kind==ReceiptIcon.Chevron)12.dp else 15.dp)) {
@@ -42,6 +42,10 @@ private enum class ReceiptIcon { Recall, Write, Source, Chevron }
             when(kind) {
                 ReceiptIcon.Recall -> { stroke(10 to 4,12 to 10,18 to 12,12 to 14,10 to 20,8 to 14,2 to 12,8 to 10,10 to 4);stroke(18 to 3,18 to 8);stroke(16 to 5,21 to 5) }
                 ReceiptIcon.Write -> { stroke(4 to 19,5 to 14,16 to 3,20 to 7,9 to 18,4 to 19);stroke(14 to 5,18 to 9) }
+                ReceiptIcon.Appointment -> {
+                    drawCircle(ink,8.6f,Offset(12f,12f),style=Stroke(1.75f))
+                    stroke(12 to 7,12 to 12,16 to 14)
+                }
                 ReceiptIcon.Source -> stroke(6 to 3,18 to 3,18 to 21,12 to 17,6 to 21,6 to 3)
                 ReceiptIcon.Chevron -> stroke(9 to 5,16 to 12,9 to 19)
             }
@@ -51,6 +55,7 @@ private enum class ReceiptIcon { Recall, Write, Source, Chevron }
 
 internal fun ChatToolActivity.belowReply() = state !in setOf("running","staged",ChatToolActivity.SUPERSEDED) &&
     (tool in ChatToolActivity.RECALL_TOOLS || tool=="agent_memory_update" ||
+        tool==AppointmentTool.NAME ||
         (tool==ResearchRuntime.TOOL && state=="success"))
 
 internal fun visibleReceiptBatches(batches:List<MemoryPill>,hasOtherActivity:Boolean):List<MemoryPill> {
@@ -60,30 +65,52 @@ internal fun visibleReceiptBatches(batches:List<MemoryPill>,hasOtherActivity:Boo
     return batches.take(1)
 }
 
+private val appointmentClockPattern = Regex("""时间：(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})""")
+
+private fun appointmentShortTime(detail:String):String? {
+    val match=appointmentClockPattern.find(detail)?:return null
+    val month=match.groupValues[2].toIntOrNull()?:return null
+    val day=match.groupValues[3].toIntOrNull()?:return null
+    return "${month}月${day}日 ${match.groupValues[4]}"
+}
+
 internal class ReplyReceipt(
     val recalls: List<ChatToolActivity>,
     val writes: List<ChatToolActivity>,
     val batches: List<MemoryPill>,
-    val sources: List<ResearchEvidence>
+    val sources: List<ResearchEvidence>,
+    val appointments: List<ChatToolActivity> = emptyList(),
 ) {
     val recalled = recalls.flatMap { it.recallRefs.orEmpty().filterNotNull() }.distinctBy { it.kind to it.id }.size
     val saved = writes.count { it.canOpenMemory } + batches.sumOf { it.savedCount }
     val hasMemory = recalls.isNotEmpty() || writes.isNotEmpty() || batches.isNotEmpty()
+    val hasAppointment = appointments.isNotEmpty()
     val hasDetails = recalls.isNotEmpty() || writes.any { it.canOpenMemory || it.detail.isNotBlank() } ||
-        batches.any { it.savedCount > 0 } || sources.isNotEmpty()
-    val isEmpty = !hasMemory && sources.isEmpty()
+        batches.any { it.savedCount > 0 } || hasAppointment || sources.isNotEmpty()
+    val isEmpty = !hasMemory && !hasAppointment && sources.isEmpty()
     /** 真正执行过的回想：跳过和已停止的记录不算命中，也不算没命中。 */
     private val activeRecalls = recalls.filter { it.state != ChatToolActivity.SKIPPED && it.state != ChatToolActivity.STOPPED }
     internal val recallsFound = activeRecalls.isNotEmpty() &&
         activeRecalls.all { it.state=="success" && !it.recallRefs.isNullOrEmpty() && null !in it.recallRefs }
+    private val appointmentsOk = appointments.all { it.state=="success" }
     private val counted = (recalls.isEmpty() || recallsFound) &&
-        writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 }
+        writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 } && appointmentsOk
 
     val summary: String get() {
-        if (!hasMemory) return sources.first().title
-        if (sources.isEmpty() && writes.isEmpty() && batches.isEmpty()) return if (counted)
+        if (!hasMemory && !hasAppointment) return sources.first().title
+        if (!hasMemory && sources.isEmpty()) {
+            if (appointments.size == 1) {
+                val one = appointments.single()
+                if (one.state != "success") return one.label()
+                val shortTime = appointmentShortTime(one.detail)
+                val base = one.label()
+                return if (shortTime != null && one.operation != "list") "$base · $shortTime" else base
+            }
+            return if (appointmentsOk) "安排了 ${appointments.size} 次联系" else "联系安排记录"
+        }
+        if (sources.isEmpty() && !hasAppointment && writes.isEmpty() && batches.isEmpty()) return if (counted)
             "想起了 $recalled 段回忆" else RecallReceiptGroup(recalls).label()
-        if (sources.isEmpty() && recalls.isEmpty()) {
+        if (sources.isEmpty() && !hasAppointment && recalls.isEmpty()) {
             if (batches.size==1 && writes.isEmpty()) return batches.single().text
             if (batches.isEmpty() && writes.size==1 && !writes.single().canOpenMemory) return writes.single().label()
             if (counted) return "记下了 $saved 件事"
@@ -91,9 +118,10 @@ internal class ReplyReceipt(
         val kinds = buildList {
             if (recalls.isNotEmpty()) add("回忆")
             if (writes.isNotEmpty() || batches.isNotEmpty()) add(if (saved>0 && counted) "记下" else "记忆记录")
+            if (hasAppointment) add(if (appointmentsOk) "预约" else "联系安排")
             if (sources.isNotEmpty()) add("来源")
         }
-        return kinds.joinToString(" · ")+(if(counted) "（"+(recalled+saved+sources.size)+"）" else "")
+        return kinds.joinToString(" · ")+(if(counted) "（"+(recalled+saved+appointments.size+sources.size)+"）" else "")
     }
 }
 
@@ -110,14 +138,21 @@ internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolAc
     }
 }
 
+internal fun replyReceiptAppointments(finished:List<ChatToolActivity>):List<ChatToolActivity> {
+    val raw=finished.filter { it.tool == AppointmentTool.NAME }
+    val succeededAttempts=raw.filter { it.state == "success" }.map { it.attempt }.toSet()
+    return raw.filterNot { it.state == "failed" && it.attempt in succeededAttempts }
+}
+
 @Composable internal fun rememberReplyReceipt(activities:List<ChatToolActivity>,research:ResearchTask?,batches:List<MemoryPill>) =
     remember(activities,research,batches) {
         val finished = activities.filter { it.belowReply() }
         val recalls=finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS }
         val writes=replyReceiptWrites(finished)
+        val appointments=replyReceiptAppointments(finished)
         val sources=if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList()
         ReplyReceipt(recalls,writes,
-            visibleReceiptBatches(batches,recalls.isNotEmpty()||writes.isNotEmpty()||sources.isNotEmpty()),sources)
+            visibleReceiptBatches(batches,recalls.isNotEmpty()||writes.isNotEmpty()||appointments.isNotEmpty()||sources.isNotEmpty()),sources,appointments)
     }
 
 @Composable internal fun ReceiptChip(receipt:ReplyReceipt,tag:String,modifier:Modifier=Modifier,onClick:(()->Unit)?) {
@@ -129,7 +164,12 @@ internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolAc
     val dark=Paper.luminance()<.5f
     val ink=if(dark)Color(0xFFD8CEC4) else Color(0xFF574B41)
     val fill=if(dark){if(pressed)Color(0xFF453D36) else Color(0xFF3A332D)}else{if(pressed)Color(0xFFDFD5C8) else Color(0xFFE8E0D6)}
-    val icon=when {receipt.recalls.isNotEmpty()->ReceiptIcon.Recall;receipt.hasMemory->ReceiptIcon.Write;else->ReceiptIcon.Source}
+    val icon=when {
+        receipt.recalls.isNotEmpty()->ReceiptIcon.Recall
+        receipt.hasMemory->ReceiptIcon.Write
+        receipt.hasAppointment->ReceiptIcon.Appointment
+        else->ReceiptIcon.Source
+    }
     val action=onClick?.takeIf { receipt.hasDetails }
     Row(modifier.scale(scale).clip(RoundedCornerShape(50)).background(fill).then(
         if(action!=null) Modifier.clickable(interactionSource=interaction,indication=null,role=Role.Button,onClick=action) else Modifier
@@ -137,7 +177,7 @@ internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolAc
         ReceiptGlyph(icon,ink)
         Text(receipt.summary,Modifier.weight(1f,fill=false),color=ink,style=MaterialTheme.typography.labelMedium,
             maxLines=if(receipt.sources.isNotEmpty())1 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
-        if (!receipt.hasMemory && receipt.sources.size > 1) {
+        if (!receipt.hasMemory && !receipt.hasAppointment && receipt.sources.size > 1) {
             Text("· 等 ${receipt.sources.size} 处来源", color=ink, style=MaterialTheme.typography.labelMedium,
                 maxLines=1, softWrap=false, overflow=TextOverflow.Ellipsis)
         }
@@ -145,7 +185,7 @@ internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolAc
     }
 }
 
-internal enum class ReceiptTab(val key:String) { WRITE("write"), RECALL("recall"), RECORD("record"), SOURCE("source") }
+internal enum class ReceiptTab(val key:String) { WRITE("write"), RECALL("recall"), RECORD("record"), APPOINTMENT("appointment"), SOURCE("source") }
 private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,9 +194,11 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
     loadBatch:suspend(String)->MemoryPillDetails,ownerId:Any?=null,onDismiss:()->Unit) {
     val windowHeight=with(LocalDensity.current){LocalWindowInfo.current.containerSize.height.toDp()}
     val title=when {
-        receipt.sources.isEmpty() -> "这条回复的记忆记录"
-        !receipt.hasMemory -> "参考来源（"+receipt.sources.size+"）"
-        else -> "这条回复的记忆与来源"
+        !receipt.hasMemory && !receipt.hasAppointment -> "参考来源（"+receipt.sources.size+"）"
+        !receipt.hasMemory && receipt.sources.isEmpty() -> "这条回复的联系安排"
+        receipt.sources.isEmpty() && !receipt.hasAppointment -> "这条回复的记忆记录"
+        receipt.sources.isEmpty() -> "这条回复的记忆与安排"
+        else -> "这条回复的记录与来源"
     }
     val hasMemoryGroup=receipt.writes.isNotEmpty()||receipt.batches.isNotEmpty()
     val writesDone=hasMemoryGroup&&receipt.saved>0&&receipt.writes.all{it.canOpenMemory}
@@ -164,12 +206,14 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
     val sections=buildList {
         if(hasMemoryGroup)add(ReceiptSection(if(writesDone)ReceiptTab.WRITE else ReceiptTab.RECORD,if(writesDone)"刚记下" else "记忆记录"))
         if(receipt.recalls.isNotEmpty())add(ReceiptSection(ReceiptTab.RECALL,if(recallsDone)"想起的回忆" else "回想记录"))
+        if(receipt.hasAppointment)add(ReceiptSection(ReceiptTab.APPOINTMENT,"联系安排"))
         if(receipt.sources.isNotEmpty())add(ReceiptSection(ReceiptTab.SOURCE,"参考来源"))
     }
     val defaultTab=when {
         sections.any{it.tab==ReceiptTab.WRITE}->ReceiptTab.WRITE
         sections.any{it.tab==ReceiptTab.RECALL}->ReceiptTab.RECALL
         sections.any{it.tab==ReceiptTab.RECORD}->ReceiptTab.RECORD
+        sections.any{it.tab==ReceiptTab.APPOINTMENT}->ReceiptTab.APPOINTMENT
         else->ReceiptTab.SOURCE
     }
     var selectedTab by remember(ownerId,sections.map{it.tab}) { mutableStateOf(defaultTab) }
@@ -253,6 +297,13 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
                                     } }
                             }
                         }
+                    }
+                    if(activeTab==ReceiptTab.APPOINTMENT&&receipt.hasAppointment) {
+                        SectionLabel("联系安排（"+receipt.appointments.size+"）")
+                        receipt.appointments.forEach { item -> DetailCard {
+                            Text(item.label(),style=MaterialTheme.typography.titleSmall,color=Ink)
+                            DetailText(item.detail.ifBlank { "已记录本次联系安排" })
+                        } }
                     }
                     if(activeTab==ReceiptTab.SOURCE&&receipt.sources.isNotEmpty()) {
                         if(receipt.hasMemory) SectionLabel("参考来源（"+receipt.sources.size+"）")

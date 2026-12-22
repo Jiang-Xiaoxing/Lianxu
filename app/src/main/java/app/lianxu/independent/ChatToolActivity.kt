@@ -25,7 +25,7 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
             else->"结果未确认"
         }
         return when(state){
-        "failed"->when{tool==ResearchRuntime.TOOL->"没查到";kind==WRITE->"没记下";kind==READ->"没想起来";else->title}
+        "failed"->when{tool==ResearchRuntime.TOOL->"没查到";tool==AppointmentTool.NAME->"没安排好";kind==WRITE->"没记下";kind==READ->"没想起来";else->title}
         // 同一个调用这一轮已经查过，这次没有重新执行：既不是命中，也不是失败。
         SKIPPED->SKIPPED_TEXT
         // 回查已经到安全边界，这次调用同样没有执行。
@@ -113,6 +113,12 @@ internal object ChatToolJournal {
     /** A finished turn only ever keeps settled receipts; running/staged are settled before export. */
     private val BACKUP_STATES=setOf("success","failed","unknown",ChatToolActivity.SKIPPED,ChatToolActivity.STOPPED,ChatToolActivity.RETRACTED)
     private val TOOL_NAME=Regex("[A-Za-z0-9_.\\-]{1,100}")
+    private val APPOINTMENT_ACTIONS=setOf("set","list","update","cancel")
+    private fun validAppointmentAction(raw:String?):String?=raw?.takeIf{it in APPOINTMENT_ACTIONS}
+    private fun cleanedBackupOperation(row:ChatToolActivity):String? {
+        val op=row.operation?:return null
+        return if(row.tool==AppointmentTool.NAME)validAppointmentAction(op) else op.takeIf{it.length<=200}
+    }
     internal fun rows(raw:String):List<ChatToolActivity> =
         runCatching{Gson().fromJson<List<ChatToolActivity>>(raw,object:TypeToken<List<ChatToolActivity>>(){}.type).orEmpty()}.getOrDefault(emptyList())
     /**
@@ -122,7 +128,7 @@ internal object ChatToolJournal {
      */
     fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(bounded(rows(raw)).map{row->
         val settled=if(row.state=="running"||row.state=="staged")settleRows(listOf(row),row.attempt,committed=false,recordSaved=false,memorySaved=false).single() else row
-        settled.copy(memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},recallRefs=settled.recallRefs?.map{ref->when{ref==null->null;ref.kind=="memory"->if(ref.id in memoryIds)ref else ref.copy(id=DELETED_MEMORY);else->ref.takeIf{it.id.toLongOrNull() in messageIds}}}?.takeIf{refs->refs.any{it!=null}})
+        settled.copy(operation=cleanedBackupOperation(settled),memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},recallRefs=settled.recallRefs?.map{ref->when{ref==null->null;ref.kind=="memory"->if(ref.id in memoryIds)ref else ref.copy(id=DELETED_MEMORY);else->ref.takeIf{it.id.toLongOrNull() in messageIds}}}?.takeIf{refs->refs.any{it!=null}})
     })
     /** Strict format check for a backup value: only the fields and states a receipt really has, within their limits. */
     fun validateBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()){
@@ -264,7 +270,7 @@ internal object ChatToolJournal {
         val action=parsed?.get("action")?.toString().orEmpty()
         val retracts=call.name=="agent_memory_update"&&parsed?.get("op")?.toString()=="retract"
         val (title,kind)=when(call.name){
-            AppointmentTool.NAME->"安排联系" to ChatToolActivity.OTHER
+            AppointmentTool.NAME->when(action){"cancel"->"取消预约";"list"->"查看预约";"update"->"调整预约";else->"安排联系"} to ChatToolActivity.OTHER
             "companion_memory_control"->when(action){"forget"->"遗忘" to ChatToolActivity.OTHER;"correct"->"更正" to ChatToolActivity.OTHER;"stop_reminding"->"停止提醒" to ChatToolActivity.OTHER;else->"记忆操作" to ChatToolActivity.OTHER}
             "agent_memory_update"->(if(retracts)ChatToolActivity.RETRACTING else "正在记住") to ChatToolActivity.WRITE
             CompanionRecord.NAME->"嗯…我记住了" to ChatToolActivity.WRITE
@@ -273,7 +279,12 @@ internal object ChatToolJournal {
             ResearchRuntime.TOOL->"正在查资料" to ChatToolActivity.READ
             else->"让我想一想" to ChatToolActivity.READ
         }
-        return ChatToolActivity(java.util.UUID.randomUUID().toString(),attempt,title,"running",before.take(16000),kind=kind,tool=call.name,recallGroup=recallGroup?.takeIf{call.name in ChatToolActivity.RECALL_TOOLS},retracts=retracts)
+        return ChatToolActivity(
+            java.util.UUID.randomUUID().toString(),attempt,title,"running",before.take(16000),
+            kind=kind,tool=call.name,
+            operation=if(call.name==AppointmentTool.NAME) validAppointmentAction(action) else null,
+            recallGroup=recallGroup?.takeIf{call.name in ChatToolActivity.RECALL_TOOLS},retracts=retracts,
+        )
     }
     /**
      * A read that came back empty is "没找到", not a success: recall/history/relation reads return
@@ -293,6 +304,30 @@ internal object ChatToolJournal {
             result["page_blocked_by_capacity"]!=true&&result["recall_stopped"]!=true)return false
         return (rows as? List<*>)?.isEmpty()==true
     }
+    private fun appointmentReceiptDetail(action:String,result:Map<String,Any>):String {
+        if(action=="list"){
+            val rows=(result["appointments"] as? List<*>)?.filterIsInstance<Map<*,*>>().orEmpty()
+            if(rows.isEmpty())return "当前没有待发预约"
+            val summary=rows.take(5).mapNotNull{row->
+                val w=row["when"]?.toString()?.trim().orEmpty()
+                val c=row["content"]?.toString()?.trim().orEmpty().take(60)
+                val rep=if(row["repeat"]?.toString()=="daily")"（每日）" else ""
+                listOf(w+rep,c).filter{it.isNotBlank()}.joinToString(" · ").takeIf{it.isNotBlank()}
+            }.joinToString("\n")
+            return ("共 ${rows.size} 条待发预约" + if(summary.isNotBlank()) "\n$summary" else "").take(460)
+        }
+        val whenText=result["when"]?.toString()?.trim().orEmpty()
+        val repeatSuffix=if(result["repeat"]?.toString()=="daily")"（每日重复）" else ""
+        val content=result["content"]?.toString()?.trim().orEmpty()
+        val lines=buildList {
+            if(whenText.isNotBlank())add("时间：$whenText$repeatSuffix")
+            if(content.isNotBlank())add("内容：$content")
+        }
+        return if(lines.isNotEmpty()) lines.joinToString("\n").take(460) else when(action){
+            "cancel"->"已取消该条待发预约"
+            else->"已记录本次联系安排"
+        }
+    }
     fun result(item:ChatToolActivity,result:Map<String,Any>):ChatToolActivity {
         val failed=result["success"]==false||result.containsKey("error")||result["status"] in setOf("error","quota_exhausted","context_full","disabled")
         // 同一个查询这一轮已经查过（含关系的 duplicate_query）：没有重新读取，跳过既不是命中也不是失败。
@@ -303,6 +338,15 @@ internal object ChatToolJournal {
         val staged=result["status"]=="staged_until_reply_commit"
         // 暂存时就被告知“还要你确认”的那条：保存后仍然是待确认，不会冒充已经记住。
         val pending=staged&&result["pending_confirmation"]==true
+        val appointmentRaw=if(item.tool==AppointmentTool.NAME)
+            (result["action"]?.toString()?.takeIf{it.isNotBlank()}?:item.operation.orEmpty()) else ""
+        val appointmentAction=validAppointmentAction(appointmentRaw).orEmpty()
+        val cleanedOperation=if(item.tool==AppointmentTool.NAME)
+            validAppointmentAction(result["operation"]?.toString())
+                ?:validAppointmentAction(appointmentAction)
+                ?:validAppointmentAction(item.operation)
+        else result["operation"]?.toString()?.takeIf{it.isNotBlank()&&it.length<=200}
+            ?:item.operation?.takeIf{it.length<=200}
         return item.copy(state=when{
             failed->"failed"
             skipped->ChatToolActivity.SKIPPED
@@ -315,12 +359,19 @@ internal object ChatToolJournal {
             item.tool==ResearchRuntime.TOOL&&!failed&&!empty&&result["status"] in setOf("ok")->"查到了"
             // 同轮查资料空结果、断网都照实说成没查到，不冒充成功。
             item.tool==ResearchRuntime.TOOL&&(failed||result["status"]=="empty")->"没查到"
+            item.tool==AppointmentTool.NAME&&!failed->when(appointmentAction){
+                "cancel"->"已取消预约"
+                "update"->"已调整预约"
+                "list"->"查看了预约"
+                else->"已安排联系"
+            }
             else->item.title
-        },operation=result["operation"]?.toString()?.takeIf{it.isNotBlank()}?:item.operation,detail=when{
+        },operation=cleanedOperation,detail=when{
             failed->"操作未完成，角色会根据结果继续回应"
             // 跳过和边界自己已经说清楚，不再挂一行解释小字。
             skipped||stopped->""
             item.tool==ResearchRuntime.TOOL->""
+            item.tool==AppointmentTool.NAME->appointmentReceiptDetail(appointmentAction,result)
             empty&&result["page_blocked_by_capacity"]==true->"这一页超出容量，没取到内容"
             // 整页因为剩余上下文放不下被整条裁掉：这是容量不足，不是没命中。
             empty&&(result["context_limited"]==true||result["budget_limited"]==true||result["status"]=="truncated")->

@@ -44,13 +44,24 @@ internal object AppointmentTool {
         if(action !in setOf("set","update","cancel"))invalid("action 请填 set、list、update 或 cancel")
         fun optional(key:String)=if(args.isNull(key)) null else args.optString(key).takeIf{it.isNotBlank()}
         val key=stableDigest(turn.id+"|"+args.keys().asSequence().sorted().joinToString("|"){k->"$k="+(if(args.isNull(k)) "null" else JSONObject.quote(args.optString(k)))})
-        val prior=db.rawQuery("SELECT r_number FROM companion_opportunities WHERE role=? AND request_key=?",arrayOf(role,key)).use{if(it.moveToFirst())it.getInt(0) else null}
+        val prior=db.rawQuery("SELECT r_number,not_before,reason,repeats FROM companion_opportunities WHERE role=? AND request_key=?",arrayOf(role,key)).use{c->
+            if(!c.moveToFirst()) null else buildMap<String,Any>{
+                put("success",true)
+                put("id","R${c.getInt(0)}")
+                put("action",action)
+                val ts=c.getLong(1)
+                if(ts>0L)put("when",ContactTime.clock(ts))
+                val text=c.getString(2).orEmpty().take(240)
+                if(text.isNotBlank())put("content",text)
+                put("repeat",if(c.getInt(3)!=0)"daily" else "none")
+            }
+        }
         if(prior!=null){
             // A retried turn can stage the same memory again after failure cleared its provisional binding.
             optional("memory_id")?.let{resolve(it.trim())}?.takeIf{it in stagedIds}?.let{id->
                 db.execSQL("UPDATE companion_opportunities SET memory_id=? WHERE role=? AND request_key=? AND kind='remind' AND state='queued' AND memory_id IS NULL",arrayOf(id,role,key))
             }
-            return@tx mapOf("success" to true,"id" to "R$prior")
+            return@tx prior
         }
         val number=if(action=="set")ContactSchedule.allocate(db,role) else {
             val id=args.optString("id")
@@ -65,6 +76,7 @@ internal object AppointmentTool {
             }
             db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE $pending AND r_number=?",arrayOf<Any>(role,number))
         }
+        var finalRepeat=repeat
         if(action=="cancel"){
             val id=ContactSchedule.add(db,role,kind,due,body,number,key=key)
             db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE id=?",arrayOf(id))
@@ -72,6 +84,7 @@ internal object AppointmentTool {
             kind=optional("mode")?:kind;optional("content")?.let{body=it}
             optional("when")?.let{due=parseTime(it,time)}
             val frequency=optional("repeat")?:if(repeat)"daily" else "none"
+            finalRepeat=frequency=="daily"
             val alias=optional("memory_id")?.trim()
             validateMode(kind,frequency,if(args.has("memory_id"))alias!=null else memory!=null)
             if(due<time || due==0L)invalid("when 不能为空或早于当前时间")
@@ -83,8 +96,15 @@ internal object AppointmentTool {
                     invalid("memory_id 必须指向当前角色的有效进行中记忆")
             }
             val local=Instant.ofEpochMilli(due).atZone(ZoneId.systemDefault())
-            ContactSchedule.add(db,role,kind,due,body,number,frequency=="daily",memory,key,local.hour*60+local.minute)
+            ContactSchedule.add(db,role,kind,due,body,number,finalRepeat,memory,key,local.hour*60+local.minute)
         }
-        mapOf("success" to true,"id" to "R$number")
+        buildMap<String,Any>{
+            put("success",true)
+            put("id","R$number")
+            put("action",action)
+            if(due>0L)put("when",ContactTime.clock(due))
+            if(body.isNotBlank())put("content",body.take(240))
+            put("repeat",if(finalRepeat)"daily" else "none")
+        }
     }
 }
