@@ -545,7 +545,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         tracked.forEach{job->job.invokeOnCompletion{release()}}
     }
 
-    private fun voiceNotificationStillValid(app:android.content.Context,databaseName:String,turn:ChatTurn,messageId:Long,expectedBody:String,expectedSourceBody:String):Boolean{
+    private fun voiceNotificationStillValid(app:android.content.Context,databaseName:String,turn:ChatTurn,messageId:Long,expectedBody:String,expectedSourceBody:String,expectedSourceRevision:Long):Boolean{
         if(!app.getDatabasePath(databaseName).isFile)return false
         return runCatching{
             Store(app,databaseName).use { fresh ->
@@ -555,14 +555,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 db.rawQuery("""SELECT t.state,t.attempt,t.assistant_message_id,t.user_message_id,m.mine,m.body,
                     COALESCE((SELECT deleted FROM message_state WHERE message_id=m.id),0),
                     COALESCE((SELECT deleted FROM message_state WHERE message_id=t.user_message_id),0),
-                    u.body
+                    u.body,t.source_revision
                     FROM chat_turns t JOIN messages m ON m.id=t.assistant_message_id
                     LEFT JOIN messages u ON u.id=t.user_message_id
                     WHERE t.id=? AND t.friend_id=?""",arrayOf(turn.id,turn.friendId)).use { c ->
                     if(!c.moveToFirst())false else
                         c.getString(0)=="COMPLETED" && c.getInt(1)==turn.attempt && c.getLong(2)==messageId &&
                         c.getInt(4)==0 && c.getString(5)==expectedBody &&
-                        c.getInt(6)==0 && c.getInt(7)==0 && c.getString(8)==expectedSourceBody
+                        c.getInt(6)==0 && c.getInt(7)==0 && c.getString(8)==expectedSourceBody &&
+                        c.getLong(9)==expectedSourceRevision
                 }
             }
         }.getOrDefault(false)
@@ -571,7 +572,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     /** After voice pending clears, revalidate on IO and only then make the visibility/permission decision on Main. */
     private suspend fun waitVoiceReadyAndNotify(
         app:android.content.Context,databaseName:String,turn:ChatTurn,messageId:Long,
-        expectedBody:String,expectedSourceBody:String,keys:List<String>,readingCheck:((String)->Boolean)?,
+        expectedBody:String,expectedSourceBody:String,expectedSourceRevision:Long,keys:List<String>,readingCheck:((String)->Boolean)?,
     ){
         val role=turn.friendId
         ChatVoiceDelivery.pendingByRole.first { current ->
@@ -579,7 +580,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             keys.none { it in active }
         }
         val readingAvailable=readingCheck ?: return
-        val valid=withContext(Dispatchers.IO){voiceNotificationStillValid(app,databaseName,turn,messageId,expectedBody,expectedSourceBody)}
+        val valid=withContext(Dispatchers.IO){voiceNotificationStillValid(app,databaseName,turn,messageId,expectedBody,expectedSourceBody,expectedSourceRevision)}
         if(!valid)return
         val reading=withContext(Dispatchers.Main.immediate){readingAvailable(role)}
         if(reading)return
@@ -591,7 +592,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         Store(app,databaseName).use { fresh ->
             val result=ChatReplyNotifications.post(fresh,role,turn.id,messageId,{ r -> readingAvailable(r) },playbackTurn=turn)
             if(result==LocalResult.SUBMITTED){
-                val stillValid=withContext(Dispatchers.IO){voiceNotificationStillValid(app,databaseName,turn,messageId,expectedBody,expectedSourceBody)}
+                val stillValid=withContext(Dispatchers.IO){voiceNotificationStillValid(app,databaseName,turn,messageId,expectedBody,expectedSourceBody,expectedSourceRevision)}
                 if(!stillValid)MessageNotifications.cancelMessages(fresh,role,setOf(messageId))
             }
         }
@@ -601,7 +602,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     private suspend fun dispatchSavedReply(
         turn:ChatTurn,reply:ReceivedChatReply,body:String,pace:Boolean,
         staged:ChatReplyNotifications.Paced?,owner:ChatRequestOwner.Attempt?,
-        messageId:Long,sourceInput:String,
+        messageId:Long,sourceInput:String,expectedSourceRevision:Long,
     ){
         val submission=submitVoiceParts(turn,reply,body)
         if(submission.audioKeys.isEmpty()){
@@ -615,7 +616,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val readingCheck=isReadingChat
         val waitJob=replyVoiceNotifications.launch(start=CoroutineStart.LAZY){
             try{
-                waitVoiceReadyAndNotify(app,databaseName,turn,messageId,body,sourceInput,submission.audioKeys,readingCheck)
+                waitVoiceReadyAndNotify(app,databaseName,turn,messageId,body,sourceInput,expectedSourceRevision,submission.audioKeys,readingCheck)
             }catch(e:CancellationException){throw e}
             catch(e:Exception){Diagnostics.failure("chat.reply.notification.failed",e)}
         }
@@ -675,34 +676,36 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             phase=ChatReplyPhase.REPLYING,tools=activities,bubbles=st.delivery.pacingSegments,visible=st.delivery.visible,
             sticker=st.sticker,stickerIndex=st.delivery.orderedParts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen))
         val transcript=finalTranscript(turn,st,pace,::current){ReferenceStamp.until(referencesStamp)}
-        var committedMessageId:Long?=null
+        var committedReply:CommittedReply?=null
         val saved=ledger.finishWithMemory(turn.id,turn.attempt,transcript,lease,reply.contextStamp,{db->
             route.commit(db,reply.images)
             val memorySaved=tools.commit(db,reply.memory,reply.recoveredWrites.orEmpty())
             companion.finishReply(db,turn,reply.companion)
-            committedMessageId=finishDelivery(db, turn, reply, memorySaved)
+            committedReply=finishDelivery(db, turn, reply, memorySaved)
         },reply.reasoning,reply.sticker,reply.replyLayout,configUnchanged=::current)
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.settled.committed=true
-        dispatchSavedReply(turn,reply,transcript,pace,st.notifications,st.owner,requireNotNull(committedMessageId),context.input)
+        val committed=requireNotNull(committedReply)
+        dispatchSavedReply(turn,reply,transcript,pace,st.notifications,st.owner,committed.messageId,context.input,committed.sourceRevision)
         changed()
     }
     // Complete both live and restored replies in the reply transaction. Memory writes must
     // link their staged receipts first so observers of COMPLETED always see the final result.
-    private fun finishDelivery(db: SQLiteDatabase, turn: ChatTurn, reply: ReceivedChatReply, memorySaved: Boolean):Long? {
+    private fun finishDelivery(db: SQLiteDatabase, turn: ChatTurn, reply: ReceivedChatReply, memorySaved: Boolean):CommittedReply? {
         OrderedChatReply.save(db, turn.id, reply.replyLayout)
         ContactSchedule.followup(db, turn, reply.followMinutes, AppServices.companionClock(), reply.companion.policyVersion)
         reply.absorbedBeforeIds.orEmpty().distinct().forEach{id->ChatToolJournal.clearBefore(db,turn.id,turn.attempt,id)}
         ChatToolJournal.settle(db, turn.id, turn.attempt, committed = true,
             recordSaved = reply.recordAccepted, memorySaved = memorySaved)
-        return db.rawQuery("SELECT assistant_message_id FROM chat_turns WHERE id=? AND attempt=?",
-            arrayOf(turn.id,turn.attempt.toString())).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
+        return db.rawQuery("SELECT assistant_message_id,source_revision FROM chat_turns WHERE id=? AND attempt=?",
+            arrayOf(turn.id,turn.attempt.toString())).use{if(it.moveToFirst()&&!it.isNull(0))CommittedReply(it.getLong(0),it.getLong(1))else null}
     }
 
     private class Settlement {
         var committed=false
         var recordAccepted=false
     }
+    private data class CommittedReply(val messageId:Long,val sourceRevision:Long)
     /** What one attempt shares with its cleanup; allocated up front so the cancellation path allocates nothing new. */
     private class AttemptState {
         val wait=ReplyWait()
@@ -1326,12 +1329,12 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
 
                 val transcript=finalTranscript(current,st,pace,::receivedCurrent){ReferenceStamp.until(refs.stamp)}
-                var committedMessageId:Long?=null
+                var committedReply:CommittedReply?=null
                 val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.legacyStamp,{db->
                     imageRoute.commit(db)
                     val memorySaved=tools.commit(db,receipt.memory,receipt.recoveredWrites.orEmpty())
                     companion.finishReply(db,current,companionState)
-                    committedMessageId=finishDelivery(db, current, receipt, memorySaved)
+                    committedReply=finishDelivery(db, current, receipt, memorySaved)
                 },displayReasoning=result.displayReasoning,sticker=receipt.sticker,layout=receipt.replyLayout){
                     receivedCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)
                 }
@@ -1347,7 +1350,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         }
                     }
                     ChatReplyTestProbe.afterCommitBeforeVoiceDispatch?.invoke()
-                    dispatchSavedReply(current,receipt,transcript,pace,st.notifications,st.owner,requireNotNull(committedMessageId),context.input)
+                    val committed=requireNotNull(committedReply)
+                    dispatchSavedReply(current,receipt,transcript,pace,st.notifications,st.owner,committed.messageId,context.input,committed.sourceRevision)
                     memory.afterChat(friendId)
                     settled()
                 }

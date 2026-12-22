@@ -310,6 +310,7 @@ class VoiceNotificationAndroidTest {
             "delete-source" to { h: Harness, turn: ChatTurn, saved: Long -> h.store.writableDatabase.execSQL("INSERT OR REPLACE INTO message_state(message_id,revision,deleted) VALUES(?,1,1)", arrayOf(turn.userMessageId.toString())) },
             "rewrite-message" to { h: Harness, turn: ChatTurn, saved: Long -> h.store.writableDatabase.execSQL("UPDATE messages SET body=? WHERE id=?", arrayOf("改写后的正文", saved.toString())) },
             "rewrite-source" to { h: Harness, turn: ChatTurn, saved: Long -> h.store.writableDatabase.execSQL("UPDATE messages SET body=? WHERE id=?", arrayOf("改写后的来源", turn.userMessageId.toString())) },
+            "bump-source-revision" to { h: Harness, turn: ChatTurn, _: Long -> h.store.writableDatabase.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?", arrayOf(turn.id)) },
         )
         for ((name, mutate) in variants) {
             val gate = CountDownLatch(1)
