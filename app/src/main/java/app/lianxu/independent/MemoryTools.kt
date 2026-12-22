@@ -38,6 +38,7 @@ private const val PARALLEL_STICKER_RETRY_LIMIT=3
 internal const val RESEARCH_CALL_LIMIT=3
 /** The decoded prose written immediately before the last valid memory-write tool hop. */
 internal data class MemoryWriteLead(val text:String,val activityId:String)
+internal enum class SilentWriteOutcome { SUCCESS, PENDING, FAILED }
 
 private val MEMORY_PARAM_ERROR_CODES = setOf("invalid_arguments","FORMAT","EVIDENCE","USER_EVIDENCE","DATE_EVIDENCE","UNKNOWN_TARGET")
 /**
@@ -96,10 +97,21 @@ internal fun memoryWriteToolDefinition(includeRecallHint:Boolean=true):Map<Strin
             "tags" to mapOf("type" to "array","items" to mapOf("type" to "string")),"doubt" to field("string","仍拿不准时填写理由，不能伪装成已确定事实")),"required" to listOf("op"))))
 }
 
+/** Only memory writes and appointment set/update/cancel are silent side effects; list and all reads keep their own prose. */
+internal fun isPureSilentWriteCall(call:ChatToolCall):Boolean=when(call.name){
+    "agent_memory_update"->true
+    AppointmentTool.NAME->runCatching{JSONObject(call.arguments).optString("action") in setOf("set","update","cancel")}.getOrDefault(false)
+    else->false
+}
+
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
     private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val recordNeedsExperience:Boolean=false,private val contactChanged:(suspend()->Unit)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val contactPolicyVersion:Long?=null,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val researchTargets:()->List<ResearchTarget> = { emptyList() },private val research:(suspend (String,ResearchTarget,ResearchReadPlan?)->ResearchInlineResult)?=null,
-    private val startRecallRevokeEpoch:Long=repo.recallRevokeEpoch(),private val startWriteRevokeEpoch:Long=repo.writeRevokeEpoch(),private val voiceDirector:()->VoiceDirectorConfig={VoiceDirectorConfig()},private val hopShown:suspend()->Boolean={false},private val active:()->Boolean) {
+    private val startRecallRevokeEpoch:Long=repo.recallRevokeEpoch(),private val startWriteRevokeEpoch:Long=repo.writeRevokeEpoch(),private val voiceDirector:()->VoiceDirectorConfig={VoiceDirectorConfig()},private val hopShown:suspend()->Boolean={false},
+    private val onSilentWriteLocked:suspend (cleanedText:String,rawText:String)->Unit={_,_->},
+    private val onSilentWriteFinal:suspend ()->Unit={},
+    private val onSilentWriteReleased:suspend (flushBuffered:Boolean,plainFinal:Boolean)->Unit={_,_->},
+    private val active:()->Boolean) {
     private var contactAttempts=0
     private var recordAttempts=0
     /** Staged memory capsules whose candidates a later control in the same turn discards. */
@@ -204,7 +216,22 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     /** Legacy receipts may still carry recoveredWrites; new turns rely on the explicit parameter-error marker. */
     internal fun recoveredWrites():Map<String,String> = emptyMap()
     private fun writeDefinition(includeRecallHint:Boolean=true):Map<String,Any> = memoryWriteToolDefinition(includeRecallHint)
-    suspend fun run(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?=null,onEvent:(suspend(TextStreamEvent)->Unit)?=null,onToolActivity:(suspend(ChatToolActivity)->Unit)?=null):TextChatResult = runLoop(config,key,request,client,onResponseStart,onEvent,onToolActivity)
+    suspend fun run(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?=null,onEvent:(suspend(TextStreamEvent)->Unit)?=null,onToolActivity:(suspend(ChatToolActivity)->Unit)?=null):TextChatResult {
+        return try {
+            val result=runLoop(config,key,request,client,onResponseStart,onEvent,onToolActivity)
+            if(lockedSilentWrite!=null){
+                lockedSilentWrite=null
+                onSilentWriteReleased(false,false)
+            }
+            result
+        }catch(e:Throwable){
+            if(lockedSilentWrite!=null){
+                lockedSilentWrite=null
+                onSilentWriteReleased(false,false)
+            }
+            throw e
+        }
+    }
     /** A rejected structured candidate cannot leave writes for the next candidate to commit. */
     suspend fun discardCandidate()=repo.tx{db->db.delete("preferences","key=?",arrayOf(stageKey));Unit}
     var orderedReply: OrderedChatReply.Parsed? = null
@@ -240,6 +267,30 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         private set
     internal var sameHopLead:MemoryWriteLead?=null
         private set
+    /** Every pure silent-write hop activity of this attempt; kept apart from draft prose and never cleared by retries. */
+    internal val silentWriteActivityIds=mutableListOf<String>()
+    private data class LockedSilentWrite(val cleanedText:String,val rawText:String,val followMinutes:Int?)
+    private var lockedSilentWrite:LockedSilentWrite?=null
+    // Per-run state pulled out of runLoop so the tool loop stays below the DEX register ceiling.
+    private var runConfig:ModelConfig?=null
+    private var runKey=""
+    private var runRequest:TextChatRequest?=null
+    private var runClient:TextChatClient?=null
+    private var runOnResponseStart:(suspend()->Unit)?=null
+    private var runOnEvent:(suspend(TextStreamEvent)->Unit)?=null
+    private var runOnToolActivity:(suspend(ChatToolActivity)->Unit)?=null
+    private var requestNumber=0L
+    private var messages:MutableList<WireMessage> = mutableListOf()
+    private var progress:RecallProgress = RecallProgress()
+    private val failedRecords=mutableSetOf<Int>()
+    private var writeBatches=0
+    private var step=0L
+    private var displayReasoning=""
+    private var parallelStickerRetries=0
+    private var deferredSticker:StickerSnapshot?=null
+    private var deferredFollowMinutes:Int?=null
+    private val seenResearch=mutableSetOf<String>()
+    private var voiceWasOffered=false
     var researchUsed=false
         private set
     /** 这一轮已经真的查过几次；查满上限就不再提供这个工具。 */
@@ -283,45 +334,29 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val guide="[已有记忆编号]\n$mapping"
         return guardedGuide(guide,setOf("agent_memory_update"))
     }
-    private suspend fun runLoop(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?,onEvent:(suspend(TextStreamEvent)->Unit)?,onToolActivity:(suspend(ChatToolActivity)->Unit)?):TextChatResult {
-        writeLead=null
-        sameHopLead=null
-        deliveredMemories.clear();deliveredMemories.addAll(request.messages.flatMap{it.memoryIds})
-        fun trace(target:VoiceTarget?)=VoiceTrace(turn.id,turn.attempt,target?.provider ?: VoiceVendor.UNKNOWN)
-        var requestNumber = 0L
-        suspend fun send(value:TextChatRequest, eligibility: VoiceEligibility, fallback: Boolean = false): TextChatResult =
+    private fun trace(target:VoiceTarget?)=VoiceTrace(turn.id,turn.attempt,target?.provider ?: VoiceVendor.UNKNOWN)
+    private suspend fun send(value:TextChatRequest, eligibility: VoiceEligibility, fallback: Boolean = false): TextChatResult =
             withContext(Diagnostics.linkedContext(mapOf("turn" to turn.id, "attempt" to turn.attempt, "request_role" to "ordinary_chat", "request_number" to ++requestNumber))) {
             val target = eligibility.target
             val voice = trace(target)
             val provided = value.tools.any { toolNameOf(it) == OrderedChatReply.TOOL_NAME }
-            onResponseStart?.invoke()
+            runOnResponseStart?.invoke()
             voice.offer(provided, eligibility.reason, fallback)
             val wire=value.copy(allowUnknownToolResults=true)
-            val result=if(onEvent==null)client.complete(config,key,wire)else client.streamEvents(config,key,wire,onEvent)
+            val result=if(runOnEvent==null)runClient!!.complete(runConfig!!,runKey,wire)else runClient!!.streamEvents(runConfig!!,runKey,wire,runOnEvent!!)
             voiceRejection(result,value)?.let { reason ->
                 trace(target).rejected(target,reason)
             }
             voice.response(provided, result)
             result
         }
-        suspend fun withoutTools(eligibility: VoiceEligibility):TextChatResult {
+    private suspend fun withoutTools(eligibility: VoiceEligibility):TextChatResult {
             if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-            val result=send(CompanionPrompt.forSend(request,emptyList()), eligibility)
+            val result=send(CompanionPrompt.forSend(runRequest!!,emptyList()), eligibility)
             return if(result is TextChatResult.Success&&result.toolCalls.isNotEmpty())TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE) else result
         }
-        voiceEligibility().let { if(noTools(it))return withoutTools(it) }
-        val messages=initialMessages(request).toMutableList()
-        voiceEligibility().let { if(noTools(it))return withoutTools(it) }
-        val progress=RecallProgress()
-        val failedRecords=mutableSetOf<Int>()
-        // The old 8-step loop allowed 7 tool batches before a no-tool answer. Keep that
-        // write boundary independently; reads have no program-defined round/deadline/quota.
-        var writeBatches=0;var step=0L;var displayReasoning=""
-        var parallelStickerRetries=0
-        var deferredSticker:StickerSnapshot?=null
-        var deferredFollowMinutes:Int?=null
-        fun visibleProse(text:String)=FollowupTail.parse(ChatDisplayDecoder().append(text)).first.isNotBlank()
-        fun parseSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?):SendSticker.Selection? {
+    private fun visibleProse(text:String)=FollowupTail.parse(ChatDisplayDecoder().append(text)).first.isNotBlank()
+    private fun parseSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?):SendSticker.Selection? {
             val offer=stickerOffer?:return null
             return SendSticker.parse(call.arguments,offer,allowVoice=offeredVoice!=null,
                 keepContentIfMissing=result.toolCalls.all {
@@ -330,7 +365,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             ){ Stickers.resolve(repo.store,turn,it) }
         }
         /** Validate shape/segments without resolving or pinning anything. */
-        fun peekSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?):SendSticker.Selection? {
+    private fun peekSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?):SendSticker.Selection? {
             val offer=stickerOffer?:return null
             return SendSticker.parse(call.arguments,offer,allowVoice=offeredVoice!=null,
                 keepContentIfMissing=result.toolCalls.all {
@@ -338,9 +373,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }
             ){ StickerSnapshot(it.hash,it.label,it.origin) }
         }
-        // 同一轮里已经真正执行过的查资料问题：模型重复再问同一句时直接按 already_checked 回，不再重查。
-        val seenResearch=mutableSetOf<String>()
-        fun finishSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?,preparsed:SendSticker.Selection?=null):TextChatResult.Success? {
+    private fun finishSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?,preparsed:SendSticker.Selection?=null):TextChatResult.Success? {
             val selection = preparsed ?: parseSticker(result,call,offeredVoice) ?: return null
             val opening=orderedReply
             val rawCombined=if(opening!=null) opening.parts+selection.parts else selection.parts
@@ -359,7 +392,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             else result.copy(text=body,toolCalls=emptyList(),continuation=null,
                 displayReasoning=displayReasoning)
         }
-        fun finishSpeech(result: TextChatResult.Success, call: ChatToolCall, target: VoiceTarget?, attachDeferredSticker:Boolean=true):TextChatResult {
+    private fun finishSpeech(result: TextChatResult.Success, call: ChatToolCall, target: VoiceTarget?, attachDeferredSticker:Boolean=true):TextChatResult {
             val opening=orderedReply
             var parsedNext:OrderedChatReply.Parsed?=null
             var voiceNext:RequestedVoiceReply?=null
@@ -389,7 +422,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(voiceNext!=null)spokenReply=voiceNext else if(!voiceActive)spokenReply=null
             return outcome
         }
-        suspend fun executeResearch(call:ChatToolCall,sources:List<ResearchTarget>,offeredNames:Set<String>,before:String,consumeBefore:()->Unit):TextChatResult.Failure? {
+    private suspend fun executeResearch(call:ChatToolCall,sources:List<ResearchTarget>,offeredNames:Set<String>,before:String,consumeBefore:()->Unit):TextChatResult.Failure? {
             currentCoroutineContext().ensureActive()
             if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
             fun appendError(code:String,note:String){
@@ -411,11 +444,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             val activity=ChatToolJournal.start(call,turn.attempt,before)
             consumeBefore()
-            onToolActivity?.invoke(activity)
+            runOnToolActivity?.invoke(activity)
             val dedupeKey=invocation.target.id+"|"+invocation.question.trim().lowercase()+"|"+(invocation.plan?.toString().orEmpty())
             if(!seenResearch.add(dedupeKey)) {
                 val dupOutput=mapOf("success" to true,"status" to "already_checked","note" to "这一问本轮已经查过，沿用刚才的结果，不再重查。")
-                onToolActivity?.invoke(ChatToolJournal.result(activity, dupOutput))
+                runOnToolActivity?.invoke(ChatToolJournal.result(activity, dupOutput))
                 messages += WireMessage("tool", gson.toJson(dupOutput), toolCallId = call.id, name = call.name)
                 Diagnostics.event("tool.result", mapOf("character" to turn.friendId, "turn" to turn.id,
                     "call_id" to call.id, "name" to call.name, "status" to "already_checked"))
@@ -436,7 +469,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             researchJournal.add(outcome)
             val output = outcome.output()
-            onToolActivity?.invoke(ChatToolJournal.result(activity, output))
+            runOnToolActivity?.invoke(ChatToolJournal.result(activity, output))
             messages += WireMessage("tool", gson.toJson(output), toolCallId = call.id, name = call.name)
             Diagnostics.event("tool.result", mapOf("character" to turn.friendId, "turn" to turn.id,
                 "call_id" to call.id, "name" to call.name, "status" to outcome.status))
@@ -444,61 +477,21 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if (!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
             return null
         }
-        var voiceWasOffered=false
-        while(true){
-            kotlinx.coroutines.yield()
-            currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-            val actor="${turn.id}:${turn.attempt}:$step"
-            // A write revoked mid-turn drops what was staged before this hop; off→on must not revive it.
-            if(!writeCurrent()&&pref(stageKey)!=null){repo.tx{db->discardStaged(db)};writeRevoked=true}
-            // Aliases registered by this hop's own recall calls stay invisible until the next request.
-            val stepTargets=targets.toMap()
-            val eligibility=voiceEligibility()
-            val offeredVoice=eligibility.target
-            if(offeredVoice!=null)voiceWasOffered=true
-            val sources=researchTargets()
-            val definitions=definitions(offeredVoice,sources)+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
-            val stepDefinitions=definitions.filterNot{
-                val name=toolNameOf(it)
-                (contactAttempts>=3&&name==AppointmentTool.NAME)||(recordAttempts>=3&&name==CompanionRecord.NAME)||
-                    (relationCalls>RelationshipRecall.LIMIT&&name==RelationshipRecall.NAME)||(writeBatches>=7&&name=="agent_memory_update")||
-                    (progress.stopped!=null&&name in CompanionRecallBudget.readNames)||
-                    ((deferredSticker!=null||selectedSticker!=null)&&name==SendSticker.NAME)||
-                    (parallelStickerRetries>=PARALLEL_STICKER_RETRY_LIMIT&&name==SendSticker.NAME)
+    /** Shared merge for deferred sticker + prose: validates complete ordered layout before delivery. */
+    private fun deferredStickerLayout(base:List<ReplyPart>,prose:String,minutes:Int?):OrderedChatReply.Parsed? {
+            val parts=base+(if(prose.isNotBlank())ChatBubbleSegments.split(prose).map{ReplyPart(it,false)} else emptyList())+
+                listOfNotNull(deferredSticker?.let{ReplyPart("",false,sticker=true)})
+            if(parts.isEmpty())return null
+            val body=OrderedChatReply.body(parts)
+            if(body.length>16_000||OrderedChatReply.decode(body,OrderedChatReply.encode(parts))==null)return null
+            return OrderedChatReply.Parsed(parts,minutes)
+        }
+    private suspend fun handleSuccessHop(result:TextChatResult.Success,eligibility:VoiceEligibility,sources:List<ResearchTarget>,offered:List<Map<String,Any>>,offeredVoice:VoiceTarget?,availableWriteEvidence:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,actor:String):TextChatResult? {
+            val pureSilentHop=result.toolCalls.isNotEmpty()&&result.toolCalls.all(::isPureSilentWriteCall)
+            if(lockedSilentWrite!=null && !pureSilentHop){
+                lockedSilentWrite=null
+                onSilentWriteReleased(true,result.toolCalls.isEmpty())
             }
-            val preparedMessages=CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages
-            val maps=messageMaps(preparedMessages)
-            val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
-            if(continuationCost>=config.contextTokens-request.outputLimit)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
-            val prepared=try{budget.prepare(actor,maps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}
-            val preparedTools=prepared.tools
-            val offered=if(preparedTools.any{toolNameOf(it)=="agent_memory_update"}&&preparedTools.none{toolNameOf(it) in ChatToolActivity.RECALL_TOOLS})
-                preparedTools.map{tool->if(toolNameOf(tool)=="agent_memory_update")writeDefinition(includeRecallHint=false) else tool}
-            else preparedTools
-            val outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
-            val availableWriteEvidence=writeEvidence.filter{(alias,proof)->ImmediateMemoryEvidence.visible(proof,outgoing.messages,alias=="S1")}
-            if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
-            // One batch span per model request so its reasoning, tool calls and reply can be tied
-            // back to the same turn even when the tool loop runs several requests.
-            val result=Diagnostics.span("model.batch",mapOf("turn" to turn.id,"attempt" to turn.attempt,"step" to step,"offered_tools" to offered.map(::toolNameOf))){send(outgoing,eligibility)}
-            if(result is TextChatResult.Success&&result.displayReasoning.isNotEmpty())displayReasoning+=result.displayReasoning
-            currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-            if(step==0L&&offered.isNotEmpty()&&result is TextChatResult.Failure&&result.reason==ChatFailure.UNSUPPORTED_TOOLS){
-                if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-                val fallback=send(CompanionPrompt.forSend(request,emptyList()),eligibility,fallback=true)
-                if(fallback is TextChatResult.Success&&fallback.toolCalls.isNotEmpty())return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-                return if(fallback is TextChatResult.Success)fallback.copy(displayReasoning=displayReasoning+fallback.displayReasoning)else fallback
-            }
-            if(result is TextChatResult.Failure && result.emptyNormalCompletion && deferredSticker!=null){
-                val opening=orderedReply
-                val merged=opening?.parts.orEmpty()+ReplyPart("",false,sticker=true)
-                val body=OrderedChatReply.body(merged)
-                if(body.length>16_000 || OrderedChatReply.decode(body,OrderedChatReply.encode(merged))==null)return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
-                orderedReply=OrderedChatReply.Parsed(merged,deferredFollowMinutes ?: opening?.followMinutes)
-                selectedSticker=deferredSticker
-                return TextChatResult.Success("",displayReasoning=displayReasoning)
-            }
-            if(result !is TextChatResult.Success)return result
             var hopDeferredCallId:String?=null
             // Thinking is kept across tool rounds: the saved display must match what the user watched.
             if(result.toolCalls.isEmpty()){
@@ -508,11 +501,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 val decoded=ChatDisplayDecoder().append(result.text)
                 val (cleanAnswer,answerMinutes)=FollowupTail.read(decoded)
                 val minutes=answerMinutes ?: deferredFollowMinutes ?: opening?.followMinutes
-                val answerParts=if(cleanAnswer.isNotBlank())ChatBubbleSegments.split(cleanAnswer).map{ReplyPart(it,false)} else emptyList()
-                val merged=opening?.parts.orEmpty()+answerParts+listOfNotNull(deferredSticker?.let{ReplyPart("",false,sticker=true)})
-                val mergedBody=OrderedChatReply.body(merged)
-                if(mergedBody.length>16_000 || OrderedChatReply.decode(mergedBody,OrderedChatReply.encode(merged))==null)return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
-                orderedReply=OrderedChatReply.Parsed(merged,minutes)
+                val merged=deferredStickerLayout(opening?.parts.orEmpty(),cleanAnswer,minutes)
+                    ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+                val mergedBody=OrderedChatReply.body(merged.parts)
+                orderedReply=merged
                 if(deferredSticker!=null)selectedSticker=deferredSticker
                 spokenReply=spokenReply?.let{RequestedVoiceReply(mergedBody,it.target)}
                 return result.copy(text=mergedBody,toolCalls=emptyList(),displayReasoning=displayReasoning)
@@ -596,10 +588,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val hopTail=FollowupTail.read(hopDecoded)
             val hopProse=hopTail.first
             val hopTailMarked=hopTail.second!=null
+            // Decide before publishing this hop's first tool activity whether its prose is already confirmed.
+            val proseShown=if(pureSilentHop&&hopProse.isNotBlank())hopShown() else false
             var beforeTool=hopProse
             val hopActivities=mutableListOf<ChatToolActivity>()
             var hopLeadActivityId:String?=null
-            var silentSideEffect=result.toolCalls.isNotEmpty()&&result.toolCalls.all{it.name=="agent_memory_update"||it.name==AppointmentTool.NAME}
+            var silentSideEffect=pureSilentHop
+            var pendingConfirmation=false
             // Display metadata only: even two responses at the same thinking offset stay separate.
             val recallDisplayGroup=java.util.UUID.randomUUID().toString()
             if(result.toolCalls.any{it.name=="agent_memory_update"})writeBatches++
@@ -675,45 +670,22 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     continue
                 }
                 // Memory writes show the same human receipt as every other tool; nothing is hidden.
-                val activity=ChatToolJournal.start(call,turn.attempt,beforeTool,recallDisplayGroup)
-                if(beforeTool.isNotBlank() && hopLeadActivityId==null)hopLeadActivityId=activity.id
+                // Pure silent write hops never expose hop prose as a tool receipt beforeText.
+                val activity=ChatToolJournal.start(call,turn.attempt,if(pureSilentHop)"" else beforeTool,recallDisplayGroup)
+                if((if(pureSilentHop) hopProse.isNotBlank() else beforeTool.isNotBlank()) && hopLeadActivityId==null)hopLeadActivityId=activity.id
+                if(pureSilentHop)silentWriteActivityIds+=activity.id
                 beforeTool=""
-                onToolActivity?.invoke(activity)
+                runOnToolActivity?.invoke(activity)
                 Diagnostics.event("tool.call",mapOf("character" to turn.friendId,"turn" to turn.id,"step" to step,"call_id" to call.id,"name" to call.name,"arguments" to Diagnostics.raw(call.arguments)))
                 if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-                var rawRecallRows:List<Map<String,Any>>?=null
-                var rawRecallOrigins:List<RecallContentOrigin> = emptyList()
-                val rawOutput=try {
-                    if(call.name==AppointmentTool.NAME)contactAttempts++
-                    val args=JSONObject(call.arguments)
-                    if(call.name==AppointmentTool.NAME){
-                        if(!contactScheduling || contactChanged==null)throw RoleContractViolation("SCHEDULING_DISABLED")
-                        AppointmentTool.run(repo,turn,args,contactTime,{stagedMemories[it]?:stepTargets[it]?.takeIf{t->t.candidate==null}?.id},stagedMemories.values,policyVersion=contactPolicyVersion,active=active).also{contactChanged.invoke()}
-                    } else if(call.name==CompanionRecord.NAME){recordAttempts++;recordTool!!.invoke(call.arguments)} else if(call.name==RelationshipRecall.NAME){budget.read(actor){searchRelation(args).also{if(it["status"]=="quota_exhausted")relationCalls++}}}
-                    else if(call.name=="agent_memory_update")stage(call,args,availableWriteEvidence,stepTargets)
-                    else {rejectUnless(authorized(),"TOOLS_DISABLED");
-                        if(!progress.begin(call.name+":"+canonicalJson(args)))progress.blockedResult()
-                        else budget.read(actor){
-                        val converted=gson.fromJson(call.arguments,Map::class.java).entries.filter{it.value!=null}.associate{it.key.toString() to it.value!!}
-                        val name=if(call.name=="agent_memory_read")"agent_recall_search" else call.name
-                        val raw=recall.execute(name,converted)
-                        if(!recallCurrent())mapOf("success" to false,"error" to "TOOLS_DISABLED","note" to "记忆回查已在本轮撤回，本次结果不使用。")
-                        else {
-                        completedReads++
-                        @Suppress("UNCHECKED_CAST")
-                        if(call.name in ChatToolActivity.RECALL_TOOLS){rawRecallRows=raw["results"] as? List<Map<String,Any>>;rawRecallOrigins=recall.displayOrigins}
-                        @Suppress("UNCHECKED_CAST")
-                        val rows=(raw["results"] as? List<Map<String,Any>>)?.map{row->
-                            val id=row["id"] as? String
-                            val m=id?.takeIf { offered.any { tool -> toolNameOf(tool)=="agent_memory_update" } }?.let{repo.read{db->repo.memory(db,turn.friendId,it)}}
-                            if(m!=null)row+("memory_ref" to register(m.id,m.version)) else row
-                        }
-                        if(rows==null)raw else raw+("results" to rows)
-                        }
-                    }}
-                }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RecallContextCapacity){if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full")else return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}catch(e:Exception){ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,availableWriteEvidence,turn.userMessageId)}
-                currentCoroutineContext().ensureActive()
-                val output=ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,rawOutput)
+                val executed=executeRawTool(call,progress,offered.any{toolNameOf(it)=="agent_memory_update"},availableWriteEvidence,stepTargets,actor)
+                val output=when(executed){
+                    is RawToolResult.ContextCapacity->return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+                    is RawToolResult.Output->ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,executed.value)
+                }
+                val rawRecallRows=executed.recallRows
+                val rawRecallOrigins=executed.recallOrigins
+                if(pureSilentHop && output["pending_confirmation"]==true)pendingConfirmation=true
                 canFinish = canFinish && successfulStickerSideEffect(call.name,output)
                 silentSideEffect = silentSideEffect && successfulStickerSideEffect(call.name,output)
                 // A failed add/update with explicit field problems is an internal retry, never the final receipt.
@@ -725,7 +697,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     resultActivity.copy(recallRefs=refs)
                 }else resultActivity
                 hopActivities+=shown
-                onToolActivity?.invoke(shown)
+                runOnToolActivity?.invoke(shown)
                 if(call.name in CompanionRecallBudget.readNames){progress.accept(output);progress.stopped?.let{Diagnostics.event("recall.stopped",mapOf("reason" to it,"turn" to turn.id,"step" to step))}}
                 currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
                 if(call.name==CompanionRecord.NAME&&output["success"]==true){
@@ -757,6 +729,41 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }
                 Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"output" to Diagnostics.rawJson(output)))
             }
+            val silentOutcome=if(pureSilentHop) when{
+                pendingConfirmation->SilentWriteOutcome.PENDING
+                silentSideEffect->SilentWriteOutcome.SUCCESS
+                else->SilentWriteOutcome.FAILED
+            }else null
+            val hadLockedSilentWrite=lockedSilentWrite!=null
+            if(pureSilentHop && hadLockedSilentWrite){
+                when(silentOutcome){
+                    SilentWriteOutcome.SUCCESS->{
+                        val locked=lockedSilentWrite!!
+                        lockedSilentWrite=null
+                        onSilentWriteFinal()
+                        if(deferredSticker!=null){
+                            val merged=deferredStickerLayout(emptyList(),locked.cleanedText,locked.followMinutes ?: deferredFollowMinutes ?: orderedReply?.followMinutes)
+                                ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+                            val body=OrderedChatReply.body(merged.parts)
+                            orderedReply=merged
+                            selectedSticker=deferredSticker
+                            spokenReply=spokenReply?.let{RequestedVoiceReply(body,it.target)}
+                            return TextChatResult.Success(body,toolCalls=emptyList(),displayReasoning=displayReasoning)
+                        }
+                        return TextChatResult.Success(locked.rawText,toolCalls=emptyList(),displayReasoning=displayReasoning)
+                    }
+                    SilentWriteOutcome.PENDING->{
+                        lockedSilentWrite=null
+                        onSilentWriteReleased(true,false)
+                    }
+                    else->Unit
+                }
+            }else if(pureSilentHop && lockedSilentWrite==null && silentOutcome in setOf(SilentWriteOutcome.FAILED,SilentWriteOutcome.PENDING) &&
+                proseShown && hopProse.isNotBlank()){
+                // Already shown/confirmed prose must be locked before the retry hop reuses the same attempt.
+                onSilentWriteLocked(hopProse,result.text)
+                lockedSilentWrite=LockedSilentWrite(hopProse,result.text,hopTail.second)
+            }
             if (canFinish) {
                 if (withWrite != null) {
                     val finished=finishSpeech(result,withWrite,offeredVoice)
@@ -772,16 +779,153 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             // Pure silent side effects (staged memory writes / scheduled appointments) can close the
             // reply in this same hop when its prose has already been shown or carries a followup tail.
             // Otherwise the not-yet-shown prose stays as a tool draft for the next final reply.
-            if(silentSideEffect&&hopProse.isNotBlank()&&(hopTailMarked||hopShown())){
+            if(lockedSilentWrite==null&&silentSideEffect&&hopProse.isNotBlank()&&(hopTailMarked||proseShown)){
                 if(hopLeadActivityId!=null)sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
+                if(deferredSticker!=null){
+                    val opening=orderedReply
+                    val merged=deferredStickerLayout(opening?.parts.orEmpty(),hopProse,hopTail.second ?: deferredFollowMinutes ?: opening?.followMinutes)
+                        ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+                    val body=OrderedChatReply.body(merged.parts)
+                    orderedReply=merged
+                    selectedSticker=deferredSticker
+                    spokenReply=spokenReply?.let{RequestedVoiceReply(body,it.target)}
+                    return result.copy(text=body,toolCalls=emptyList(),displayReasoning=displayReasoning)
+                }
                 return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
             }
             val expressionOnly=result.toolCalls.isNotEmpty()&&result.toolCalls.all{it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME}
-            if(silentSideEffect&&hopProse.isNotBlank()&&hopLeadActivityId!=null)writeLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
-            else if(!expressionOnly)writeLead=null
+            if(pureSilentHop){
+                // Keep the last successful draft across failed/pending attempts; a failed draft never becomes the draft.
+                if(silentOutcome==SilentWriteOutcome.SUCCESS&&hopProse.isNotBlank()&&hopLeadActivityId!=null&&lockedSilentWrite==null)
+                    writeLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
+            }else if(!expressionOnly)writeLead=null
             if(!hasResearch && stickers.isNotEmpty() && hopDeferredCallId==null && SendSticker.NAME in offeredNames)parallelStickerRetries++
+            return null
+    }
+    private suspend fun runLoop(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?,onEvent:(suspend(TextStreamEvent)->Unit)?,onToolActivity:(suspend(ChatToolActivity)->Unit)?):TextChatResult {
+        runConfig=config;runKey=key;runRequest=request;runClient=client
+        runOnResponseStart=onResponseStart;runOnEvent=onEvent;runOnToolActivity=onToolActivity
+        writeLead=null
+        sameHopLead=null
+        lockedSilentWrite=null
+        silentWriteActivityIds.clear()
+        deliveredMemories.clear();deliveredMemories.addAll(request.messages.flatMap{it.memoryIds})
+        requestNumber=0L;writeBatches=0;step=0L;displayReasoning="";parallelStickerRetries=0
+        deferredSticker=null;deferredFollowMinutes=null
+        progress=RecallProgress();failedRecords.clear();seenResearch.clear();voiceWasOffered=false
+        voiceEligibility().let { if(noTools(it))return withoutTools(it) }
+        messages=initialMessages(runRequest!!).toMutableList()
+        voiceEligibility().let { if(noTools(it))return withoutTools(it) }
+        // The old 8-step loop allowed 7 tool batches before a no-tool answer. Keep that
+        // write boundary independently; reads have no program-defined round/deadline/quota.
+        // 同一轮里已经真正执行过的查资料问题：模型重复再问同一句时直接按 already_checked 回，不再重查。
+        while(true){
+            kotlinx.coroutines.yield()
+            currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
+            val actor="${turn.id}:${turn.attempt}:$step"
+            // A write revoked mid-turn drops what was staged before this hop; off→on must not revive it.
+            if(!writeCurrent()&&pref(stageKey)!=null){repo.tx{db->discardStaged(db)};writeRevoked=true}
+            // Aliases registered by this hop's own recall calls stay invisible until the next request.
+            val stepTargets=targets.toMap()
+            val eligibility=voiceEligibility()
+            val offeredVoice=eligibility.target
+            if(offeredVoice!=null)voiceWasOffered=true
+            val sources=researchTargets()
+            val definitions=definitions(offeredVoice,sources)+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
+            val stepDefinitions=definitions.filterNot{
+                val name=toolNameOf(it)
+                (contactAttempts>=3&&name==AppointmentTool.NAME)||(recordAttempts>=3&&name==CompanionRecord.NAME)||
+                    (relationCalls>RelationshipRecall.LIMIT&&name==RelationshipRecall.NAME)||(writeBatches>=7&&name=="agent_memory_update")||
+                    (progress.stopped!=null&&name in CompanionRecallBudget.readNames)||
+                    ((deferredSticker!=null||selectedSticker!=null)&&name==SendSticker.NAME)||
+                    (parallelStickerRetries>=PARALLEL_STICKER_RETRY_LIMIT&&name==SendSticker.NAME)
+            }
+            val preparedMessages=CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages
+            val maps=messageMaps(preparedMessages)
+            val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
+            if(continuationCost>=config.contextTokens-request.outputLimit)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            val prepared=try{budget.prepare(actor,maps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}
+            val preparedTools=prepared.tools
+            val offered=if(preparedTools.any{toolNameOf(it)=="agent_memory_update"}&&preparedTools.none{toolNameOf(it) in ChatToolActivity.RECALL_TOOLS})
+                preparedTools.map{tool->if(toolNameOf(tool)=="agent_memory_update")writeDefinition(includeRecallHint=false) else tool}
+            else preparedTools
+            val outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+            val availableWriteEvidence=writeEvidence.filter{(alias,proof)->ImmediateMemoryEvidence.visible(proof,outgoing.messages,alias=="S1")}
+            if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            // One batch span per model request so its reasoning, tool calls and reply can be tied
+            // back to the same turn even when the tool loop runs several requests.
+            val result=Diagnostics.span("model.batch",mapOf("turn" to turn.id,"attempt" to turn.attempt,"step" to step,"offered_tools" to offered.map(::toolNameOf))){send(outgoing,eligibility)}
+            if(result is TextChatResult.Success&&result.displayReasoning.isNotEmpty())displayReasoning+=result.displayReasoning
+            currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
+            if(step==0L&&offered.isNotEmpty()&&result is TextChatResult.Failure&&result.reason==ChatFailure.UNSUPPORTED_TOOLS){
+                if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
+                val fallback=send(CompanionPrompt.forSend(request,emptyList()),eligibility,fallback=true)
+                if(fallback is TextChatResult.Success&&fallback.toolCalls.isNotEmpty())return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+                return if(fallback is TextChatResult.Success)fallback.copy(displayReasoning=displayReasoning+fallback.displayReasoning)else fallback
+            }
+            if(result is TextChatResult.Failure && result.emptyNormalCompletion && deferredSticker!=null){
+                val opening=orderedReply
+                val merged=opening?.parts.orEmpty()+ReplyPart("",false,sticker=true)
+                val body=OrderedChatReply.body(merged)
+                if(body.length>16_000 || OrderedChatReply.decode(body,OrderedChatReply.encode(merged))==null)return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+                orderedReply=OrderedChatReply.Parsed(merged,deferredFollowMinutes ?: opening?.followMinutes)
+                selectedSticker=deferredSticker
+                return TextChatResult.Success("",displayReasoning=displayReasoning)
+            }
+            if(result !is TextChatResult.Success)return result
+            val handled=handleSuccessHop(result,eligibility,sources,offered,offeredVoice,availableWriteEvidence,stepTargets,actor)
+            if(handled!=null)return handled
             step++
         }
+    }
+    private sealed interface RawToolResult {
+        data class Output(val value:Map<String,Any>,val recallRows:List<Map<String,Any>>?=null,val recallOrigins:List<RecallContentOrigin> = emptyList()):RawToolResult
+        data object ContextCapacity:RawToolResult
+    }
+    private suspend fun executeRawTool(call:ChatToolCall,progress:RecallProgress,writeOffered:Boolean,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,actor:String):RawToolResult {
+        if(call.name==AppointmentTool.NAME)contactAttempts++
+        var recallRows:List<Map<String,Any>>?=null
+        var recallOrigins:List<RecallContentOrigin> = emptyList()
+        val output=try {
+            val args=JSONObject(call.arguments)
+            when(call.name){
+                AppointmentTool.NAME->{
+                    if(!contactScheduling || contactChanged==null)throw RoleContractViolation("SCHEDULING_DISABLED")
+                    AppointmentTool.run(repo,turn,args,contactTime,{stagedMemories[it]?:stepTargets[it]?.takeIf{t->t.candidate==null}?.id},stagedMemories.values,policyVersion=contactPolicyVersion,active=active).also{contactChanged.invoke()}
+                }
+                CompanionRecord.NAME->{recordAttempts++;recordTool!!.invoke(call.arguments)}
+                RelationshipRecall.NAME->budget.read(actor){searchRelation(args).also{if(it["status"]=="quota_exhausted")relationCalls++}}
+                "agent_memory_update"->stage(call,args,available,stepTargets)
+                else->{
+                    rejectUnless(authorized(),"TOOLS_DISABLED")
+                    if(!progress.begin(call.name+":"+canonicalJson(args)))progress.blockedResult()
+                    else budget.read(actor){
+                        val converted=gson.fromJson(call.arguments,Map::class.java).entries.filter{it.value!=null}.associate{it.key.toString() to it.value!!}
+                        val name=if(call.name=="agent_memory_read")"agent_recall_search" else call.name
+                        val raw=recall.execute(name,converted)
+                        if(!recallCurrent())mapOf("success" to false,"error" to "TOOLS_DISABLED","note" to "记忆回查已在本轮撤回，本次结果不使用。")
+                        else {
+                            completedReads++
+                            @Suppress("UNCHECKED_CAST")
+                            if(call.name in ChatToolActivity.RECALL_TOOLS){recallRows=raw["results"] as? List<Map<String,Any>>;recallOrigins=recall.displayOrigins}
+                            @Suppress("UNCHECKED_CAST")
+                            val rows=(raw["results"] as? List<Map<String,Any>>)?.map{row->
+                                val id=row["id"] as? String
+                                val m=id?.takeIf { writeOffered }?.let{repo.read{db->repo.memory(db,turn.friendId,it)}}
+                                if(m!=null)row+("memory_ref" to register(m.id,m.version)) else row
+                            }
+                            if(rows==null)raw else raw+("results" to rows)
+                        }
+                    }
+                }
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:RecallContextCapacity){
+            if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full") else return RawToolResult.ContextCapacity
+        }catch(e:Exception){
+            ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,available,turn.userMessageId)
+        }
+        return RawToolResult.Output(output,recallRows,recallOrigins)
     }
     private suspend fun stage(call:ChatToolCall,args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>):Map<String,Any> = repo.tx{db->
         // A forget request remains visible for this reply, but is not a new memory source.

@@ -5,7 +5,7 @@ import java.time.ZoneId
 import org.junit.Assert.*
 import org.junit.Test
 
-/** v128 排布回归：动态资料区紧跟首条 system 在历史之前，间隔提示留守历史原位，历史直达当前用户。 */
+/** 动态资料区紧跟首条 system 在历史之前，绝对时间锚点留守历史原前，当前用户消息自带时间前缀。 */
 class CompanionPromptLayoutTest {
     private val friend = Friend("a", "合成角色", "合成设定")
     private fun history() = listOf(
@@ -25,22 +25,67 @@ class CompanionPromptLayoutTest {
         assertTrue(m[1].content.contains("有效事实"))
         assertTrue(m[2].content.contains("待确认"))
         assertEquals(3, CompanionPrompt.dynamicInsertIndex(m))
-        assertEquals("第一句", m[3].content)
-        val gap = m.single { it.content.startsWith("距离上一条消息") }
+        assertTrue(m[3].historyNote);assertEquals("[1970年1月1日 星期四 00:00]", m[3].content)
+        assertEquals("第一句", m[4].content)
+        val gap = m.single { it.content == "[1970年1月1日 星期四 01:00]" }
         assertTrue(gap.historyNote)
         assertEquals("第二句", m[m.indexOf(gap) + 1].content)
         val userIdx = m.indexOfLast { it.role == "user" }
         assertEquals("第二答", m[userIdx - 1].content)
-        assertEquals("当前问", m[userIdx].content)
-        assertEquals(m.last(), m.single { it.turnContext })
+        assertEquals("当前问", m[userIdx].content.substring(m[userIdx].sourcePrefix))
+        assertTrue(m[userIdx].content.startsWith("[当前时间] 1970年1月1日 星期四 00:00\n"))
+        assertTrue(m.none { it.turnContext })
+    }
+
+    @Test fun firstHistoryMessageAlwaysGetsAnAbsoluteAnchor() {
+        val m = ready().request.messages
+        val history = m.dropWhile { it.role != "user" || it.content.contains("当前问") }.drop(1)
+        assertTrue(m.any { it.historyNote && it.content == "[1970年1月1日 星期四 00:00]" })
+        assertEquals("第一句", m[m.indexOfFirst { it.historyNote } + 1].content)
+        assertTrue(history.isNotEmpty())
     }
 
     @Test fun emptyRecallSitsRightAfterHeadWhenNothingRemembered() {
         val m = ready().request.messages
         assertEquals("[本轮回忆]\n${CompanionPrompt.REMEMBERING_EMPTY}", m[1].content)
-        assertEquals("第一句", m[2].content)
+        assertEquals("[1970年1月1日 星期四 00:00]", m[2].content)
+        assertTrue(m[2].historyNote)
     }
 
+    @Test fun trimmingOldestOrphanRebuildsHistoryAnchors(){
+        val orphan="孤".repeat(4000)
+        val history=listOf(
+            Message(1,"a",orphan,false,0),
+            Message(2,"a","保留下来的用户",true,3_600_000),
+            Message(3,"a","保留下来的回复",false,3_600_001),
+        )
+        for(adaptive in listOf(false,true)){
+            val built=CompanionPrompt.build(friend,RolePrompts(),history,"短消息",now=Instant.ofEpochMilli(3_700_000),zone=ZoneId.of("UTC"),
+                capacity=4096,outputLimit=512,adaptive=adaptive,orphanAssistantIds=setOf(1L))
+            assertTrue("adaptive=$adaptive result=$built",built is PromptBuild.Ready)
+            built as PromptBuild.Ready
+            assertFalse(built.request.messages.any{it.content==orphan})
+            assertEquals(listOf("2","3"),built.request.messages.filter{it.sourceMessageId.isNotBlank()}.map{it.sourceMessageId})
+            assertEquals(listOf("[1970年1月1日 星期四 01:00]"),
+                built.request.messages.filter{it.historyNote&&Regex("\\[\\d{4}年.*\\]").matches(it.content)}.map{it.content})
+        }
+    }
+    @Test fun currentMessageWithoutIdAndPureMediaKeepPrefixInvariant(){
+        val now=Instant.parse("2027-01-02T03:04:00Z");val zone=ZoneId.of("UTC")
+        val plain=CompanionPrompt.build(friend,RolePrompts(),emptyList(),"没有编号的原话",now=now,zone=zone,currentMessageId=null) as PromptBuild.Ready
+        val user=plain.request.messages.last{it.role=="user"}
+        assertEquals("",user.sourceMessageId);assertEquals("没有编号的原话",user.content.substring(user.sourcePrefix))
+        assertTrue(user.content.startsWith("[当前时间] 2027年1月2日 星期六 03:04\n"))
+        val proof=MemoryEvidence(SourceRef("a",1,1),"user","没有编号的原话","没有编号的原话",now.toEpochMilli(),"UTC")
+        assertTrue(ImmediateMemoryEvidence.visible(proof,plain.request.messages,true))
+        assertFalse(ImmediateMemoryEvidence.visible(proof,plain.request.copy(messages=plain.request.messages.dropLast(1)).messages,true))
+        val media=ChatImageRef("a",9,"/tmp/synthetic.png","image/png","synthetic-hash",64,64)
+        val picture=CompanionPrompt.build(friend,RolePrompts(),emptyList(),"",inputImage=media,now=now,zone=zone,currentMessageId=null) as PromptBuild.Ready
+        val visual=picture.request.messages.last{it.role=="user"}
+        assertEquals("",visual.content.substring(visual.sourcePrefix));assertTrue(visual.sourcePrefix>0)
+        assertTrue(visual.content.startsWith("[当前时间] "));assertEquals("",visual.sourceMessageId);assertEquals(listOf(media),visual.imageRefs)
+        assertTrue(picture.request.messages.none{it.turnContext||it.thinkingContext})
+    }
     @Test fun insertionHelperSkipsOnlyTheHeadAdjacentDynamicZone() {
         val head = WireMessage("system", "人设")
         val dynamic = WireMessage("system", "动态")
@@ -66,9 +111,11 @@ class CompanionPromptLayoutTest {
         assertEquals(listOf("M1"), dyn.memoryIds)
         assertEquals(listOf("第一句", "第一答", "第二句", "第二答"),
             sent.filter { it.sourceMessageId.isNotBlank() }.map { it.content })
+        assertEquals("当前问", sent.last { it.role == "user" }.content.substring(sent.last { it.role == "user" }.sourcePrefix))
         val toolIdx = sent.indexOfFirst { it.role == "assistant" && it.toolCalls.isNotEmpty() }
         assertEquals("tool", sent[toolIdx + 1].role)
         assertEquals(call.id, sent[toolIdx + 1].toolCallId)
-        assertEquals(sent.last(), sent.single { it.turnContext })
+        assertEquals("tool", sent.last().role)
+        assertTrue(sent.none { it.turnContext })
     }
 }

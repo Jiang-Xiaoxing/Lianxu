@@ -45,8 +45,11 @@ class ToolReceiptStateAndroidTest {
         val input="那你记一下，我喜欢吃意大利面";var count=0
         val r=runner{request->
             count++
-            assertTrue(request.messages.last{it.role=="user"}.content==input)
-            assertTrue(request.messages.last().turnContext)
+            val user=request.messages.last{it.role=="user"}
+            assertEquals(input,user.content.substring(user.sourcePrefix))
+            assertTrue(user.content.startsWith("[当前时间] "))
+            assertTrue(request.messages.none{it.turnContext||it.thinkingContext})
+            assertTrue(request.messages.first().content.contains("[思考语言]"))
             assertEquals(1,request.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
             if(!toolRoundSeen(request))TextChatResult.Success("",listOf(writeCall("cn")),displayReasoning="先记下来。") else TextChatResult.Success("记好了。",displayReasoning="再回应。")
         }

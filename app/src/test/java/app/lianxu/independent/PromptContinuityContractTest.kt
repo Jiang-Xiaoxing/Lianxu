@@ -23,7 +23,7 @@ class PromptContinuityContractTest {
         assertTrue(firstHistory in 0 until current)
         val between = messages.subList(firstHistory, current + 1)
         assertTrue(between.none { it.role == "system" && !it.historyNote })
-        assertEquals(texts.toList(), between.filter { it.role == "user" }.map { it.content })
+        assertEquals(texts.toList(), between.filter { it.role == "user" }.map { it.content.substring(it.sourcePrefix) })
         assertTrue(between.filter { it.role == "assistant" }.all { it.sourceMessageId.isNotBlank() || it.toolCalls.isNotEmpty() })
     }
 
@@ -37,7 +37,7 @@ class PromptContinuityContractTest {
 
         val chat = ChatWire.body(openAi, request, false).getJSONArray("messages")
         val chatTexts = (0 until chat.length()).map { chat.getJSONObject(it).getString("content") }
-        val order = listOf("第一段", "第二段", "第三段").map { chatTexts.indexOf(it) }
+        val order = listOf("第一段", "第二段", "第三段").map { text -> chatTexts.indexOfFirst { it == text || it.endsWith("\n$text") } }
         assertTrue(order.all { it >= 0 } && order == order.sorted())
         assertTrue((order[0] until order[2]).none { chat.getJSONObject(it).getString("role") == "system" })
         assertTrue((0 until chat.length()).none {
@@ -80,7 +80,7 @@ class PromptContinuityContractTest {
         val first = request.messages.single { it.sourceMessageId == "1" }
         assertTrue("捂脸猫" in first.content)
         assertEquals("看这个表情", first.content.substring(first.sourcePrefix))
-        assertNoWallBetweenHistoryAndUser(request.messages, first.content, "好不好笑", "回我一下")
+        assertNoWallBetweenHistoryAndUser(request.messages, "看这个表情", "好不好笑", "回我一下")
     }
 
     @Test fun toolRoundsKeepPairsAndSingleTailOnAllWires() {
@@ -96,7 +96,10 @@ class PromptContinuityContractTest {
             assertTrue(assistantIdx >= 0)
             assertEquals("tool", out.messages[assistantIdx + 1].role)
             assertEquals(call.id, out.messages[assistantIdx + 1].toolCallId)
-            assertEquals(out.messages.last(), out.messages.single { it.turnContext })
+            assertEquals("tool", out.messages.last().role)
+            assertTrue(out.messages.none { it.turnContext })
+            assertEquals("继续", out.messages.last { it.role == "user" }.content.substring(out.messages.last { it.role == "user" }.sourcePrefix))
+            assertTrue(out.messages.first().content.contains("[思考语言]"))
 
             val chat = ChatWire.body(openAi, out, false).getJSONArray("messages")
             val callIdx = (0 until chat.length()).first {

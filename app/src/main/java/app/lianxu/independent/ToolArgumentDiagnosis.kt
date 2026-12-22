@@ -78,7 +78,7 @@ internal object ToolArgumentDiagnosis {
         val out=mutableListOf<Problem>()
         val json=JsonParser.parseString(args.toString()).asJsonObject
         fun check(key:String,expected:String,ok:Boolean){if(!ok)out+=Problem(key,expected,actual(json[key]))}
-        val available=memoryEvidence?:mapOf("S1" to MemoryEvidence(SourceRef("diagnosis",1,1),"user",input,input,0,"UTC"))
+        val available=memoryEvidence?:mapOf("S1" to MemoryEvidence(SourceRef("diagnosis",1,1),"user",input,input.ifBlank{ "（非文字消息）" },0,"UTC"))
         val proof=runCatching{ImmediateMemoryEvidence.select(args,available)}.getOrNull()
         check("evidence","可省略不填（系统按 quote 自动定位可见用户原话）；若显式填写，只能是包含一个有效 S 编号的数组",proof!=null)
         // MemoryTools.stage op getString and FORMAT enum; org.json string coercion stays authoritative.

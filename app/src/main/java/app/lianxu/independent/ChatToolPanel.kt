@@ -196,6 +196,13 @@ internal fun ChatToolsPanelHost(
 
     fun request(sw: ChatQuickSwitch, next: Boolean) {
         val snapshot = state ?: return
+        if (next && sw.id == ChatQuickSwitches.VISION && !snapshot.visionReady) {
+            missingId = null
+            onClose()
+            vm.beginVisionAutoEnable(role)
+            vm.open("toolbox-image", role)
+            return
+        }
         missingId = sw.id.takeIf { next && snapshot.missing(it).isNotBlank() }
         if (missingId != null) return
         if (next || sw.id !in setOf(ChatQuickSwitches.SEARCH, ChatQuickSwitches.READ, ChatQuickSwitches.BROWSER)) {

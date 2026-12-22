@@ -19,10 +19,12 @@ class JointReplyPlanningTest {
         assertTrue(result.estimatedInputTokens<=AdaptiveContext.inputLimit(config.contextTokens,config.outputTokens))
         assertTrue(result.request.messages.first().content.contains("[companion.reply.v1]"))
         val messages=result.request.messages
-        assertEquals("用户原话紧邻时间参考","user",messages[messages.size-2].role)
-        assertEquals("你好",messages[messages.size-2].content)
-        assertTrue("[思考语言]" in messages.last().content)
-        assertTrue("最后一条是时间参考",messages.last().turnContext)
+        val user=messages.last{it.role=="user"}
+        assertEquals("你好",user.content.substring(user.sourcePrefix))
+        assertTrue(user.content.startsWith("[当前时间] "))
+        assertTrue("[思考语言]" in messages.first().content)
+        assertTrue(messages.none{it.turnContext})
+        assertEquals(1,messages.count{"[思考语言]" in it.content})
         assertFalse("Protocol C sends plain text, not a JSON envelope",result.request.jsonObject)
         assertEquals(1,result.request.messages.count{UserPersona.expand(RoleConsistency.REPLY_RULES,"合成角色",UserPersona()) in it.content})
         assertFalse(result.request.messages.first().content.contains("viewpoint"))

@@ -33,12 +33,15 @@ class ChatTimeLabelsTest {
         val ready=CompanionPrompt.build(friend,RolePrompts(),recent,"现在",now=now,zone=zone) as PromptBuild.Ready
         val history=ready.request.messages.filter{it.sourceMessageId.isNotBlank()}
         assertEquals(recent.map{it.text},history.map{it.content})
-        val reference=ready.request.messages.single{it.turnContext}.content
-        assertFalse("第1条" in reference)
-        assertEquals("距离上一条消息过去了 2 天",ready.request.messages.single{it.content.startsWith("距离上一条消息")}.content)
+        val anchors=ready.request.messages.filter{it.role=="system"&&it.historyNote&&Regex("\\[\\d{4}年.*\\]").matches(it.content)}
+        assertEquals(listOf("[2026年11月8日 星期日 22:10]","[2026年11月11日 星期三 08:05]"),anchors.map{it.content})
+        assertTrue(ready.request.messages.none{it.content.startsWith("距离上一条消息")})
         assertTrue(history.all{it.sourcePrefix==0})
         assertEquals(recent.map{it.text},history.map{it.content.substring(it.sourcePrefix)})
         assertEquals("早",recent[0].text)
-        assertTrue(ready.request.messages.any{it.role=="user"&&it.sourceMessageId.isEmpty()&&it.content=="现在"})
+        val current=ready.request.messages.last{it.role=="user"}
+        assertEquals("现在",current.content.substring(current.sourcePrefix))
+        assertTrue(current.content.startsWith("[当前时间] 2026年11月11日 星期三 09:00"))
+        assertFalse("第1条" in current.content)
     }
 }

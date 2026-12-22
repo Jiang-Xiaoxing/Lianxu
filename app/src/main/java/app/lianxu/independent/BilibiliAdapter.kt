@@ -25,7 +25,7 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
         private val pages = setOf("bilibili.com", "www.bilibili.com", "m.bilibili.com")
         private val shortPath = Regex("/[A-Za-z0-9_-]{1,64}/?")
         private const val popular = "https://api.bilibili.com/x/web-interface/popular"
-        private const val meta = "仅标题与简介（无公开字幕）"
+        private const val meta = "仅标题与简介（本次未读到字幕）"
         private const val excerptLimit = 1200
         /** 字幕正文在内存里留到这么多字，卡片摘录仍只用 [excerptLimit]。 */
         private const val captionLimit = 12_000
@@ -176,7 +176,7 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
             addAll(doc.select("track[kind=captions][src],track[kind=subtitles][src]").map { it.attr("src") })
         }
         val track = tracks.asSequence().mapNotNull { subtitleUrl(url,it) }.firstOrNull()
-        var status = "本次匿名页面未提供可读的公开字幕；未读字幕、未观看视频画面。"
+        var status = "当前为免登录匿名访问，无法读取需要登录的 B 站字幕；未读字幕、未观看视频画面。"
         if (track != null) {
             try {
                 val body = content(track,512*1024).trimStart('\uFEFF',' ','\n','\r','\t')

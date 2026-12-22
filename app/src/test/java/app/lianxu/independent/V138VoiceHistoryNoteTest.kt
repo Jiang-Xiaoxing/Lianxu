@@ -46,23 +46,23 @@ class V138VoiceHistoryNoteTest {
         assertTrue(after.sourceMessageId.isEmpty())
         assertEquals("上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包（标签：捂脸猫）\n$voiceNote",after.content)
         assertEquals(1,merged.count{it.role=="system"&&"上条回复" in it.content})
-        assertEquals(1,merged.count{it.historyNote})
+        assertTrue(after.historyNote)
 
         val textOnly=Message(2,"a","纯文字回复",false,1)
         val plain=build(textOnly,emptyMap()).request.messages
-        assertTrue(plain.none{it.historyNote})
+        assertTrue(plain.none{it.role=="system"&&"历史记录" in it.content})
         assertEquals(plain,build(textOnly,mapOf(99L to voiceNote)).request.messages)
 
         val stickerOnly=Message(2,"a","",false,1,sticker=snap)
         val onlySticker=build(stickerOnly,mapOf(2L to voiceNote)).request.messages
-        val onlyNote=onlySticker.single{it.historyNote}
+        val onlyNote=onlySticker.single{it.historyNote&&it.content.contains(SendSticker.NAME)}
         assertEquals("此时你通过 ${SendSticker.NAME} 工具发了一张表情包（标签：捂脸猫）",onlyNote.content)
         assertTrue(onlyNote.sourceMessageId.isEmpty())
         assertEquals(onlySticker,build(stickerOnly,emptyMap()).request.messages)
 
         val textAndSticker=Message(2,"a","有字也有图。",false,1,sticker=snap)
         val legacy=build(textAndSticker,emptyMap()).request.messages
-        val legacyNote=legacy.single{it.historyNote}
+        val legacyNote=legacy.single{it.historyNote&&it.content.contains(SendSticker.NAME)}
         assertEquals("上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包（标签：捂脸猫）",legacyNote.content)
         assertEquals(legacy,build(textAndSticker,mapOf(99L to voiceNote)).request.messages)
     }
@@ -115,23 +115,23 @@ class V138VoiceHistoryNoteTest {
         val assistantIndex=rows.indexOfFirst{it.optString("role")=="assistant"&&it.optString("content")=="上一条是语音回复。"}
         val noteIndex=rows.indexOfFirst{it.optString("role")=="system"&&it.optString("content")==historyNote}
         assertEquals(assistantIndex+1,noteIndex)
-        val userIndex=rows.indexOfFirst{it.optString("role")=="user"&&it.optString("content")==current}
+        val userIndex=rows.indexOfFirst{it.optString("role")=="user"&&it.optString("content").endsWith("\n$current")}
         assertTrue(userIndex>noteIndex)
+        assertTrue(rows[userIndex].optString("content").contains("[当前时间]"))
         val toolCallIndex=rows.indexOfFirst{it.has("tool_calls")}
         val toolIndex=rows.indexOfFirst{it.optString("role")=="tool"}
         assertEquals(toolCallIndex+1,toolIndex)
         assertEquals("call-wire",rows[toolIndex].optString("tool_call_id"))
         assertEquals("合成结果",rows[toolIndex].optString("content"))
-        assertTrue(rows.last().optString("content").contains("[当前时间]"))
 
         val anthropicConfig=ModelConfig("anth","合成","custom-anthropic","https://relay.example.com","claude",64000,2048)
         val anthropic=AnthropicWire.body(anthropicConfig,sent,false).toString()
-        val orderAnthropic=listOf(historyNote,current,"[当前时间]","call-wire","合成结果").map{anthropic.indexOf(it)}
+        val orderAnthropic=listOf(historyNote,"[当前时间]",current,"call-wire","合成结果").map{anthropic.indexOf(it)}
         assertTrue(orderAnthropic.toString(),orderAnthropic.all{it>=0}&&orderAnthropic.zipWithNext().all{(a,b)->a<b})
 
         val responsesConfig=ModelConfig("resp","合成","custom-responses","https://relay.example.com","responses-model",64000,2048)
         val responses=ResponsesWire.body(responsesConfig,sent,false).toString()
-        val orderResponses=listOf(historyNote,current,"[当前时间]","call-wire","合成结果").map{responses.indexOf(it)}
+        val orderResponses=listOf(historyNote,"[当前时间]",current,"call-wire","合成结果").map{responses.indexOf(it)}
         assertTrue(orderResponses.toString(),orderResponses.all{it>=0}&&orderResponses.zipWithNext().all{(a,b)->a<b})
 
         // The merged note is one history message, never two adjacent system rows or a tool definition.
@@ -175,6 +175,6 @@ class V138VoiceHistoryNoteTest {
         val contents=request.messages.map{it.content}
         assertTrue(contents.none{"上条回复为语音" in it})
         assertTrue(contents.any{"上条回复含 2 段语音" in it})
-        assertTrue(request.messages.single{it.historyNote}.content=="[历史记录] 上条回复含 2 段语音")
+        assertTrue(request.messages.single{it.content.startsWith("[历史记录]")}.content=="[历史记录] 上条回复含 2 段语音")
     }
 }

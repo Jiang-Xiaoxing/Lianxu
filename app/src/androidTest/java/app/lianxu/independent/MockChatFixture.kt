@@ -20,8 +20,8 @@ internal fun syntheticCompanionStage(request:TextChatRequest):TextChatResult? {
     return null
 }
 
-/** The user's own words in the latest user message; thinking language is a separate system message. */
-internal fun TextChatRequest.latestUserText()=messages.last{it.role=="user"}.content
+/** The user's own words in the latest user message; clock prefix and thinking language stay program-owned. */
+internal fun TextChatRequest.latestUserText()=messages.last{it.role=="user"}.let{it.content.substring(it.sourcePrefix)}
 
 /**
  * 查资料最终回复的背景参考区：刚查到的公开资料、这次没查成或没找到。

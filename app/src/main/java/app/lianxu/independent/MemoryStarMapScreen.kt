@@ -2291,37 +2291,38 @@ private fun DrawScope.drawCrossGalaxyBridge(
                         modifier = Modifier.offset(y = (-1).dp)
                     )
                 }
-                Box {
-                    Box(
-                        Modifier.size(40.dp).clip(CircleShape)
-                            .clickable(role = Role.Button) { menuOpen = true }
-                            .testTag("memory-detail-menu")
-                            .semantics { contentDescription = "更多选项" },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "⋮",
-                            color = StarMuted.copy(alpha = .82f),
-                            fontSize = 20.sp,
-                            style = MaterialTheme.typography.titleMedium.copy(shadow = StarTextShadow)
-                        )
-                    }
-                    DropdownMenu(menuOpen, { menuOpen = false }) {
-                        DropdownMenuItem(
-                            { Text(if (memory.core) "改为普通记忆" else "设为核心") },
-                            { menuOpen = false; onToggleCore() },
-                            enabled = editable
-                        )
-                        DropdownMenuItem(
-                            { Text(if (memory.locked) "解锁" else "锁定") },
-                            { menuOpen = false; onToggleLock() },
-                            enabled = editable,
-                            modifier = Modifier.testTag("memory-lock-toggle")
-                        )
-                        DropdownMenuItem(
-                            { Text("查看来源快照") },
-                            { menuOpen = false; onOpenSnapshot() }
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MemoryCoreToggleChip(
+                        core = memory.core, enabled = editable && !busy, onClick = onToggleCore,
+                        dark = true, tag = "starmap-detail-core-chip",
+                    )
+                    Box {
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape)
+                                .clickable(role = Role.Button) { menuOpen = true }
+                                .testTag("memory-detail-menu")
+                                .semantics { contentDescription = "更多选项" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "⋮",
+                                color = StarMuted.copy(alpha = .82f),
+                                fontSize = 20.sp,
+                                style = MaterialTheme.typography.titleMedium.copy(shadow = StarTextShadow)
+                            )
+                        }
+                        DropdownMenu(menuOpen, { menuOpen = false }) {
+                            DropdownMenuItem(
+                                { Text(if (memory.locked) "解锁" else "锁定") },
+                                { menuOpen = false; onToggleLock() },
+                                enabled = editable,
+                                modifier = Modifier.testTag("memory-lock-toggle")
+                            )
+                            DropdownMenuItem(
+                                { Text("查看来源快照") },
+                                { menuOpen = false; onOpenSnapshot() }
+                            )
+                        }
                     }
                 }
             }

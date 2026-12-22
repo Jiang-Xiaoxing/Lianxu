@@ -1,11 +1,13 @@
 package app.lianxu.independent
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -142,7 +144,13 @@ internal fun ResearchOverlayHost(
     val reduced = rememberReducedMotion()
     val density = LocalDensity.current
     var collapsedPx by remember { mutableIntStateOf(0) }
-    DisposableEffect(Unit) { onDispose { onClearance(0.dp) } }
+    var measuredHeight by remember { mutableIntStateOf(0) }
+    var morphStableCollapsed by remember { mutableStateOf(false) }
+    // 折叠高度只在 MorphOverlay 内部实际 transition 完全落稳折叠态后上报；退场 onDispose 归零。
+    LaunchedEffect(measuredHeight, morphStableCollapsed, visible) {
+        if (visible && morphStableCollapsed && measuredHeight > 0) collapsedPx = measuredHeight
+    }
+    DisposableEffect(Unit) { onDispose { collapsedPx = 0; onClearance(0.dp) } }
     LaunchedEffect(collapsedPx, density) {
         if (collapsedPx > 0) onClearance(with(density) { collapsedPx.toDp() }) else onClearance(0.dp)
     }
@@ -150,9 +158,9 @@ internal fun ResearchOverlayHost(
     AnimatedVisibility(
         visible = visible, enter = fadeIn(tween(160)), exit = fadeOut(tween(240)), modifier = modifier,
     ) {
-        Box(Modifier.onSizeChanged { if (!expanded) collapsedPx = it.height }) {
+        Box(Modifier.onSizeChanged { measuredHeight = it.height }) {
             // AnimatedVisibility removes this content after the exit fade; only then release the slot clearance.
-            DisposableEffect(Unit) { onDispose { collapsedPx = 0 } }
+            DisposableEffect(Unit) { onDispose { collapsedPx = 0; measuredHeight = 0 } }
             if (researchShown) {
                 val t = shown ?: keptNow ?: return@Box
                 val open = t.turn in openTurns
@@ -174,6 +182,7 @@ internal fun ResearchOverlayHost(
                     }) else null,
                     modifier = Modifier,
                     companionTools = companion,
+                    onMorphStable = { morphStableCollapsed = it },
                 )
             } else {
                 val list = activeTools.ifEmpty { keptTools }
@@ -183,6 +192,7 @@ internal fun ResearchOverlayHost(
                         list, open,
                         onToggle = { toolOpenKey = if (open) null else toolKey },
                         reduced = reduced,
+                        onStableCollapsed = { morphStableCollapsed = it },
                     )
                 }
             }
@@ -229,26 +239,59 @@ private fun ResearchOverlay(
     t: ResearchTask, open: Boolean, onToggle: () -> Unit, onCancel: () -> Unit,
     onClose: () -> Unit, collapsible: Boolean, retry: (() -> Unit)?, modifier: Modifier,
     initialRecords: Boolean = false, companionTools: List<ChatToolActivity> = emptyList(),
+    onMorphStable: (Boolean) -> Unit = {},
 ) {
     val reduced = rememberReducedMotion()
     // 进度按任务各记一份：跟着任务的更新时间走，重进界面或重启后仍按已验证的进度显示。
     val progress = remember(t.id, t.updated, t.steps) {
         t.progress.takeIf { it.isNotBlank() }?.let(ResearchProgress::decode)
     }
-    val shape = if (open) RoundedCornerShape(16.dp) else RoundedCornerShape(50)
     Column(modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        // 一枚胶囊原地换成同一张卡片：同一层阴影，不叠第二条浮层。
-        Surface(
-            shape = shape, color = Paper, shadowElevation = if (open) 2.dp else 1.dp,
-            modifier = Modifier.widthIn(max = if (open) 268.dp else 320.dp)
-                .then(if (open) Modifier.fillMaxWidth() else Modifier)
-                .then(Modifier.border(.5.dp, Line, shape))
-                .animateContentSize(),
-        ) {
-            Crossfade(open, label = "查资料浮层") { expanded ->
-                if (expanded) key(t.id) { ResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse = onToggle.takeIf { collapsible }, initialRecords = initialRecords, companionTools = companionTools) }
-                else ResearchCapsuleRow(t, progress, onToggle, onCancel, retry, reduced)
-            }
+        // 一枚胶囊原地换成同一张卡片：同一层阴影，共享平滑尺寸与圆角变形。
+        MorphOverlay(
+            open = open, reduced = reduced, label = "查资料浮层",
+            collapsed = { ResearchCapsuleRow(t, progress, onToggle, onCancel, retry, reduced) },
+            expanded = { key(t.id) { ResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse = onToggle.takeIf { collapsible }, initialRecords = initialRecords, companionTools = companionTools) } },
+            onStableCollapsed = onMorphStable,
+        )
+    }
+}
+
+/** 顶部两类胶囊共用的原地变形：同一层纸面与阴影上平滑过渡尺寸、圆角和明暗。 */
+@Composable
+private fun MorphOverlay(
+    open: Boolean, reduced: Boolean, label: String,
+    collapsed: @Composable () -> Unit, expanded: @Composable () -> Unit,
+    onStableCollapsed: (Boolean) -> Unit = {},
+) {
+    val animSpec: FiniteAnimationSpec<Dp> = if (reduced) snap() else tween(240, easing = FastOutSlowInEasing)
+    val sizeSpec: FiniteAnimationSpec<androidx.compose.ui.unit.IntSize> = if (reduced) snap() else tween(240, easing = FastOutSlowInEasing)
+    val transition = updateTransition(targetState = open, label = "$label-morph")
+    // 以内部唯一 transition 的真实落稳态为准，供顶部占位解锁/上报；不再另起平行时钟。
+    LaunchedEffect(transition.currentState, transition.targetState) {
+        onStableCollapsed(transition.currentState == false && transition.targetState == false)
+    }
+    val corner by transition.animateDp(transitionSpec = { animSpec }, label = "$label-corner") { if (it) 16.dp else 20.dp }
+    val elevation by transition.animateDp(transitionSpec = { animSpec }, label = "$label-elevation") { if (it) 2.dp else 1.dp }
+    val shape = RoundedCornerShape(corner)
+    Surface(
+        shape = shape, color = Paper, shadowElevation = elevation, border = BorderStroke(.5.dp, Line),
+        modifier = Modifier.widthIn(max = 320.dp),
+    ) {
+        AnimatedContent(
+            targetState = open,
+            transitionSpec = {
+                val enter: FiniteAnimationSpec<Float> = if (reduced) snap() else tween(180)
+                val exit: FiniteAnimationSpec<Float> = if (reduced) snap() else tween(120)
+                (fadeIn(enter) togetherWith fadeOut(exit)).using(
+                    SizeTransform(clip = true) { _, _ -> sizeSpec },
+                )
+            },
+            contentAlignment = Alignment.Center,
+            label = label,
+        ) { expandedNow ->
+            if (expandedNow) Box(Modifier.widthIn(max = 268.dp).fillMaxWidth()) { expanded() }
+            else collapsed()
         }
     }
 }
@@ -883,18 +926,15 @@ internal fun ResearchNotice(task: ResearchTask, retry: (() -> Unit)?) {
 
 /** One shared top-slot overlay for active-turn recall/write/appointment steps. */
 @Composable
-private fun ToolProgressOverlay(items: List<ChatToolActivity>, open: Boolean, onToggle: () -> Unit, reduced: Boolean) {
+private fun ToolProgressOverlay(items: List<ChatToolActivity>, open: Boolean, onToggle: () -> Unit, reduced: Boolean,
+    onStableCollapsed: (Boolean) -> Unit = {},
+) {
     val title = toolOverlayTitle(items)
     val showOchre = items.none { it.state == "running" || it.state == "staged" } && items.any { it.state in setOf("failed", "unknown") }
-    val shape = if (open) RoundedCornerShape(16.dp) else RoundedCornerShape(50)
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Surface(
-            shape = shape, color = Paper, shadowElevation = if (open) 2.dp else 1.dp,
-            modifier = Modifier.widthIn(max = if (open) 268.dp else 320.dp)
-                .then(if (open) Modifier.fillMaxWidth() else Modifier)
-                .border(.5.dp, Line, shape),
-        ) {
-            if (!open) {
+        MorphOverlay(
+            open = open, reduced = reduced, label = "顶部工具进度浮层",
+            collapsed = {
                 Row(
                     Modifier.testTag("top-slot-capsule").heightIn(min = 28.dp)
                         .clickable(role = Role.Button, onClick = onToggle)
@@ -905,7 +945,8 @@ private fun ToolProgressOverlay(items: List<ChatToolActivity>, open: Boolean, on
                     Text(title, color = Ink, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Chevron(up = false, color = Muted, size = 10.dp)
                 }
-            } else {
+            },
+            expanded = {
                 Column(Modifier.testTag("top-slot-card").padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         BreathingDot(if (showOchre) ResearchOchre else ResearchPine, reduced)
@@ -919,8 +960,9 @@ private fun ToolProgressOverlay(items: List<ChatToolActivity>, open: Boolean, on
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = .5f)))
                     TopToolStepList(items, reduced)
                 }
-            }
-        }
+            },
+            onStableCollapsed = onStableCollapsed,
+        )
     }
 }
 

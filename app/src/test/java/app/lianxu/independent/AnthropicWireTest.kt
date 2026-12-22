@@ -480,12 +480,12 @@ class AnthropicWireTest {
         assertFalse(originalProps.has("tone"));assertFalse(originalProps.has("guidance"))
     }
 
-    @Test fun multiStepToolTurnAnchorsTurnContextAndPreservesExactSignedBlocks() {
-        val timeNote = WireMessage("system", "[当前时间] 2026年12月11日 星期五 11:00", turnContext = true)
+    @Test fun multiStepToolTurnKeepsUserTimeHeadAndPreservesExactSignedBlocks() {
+        val timeHead = "[当前时间] 2026年12月11日 星期五 11:00\n"
+        val user = WireMessage("user", timeHead + "帮我查记忆", sourcePrefix = timeHead.length)
         val step0 = TextChatRequest(listOf(
             WireMessage("system", "系统规则"),
-            WireMessage("user", "帮我查记忆"),
-            timeNote
+            user
         ), tools = listOf(OrderedChatReply.definition), outputLimit = 256)
         val step0Body = ChatWire.body(anthropic, step0, false)
 
@@ -498,13 +498,12 @@ class AnthropicWireTest {
         val first = complete(anthropic, step0, interleavedReply).first as TextChatResult.Success
         assertNotNull(first.continuation)
 
-        // CompanionPrompt.forSend places turnContext after the tool result; Anthropic must keep it before the signed assistant turn.
+        // The current user keeps its clock head; the tool result stays right after the signed assistant turn.
         val step1 = step0.copy(messages = listOf(
             WireMessage("system", "系统规则"),
-            WireMessage("user", "帮我查记忆"),
+            user,
             WireMessage("assistant", first.text, toolCalls = first.toolCalls, continuation = first.continuation),
-            WireMessage("tool", """{"ok":true}""", toolCallId = "toolu_m1", name = OrderedChatReply.TOOL_NAME),
-            timeNote
+            WireMessage("tool", """{"ok":true}""", toolCallId = "toolu_m1", name = OrderedChatReply.TOOL_NAME)
         ))
         val step1Body = ChatWire.body(anthropic, step1, false)
         assertEquals(step0Body.getString("system"), step1Body.getString("system"))

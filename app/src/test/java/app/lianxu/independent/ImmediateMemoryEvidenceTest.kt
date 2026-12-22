@@ -66,6 +66,18 @@ class ImmediateMemoryEvidenceTest {
     @Test fun missingCurrentInputDoesNotRenameHistoricalSourceAsS1(){
         assertEquals(setOf("S2"),ImmediateMemoryEvidence.aliases(confirmation,listOf(birthday),listOf(wire(birthday))).keys)
     }
+    @Test fun blankSnapshotAliasesAreExcludedSoMediaTurnsRejectEmptyQuotesBeforeStaging(){
+        val current=proof(9,"")
+        val history=proof(8,"").copy(source=SourceRef("role",8,1))
+        val currentWire=WireMessage("user","",sourceMessageId="9",imageRefs=listOf(ChatImageRef("role",9,"a/b.png","image/png","h1",1,1)))
+        val historyWire=WireMessage("user","",sourceMessageId="8",imageRefs=listOf(ChatImageRef("role",8,"a/c.png","image/png","h2",1,1)))
+        assertTrue(ImmediateMemoryEvidence.visible(current,listOf(currentWire),true))
+        val available=ImmediateMemoryEvidence.aliases(current,listOf(history),listOf(historyWire,currentWire))
+        assertTrue(available.isEmpty())
+        rejected("EVIDENCE"){ImmediateMemoryEvidence.select(JSONObject().put("op","add"),available)}
+        rejected("EVIDENCE"){ImmediateMemoryEvidence.select(JSONObject().put("op","add").put("evidence",org.json.JSONArray().put("S1")),mapOf("S1" to current))}
+        assertEquals(birthday,ImmediateMemoryEvidence.select(args(),aliases(confirmation,birthday)))
+    }
     @Test fun sourceRemovedEditedOrRelocatedBeforeCommitIsRejected(){
         val staged=ImmediateMemoryEvidence.stamp(birthday,args())
         rejected("SOURCE_CHANGED"){ImmediateMemoryEvidence.revalidate(staged,listOf(confirmation))}

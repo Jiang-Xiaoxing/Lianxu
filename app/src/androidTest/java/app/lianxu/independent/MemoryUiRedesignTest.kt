@@ -69,9 +69,11 @@ class MemoryUiRedesignTest {
         ui.onNodeWithTag("memory-tab-all").performClick()
         ui.onNodeWithTag("memory-chat1").performClick()
         ui.onNodeWithText("从聊天里记下的",substring=true).assertIsDisplayed()
-        ui.onNodeWithTag("memory-detail-menu").performClick()
-        ui.onNodeWithText("设为核心").performClick()
+        ui.onNodeWithTag("memory-detail-core-chip").assertIsDisplayed()
+        ui.onNodeWithText("☆ 设为核心").assertExists()
+        ui.onNodeWithTag("memory-detail-core-chip").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="chat1"}.core}}
+        ui.onNodeWithText("★ 已为核心").assertExists()
         ui.onNodeWithText("已人工确认保护",substring=true).assertIsDisplayed()
         ui.onNodeWithTag("back").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-tab-all").fetchSemanticsNodes().isNotEmpty()}
@@ -186,6 +188,58 @@ class MemoryUiRedesignTest {
         }finally{
             setNight(false);ui.activityRule.scenario.recreate()
         }
+    }
+
+    @Test fun detailCoreChipTogglesAndDemotesWithConfirmation(){
+        val v=app();val repo=v.processing;val role="redesign-core-chip"
+        runBlocking{
+            repo.store.add(listOf(Friend(role,"合成星","合成数据")),false)
+            repo.tx{db->
+                repo.saveMemory(db,StoredMemory("chip-1",role,MemoryCategory.STATE_FACT,"顶栏星标可切换的核心记忆",manual=true,about=MemoryAbout.USER))
+            }
+            v.refreshProcessing()
+        }
+        openMemory(role)
+        ui.onNodeWithTag("memory-chip-1").performClick()
+        ui.waitUntil(10000){runCatching{ui.onNodeWithTag("memory-detail-core-chip").assertExists()}.isSuccess}
+        ui.onNodeWithText("☆ 设为核心").assertExists()
+        shot("memory-detail-plain")
+        ui.onNodeWithTag("memory-detail-core-chip").performClick()
+        ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="chip-1"}.core}}
+        ui.onNodeWithText("★ 已为核心").assertExists()
+        shot("memory-detail-core")
+        ui.onNodeWithTag("memory-detail-core-chip").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("core-demote-confirm").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("core-demote-confirm").performClick()
+        ui.waitUntil(10000){runBlocking{!repo.memories(role).first{it.id=="chip-1"}.core}}
+        ui.onNodeWithText("☆ 设为核心").assertExists()
+    }
+
+    @Test fun timelineLongPressTogglesCoreWithoutOpeningDetail(){
+        val v=app();val repo=v.processing;val role="redesign-long-press"
+        runBlocking{
+            repo.store.add(listOf(Friend(role,"合成按","合成数据")),false)
+            repo.tx{db->
+                repo.saveMemory(db,StoredMemory("press-1",role,MemoryCategory.STATE_FACT,"长按菜单切换核心的记忆",manual=true,about=MemoryAbout.USER))
+            }
+            v.refreshProcessing()
+        }
+        openMemory(role)
+        ui.onNodeWithTag("memory-press-1").performTouchInput { longClick() }
+        ui.waitUntil(5000){ui.onAllNodesWithText("☆ 设为核心").fetchSemanticsNodes().isNotEmpty()}
+        shot("memory-timeline-longpress")
+        // 长按只弹菜单，不触发短按进详情。
+        ui.onNodeWithTag("memory-timeline").assertExists()
+        ui.onNodeWithTag("memory-detail-core-chip").assertDoesNotExist()
+        ui.onNodeWithText("☆ 设为核心").performClick()
+        ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="press-1"}.core}}
+        ui.onNodeWithTag("memory-press-1").performTouchInput { longClick() }
+        ui.waitUntil(5000){ui.onAllNodesWithText("★ 改为普通记忆").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("★ 改为普通记忆").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("core-demote-confirm").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("core-demote-confirm").performClick()
+        ui.waitUntil(10000){runBlocking{!repo.memories(role).first{it.id=="press-1"}.core}}
+        ui.onNodeWithTag("memory-timeline").assertExists()
     }
 
     @Test fun memoryTabsLightShot(){

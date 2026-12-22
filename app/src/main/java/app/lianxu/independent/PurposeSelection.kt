@@ -37,7 +37,11 @@ import androidx.compose.ui.unit.dp
  * 分组沿用批准稿：聊天与陪伴四项一组，向量模型单列在「更多能力」。
  */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun PurposeSelection(state: ModelConfigState, only: ModelPurpose? = null) {
+@Composable internal fun PurposeSelection(state: ModelConfigState, only: ModelPurpose? = null,
+    onVisionChoiceStarted: ((String) -> VisionChoice?)? = null,
+    onVisionChoiceSaved: ((VisionChoice?, String) -> Unit)? = null,
+    onVisionChoiceFailed: ((VisionChoice?) -> Unit)? = null,
+    onAuxVisionDisabled: (() -> Unit)? = null) {
     var selecting by remember { mutableStateOf<ModelPurpose?>(null) }
     val groups = if (only != null) listOf(listOf(only)) else listOf(
         listOf(ModelPurpose.CHAT, ModelPurpose.MEMORY, ModelPurpose.REVIEW, ModelPurpose.RESEARCH),
@@ -49,7 +53,11 @@ import androidx.compose.ui.unit.dp
         if (only == ModelPurpose.AUX_VISION) {
             val action=remember { InkAction() }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)
-                .toggleable(state.auxiliaryVision,enabled=!state.busy,role=Role.Switch){action.change(it,state::changeAuxiliaryVision)}
+                .toggleable(state.auxiliaryVision,enabled=!state.busy,role=Role.Switch){
+                    val next=it
+                    if(!next)onAuxVisionDisabled?.invoke()
+                    action.change(next,state::changeAuxiliaryVision)
+                }
                 .testTag("auxiliary-vision-switch").padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 ToolIcon("eye")
                 Column(Modifier.weight(1f)){
@@ -73,7 +81,15 @@ import androidx.compose.ui.unit.dp
         val id = state.purposes[purpose].orEmpty()
         val options = purposeOptions(state.configs, purpose, id)
         val dark = Paper.luminance() < 0.5f
-        fun choose(next: String) { selecting = null; state.selectPurpose(purpose, next) }
+        fun choose(next: String) {
+            selecting = null
+            if (purpose == ModelPurpose.AUX_VISION) {
+                val choice = onVisionChoiceStarted?.invoke(next)
+                state.selectPurpose(purpose, next) { ok ->
+                    if (ok) onVisionChoiceSaved?.invoke(choice, next) else onVisionChoiceFailed?.invoke(choice)
+                }
+            } else state.selectPurpose(purpose, next)
+        }
         ModalBottomSheet(onDismissRequest = { selecting = null }, containerColor = Paper,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).testTag("purpose-sheet")) {

@@ -229,13 +229,13 @@ class ModelConfigState @JvmOverloads constructor(
         finally{if(version==requestVersion)testing=false}}
     }
     fun makeDefault(config:ModelConfig){if(busy)return;saving=true;viewModelScope.launch {try{withContext(Dispatchers.IO){vault.setDefault(config.id)};reload();message("已设为默认，没有发起网络请求。 ")}catch(_:Exception){message("默认配置保存失败。",true)}finally{saving=false}}}
-    fun selectPurpose(purpose:ModelPurpose,id:String){
-        if(busy)return;saving=true
+    fun selectPurpose(purpose:ModelPurpose,id:String,onResult:(Boolean)->Unit={}){
+        if(busy){onResult(false);return};saving=true
         viewModelScope.launch{
             var attempted=false;var confirmed=false
-            try{withContext(Dispatchers.IO){attempted=true;LocalStep.MODEL_PURPOSE.observe { vault.setPurpose(purpose,id) };confirmed=true};reload();message("用途选择已保存，没有发起网络请求。")}
-            catch(e:CancellationException){throw e}
-            catch(_:Exception){message(if(confirmed)"用途选择已保存，但状态刷新未完成。返回后可重新读取。"else if(attempted)"用途写入未确认，可能已改变。请返回核对或重试。"else"用途保存失败，请重试。",true)}finally{saving=false}
+            try{withContext(Dispatchers.IO){attempted=true;LocalStep.MODEL_PURPOSE.observe { vault.setPurpose(purpose,id) };confirmed=true};reload();message("用途选择已保存，没有发起网络请求。");onResult(true)}
+            catch(e:CancellationException){onResult(false);throw e}
+            catch(_:Exception){message(if(confirmed)"用途选择已保存，但状态刷新未完成。返回后可重新读取。"else if(attempted)"用途写入未确认，可能已改变。请返回核对或重试。"else"用途保存失败，请重试。",true);onResult(false)}finally{saving=false}
         }
     }
     fun delete(config:ModelConfig){if(busy)return;clearResult();saving=true;viewModelScope.launch {try{withContext(Dispatchers.IO){vault.delete(config.id)};statusStore.clearAll(config.id);reload();connections=connections-config.id;message("配置和关联密钥已删除。")}catch(_:Exception){message("删除未完成，请重试。",true)}finally{saving=false}}}

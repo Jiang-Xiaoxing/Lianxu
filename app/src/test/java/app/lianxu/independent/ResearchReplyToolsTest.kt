@@ -26,9 +26,11 @@ class ResearchReplyToolsTest {
         assertTrue(head.content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
         // 消息顺序、这一问、本轮时间与思考段都原样保留。
         assertEquals(built.messages.map { it.role }, cleaned.messages.map { it.role })
-        assertEquals("青桐书屋几点开门", cleaned.messages.single { it.role == "user" }.content)
-        assertTrue(cleaned.messages.last().turnContext)
-        assertEquals(1, cleaned.messages.count { it.turnContext })
+        val user=cleaned.messages.single { it.role == "user" }
+        assertEquals("青桐书屋几点开门", user.content.substring(user.sourcePrefix))
+        assertTrue(user.content.startsWith("[当前时间] "))
+        assertTrue(cleaned.messages.none { it.turnContext })
+        assertEquals(1, cleaned.messages.count { "[思考语言]" in it.content })
         // 清过再清不变，且和 forSend 的这两处结果一致。
         assertEquals(cleaned, CompanionPrompt.withCapabilities(cleaned, emptyList()))
         val sent = CompanionPrompt.forSend(built, emptyList())

@@ -274,10 +274,15 @@ internal object ResearchReply {
         return request.copy(messages = messages)
     }
 
-    fun minimal(block: String, input: String, outputLimit: Int, status: String = "") = TextChatRequest(
-        listOf(WireMessage("system", listOf(block, status).filter { it.isNotBlank() }.joinToString("\n")), WireMessage("user", input)),
-        outputLimit = outputLimit,
-    )
+    fun minimal(block: String, input: String, outputLimit: Int, status: String = "",
+                now: java.time.Instant = java.time.Instant.now(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): TextChatRequest {
+        val head = "[当前时间] ${ProactiveMaterial.currentTime(now, zone)}\n"
+        return TextChatRequest(
+            listOf(WireMessage("system", listOf(block, status).filter { it.isNotBlank() }.joinToString("\n")),
+                WireMessage("user", head + input, sourcePrefix = head.length)),
+            outputLimit = outputLimit,
+        )
+    }
 
     /** 按预算截短：先按比例估，再逐步收紧，保证结果真的落在预算内。 */
     private fun truncate(text: String, tokens: Int): String {
@@ -355,23 +360,27 @@ internal object ResearchReply {
      * 容量小到连人设加这一问都放不下时的保底：角色身份、要点、这一问一起按预算截短，
      * 每段都单独测过，加起来天然不超过 limit，不会再原样透传超预算请求。
      */
+    private fun timePrefix(now:java.time.Instant,zone:java.time.ZoneId)=
+        "[当前时间] ${ProactiveMaterial.currentTime(now,zone)}\n"
     private fun budgeted(
         persona: String,
         block: String,
         input: String,
-        tail: String,
         limit: Int,
         outputLimit: Int,
         status: String = "",
+        now: java.time.Instant = java.time.Instant.now(),
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
     ): TextChatRequest {
         val usable = (limit - 24).coerceAtLeast(48)
-        // 这一行状态先占住自己的位置，再按剩下预算分配，保证它不会被挤掉。
+        // 这一行状态与用户消息的时钟前缀先占住各自的位置，再按剩下预算分配，保证都不会被挤掉。
         val statusCost = if (status.isBlank()) 0 else ConservativeTokens.tokens(status) + 6
-        val pool = (usable - statusCost).coerceAtLeast(24)
-        val tailBudget = minOf(ConservativeTokens.tokens(tail), pool / 8)
+        val head = timePrefix(now, zone)
+        val headCost = ConservativeTokens.tokens(head)
+        val pool = (usable - statusCost - headCost).coerceAtLeast(24)
         var personaBudget = minOf(ConservativeTokens.tokens(persona), pool * 55 / 100)
         var blockBudget = minOf(ConservativeTokens.tokens(block), pool * 30 / 100)
-        var inputBudget = pool - personaBudget - blockBudget - tailBudget
+        var inputBudget = pool - personaBudget - blockBudget
         if (inputBudget < pool / 10) {
             val give = (pool / 10 - inputBudget).coerceAtMost(blockBudget).coerceAtLeast(0)
             blockBudget -= give
@@ -386,10 +395,7 @@ internal object ResearchReply {
             messages += WireMessage("system", text.joinToString("\n"))
         }
         messages += WireMessage("system", compactBlock(block, blockBudget))
-        messages += WireMessage("user", truncate(input, inputBudget))
-        if (tail.isNotBlank() && tailBudget >= 16) {
-            messages += WireMessage("system", truncate(tail, tailBudget), turnContext = true)
-        }
+        messages += WireMessage("user", head + truncate(input, inputBudget), sourcePrefix = head.length)
         return TextChatRequest(messages, outputLimit = outputLimit)
     }
 
@@ -407,6 +413,8 @@ internal object ResearchReply {
         outputLimit: Int,
         fallbackPersona: String = "",
         status: String = "",
+        now: java.time.Instant = java.time.Instant.now(),
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
         build: (List<Message>, List<PromptReference>) -> PromptBuild,
     ): TextChatRequest {
         val limit = AdaptiveContext.inputLimit(capacity, outputLimit)
@@ -418,9 +426,12 @@ internal object ResearchReply {
         while (true) {
             val attempt = build(history, refs)
             if (attempt is PromptBuild.Ready) {
-                lastReady = attempt.request
-                if (attempt.estimatedInputTokens + blockCost + statusCost <= limit)
+                // History now carries absolute anchors plus the current user's clock prefix.
+                val attemptCost = maxOf(attempt.estimatedInputTokens,
+                    attempt.request.messages.sumOf { ConservativeTokens.tokens(it.content) })
+                if (attemptCost + blockCost + statusCost <= limit)
                     return banner(insert(attempt.request, block), status)
+                lastReady = attempt.request
             }
             val trimmed = withoutOldestRound(history)
             if (trimmed.size < history.size) {
@@ -434,13 +445,12 @@ internal object ResearchReply {
             }
             val ready = lastReady
             if (ready != null) {
-                val tail = ready.messages.lastOrNull { it.role == "system" && it.turnContext }?.content.orEmpty()
                 val persona = ready.messages.firstOrNull { it.role == "system" }?.content.orEmpty()
-                return budgeted(persona, block, input, tail, limit, outputLimit, status)
+                return budgeted(persona, block, input, limit, outputLimit, status, now, zone)
             }
             return if (fallbackPersona.isNotBlank()) {
-                budgeted(fallbackPersona, block, input, "", limit, outputLimit, status)
-            } else minimal(block, input, outputLimit, status)
+                budgeted(fallbackPersona, block, input, limit, outputLimit, status, now, zone)
+            } else minimal(block, input, outputLimit, status, now, zone)
         }
     }
 }

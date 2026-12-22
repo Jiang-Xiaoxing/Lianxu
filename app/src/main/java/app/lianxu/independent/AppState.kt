@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /** One live draft and its submission receipt survive an Activity rebuild together. */
 internal class ChatDraftState(text:String="",version:Long=0){
@@ -28,6 +29,9 @@ internal class ChatDraftState(text:String="",version:Long=0){
     val persistedVersion=mutableLongStateOf(-1)
     val submittedAt=mutableLongStateOf(0)
 }
+
+/** Origin token + choice generation captured when a vision-model option is chosen. */
+internal data class VisionChoice(val token:AppState.VisionAutoToken,val generation:Int)
 
 class AppState @JvmOverloads constructor(application: Application, client:TextChatClient=AppServices.createTextClient(),vaultNamespace:String=AppServices.vaultNamespace) : AndroidViewModel(application) {
     private val vaultNamespaceKey=vaultNamespace
@@ -532,7 +536,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val chatPreview get()=runner.previews[activeId]
     val busy get()=saving||chatSending
     val chatInputAvailable get()=!saving
-    internal fun replyShown(role:String,turn:String,attempt:Int,count:Int,ordered:Boolean)=runner.acknowledge(role,turn,attempt,count,ordered)
+    internal fun replyShown(role:String,turn:String,attempt:Int,count:Int,ordered:Boolean,responseGen:Int=-1)=runner.acknowledge(role,turn,attempt,count,ordered,responseGen)
     fun stopReply(role:String)=runner.stop(role)
     private val generator=OriginalRoleGenerator(diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
     private val gate = SearchGate()
@@ -738,6 +742,119 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal suspend fun reviewNow(role:String)=replyAccounting.reviewNow(role)
     private suspend fun recoverProcessing(){memory.recover();ReplyAccountingScheduler.recover(store)}
     fun foreground(){if(ready)viewModelScope.launch{runCatching{companion.checkContinuity(CompanionRuntime.owner);settleCompanion();reload();recoverProcessing()}}}
+    /** One-shot permission/return token for the missing-vision-model setup flow. */
+    internal class VisionAutoToken(val role: String) {
+        var session: Long = 0L
+        var choiceStarted: Boolean = false
+        var choiceDone: Boolean = false
+        var pendingId: String? = null
+        var selectedId: String? = null
+        var choiceGen: Int = 0
+        var resolved = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        private val state = AtomicInteger(PENDING)
+        val invalidated: Boolean get() = state.get() == CANCELLED
+        val committed: Boolean get() = state.get() == COMMITTED
+        fun cancel(): Boolean {
+            val cancelled = state.compareAndSet(PENDING, CANCELLED)
+            resolved.complete(false)
+            return cancelled
+        }
+        fun claimCommit(): Boolean = state.compareAndSet(PENDING, COMMITTED)
+        companion object { const val PENDING = 0; const val COMMITTED = 1; const val CANCELLED = 2 }
+    }
+    private var visionAuto: VisionAutoToken? = null
+    @Volatile private var awaitingVision: VisionAutoToken? = null
+    private var toolboxImageSession: Long = 0L
+    internal fun beginVisionAutoEnable(role: String): VisionAutoToken {
+        invalidateVisionTokens()
+        return VisionAutoToken(role).also {
+            it.session = 0L
+            visionAuto = it
+        }
+    }
+    private fun activeVisionToken(): VisionAutoToken? = awaitingVision ?: visionAuto
+    private fun invalidateVisionTokens() {
+        visionAuto?.cancel()
+        awaitingVision?.cancel()
+        visionAuto = null
+        awaitingVision = null
+    }
+    internal fun visionPageToken(role: String): VisionAutoToken? =
+        visionAuto?.takeIf { it.role == role && !it.invalidated && it.session != 0L && it.session == toolboxImageSession }
+    internal fun visionChoiceStarted(token: VisionAutoToken, id: String): VisionChoice? {
+        if (token !== visionAuto || token.invalidated || token.session == 0L || token.session != toolboxImageSession) return null
+        token.choiceGen++
+        token.choiceStarted = true
+        token.pendingId = id
+        token.choiceDone = false
+        token.selectedId = null
+        token.resolved = kotlinx.coroutines.CompletableDeferred()
+        return VisionChoice(token, token.choiceGen)
+    }
+    internal fun visionChoiceSaved(choice: VisionChoice?, id: String) {
+        val token = choice?.token ?: return
+        if (token !== activeVisionToken() || token.invalidated || choice.generation != token.choiceGen || token.pendingId != id) return
+        if (id.isBlank()) {
+            token.cancel()
+            return
+        }
+        token.selectedId = id
+        token.choiceDone = true
+        token.resolved.complete(true)
+    }
+    internal fun visionChoiceFailed(choice: VisionChoice?) {
+        val token = choice?.token ?: return
+        if (token !== activeVisionToken() || token.invalidated || choice.generation != token.choiceGen) return
+        token.cancel()
+    }
+    internal fun cancelVisionAuto() {
+        invalidateVisionTokens()
+    }
+    private fun returnFromVisionSetup(role: String) {
+        val token = visionAuto?.takeIf { it.role == role && !it.invalidated && it.session == toolboxImageSession }
+        visionAuto = null
+        open("chat", role)
+        goingBack = true
+        if (token == null) return
+        // Immediate return with no in-flight or completed pick never enables anything.
+        if (!token.choiceStarted && !token.choiceDone) {
+            token.cancel()
+            return
+        }
+        awaitingVision = token
+        viewModelScope.launch {
+            var ok = false
+            try {
+                val chosen = try {
+                    withTimeoutOrNull(15_000L) { token.resolved.await() } ?: false
+                } catch (e: CancellationException) {
+                    throw e
+                }
+                val stillWaiting = awaitingVision === token && !token.invalidated && page == "chat" && activeId == token.role
+                if (!chosen || !stillWaiting || token.selectedId.isNullOrBlank()) return@launch
+                val selected = token.selectedId!!
+                val credential = withContext(Dispatchers.IO) { runCatching { modelAccess.credential(ModelPurpose.AUX_VISION) }.getOrNull() }
+                val valid = credential != null && credential.config.id == selected && credential.key.isNotBlank()
+                if (!valid || awaitingVision !== token || token.invalidated || page != "chat" || activeId != token.role) return@launch
+                ok = try {
+                    withContext(Dispatchers.IO) {
+                        AppMutationGate.read {
+                            ChatImages.setEnabledIf(store.writableDatabase, true) {
+                                awaitingVision === token && page == "chat" && activeId == token.role && token.claimCommit()
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            } finally {
+                if (awaitingVision === token) awaitingVision = null
+            }
+            if (ok && !token.invalidated && page == "chat" && activeId == token.role) refreshProcessing()
+        }
+    }
     internal var modelsReturnChatId by mutableStateOf<String?>(null); private set
     internal var modelsTargetConfigId by mutableStateOf<String?>(null); private set
     internal var modelsTargetPurpose by mutableStateOf<ModelPurpose?>(null); private set
@@ -763,6 +880,14 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         // with itself (which turns back navigation into a loop).
         if (this.page == page && activeId == id &&
             page in setOf("detail", "role-voice", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
+        if (page == "toolbox-image") {
+            val pending = visionAuto?.takeIf { it.session == 0L && it.role == id && !it.invalidated }
+            visionAuto?.takeIf { it !== pending }?.cancel()
+            awaitingVision?.cancel()
+            awaitingVision = null
+            toolboxImageSession++
+            if (pending != null) pending.session = toolboxImageSession else visionAuto = null
+        } else invalidateVisionTokens()
         val previous = this.page
         if (this.page == "chat" && (page != "chat" || activeId != id)) leaveChat(activeId)
         if (this.page == "role-card" && page != "role-card") roleCardSummarizer.cancel()
@@ -845,7 +970,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             return
         }
         if (page == "toolbox-stickers" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
-        if (page == "toolbox-image" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
+        if (page == "toolbox-image" && activeId.isNotBlank()) { returnFromVisionSetup(activeId); return }
         if (page == "chat" && memoryChatReturnRole != null && memoryChatReturnRole == activeId) {
             val role = activeId
             val returnPage = memoryChatReturnProcessingReturn

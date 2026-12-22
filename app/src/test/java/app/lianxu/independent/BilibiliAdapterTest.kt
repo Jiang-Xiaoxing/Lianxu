@@ -86,9 +86,10 @@ class BilibiliAdapterTest {
         assertFalse("无公开字幕" in info.excerpt)
         server.enqueue(response(html()))
         val row=adapter.query("bilibili_get_video_subtitles",id).single()
-        assertTrue(row.excerpt.startsWith("仅标题与简介（无公开字幕）"))
-        assertTrue(row.excerpt.contains("本次匿名页面") && row.excerpt.contains("公开简介"))
-        assertFalse("未检查是否提供字幕" in row.excerpt)
+        assertTrue(row.excerpt.startsWith("仅标题与简介（本次未读到字幕）"))
+        assertTrue(row.excerpt.contains("当前为免登录匿名访问") && row.excerpt.contains("无法读取需要登录的 B 站字幕"))
+        assertTrue(row.excerpt.contains("公开简介"))
+        assertFalse("无公开字幕" in row.excerpt);assertFalse("未检查是否提供字幕" in row.excerpt)
     }
 
     @Test fun availablePublicTrackYieldsOnlyCaptionText() = runBlocking {

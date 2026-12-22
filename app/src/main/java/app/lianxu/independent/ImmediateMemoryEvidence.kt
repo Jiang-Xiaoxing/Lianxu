@@ -6,32 +6,38 @@ import org.json.JSONObject
 internal object ImmediateMemoryEvidence {
     fun base(old:StoredMemory?,proposed:StoredMemory?,alreadyResolved:Boolean=false):StoredMemory?=
         if(alreadyResolved)old?:throw ProcessingRejected("SOURCE_CHANGED")else proposed?:old
-    fun visible(proof:MemoryEvidence,messages:List<WireMessage>,current:Boolean=false)=messages.any{m->
-        fun matches(body:String)=if(current&&m.sourceMessageId.isEmpty())body==proof.snapshot
-            else m.sourceMessageId==proof.source.turnId.toString()&&m.sourcePrefix in 0..body.length&&body.substring(m.sourcePrefix)==proof.snapshot
-        // Match literal user text first. The short suffix is no longer sent, but old queued
-        // requests may still carry it, so only the current message may be matched without it.
-        m.role=="user"&&(matches(m.content)||current&&matches(m.content.removeSuffix("\n\n"+CompanionPrompt.THINKING_REMINDER)))
+    fun visible(proof:MemoryEvidence,messages:List<WireMessage>,current:Boolean=false):Boolean {
+        val lastUser=messages.indexOfLast{it.role=="user"}
+        return messages.withIndex().any{(index,m)->
+            if(m.role!="user")return@any false
+            val body=m.content
+            if(m.sourcePrefix !in 0..body.length)return@any false
+            val text=body.substring(m.sourcePrefix)
+            fun matches(value:String)=value==proof.snapshot||(current&&value.removeSuffix("\n\n"+CompanionPrompt.THINKING_REMINDER)==proof.snapshot)
+            if(m.sourceMessageId.isNotEmpty())m.sourceMessageId==proof.source.turnId.toString()&&matches(text)
+            else current&&index==lastUser&&matches(text)
+        }
     }
+    private fun usable(proof:MemoryEvidence?):MemoryEvidence?=proof?.takeIf{it.snapshot.isNotBlank()}
     fun aliases(current:MemoryEvidence,history:List<MemoryEvidence>,messages:List<WireMessage>):Map<String,MemoryEvidence> = buildMap{
-        if(visible(current,messages,true))put("S1",current)
-        history.filter{it.side=="user"&&it.source.characterId==current.source.characterId&&it.source.turnId!=current.source.turnId&&visible(it,messages)}
+        if(current.snapshot.isNotBlank()&&visible(current,messages,true))put("S1",current)
+        history.filter{it.side=="user"&&it.snapshot.isNotBlank()&&it.source.characterId==current.source.characterId&&it.source.turnId!=current.source.turnId&&visible(it,messages)}
             .distinctBy{it.source}.forEachIndexed{index,proof->put("S${index+2}",proof)}
     }
     fun matchByQuote(quote:String,available:Map<String,MemoryEvidence>):MemoryEvidence? {
         if(quote.isBlank())return null
-        available["S1"]?.takeIf{quote in it.snapshot}?.let{return it}
-        return available.asSequence().filter{(alias,proof)->alias!="S1" && quote in proof.snapshot}
+        usable(available["S1"])?.takeIf{quote in it.snapshot}?.let{return it}
+        return available.asSequence().filter{(alias,proof)->alias!="S1" && usable(proof)!=null && quote in proof.snapshot}
             .map{it.value}.maxByOrNull{it.source.turnId}
     }
     fun select(args:JSONObject,available:Map<String,MemoryEvidence>):MemoryEvidence {
         val e=args.optJSONArray("evidence")
         val quote=args.opt("quote") as? String
         if(!args.has("evidence") || e?.length()==0)
-            return quote?.let{matchByQuote(it,available)} ?: available["S1"] ?: throw ProcessingRejected("EVIDENCE")
+            return quote?.let{matchByQuote(it,available)} ?: usable(available["S1"]) ?: throw ProcessingRejected("EVIDENCE")
         rejectUnless(e?.length()==1,"EVIDENCE")
         val alias=e!!.opt(0) as? String?:throw ProcessingRejected("EVIDENCE")
-        val selected=available[alias]?:throw ProcessingRejected("EVIDENCE")
+        val selected=usable(available[alias])?:throw ProcessingRejected("EVIDENCE")
         if(alias=="S1" && !quote.isNullOrBlank() && quote !in selected.snapshot)
             return matchByQuote(quote,available) ?: selected
         return selected

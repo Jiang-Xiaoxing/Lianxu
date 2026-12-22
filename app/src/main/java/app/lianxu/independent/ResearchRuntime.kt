@@ -49,18 +49,24 @@ internal suspend fun researchReplyRequest(
     val (rawRecent, recentVoiceNotes) = ChatLedger(store).completedWithVoiceNotes(friend.id, omittingSource = userMessageId)
     val recent = ResearchReply.stripMedia(rawRecent)
     val outputLimit = ModelTokenPolicy.researchOutputLimit(config, finalReply = true)
+    // Freeze one clock for the whole turn so the current-user time head and budgeted fallback agree.
+    val now = java.time.Instant.now()
+    val zone = java.time.ZoneId.systemDefault()
     return ResearchReply.fit(
         // 这一轮手上只有表达方式的工具；资料以这次实际查到的为准。
         ResearchReply.withStepNote(block), input, recent, references, config.contextTokens, outputLimit,
         fallbackPersona = CompanionPrompt.profile(friend, prompts, persona),
         // 这次查资料的真实结果跟在人设后，随预算先保住；材料与检索词留在背景区。
         status = status,
+        now = now,
+        zone = zone,
     ) { history, refs ->
         val built = CompanionPrompt.build(
             friend, prompts, history, input, refs, emptyList(),
             capacity = config.contextTokens, outputLimit = outputLimit,
             recentLimit = rules.recentRounds, relatedLimit = rules.relatedCount,
             persona = persona, adaptive = rules.adaptiveContext,
+            now = now, zone = zone,
             currentMessageId = userMessageId,
             recentVoiceNotes = recentVoiceNotes,
         )
@@ -395,9 +401,46 @@ internal object ResearchRuntime {
         val target=targets(store).firstOrNull{it.id==task.backend} ?: error("资料来源已关闭")
         val source=AppServices.researchSource?.takeIf { it.id==target.id }
         val helper=access.researchCredential()?.takeIf{stamp(it.stamp,target)==task.stamp.substringBefore(BROWSER_PERMIT)} ?: error("查资料模型未配置或已变化")
-        var currentStamp=task.stamp
+        val primary=access.credential(ModelPurpose.CHAT) ?: error("聊天模型不可用")
+        ExecuteSession(store,vault,tasks,access,id,task,target,source,helper,allowBrowser,primary).run()
+    }
+
+    private class ExecuteSession(
+        private val store:Store, private val vault:ModelVault, private val tasks:ResearchTasks, private val access:ModelAccess,
+        private val id:String, private val task:ResearchTask, private val target:ResearchTarget, private val source:ResearchSource?,
+        private val helper:ModelCredential, private val allowBrowser:Boolean, private val primary:ModelCredential
+    ) {
+        private val client=AppServices.createTextClient()
+        private val retry=ResearchRetry()
+        private val registry=ToolRegistry(store)
+        private val pageReader=registry.targets().firstOrNull{it.id=="read"}
+        private val multi=task.backend=="search" && pageReader!=null && target.acceptsQuery
+        private val database=store.databaseName
+        private val plan=planOf(id)
+        private val queryTerms=linkedSetOf<String>()
+        private val readTitles=linkedSetOf<String>()
+        private val reusedTitles=linkedSetOf<String>()
+        private val opened=mutableSetOf<String>()
+        private val failedPages=mutableSetOf<String>()
+        private val evidence=ResearchEvidence.decode(task.evidence).toMutableList()
+        private val resumedTitles=evidence.map{it.title.ifBlank{it.url}}
+        private var currentStamp=task.stamp
+        private var spent=task.steps
+        private var unreadReason:String?=null
+        private var searchedFresh=false
+        private var choosingAlternative=false
+        private var triedAlternative=false
+        private var pool:List<ResearchEvidence> = evidence.toList()
+        private var original=""
+        private var terms:List<String> = emptyList()
+        private var reused=false
+        private var initialQuery=task.question
+        private var localReading:ReadingBlock?=null
+        private var progress=ResearchProgress()
+        private var analysis=""
+        private var freshAfterReview:ResearchEvidence?=null
+
         fun current()=validStamp(store,access,task.backend,currentStamp)
-        var spent=task.steps
         fun callsLeft()=ResearchTasks.budgetOf(task)-spent
         suspend fun debit(follow:Boolean=false) {
             check(current()){"查资料模型已变化"}
@@ -405,7 +448,6 @@ internal object ResearchRuntime {
             spent++
             refresh(store,vault)
         }
-        val client=AppServices.createTextClient()
         suspend fun model(credential:ModelCredential,guide:String,input:String,images:List<WireImage> = emptyList(),searchReview:Boolean=false):String {
             check(current() && tasks.canSend(task)){"模型配置已变化"}
             val request=researchModelRequest(credential.config,guide,input,images,searchReview)
@@ -435,21 +477,6 @@ internal object ResearchRuntime {
             check(access.current(purpose,receiver.stamp) && route==ChatImages.routeStamp(store.readableDatabase))
             return observation.take(1200)
         }
-        val retry = ResearchRetry()
-        val registry = ToolRegistry(store)
-        val pageReader = registry.targets().firstOrNull{it.id=="read"}
-        /** 既能搜、又能打开原文时走多网页流程；只能读单页的工具保持原来的单轮。 */
-        val multi = task.backend=="search" && pageReader != null && target.acceptsQuery
-        var unreadReason:String?=null
-        // 这轮真正发生过的查询事实：检索词、有没有新查、读到哪几篇、复用还是空结果。
-        // 只在这里按实际执行路径记，不从网页内容或模型说法里推断。
-        val queryTerms=linkedSetOf<String>()
-        var searchedFresh=false
-        val readTitles=linkedSetOf<String>()
-        val reusedTitles=linkedSetOf<String>()
-        val database=store.databaseName
-        val plan=planOf(id)
-        val primary=access.credential(ModelPurpose.CHAT) ?: error("聊天模型不可用")
         /**
          * 交给主模型的原文上限：按本次聊天模型真实上下文与正常输出预留算，
          * 普通文章给得下就给全，长文才落到页段。
@@ -472,7 +499,6 @@ internal object ResearchRuntime {
             stamp=task.stamp.substringBefore(BROWSER_PERMIT),
             taskId=id,
         )
-        var localReading:ReadingBlock?=null
         suspend fun render(url:String):ResearchEvidence {
             val grant=task.stamp.substringAfter(BROWSER_PERMIT,"")
             if (grant.isEmpty()) throw BrowserReadUnavailable("这个网页需要动态加载，本次查询未开启按需浏览器。")
@@ -498,33 +524,41 @@ internal object ResearchRuntime {
                 emptyList()
             }
         }
+        suspend fun mark(next:ResearchProgress) {
+            progress=next
+            if(multi && tasks.record(id,next,::current)) refresh(store,vault)
+        }
+        suspend fun started(stage:ResearchStage,detail:String="",count:Int=0,source:String="")=
+            mark(progress.start(ResearchAction(stage,detail.take(60),count,0,source.take(60))))
+        suspend fun settled(detail:String?=null,count:Int=-1)=mark(progress.finish(detail,count))
+        suspend fun dropped()=mark(progress.abandon())
 
-        try {
-            withTimeout(360_000){
-                var progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress()
-                suspend fun mark(next:ResearchProgress) {
-                    progress=next
-                    if(multi && tasks.record(id,next,::current)) refresh(store,vault)
-                }
-                suspend fun started(stage:ResearchStage,detail:String="",count:Int=0,source:String="")=
-                    mark(progress.start(ResearchAction(stage,detail.take(60),count,0,source.take(60))))
-                suspend fun settled(detail:String?=null,count:Int=-1)=mark(progress.finish(detail,count))
-                suspend fun dropped()=mark(progress.abandon())
-                val opened=mutableSetOf<String>()
-                val failedPages=mutableSetOf<String>()
-                var choosingAlternative=false
-                var triedAlternative=false
-                val evidence=ResearchEvidence.decode(task.evidence).toMutableList()
-                // 这条任务上次中断前已经拿到的候选：这轮接着同一问继续，材料标明是恢复来的。
-                val resumedTitles=evidence.map{it.title.ifBlank{it.url}}
-                // 这一批的全部候选（卡片仍旧只留三条），整理步从这里挑要打开的原文。
-                var pool:List<ResearchEvidence> = evidence.toList()
-                evidence.forEach{opened+=it.url}
-                val original=checkNotNull(tasks.originalQuestion(task)){"查询已取消"}
-                val queryWords = if(task.backend=="read") emptyList() else ResearchArticle.terms(task.question)
-                val terms=(plan.keywords + queryWords + ResearchArticle.terms(original.replace(Regex("""https?://\S+""")," "))).distinct()
-                var reused=false
-                var initialQuery=task.question
+        suspend fun run() {
+            try {
+                withTimeout(360_000){ runTimed() }
+            } catch (e: ResearchConnectionFailure) {
+                handleOffline()
+            }
+        }
+
+        private suspend fun runTimed() {
+            progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress()
+            // 这条任务上次中断前已经拿到的候选：这轮接着同一问继续，材料标明是恢复来的。
+            evidence.forEach{opened+=it.url}
+            val original=checkNotNull(tasks.originalQuestion(task)){"查询已取消"}
+            this.original=original
+            val queryWords = if(task.backend=="read") emptyList() else ResearchArticle.terms(task.question)
+            terms=(plan.keywords + queryWords + ResearchArticle.terms(original.replace(Regex("""https?://\S+""")," "))).distinct()
+            seedPool()
+            reviewAndRead()
+            if(progress.pages>0 && failedPages.isNotEmpty() && evidence.any{it.url !in failedPages} &&
+                evidence.removeAll{it.url in failedPages}) check(tasks.saveEvidence(id,evidence,::current))
+            // 文字够用就先看文字；文字确实不够、这次又还有余项时，按需看一张公开配图。
+            observePublicImage()
+            finishPrimaryReply()
+        }
+
+        private suspend fun seedPool() {
                 if(evidence.isEmpty()) {
                     // 同一话题里的追问先在手机内存里翻：不重新搜索，也不重取网页。
                     // 对方明说要重查、要多家对照或最新进展时，按它给的检索词重新去查，不拿手上的旧材料顶替；
@@ -633,6 +667,9 @@ internal object ResearchRuntime {
                         settled(count=first.size)
                     }
                 }
+        }
+
+        private suspend fun reviewAndRead() {
                 // 每次检索最多五条，筛选时保留各轮候选。来源卡仍旧只留三条。
                 val candidateIntro="候选（可以挑一篇、几篇，也可以换词补搜）："
                 fun label(i:Int, item:ResearchEvidence)="\n${i+1}. ${item.title.take(80)} ${item.url} "
@@ -684,7 +721,6 @@ internal object ResearchRuntime {
                     }
                     return changed
                 }
-                var freshAfterReview:ResearchEvidence?=null
                 // 同一份正文只算读过一次：重定向回来的同一页、重复候选都不再加数。
                 val counted=mutableSetOf<String>()
                 check(callsLeft()>0){STEP_UNAVAILABLE}
@@ -701,7 +737,6 @@ internal object ResearchRuntime {
                 fun queryKey(query:String)=query.trim().lowercase().replace(Regex("""\s+""")," ")
                 val searched=mutableSetOf(queryKey(initialQuery))
                 var pendingPool:List<ResearchEvidence>?=null
-                var analysis:String
                 var round=0
                 while(true){
                     round++
@@ -754,7 +789,7 @@ internal object ResearchRuntime {
                             val site=runCatching{PublicWeb.url(url).host}.getOrNull().orEmpty()
                             started(ResearchStage.READ,pool.firstOrNull{it.url==url}?.title.orEmpty(),progress.pages+1,site)
                             // 单篇打不开就当这篇没看过，后面几篇照读。
-                            val more=try { read(url,pageReader).firstOrNull() } catch(cancel:CancellationException){ throw cancel } catch(_:Exception){ null }
+                            val more=try { read(url,pageReader!!).firstOrNull() } catch(cancel:CancellationException){ throw cancel } catch(_:Exception){ null }
                             val body=ResearchArticle.normalize(more?.body.orEmpty())
                             if(more!=null && body.isNotBlank() && more.url !in opened && counted.add(body)){
                                 opened+=more.url
@@ -846,9 +881,9 @@ internal object ResearchRuntime {
                         break
                     }
                 }
-                if(progress.pages>0 && failedPages.isNotEmpty() && evidence.any{it.url !in failedPages} &&
-                    evidence.removeAll{it.url in failedPages}) check(tasks.saveEvidence(id,evidence,::current))
-                // 文字够用就先看文字；文字确实不够、这次又还有余项时，按需看一张公开配图。
+        }
+
+        private suspend fun observePublicImage() {
                 if(callsLeft()>=2) {
                     val route=ChatImages.routeStamp(store.readableDatabase)
                     val purpose=if(ChatImages.enabled(store.readableDatabase))ModelPurpose.AUX_VISION else ModelPurpose.CHAT
@@ -880,6 +915,9 @@ internal object ResearchRuntime {
                         }
                     }
                 }
+        }
+
+        private suspend fun finishPrimaryReply() {
                 debit()
                 val friend=store.friends().firstOrNull{it.id==task.role} ?: error("角色已移除")
                 val prompts=RolePromptStore.decode(store.preference(RolePromptStore.key(friend.id),""))
@@ -923,8 +961,9 @@ internal object ResearchRuntime {
                 if(multi) dropped()
                 check(access.current(ModelPurpose.CHAT,primary.stamp) && current()){"模型配置已变化"}
                 check(tasks.finishReply(id,"ready",reply,evidence,::current)){"模型配置已变化"}
-            }
-        } catch (e: ResearchConnectionFailure) {
+        }
+
+        private suspend fun handleOffline() {
             // An offline tool does not imply an offline conversation. Ask the primary exactly once.
             val primary = access.credential(ModelPurpose.CHAT)
             val friend = store.friends().firstOrNull { it.id == task.role }
@@ -960,8 +999,6 @@ internal object ResearchRuntime {
         target:ResearchTarget,plan:ResearchReadPlan?,binding:InlineResearchBinding?=null,current:()->Boolean):ResearchInlineResult {
         val tasks=ResearchTasks(store)
         val access=ModelAccess(vault)
-        val client=AppServices.createTextClient()
-        val database=store.databaseName
         fun blank(status:String,id:String="")=ResearchInlineResult(id,target.id,"",query,asked,status)
         if(target !in targets(store))return blank("unavailable")
         if(binding!=null&&(!binding.current()||binding.credential==null))return blank("unavailable")
@@ -971,9 +1008,84 @@ internal object ResearchRuntime {
             catch(_:Exception){ return blank(if(targets(store).none{it.id==target.id}) "unavailable" else "stopped") }
             ?: return blank("stopped")
         val task=tasks.one(id) ?: return blank("stopped",id)
-        var currentStamp=stamp
+        val session=InlineSession(store,vault,turn,asked,query,target,plan,binding,current,tasks,access,id,task,stamp,task.steps)
+        // 同轮查询挂一个子协程做可取消的任务：cancel/setEnabled/revoked 取消它只中断
+        // 这次查询挂起的读与等待，不会把整轮 runLoop 一起杀掉。用户停聊天时外层协程已先
+        // 被取消，下面的 ensureActive 会接着抛，轮次直接中断且不再发未显示的新答案。
+        return try {
+            supervisorScope {
+                val child=async {
+                    withTimeout(180_000){ session.runTimed() }
+                }
+                sourceJobs[id]=child
+                try { child.await() } finally { sourceJobs.remove(id,child) }
+            }
+        } catch(cancel:CancellationException) {
+            // 外层聊天被停止时这里直接抛：中断整轮且不再发未显示的新答案。
+            currentCoroutineContext().ensureActive()
+            // 走到这里说明外层仍活跃：只是来源被禁/被撤或单调取消，按 stopped 交回模型。
+            ResearchInlineResult(id,target.id,session.currentStamp,query,asked,"stopped",
+                progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress(),
+                steps=runCatching{tasks.one(id)?.steps}.getOrNull()?:session.spent,revision=task.revision)
+        } catch(e:ResearchConnectionFailure) {
+            ResearchInlineResult(id,target.id,session.currentStamp,query,asked,"offline",
+                progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress(),
+                steps=runCatching{tasks.one(id)?.steps}.getOrNull()?:session.spent,revision=task.revision)
+        } catch(e:Exception) {
+            val status=when(e.message){
+                STEP_UNAVAILABLE,"查询已取消"->"stopped"
+                "查资料模型已变化","模型配置已变化","资料来源已关闭"->"unavailable"
+                else->if(e is BrowserPageClosed) "stopped" else "offline"
+            }
+            ResearchInlineResult(id,target.id,session.currentStamp,query,asked,status,
+                progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress(),
+                steps=runCatching{tasks.one(id)?.steps}.getOrNull()?:session.spent,revision=task.revision)
+        }
+    }
+
+    private class InlineSession(
+        private val store:Store, private val vault:ModelVault, private val turn:ChatTurn, private val asked:String, private val query:String,
+        private val target:ResearchTarget, private val plan:ResearchReadPlan?, private val binding:InlineResearchBinding?, private val current:()->Boolean,
+        private val tasks:ResearchTasks, private val access:ModelAccess, private val id:String, private val task:ResearchTask,
+        startStamp:String, startSpent:Int
+    ) {
+        private val client=AppServices.createTextClient()
+        private val database=store.databaseName
+        private val retry=ResearchRetry()
+        private val registry=ToolRegistry(store)
+        private val source=AppServices.researchSource?.takeIf { it.id==target.id }
+        private val pageReader=registry.targets().firstOrNull{it.id=="read"}
+        private val multi=target.id=="search" && pageReader!=null && target.acceptsQuery
+        var currentStamp=startStamp
+        var spent=startSpent
+        private var unreadReason:String?=null
+        private var progress=ResearchProgress()
+        private val evidence=ResearchEvidence.decode(task.evidence).toMutableList()
+        // 同一行可能被本轮另一次调用先用过：行里旧证据是别人的，这次只拿自己真正查到的说话。
+        // 同一问重试（行里记的正是这一问）才把旧候选当自己人，继续接着看。
+        private val ownUrls=linkedSetOf<String>()
+        // Every tool invocation starts with its own empty candidate pool; prior calls' evidence never seeds it.
+        private val poolAll=mutableListOf<ResearchEvidence>()
+        private val resumedTitles=emptyList<String>()
+        private val original=asked.ifBlank { query }
+        private val queryWords:List<String> = if(target.id=="read") emptyList() else ResearchArticle.terms(query)
+        private val terms:List<String> = (plan?.keywords.orEmpty()+queryWords+ResearchArticle.terms(original.replace(Regex("""https?://\S+""")," "))).distinct()
+        private var primary:ModelCredential?=null
+        private val registered=linkedMapOf<String,ResearchMaterial>()
+        private var reused=false
+        private val reusedTitles=linkedSetOf<String>()
+        private val readTitles=linkedSetOf<String>()
+        private val failedPages=linkedSetOf<String>()
+        private val queryTerms=linkedSetOf<String>()
+        private var searchedFresh=false
+        private val fresh=plan?.fresh==true
+        private val freshSearch=fresh || ((ResearchDepot.refresh.containsMatchIn(original) ||
+            contrast.containsMatchIn(original)) && plan?.local != true)
+        private var localReading:ReadingBlock?=null
+        private var analysis=""
+        private var freshAfterReview:ResearchEvidence?=null
+
         fun valid()=current()&&if(binding!=null)validBoundStamp(store,binding,target.id,currentStamp)else validStamp(store,access,target.id,currentStamp)
-        var spent=task.steps
         fun callsLeft()=ResearchTasks.INLINE_CALLS-spent
         suspend fun debit(follow:Boolean=false) {
             check(valid()){"查资料模型已变化"}
@@ -989,12 +1101,35 @@ internal object ResearchRuntime {
             if(result !is TextChatResult.Success || result.text.isBlank() || result.text.length>cap)error("资料整理未完成")
             return result.text
         }
-        val retry=ResearchRetry()
-        val registry=ToolRegistry(store)
-        val source=AppServices.researchSource?.takeIf { it.id==target.id }
-        val pageReader=registry.targets().firstOrNull{it.id=="read"}
-        val multi=target.id=="search" && pageReader!=null && target.acceptsQuery
-        var unreadReason:String?=null
+        fun materialBudget():Int {
+            val primaryConfig=primary?.config ?: return 4_000
+            val limit=AdaptiveContext.inputLimit(primaryConfig.contextTokens,ModelTokenPolicy.researchOutputLimit(primaryConfig,finalReply=true))
+            return ResearchReading.charsFor((limit/3).coerceIn(400,24_000))
+        }
+        fun usable(material:ResearchMaterial)=
+            ResearchTasks.enabled(store.readableDatabase,material.backend) &&
+                (material.stamp.isEmpty() || material.stamp==currentStamp.substringBefore(BROWSER_PERMIT)) &&
+                ResearchTasks.materialValid(store.readableDatabase,turn.friendId,material.sourceId,material.revision)
+        /** 这一问自己留下的材料，和更早的提问里可复用的材料。跨轮复用只认已成功完成、
+         * 仍可见的原任务资料，避免拿到半截或已失效的内容。 */
+        fun borrow(material:ResearchMaterial)=
+            usable(material) && ((material.taskId==id && material.question==query) ||
+                (material.sourceId<task.source &&
+                    ResearchTasks.materialReady(store.readableDatabase,material.taskId)))
+        suspend fun retain(items:List<ResearchEvidence>)=ResearchDepot.register(
+            database,turn.friendId,target.id,task.source,task.revision,query,
+            items.filter{it.body.isNotBlank() && it.layer!="搜索结果"},
+            stamp=currentStamp.substringBefore(BROWSER_PERMIT),taskId=id,
+        ).also{list->list.forEach{registered[it.id]=it}}
+        suspend fun mark(next:ResearchProgress) {
+            progress=next
+            tasks.record(id,next,::valid)
+            runCatching{ refresh(store,vault) }
+        }
+        suspend fun started(stage:ResearchStage,detail:String="",count:Int=0,site:String="")=
+            mark(progress.start(ResearchAction(stage,detail.take(60),count,0,site.take(60))))
+        suspend fun settled(detail:String?=null,count:Int=-1)=mark(progress.finish(detail,count))
+        suspend fun dropped()=mark(progress.abandon())
         suspend fun render(url:String):ResearchEvidence {
             val grant=currentStamp.substringAfter(BROWSER_PERMIT,"")
             if(grant.isEmpty())throw BrowserReadUnavailable("这个网页需要动态加载，本次查询没有开启按需浏览器。")
@@ -1017,65 +1152,16 @@ internal object ResearchRuntime {
             unreadReason=unavailable.message
             emptyList()
         }
-        // 同轮查询挂一个子协程做可取消的任务：cancel/setEnabled/revoked 取消它只中断
-        // 这次查询挂起的读与等待，不会把整轮 runLoop 一起杀掉。用户停聊天时外层协程已先
-        // 被取消，下面的 ensureActive 会接着抛，轮次直接中断且不再发未显示的新答案。
-        return try {
-            supervisorScope {
-                val child=async {
-                    withTimeout(180_000){
-                var progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress()
-                suspend fun mark(next:ResearchProgress) {
-                    progress=next
-                    tasks.record(id,next,::valid)
-                    runCatching{ refresh(store,vault) }
-                }
-                suspend fun started(stage:ResearchStage,detail:String="",count:Int=0,site:String="")=
-                    mark(progress.start(ResearchAction(stage,detail.take(60),count,0,site.take(60))))
-                suspend fun settled(detail:String?=null,count:Int=-1)=mark(progress.finish(detail,count))
-                suspend fun dropped()=mark(progress.abandon())
-                val evidence=ResearchEvidence.decode(task.evidence).toMutableList()
-                // 同一行可能被本轮另一次调用先用过：行里旧证据是别人的，这次只拿自己真正查到的说话。
-                // 同一问重试（行里记的正是这一问）才把旧候选当自己人，继续接着看。
-                val ownUrls=linkedSetOf<String>()
-                // Every tool invocation starts with its own empty candidate pool; prior calls' evidence never seeds it.
-                val poolAll=mutableListOf<ResearchEvidence>()
-                val resumedTitles=emptyList<String>()
-                val original=asked.ifBlank { query }
-                val queryWords=if(target.id=="read") emptyList() else ResearchArticle.terms(query)
-                val terms=(plan?.keywords.orEmpty()+queryWords+ResearchArticle.terms(original.replace(Regex("""https?://\S+""")," "))).distinct()
-                val primary=access.credential(ModelPurpose.CHAT)
-                fun materialBudget():Int {
-                    val primaryConfig=primary?.config ?: return 4_000
-                    val limit=AdaptiveContext.inputLimit(primaryConfig.contextTokens,ModelTokenPolicy.researchOutputLimit(primaryConfig,finalReply=true))
-                    return ResearchReading.charsFor((limit/3).coerceIn(400,24_000))
-                }
-                fun usable(material:ResearchMaterial)=
-                    ResearchTasks.enabled(store.readableDatabase,material.backend) &&
-                        (material.stamp.isEmpty() || material.stamp==currentStamp.substringBefore(BROWSER_PERMIT)) &&
-                        ResearchTasks.materialValid(store.readableDatabase,turn.friendId,material.sourceId,material.revision)
-                /** 这一问自己留下的材料，和更早的提问里可复用的材料。跨轮复用只认已成功完成、
-                 * 仍可见的原任务资料，避免拿到半截或已失效的内容。 */
-                fun borrow(material:ResearchMaterial)=
-                    usable(material) && ((material.taskId==id && material.question==query) ||
-                        (material.sourceId<task.source &&
-                            ResearchTasks.materialReady(store.readableDatabase,material.taskId)))
-                val registered=linkedMapOf<String,ResearchMaterial>()
-                suspend fun retain(items:List<ResearchEvidence>)=ResearchDepot.register(
-                    database,turn.friendId,target.id,task.source,task.revision,query,
-                    items.filter{it.body.isNotBlank() && it.layer!="搜索结果"},
-                    stamp=currentStamp.substringBefore(BROWSER_PERMIT),taskId=id,
-                ).also{list->list.forEach{registered[it.id]=it}}
-                var reused=false
-                val reusedTitles=linkedSetOf<String>()
-                val readTitles=linkedSetOf<String>()
-                val failedPages=linkedSetOf<String>()
-                val queryTerms=linkedSetOf<String>()
-                var searchedFresh=false
-                val fresh=plan?.fresh==true
-                val freshSearch=fresh || ((ResearchDepot.refresh.containsMatchIn(original) ||
-                    contrast.containsMatchIn(original)) && plan?.local != true)
-                var localReading:ReadingBlock?=null
+
+        suspend fun runTimed():ResearchInlineResult {
+            progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress()
+            primary=access.credential(ModelPurpose.CHAT)
+            preparePool()
+            reviewAndReadInline()
+            return finishInline()
+        }
+
+        private suspend fun preparePool() {
                 val wanted=if(fresh)null else plan?.material?.let{ ResearchDepot.find(database,turn.friendId,it)?.takeIf(::usable)
                     // 点名要某份资料时，若问法和原文不同，仍须核对这份资料答的是用户原问题。
                     ?.takeIf{ !multi || original==query || ResearchDepot.canAnswer(it,original) } }
@@ -1153,13 +1239,15 @@ internal object ResearchRuntime {
                         if(!target.acceptsQuery)readTitles+=first.map{it.title.ifBlank{it.url}}
                     }
                 }
+        }
+
+        private suspend fun reviewAndReadInline() {
                 // 需要读原文、补搜时，用查资料模型挑页和提炼要点，不把整页网页塞给主模型。
                 val helper=if(binding!=null)binding.credential?.let{ModelCredential(it.config,it.key,binding.token)}
                     else access.researchCredential()?.takeIf{stamp(it.stamp,target)==currentStamp.substringBefore(BROWSER_PERMIT)}
                 // 每次调用只使用自己拿到的候选池；上一问的证据绝不回退给这一问。
                 val pool=poolAll.distinctBy{it.url}
                 // 点开核对过的那一页，摘要里还没有：和历史路径一样，把它补进要点，回复者才能看见带层标记的正文摘录。
-                var freshAfterReview:ResearchEvidence?=null
                 // 检索目标即使没开读原文，也走一次整理：判断够用、追查或点名读哪篇；插件与直读目标沿旧路。
                 if(target.id=="search" && target.acceptsQuery && helper!=null && pool.isNotEmpty() && localReading==null && callsLeft()>1) {
                     debit()
@@ -1239,6 +1327,9 @@ internal object ResearchRuntime {
                         }
                     }
                 }
+        }
+
+        private suspend fun finishInline():ResearchInlineResult {
                 // 最终回复也记一步：把这轮真正查到的东西装成回给主模型的材料，与历史路径一致。
                 debit()
                 if(progress.running!=null)dropped()
@@ -1272,7 +1363,7 @@ internal object ResearchRuntime {
                     ownEvidence.isNotEmpty()||points.isNotEmpty()||!reading.isEmpty -> "ok"
                     else -> "empty"
                 }
-                ResearchInlineResult(
+                return ResearchInlineResult(
                     task=id,backend=target.id,stamp=currentStamp,question=query,asked=original,status=status,
                     queries=queryTerms.toList(),fresh=searchedFresh,reused=reused,resumed=queryFacts.resumed.isNotEmpty(),
                     sources=ownEvidence.map{ResearchInlineSource(it.title.ifBlank{it.url},it.url,it.excerpt,it.layer.ifBlank{
@@ -1281,31 +1372,6 @@ internal object ResearchRuntime {
                     failedPages=failedPages.toList(),progress=progress,steps=tasks.one(id)?.steps?:spent,
                     evidence=ownEvidence.toList(),material=block,revision=task.revision,
                 )
-                    }
-                }
-                sourceJobs[id]=child
-                try { child.await() } finally { sourceJobs.remove(id,child) }
-            }
-        } catch(cancel:CancellationException) {
-            // 外层聊天被停止时这里直接抛：中断整轮且不再发未显示的新答案。
-            currentCoroutineContext().ensureActive()
-            // 走到这里说明外层仍活跃：只是来源被禁/被撤或单调取消，按 stopped 交回模型。
-            ResearchInlineResult(id,target.id,currentStamp,query,asked,"stopped",
-                progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress(),
-                steps=runCatching{tasks.one(id)?.steps}.getOrNull()?:spent,revision=task.revision)
-        } catch(e:ResearchConnectionFailure) {
-            ResearchInlineResult(id,target.id,currentStamp,query,asked,"offline",
-                progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress(),
-                steps=runCatching{tasks.one(id)?.steps}.getOrNull()?:spent,revision=task.revision)
-        } catch(e:Exception) {
-            val status=when(e.message){
-                STEP_UNAVAILABLE,"查询已取消"->"stopped"
-                "查资料模型已变化","模型配置已变化","资料来源已关闭"->"unavailable"
-                else->if(e is BrowserPageClosed) "stopped" else "offline"
-            }
-            ResearchInlineResult(id,target.id,currentStamp,query,asked,status,
-                progress=ResearchJournal.read(store.readableDatabase,id) ?: ResearchProgress(),
-                steps=runCatching{tasks.one(id)?.steps}.getOrNull()?:spent,revision=task.revision)
         }
     }
 

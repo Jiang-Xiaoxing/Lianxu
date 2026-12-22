@@ -42,18 +42,20 @@ class GoTimeReferenceRealUiTest {
             check(config.providerId=="opencode-go"&&config.modelId=="deepseek-v4.1-flash"&&config.baseUrl=="https://opencode.ai/inference/go/openai/v1")
             val row=JSONObject().put("stream",event!=null)
             synchronized(lock){rows.add(row)}
-            val history=request.messages.filter{it.sourceMessageId.isNotEmpty()}
+            val current=request.messages.last{it.role=="user"}
+            val history=request.messages.filter{it.sourceMessageId.isNotEmpty()&&it!==current}
             val store=Store(context,shared.database)
             try {
                 val originals=store.messagesFor(friendId).associateBy{it.id.toString()}
                 history.forEach{check(it.sourcePrefix==0&&originals.getValue(it.sourceMessageId).text==it.content)}
+                check(originals.getValue(current.sourceMessageId).text==current.content.substring(current.sourcePrefix))
             }finally{store.close()}
-            val time=request.messages.single{it.turnContext}
-            check(time==request.messages.last()&&time.role=="system")
-            check(request.messages.last().content.contains(CompanionPrompt.thinkingLanguage("明溪")))
-            check(!request.messages.last{it.role=="user"}.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
+            check(request.messages.none{it.turnContext||it.thinkingContext})
+            check(current.content.startsWith("[当前时间] "))
+            check(request.messages.first().content.contains(CompanionPrompt.thinkingLanguage("明溪")))
+            check(!current.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
             check(request.messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()}==1)
-            val clock=checkNotNull(Regex("时间] [^\\n]*?([0-9]{2}:[0-9]{2})").find(time.content)).groupValues[1]
+            val clock=checkNotNull(Regex("时间] [^\\n]*?([0-9]{2}:[0-9]{2})").find(current.content)).groupValues[1]
             synchronized(lock){row.put("currentTimeFromPrompt",clock).put("input",request.latestUserText()).put("rawHistoryChecked",true).put("thinkingReminderChecked",true).put("toolContinuation",request.messages.any{it.role=="tool"})}
             val real=HttpsTextChatClient(HttpsConnectionFactory{url->
                 check(url.toExternalForm()=="https://opencode.ai/inference/go/openai/v1/chat/completions")

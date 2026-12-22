@@ -13,7 +13,8 @@ class ChatTimeFooterTest {
         val recent=previous?.let{listOf(Message(1,"a",raw,true,it.toEpochMilli()),Message(2,"a","好的",false,it.toEpochMilli()))}.orEmpty()
         return CompanionPrompt.build(Friend("a","合成","测试"),RolePrompts(),recent,raw,now=at,zone=tz) as PromptBuild.Ready
     }
-    private fun tail(previous:Instant?)=build(previous).request.messages.single{it.turnContext}.content
+    private fun current(previous:Instant?)=build(previous).request.messages.last{it.role=="user"}
+    private fun tail(previous:Instant?)=current(previous).content.substringBefore('\n')
     @Test fun shortGapsAreOmitted(){
         for(ms in listOf(0L,1L,59_999L,3_599_999L))assertFalse(tail(now.minusMillis(ms)).contains("距上条"))
     }
@@ -26,26 +27,26 @@ class ChatTimeFooterTest {
     @Test fun fullDateWeekdayAndYearSurviveTheYearBoundary(){
         val at=Instant.parse("2026-12-31T16:05:00Z")
         val m=build(Instant.parse("2026-12-30T16:05:00Z"),at).request.messages
-        val reference=m.single{it.turnContext}
-        assertEquals("system",reference.role)
-        assertTrue(reference.content.contains("2027年1月1日 星期五 00:05"))
+        val reference=m.last{it.role=="user"}
+        assertTrue(reference.content.startsWith("[当前时间] 2027年1月1日 星期五 00:05"))
         assertTrue(reference.content.contains("约 1 天"))
         assertFalse(reference.content.contains("第1条（对方）：昨天 00:05"))
+        assertEquals(raw,reference.content.substring(reference.sourcePrefix))
         assertEquals(raw,m.first{it.sourceMessageId=="1"}.content)
         assertEquals(0,m.first{it.sourceMessageId=="1"}.sourcePrefix)
         assertFalse(reference.content.contains("+08:00"))
         val reply=m.first{it.sourceMessageId=="2"}
         assertEquals("assistant",reply.role);assertEquals("好的",reply.content);assertEquals(0,reply.sourcePrefix)
         assertFalse(reference.content.contains("第2条（我）：昨天 00:05"))
-        assertTrue(m.last().turnContext)
+        assertTrue(m.none{it.turnContext||it.thinkingContext})
     }
     @Test fun footerAndHistoryUseTheSameExplicitTimezone(){
         for((tz,date,previousLabel) in listOf(Triple(ZoneId.of("Asia/Shanghai"),"2027年1月1日 星期五 08:05","[今天 07:55]"),Triple(ZoneId.of("America/Los_Angeles"),"2026年12月31日 星期四 16:05","[今天 15:55]"))){
             val m=build(now.minusSeconds(600),tz=tz).request.messages
-            val reference=m.single{it.turnContext}
-            assertEquals("system",reference.role)
-            assertTrue(reference.content.contains(date));assertFalse(reference.content.contains("距上条"))
+            val reference=m.last{it.role=="user"}
+            assertTrue(reference.content.contains("[当前时间] $date"));assertFalse(reference.content.contains("距上条"))
             assertFalse(reference.content.contains("第1条（对方）：${previousLabel.removeSurrounding("[","]")}"))
+            assertEquals(raw,reference.content.substring(reference.sourcePrefix))
             assertEquals(raw,m.first{it.sourceMessageId=="1"}.content)
             assertEquals(0,m.first{it.sourceMessageId=="1"}.sourcePrefix)
         }
@@ -62,9 +63,11 @@ class ChatTimeFooterTest {
     }
     @Test fun exactAppointmentAndUserWordsStayUntouched(){
         val m=build(now.minusSeconds(259200)).request.messages
-        assertEquals(raw,m.last{it.role=="user"}.content)
+        val user=m.last{it.role=="user"}
+        assertEquals(raw,user.content.substring(user.sourcePrefix))
         val previous=m.first{it.sourceMessageId=="1"}
         assertEquals(raw,previous.content.substring(previous.sourcePrefix))
-        assertEquals(1,m.count{it.turnContext});assertTrue(m.none{it.thinkingContext});assertTrue(m.last().turnContext)
+        assertTrue(m.none{it.turnContext||it.thinkingContext})
+        assertTrue(user.content.startsWith("[当前时间] 2027年1月1日 星期五 08:05"))
     }
 }

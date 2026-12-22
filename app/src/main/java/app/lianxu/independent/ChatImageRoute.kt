@@ -202,17 +202,22 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         val refs=baseRequest.messages.flatMap{it.imageRefs}.distinct().filter{!auxiliary||(it !in cached&&it !in observations)}
         if(auxiliary&&refs.isNotEmpty())auxAttempted=true
         suspend fun sendObserved():T {
-            val messages=buildList {
-                for(message in baseRequest.messages){
-                    if(message.imageRefs.isEmpty()){add(message);continue}
-                    add(message.copy(imageRefs=emptyList(),content=message.content.ifBlank{"[用户发送图片或视频，无附文；模型观察另列，非用户原话]"}))
+            // Auxiliary observations live in each user message's program-owned prefix, so the
+            // current turn still ends with a user message and drop(sourcePrefix) stays the raw user text.
+            val messages=baseRequest.messages.map{message->
+                if(message.imageRefs.isEmpty())return@map message
+                val raw=message.content.drop(message.sourcePrefix.coerceIn(0,message.content.length))
+                val prefix=buildString {
+                    append(message.content.take(message.sourcePrefix.coerceIn(0,message.content.length)))
+                    if(raw.isBlank())append("[用户发送图片或视频，无附文；模型观察另列，非用户原话]\n")
                     for(ref in message.imageRefs.distinct()){
                         val prior=cached[ref]
                         val text=prior?.text?:observations.getValue(ref).text
                         val kind=if(VideoPolicy.isVideo(ref.mime))"视频" else "图片"
-                        add(WireMessage("system","[辅助模型${kind}观察，非用户原话；来源消息${ref.messageId}；原件/保存文件SHA256 ${ref.hash}；问题消息${prior?.question?.turnId?:turn.userMessageId}]\n$text"))
+                        append("[辅助模型${kind}观察，非用户原话；来源消息${ref.messageId}；原件/保存文件SHA256 ${ref.hash}；问题消息${prior?.question?.turnId?:turn.userMessageId}]\n$text\n")
                     }
                 }
+                message.copy(imageRefs=emptyList(),content=prefix+raw,sourcePrefix=prefix.length)
             }
             val ready=baseRequest.copy(messages=messages)
             LocalStep.REQUEST_CAPACITY.observe(turn, reportSuccess = false) {

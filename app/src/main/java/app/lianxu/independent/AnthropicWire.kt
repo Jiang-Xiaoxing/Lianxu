@@ -152,17 +152,8 @@ internal object AnthropicWire {
     private fun conversation(messages: List<WireMessage>): Pair<String, List<Row>> {
         val leading = messages.takeWhile { it.role == "system" }
         val rest = messages.drop(leading.size).toMutableList()
-        // CompanionPrompt.forSend moves turnContext after tool results on OpenAI routes; on Anthropic
-        // anchor it back to the triggering user turn so the prefix before signed thinking stays identical.
-        if (rest.size >= 3 && rest.last().role == "system" && rest.last().turnContext) {
-            val lastUser = rest.indexOfLast { it.role == "user" }
-            if (lastUser in 0 until rest.lastIndex - 1 &&
-                rest.subList(lastUser + 1, rest.lastIndex).any { it.role == "tool" || (it.role == "assistant" && it.toolCalls.isNotEmpty()) }
-            ) {
-                val tail = rest.removeAt(rest.lastIndex)
-                rest.add(lastUser + 1, tail)
-            }
-        }
+        // CompanionPrompt.forSend keeps the turnContext tail on OpenAI routes; on Anthropic
+        // the signed thinking turn stays in place and the current user message keeps its time head.
         val rows = mutableListOf<Row>()
         for (m in rest) {
             val role = if (m.role == "assistant") "assistant" else "user"

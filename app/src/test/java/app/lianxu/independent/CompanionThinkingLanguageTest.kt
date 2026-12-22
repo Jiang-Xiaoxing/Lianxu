@@ -4,51 +4,55 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CompanionThinkingLanguageTest {
-    @Test fun defaultOrBlankUsesTheApprovedBodyOnceInTheFooter() {
+    @Test fun defaultOrBlankUsesTheApprovedBodyOnceInTheOpening() {
         val expected = "心里想事情全程用简体中文，直接站在你自己的性格、情绪和当下心境里顺着想，想到{{user}}就按平时习惯的方式叫；想清楚直接开口说给{{user}}听。"
         assertEquals(expected,CompanionPrompt.DEFAULT_THINKING_BODY)
         for (raw in listOf("", " \n\t")) {
             val sent = assemble(raw)
             assertEquals(expected.replace("{{user}}","小星"),thinkingBody(sent))
-            assertEquals("你好",sent.messages.single { it.role=="user" }.content)
+            assertEquals("你好",sent.messages.single { it.role=="user" }.content.substring(sent.messages.single { it.role=="user" }.sourcePrefix))
+            assertTrue(sent.messages.first().content.contains("[思考语言]"))
             assertFalse("默认思考段不留未展开的占位符",thinkingBody(sent).contains("{{"))
         }
     }
 
-    @Test fun customReplacesDefaultInTheFooterAndKeepsEvidenceAndBoundaries() {
+    @Test fun customReplacesDefaultInTheOpeningAndKeepsEvidenceAndBoundaries() {
         val custom = "按 {{char}} 的习惯想，称呼 {{user}}。"
         val sent = assemble(custom)
         assertEquals("按 林间 的习惯想，称呼 小星。",thinkingBody(sent))
         assertFalse(sent.messages.any{CompanionPrompt.DEFAULT_THINKING_BODY in it.content})
-        assertEquals("你好",sent.messages.single { it.role=="user" }.content)
+        val user=sent.messages.single { it.role=="user" }
+        assertEquals("你好",user.content.substring(user.sourcePrefix))
         assertTrue(sent.messages.first().content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
         val proof = MemoryEvidence(SourceRef("test",7,1),"user","你好","你好",0,"UTC")
         assertTrue(ImmediateMemoryEvidence.visible(proof,sent.messages,true))
         assertTrue(ImmediateMemoryEvidence.visible(proof,assemble("").messages,true))
         val next = CompanionPrompt.forSend(sent.copy(messages=sent.messages+WireMessage("assistant","继续")),emptyList())
-        assertEquals("你好",next.messages.single { it.role=="user" }.content)
-        assertEquals(sent.messages.last(),next.messages.last())
+        val nextUser=next.messages.single { it.role=="user" }
+        assertEquals("你好",nextUser.content.substring(nextUser.sourcePrefix))
+        assertEquals(sent.messages.first(),next.messages.first())
         assertEquals(thinkingBody(sent),thinkingBody(next))
         assertEquals(custom,RolePromptStore.decode(RolePromptStore.encode(RolePrompts(thinkingPrompt=custom))).thinkingPrompt)
     }
 
-    @Test fun toolContinuationKeepsTheFooterAndOnlyTheLatestTime() {
+    @Test fun toolContinuationKeepsTheOpeningThinkingAndTheUserTimeHead() {
         val original=assemble("")
-        val time=original.messages.single{it.turnContext}
+        val user=original.messages.single{it.role=="user"}
         val call=ChatToolCall("synthetic-call","agent_history_search","{}")
-        val polluted=original.copy(messages=original.messages.dropLast(1)+listOf(
-            WireMessage("system","旧时间",turnContext=true),
-            WireMessage("system","旧思考",thinkingContext=true),
-            time,
+        val continued=original.copy(messages=original.messages+listOf(
             WireMessage("assistant","",listOf(call)),
             WireMessage("tool","纯虚构结果",toolCallId=call.id,name=call.name)
         ))
-        val sent=CompanionPrompt.forSend(polluted,emptyList())
-        assertEquals(time,sent.messages.last());assertEquals(original.messages.first(),sent.messages.first())
-        assertFalse(sent.messages.any{it.content=="旧时间"||it.content=="旧思考"})
-        assertEquals(1,sent.messages.count{it.turnContext||it.thinkingContext})
+        val sent=CompanionPrompt.forSend(continued,emptyList())
+        assertEquals(original.messages.first(),sent.messages.first())
+        assertEquals(user,sent.messages.single{it.role=="user"})
+        assertTrue(user.content.startsWith("[当前时间] "))
+        assertEquals("你好",user.content.substring(user.sourcePrefix))
+        assertEquals(1,sent.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
+        assertTrue(sent.messages.first().content.contains(CompanionPrompt.thinkingLanguage("林间","小星")))
         assertEquals(sent.messages.indexOfFirst{it.role=="assistant"}+1,sent.messages.indexOfFirst{it.role=="tool"})
         assertEquals("纯虚构结果",sent.messages.single{it.role=="tool"}.content)
+        assertEquals("tool",sent.messages.last().role)
     }
 
     @Test fun internalRequestWithoutTurnContextIsNotInjected() {
@@ -67,9 +71,8 @@ class CompanionThinkingLanguageTest {
         val messages=request.messages
         assertEquals("system",messages.first().role)
         assertEquals(1,messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()})
-        assertTrue(messages.none{it.thinkingContext})
-        assertEquals(messages.single{it.turnContext},messages.last())
-        return messages.last().content.substringAfter("[思考语言]\n","")
+        assertTrue(messages.none{it.thinkingContext||it.turnContext})
+        return messages.first().content.substringAfter("[思考语言]\n","").substringBefore('\n')
     }
 
     @Test fun languageAndMemoryRangesRemainValid() {
@@ -79,7 +82,9 @@ class CompanionThinkingLanguageTest {
                 RolePrompts(),emptyList(),"你好",refs) as PromptBuild.Ready).request
             val header=request.messages.first().content
             val language=CompanionPrompt.thinkingLanguage("林间","旅人")
-            assertTrue(request.messages.last().content.endsWith(language))
+            assertTrue(header.contains(language))
+            assertTrue(request.messages.last().role=="user")
+            assertTrue(request.messages.none{it.turnContext||it.thinkingContext})
             assertFalse(language.contains('【'));assertFalse(language.contains('】'))
             val memory=CompanionPrompt.REMEMBERING_GUIDANCE
             assertEquals(!remembered,request.messages.drop(1).any{CompanionPrompt.REMEMBERING_EMPTY in it.content})

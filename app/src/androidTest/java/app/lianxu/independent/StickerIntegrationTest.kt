@@ -1793,4 +1793,536 @@ class StickerIntegrationTest {
         assertEquals(input,repo.memories(role.id).single().text)
         assertEquals("",turn.toolActivities.single{it.tool=="agent_memory_update"}.before)
     }
+
+    @Test fun failedParameterWritesThenEmptySuccessAndStickerRewriteKeepNoDraftOrBefore() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val rewritten="好的，我重新记好了。"
+        val failed1=writeCall("找不到的引文").copy(id="write-1")
+        val failed2=writeCall("还是找不到").copy(id="write-2")
+        val valid=writeCall(input).copy(id="write-3")
+        val sticker=stickerCall("final",text=rewritten)
+        var requests=0
+        val turn=parallelReply(repo,input){request->
+            when(++requests){
+                1->{
+                    assertTrue(request.tools.map(::toolNameOf).contains("agent_memory_update"))
+                    TextChatResult.Success("先记一下。",listOf(failed1))
+                }
+                2->{
+                    val result=toolResults(request,listOf(failed1)).single()
+                    assertFalse(result.getBoolean("success"))
+                    assertEquals("USER_EVIDENCE",result.getString("error"))
+                    TextChatResult.Success("还在记。",listOf(failed2))
+                }
+                3->{
+                    val result=toolResults(request,listOf(failed2)).single()
+                    assertFalse(result.getBoolean("success"))
+                    assertEquals("USER_EVIDENCE",result.getString("error"))
+                    TextChatResult.Success("",listOf(valid))
+                }
+                4->{
+                    val result=toolResults(request,listOf(valid)).single()
+                    assertEquals("staged_until_reply_commit",result.getString("status"))
+                    assertTrue(request.tools.map(::toolNameOf).contains(SendSticker.NAME))
+                    TextChatResult.Success("",listOf(sticker))
+                }
+                else->error("unexpected reply request $requests")
+            }
+        }
+        assertEquals(4,requests)
+        assertEquals(TurnState.COMPLETED,turn.state)
+        assertStickerReply(turn,entry,rewritten,1)
+        assertEquals(input,repo.memories(role.id).single().text)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed","failed","success"),writes.map{it.state})
+        assertTrue(writes.all{it.before==""})
+        assertEquals(listOf(ChatToolActivity.PARAM_ERROR_WRITE,ChatToolActivity.PARAM_ERROR_WRITE),writes.filter{it.state=="failed"}.map{it.operation})
+        assertEquals(rewritten,store.messagesFor(role.id).single{!it.mine}.text)
+    }
+
+    @Test fun lockedShownPrefixSurvivesFailedWriteRetryAndFinalizesWithTailOnce() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val first="刚才那件事我记下了。"
+        val second="还有别的也可以告诉我。"
+        val prose="$first\n\n$second"
+        val bad=writeCall("找不到的引文").copy(id="write-bad")
+        val good=writeCall(input).copy(id="write-good")
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        onEvent(TextStreamEvent.Content(first+"\n\n"))
+                        withContext(Dispatchers.Main){
+                            val preview=runner.previews.getValue(role.id)
+                            check(preview.bubbles==listOf(first))
+                            runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                        }
+                        withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                        TextChatResult.Success(prose,listOf(bad))
+                    }
+                    2->{
+                        val result=toolResults(request,listOf(bad)).single()
+                        assertFalse(result.getBoolean("success"))
+                        assertEquals("USER_EVIDENCE",result.getString("error"))
+                        TextChatResult.Success(prose,listOf(good))
+                    }
+                    else->error("unexpected reply request $requests")
+                }
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(2,requests)
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val saved=store.messagesFor(role.id).single{!it.mine}
+        assertEquals(prose,saved.text)
+        assertEquals(listOf(first,second),ChatBubbleSegments.split(saved.text))
+        assertEquals(input,repo.memories(role.id).single().text)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed","success"),writes.map{it.state})
+        assertTrue(writes.all{it.before==""})
+    }
+
+    @Test fun lockedShownPrefixSurvivesEmptyBadWriteHopAndFinalizesTailOnce() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val first="刚才那件事我记下了。"
+        val second="还有别的也可以告诉我。"
+        val prose="$first\n\n$second"
+        val bad1=writeCall("找不到的引文").copy(id="write-bad-1")
+        val bad2=writeCall("还是找不到").copy(id="write-bad-2")
+        val good=writeCall(input).copy(id="write-good")
+        vault.save(config.copy(streamReplies=true),"synthetic-key-only")
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val observed=mutableListOf<List<String>>()
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        onEvent(TextStreamEvent.Content(first+"\n\n"))
+                        withContext(Dispatchers.Main){
+                            val preview=runner.previews.getValue(role.id)
+                            check(preview.bubbles==listOf(first))
+                            observed+=preview.bubbles
+                            runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                        }
+                        withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                        TextChatResult.Success(prose,listOf(bad1))
+                    }
+                    2->{
+                        val result=toolResults(request,listOf(bad1)).single()
+                        assertFalse(result.getBoolean("success"));assertEquals("USER_EVIDENCE",result.getString("error"))
+                        withContext(Dispatchers.Main){runner.previews[role.id]?.bubbles?.let{observed+=it}}
+                        TextChatResult.Success("",listOf(bad2))
+                    }
+                    3->{
+                        val result=toolResults(request,listOf(bad2)).single()
+                        assertFalse(result.getBoolean("success"));assertEquals("USER_EVIDENCE",result.getString("error"))
+                        withContext(Dispatchers.Main){runner.previews[role.id]?.bubbles?.let{observed+=it}}
+                        TextChatResult.Success("",listOf(good))
+                    }
+                    else->error("unexpected reply request $requests")
+                }
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(3,requests)
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val saved=store.messagesFor(role.id).single{!it.mine}
+        assertEquals(prose,saved.text)
+        assertEquals(listOf(first,second),ChatBubbleSegments.split(saved.text))
+        assertTrue("every observed retry frame keeps the confirmed prefix once",observed.isNotEmpty()&&observed.all{it==listOf(first)})
+        assertEquals(input,repo.memories(role.id).single().text)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed","failed","success"),writes.map{it.state})
+        assertTrue(writes.all{it.before==""})
+        Store(app,dbName).use { reopened->
+            val again=reopened.messagesFor(role.id).single{!it.mine}
+            assertEquals(prose,again.text)
+            assertEquals(listOf(first,second),ChatBubbleSegments.split(again.text))
+        }
+    }
+
+    @Test fun lockedShownPrefixThenPlainNoToolAnswerDeduplicatesConfirmedPrefixOnce() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val first="刚才那件事我记下了。"
+        val second="还有别的也可以告诉我。"
+        val prose="$first\n\n$second"
+        val bad=writeCall("找不到的引文").copy(id="write-bad")
+        vault.save(config.copy(streamReplies=true),"synthetic-key-only")
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val observed=mutableListOf<List<String>>()
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        onEvent(TextStreamEvent.Content(first+"\n\n"))
+                        withContext(Dispatchers.Main){
+                            val preview=runner.previews.getValue(role.id)
+                            check(preview.bubbles==listOf(first))
+                            observed+=preview.bubbles
+                            runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                        }
+                        withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                        TextChatResult.Success(prose,listOf(bad))
+                    }
+                    2->{
+                        val result=toolResults(request,listOf(bad)).single()
+                        assertFalse(result.getBoolean("success"));assertEquals("USER_EVIDENCE",result.getString("error"))
+                        // The plain final answer streams the same original words into the silent gate.
+                        onEvent(TextStreamEvent.Content(prose))
+                        withContext(Dispatchers.Main){runner.previews[role.id]?.bubbles?.let{observed+=it}}
+                        TextChatResult.Success(prose)
+                    }
+                    else->error("unexpected reply request $requests")
+                }
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(2,requests)
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val saved=store.messagesFor(role.id).single{!it.mine}
+        assertEquals(prose,saved.text)
+        assertEquals(listOf(first,second),ChatBubbleSegments.split(saved.text))
+        assertTrue("plain retry frames never duplicate the confirmed prefix",observed.isNotEmpty()&&observed.all{it==listOf(first)})
+        assertTrue(repo.memories(role.id).isEmpty())
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed"),writes.map{it.state})
+        assertEquals("",writes.single().before)
+        Store(app,dbName).use { reopened->
+            val again=reopened.messagesFor(role.id).single{!it.mine}
+            assertEquals(prose,again.text)
+            assertEquals(listOf(first,second),ChatBubbleSegments.split(again.text))
+        }
+    }
+
+    @Test fun pureMediaTurnRejectsMissingQuoteMemoryWriteAndStillCommitsReply() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val writeNoQuote=ChatToolCall("write-no-quote","agent_memory_update",JSONObject()
+            .put("op","add").put("category","STATE_FACT").put("about","USER").put("content","用户发来一个表情").toString())
+        var requests=0
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        assertTrue(request.tools.map(::toolNameOf).contains("agent_memory_update"))
+                        TextChatResult.Success("我看看。",listOf(writeNoQuote))
+                    }
+                    2->{
+                        val result=toolResults(request,listOf(writeNoQuote)).single()
+                        assertFalse(result.getBoolean("success"))
+                        assertEquals("EVIDENCE",result.getString("error"))
+                        TextChatResult.Success("只是看到你的表情啦。")
+                    }
+                    else->error("unexpected reply request $requests")
+                }
+            }
+        }
+        val runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.sendSticker(role.id,snap(entry)))}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(2,requests)
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val saved=store.messagesFor(role.id).single{!it.mine}
+        assertEquals("只是看到你的表情啦。",saved.text)
+        assertTrue(repo.memories(role.id).isEmpty())
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed"),writes.map{it.state})
+        assertEquals("",writes.single().before)
+    }
+
+    @Test fun deferredStickerWithSuccessfulSilentWriteEarlyStopKeepsOrderedLayout() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        suspend fun runCase(stream:Boolean,input:String,prose:String,follow:Boolean,stickerId:String):ChatTurn {
+            vault.save(config.copy(streamReplies=stream),"synthetic-key-only")
+            val write=writeCall(input).copy(id="write-$stickerId")
+            val deferred=stickerCall(id=stickerId,text=null)
+            var requests=0
+            lateinit var runner:ConversationRunner
+            val wireBody=if(follow) prose+"\n\n[[lx-followup:60]]" else prose
+            val transport=object:TextChatClient {
+                suspend fun answer(request:TextChatRequest,emit:(suspend(TextStreamEvent)->Unit)?):TextChatResult =
+                    when(++requests){
+                        1->{
+                            assertTrue(request.tools.map(::toolNameOf).contains(SendSticker.NAME))
+                            TextChatResult.Success("",listOf(deferred))
+                        }
+                        2->{
+                            val ready=toolResults(request,listOf(deferred)).single()
+                            assertTrue(ready.getBoolean("success"));assertEquals("sticker_ready",ready.getString("status"))
+                            if(stream&&emit!=null){
+                                emit(TextStreamEvent.Content(prose+"\n\n"))
+                                withContext(Dispatchers.Main){
+                                    val preview=runner.previews.getValue(role.id)
+                                    check(preview.bubbles==listOf(prose))
+                                    runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                                }
+                                withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                            }
+                            TextChatResult.Success(wireBody,listOf(write))
+                        }
+                        else->error("unexpected reply request $requests")
+                    }
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                    syntheticCompanionStage(request)?:answer(request,null)
+                override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                    syntheticCompanionStage(request)?.let{return it}
+                    return answer(request,onEvent)
+                }
+            }
+            runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+            withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+            withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+            val debugTurn=ChatLedger(store).all().last()
+            assertEquals("requests=$requests stream=$stream turn=${debugTurn.state} failure=${debugTurn.failure} detail=${debugTurn.failureDetail}",2,requests)
+            val turn=ChatLedger(store).all().last()
+            assertStickerReply(turn,entry,prose,1)
+            val saved=requireNotNull(store.message(requireNotNull(turn.assistantMessageId)))
+            assertEquals(listOf(ReplyPart(prose,false),ReplyPart("",false,true)),OrderedChatReply.decode(saved.text,turn.replyLayout))
+            val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+            assertEquals("success",receipt.state);assertEquals("",receipt.before)
+            assertTrue(repo.memories(role.id).any{it.text==input})
+            Store(app,dbName).use { reopened->
+                val again=requireNotNull(reopened.message(saved.id))
+                assertEquals(prose,again.text)
+                assertEquals(listOf(ReplyPart(prose,false),ReplyPart("",false,true)),OrderedChatReply.decode(again.text,turn.replyLayout))
+            }
+            return turn
+        }
+        runCase(stream=true,input="我喜欢吃意大利面",prose="已经记下啦。",follow=false,stickerId="sticker-stream")
+        runCase(stream=false,input="我喜欢喝乌龙茶",prose="好的，记住啦。",follow=true,stickerId="sticker-plain")
+        assertTrue(core.queuedForRole(role.id).any{it.kind=="followup"})
+    }
+
+    @Test fun deferredStickerWithFailedSilentWriteThenLockedRetryKeepsOrderedLayout() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        vault.save(config.copy(streamReplies=true),"synthetic-key-only")
+        val input="我喜欢吃意大利面"
+        val first="刚才那件事我记下了。"
+        val second="还有别的也可以告诉我。"
+        val prose="$first\n\n$second"
+        val deferred=stickerCall(id="sticker-locked",text=null)
+        val bad=writeCall("找不到的引文").copy(id="write-bad")
+        val good=writeCall(input).copy(id="write-good")
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val observed=mutableListOf<List<String>>()
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        assertTrue(request.tools.map(::toolNameOf).contains(SendSticker.NAME))
+                        TextChatResult.Success("",listOf(deferred))
+                    }
+                    2->{
+                        val ready=toolResults(request,listOf(deferred)).single()
+                        assertTrue(ready.getBoolean("success"));assertEquals("sticker_ready",ready.getString("status"))
+                        onEvent(TextStreamEvent.Content(first+"\n\n"))
+                        withContext(Dispatchers.Main){
+                            val preview=runner.previews.getValue(role.id)
+                            check(preview.bubbles==listOf(first))
+                            observed+=preview.bubbles
+                            runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                        }
+                        withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                        TextChatResult.Success(prose,listOf(bad))
+                    }
+                    3->{
+                        val result=toolResults(request,listOf(bad)).single()
+                        assertFalse(result.getBoolean("success"));assertEquals("USER_EVIDENCE",result.getString("error"))
+                        withContext(Dispatchers.Main){runner.previews[role.id]?.bubbles?.let{observed+=it}}
+                        TextChatResult.Success("",listOf(good))
+                    }
+                    else->error("unexpected reply request $requests")
+                }
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(3,requests)
+        val turn=ChatLedger(store).all().last()
+        assertStickerReply(turn,entry,prose,2)
+        assertTrue("locked retry frames never duplicate confirmed prefix",observed.isNotEmpty()&&observed.all{it==listOf(first)})
+        val saved=requireNotNull(store.message(requireNotNull(turn.assistantMessageId)))
+        val expectedLayout=listOf(ReplyPart(first,false),ReplyPart(second,false),ReplyPart("",false,true))
+        assertEquals(expectedLayout,OrderedChatReply.decode(saved.text,turn.replyLayout))
+        assertEquals(input,repo.memories(role.id).single().text)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed","success"),writes.map{it.state})
+        assertTrue(writes.all{it.before==""})
+        Store(app,dbName).use { reopened->
+            val again=requireNotNull(reopened.message(saved.id))
+            assertEquals(prose,again.text)
+            assertEquals(expectedLayout,OrderedChatReply.decode(again.text,turn.replyLayout))
+        }
+    }
+
+    @Test fun lockedShownPrefixThenPlainAnswerHittingBracketFallbackDeduplicatesPrefixOnce() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val first="刚才那件事我记下了。"
+        val second="还有别的也可以告诉我。"
+        val prose="$first\n\n$second"
+        val wireAnswer="$prose\n\n[拥抱]"
+        val bad=writeCall("找不到的引文").copy(id="write-bad-fallback")
+        vault.save(config.copy(streamReplies=true),"synthetic-key-only")
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val observed=mutableListOf<List<String>>()
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        onEvent(TextStreamEvent.Content(first+"\n\n"))
+                        withContext(Dispatchers.Main){
+                            val preview=runner.previews.getValue(role.id)
+                            check(preview.bubbles==listOf(first))
+                            observed+=preview.bubbles
+                            runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                        }
+                        withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                        TextChatResult.Success(prose,listOf(bad))
+                    }
+                    2->{
+                        val result=toolResults(request,listOf(bad)).single()
+                        assertFalse(result.getBoolean("success"));assertEquals("USER_EVIDENCE",result.getString("error"))
+                        onEvent(TextStreamEvent.Content(wireAnswer))
+                        withContext(Dispatchers.Main){runner.previews[role.id]?.bubbles?.let{observed+=it}}
+                        TextChatResult.Success(wireAnswer)
+                    }
+                    else->error("unexpected reply request $requests")
+                }
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(2,requests)
+        val turn=ChatLedger(store).all().last()
+        assertStickerReply(turn,entry,prose,2)
+        assertTrue("bracket fallback retry frames keep shown prefix once",observed.isNotEmpty()&&observed.all{it==listOf(first)})
+        val expectedLayout=listOf(ReplyPart(first,false),ReplyPart(second,false),ReplyPart("",false,true))
+        val saved=requireNotNull(store.message(requireNotNull(turn.assistantMessageId)))
+        assertEquals(prose,saved.text)
+        assertEquals(expectedLayout,OrderedChatReply.decode(saved.text,turn.replyLayout))
+        assertTrue(repo.memories(role.id).isEmpty())
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed"),writes.map{it.state})
+        assertEquals("",writes.single().before)
+        Store(app,dbName).use { reopened->
+            val again=requireNotNull(reopened.message(saved.id))
+            assertEquals(prose,again.text)
+            assertEquals(expectedLayout,OrderedChatReply.decode(again.text,turn.replyLayout))
+        }
+    }
+
+    @Test fun deferredStickerLockedRetryKeepsExplicitZeroFollowupFromProseTail() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        vault.save(config.copy(streamReplies=true),"synthetic-key-only")
+        val input="我喜欢吃意大利面"
+        val first="刚才那件事我记下了。"
+        val second="还有别的也可以告诉我。"
+        val prose="$first\n\n$second"
+        val deferred=stickerCall(id="sticker-zero-tail",text=null,followMinutes=45)
+        val bad=writeCall("找不到的引文").copy(id="write-zero-bad")
+        val good=writeCall(input).copy(id="write-zero-good")
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++requests){
+                    1->{
+                        assertTrue(request.tools.map(::toolNameOf).contains(SendSticker.NAME))
+                        TextChatResult.Success("",listOf(deferred))
+                    }
+                    2->{
+                        val ready=toolResults(request,listOf(deferred)).single()
+                        assertTrue(ready.getBoolean("success"));assertEquals("sticker_ready",ready.getString("status"))
+                        onEvent(TextStreamEvent.Content(first+"\n\n"))
+                        withContext(Dispatchers.Main){
+                            val preview=runner.previews.getValue(role.id)
+                            check(preview.bubbles==listOf(first))
+                            runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                        }
+                        withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                        TextChatResult.Success(prose+"\n[[lx-followup:0]]",listOf(bad))
+                    }
+                    3->{
+                        val result=toolResults(request,listOf(bad)).single()
+                        assertFalse(result.getBoolean("success"));assertEquals("USER_EVIDENCE",result.getString("error"))
+                        TextChatResult.Success("",listOf(good))
+                    }
+                    else->error("unexpected reply request $requests")
+                }
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(3,requests)
+        val turn=ChatLedger(store).all().last()
+        assertStickerReply(turn,entry,prose,2)
+        assertTrue("explicit zero tail must override sticker 45-minute followup",core.queuedForRole(role.id).none{it.kind=="followup"})
+        assertEquals(input,repo.memories(role.id).single().text)
+        val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
+        assertEquals(listOf("failed","success"),writes.map{it.state})
+        assertTrue(writes.all{it.before==""})
+    }
 }

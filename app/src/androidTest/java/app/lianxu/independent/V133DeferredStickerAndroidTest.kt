@@ -585,8 +585,8 @@ class V133DeferredStickerAndroidTest {
         assertEquals(input,repo.memories(role.id).single().text)
     }
 
-    // 9. Distinct final prose keeps the write-hop preamble; identical final prose clears the now-duplicate receipt text.
-    @Test fun writePreambleIsKeptWhenFinalProseDiffersAndDedupedWhenItMatches()=runBlocking {
+    // 9. Pure silent write hops never keep their preamble in the receipt, whether final prose differs or matches.
+    @Test fun silentWritePreambleIsClearedWhenFinalProseDiffersOrMatches()=runBlocking {
         val input="我喜欢吃意大利面"
         repo.saveMemoryTools(true,true)
         val preamble="我先记一下。"
@@ -616,7 +616,7 @@ class V133DeferredStickerAndroidTest {
         assertNull(firstMessage.sticker)
         val firstReceipt=firstTurn.toolActivities.single{it.tool=="agent_memory_update"}
         assertEquals("success",firstReceipt.state)
-        assertEquals(preamble,firstReceipt.before)
+        assertEquals("",firstReceipt.before)
 
         ensureRole("d")
         val repeatedInput="我喜欢喝绿茶"

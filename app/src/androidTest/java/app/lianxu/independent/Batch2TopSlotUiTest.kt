@@ -83,6 +83,42 @@ class Batch2TopSlotUiTest {
         assertTrue("应经历过旧的占位高度",history.any{it.value>=collapsed.value})
     }
 
+    @Test fun quickReverseResearchOverlayKeepsCollapsedClearanceStable(){
+        val rows=mutableStateOf<List<ResearchTask>>(emptyList())
+        val activeTask=mutableStateOf<ResearchTask?>(null)
+        val clearance=mutableStateOf(0.dp)
+        ui.activityRule.scenario.onActivity{activity->
+            activity.setContent{
+                LianxuTheme(false){
+                    Box(Modifier.fillMaxSize().background(ChatBackground)){
+                        ResearchOverlayHost(activeTask.value,role,rows.value,vm,Modifier.align(Alignment.TopCenter).padding(top=12.dp),onClearance={clearance.value=it})
+                    }
+                }
+            }
+        }
+        val now=System.currentTimeMillis()
+        val progress=ResearchProgress().start(ResearchAction(ResearchStage.SEARCH,"合成快速反点",0,now,"example.invalid")).encode()
+        val task=ResearchTask("research-rapid",role,"turn-rapid",1,1,1,"search","合成快速反点","stamp","working",1,false,"[]","",0,now,progress=progress,inline=false)
+        ui.runOnIdle{rows.value=listOf(task);activeTask.value=task}
+        ui.waitUntil(5000){ui.onAllNodesWithTag("research-capsule").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(5000){clearance.value>0.dp}
+        val collapsed=clearance.value
+        ui.mainClock.autoAdvance=false
+        try{
+            ui.onNodeWithTag("research-capsule").performClick()
+            ui.mainClock.advanceTimeBy(60);ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("research-collapse").performClick()
+            ui.mainClock.advanceTimeBy(60);ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("research-capsule").performClick()
+            ui.mainClock.advanceTimeBy(60);ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("research-collapse").performClick()
+            ui.mainClock.advanceTimeBy(600);ui.mainClock.advanceTimeByFrame()
+        }finally{ui.mainClock.autoAdvance=true}
+        ui.waitForIdle()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("research-capsule").fetchSemanticsNodes().isNotEmpty()}
+        assertEquals("快速反向点击后稳定占位仍应是折叠胶囊高度",collapsed,clearance.value)
+    }
+
     @Test fun researchTakesPriorityOverToolSlotAndOnlyInlineResearchShowsCompanionSteps(){
         val steps=mutableStateOf(listOf(clearTool("write-1","记下新约定","running")))
         val turnId=mutableStateOf<String?>("turn-1")

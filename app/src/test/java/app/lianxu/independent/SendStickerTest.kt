@@ -400,7 +400,7 @@ class SendStickerTest {
         val voiceDesc=org.json.JSONObject(com.google.gson.Gson().toJson(SendSticker.definition(true)))
             .getJSONObject("function").getString("description")
         assertTrue(voiceDesc.contains("type=voice"))
-        assertTrue(voiceDesc.contains("口语原话 text"))
+        assertTrue(voiceDesc.contains("口语台词（填 type=voice）"))
     }
 
     @Test fun spokenSegmentFoldsLineBreaksInToolInputAndStillNeedsVoicePermission() {

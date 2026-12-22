@@ -31,12 +31,14 @@ class StickerPromptTest {
             recentQuotes=mapOf(user.id to quote)) as PromptBuild.Ready
         val messages=CompanionPrompt.forSend(ready.request,emptyList()).messages
         val material=quote.prefix(UserPersona())+"[表情资料，非原话：${snap.context}]\n"
-        assertEquals(WireMessage("user",material+user.text,sourceMessageId="1",sourcePrefix=material.length),messages[2])
-        assertEquals(WireMessage("assistant",reply.text,sourceMessageId="2"),messages[3])
-        assertEquals("system",messages[4].role)
-        assertEquals("上条回复里你通过 send_sticker 工具附发了一张表情包（标签：捂脸猫）",messages[4].content)
+        assertTrue(messages[2].historyNote);assertTrue(Regex("\\[\\d{4}年.*\\]").matches(messages[2].content))
+        assertEquals(WireMessage("user",material+user.text,sourceMessageId="1",sourcePrefix=material.length),messages[3])
+        assertEquals(WireMessage("assistant",reply.text,sourceMessageId="2"),messages[4])
+        assertEquals("system",messages[5].role)
+        assertEquals("上条回复里你通过 send_sticker 工具附发了一张表情包（标签：捂脸猫）",messages[5].content)
         assertTrue(messages.filter{it.role=="assistant"}.none{"表情资料" in it.content || it.content.startsWith("[")})
-        assertTrue(messages[4].sourceMessageId.isEmpty())
+        assertTrue(messages[5].sourceMessageId.isEmpty())
+        assertTrue(messages.single{it.role=="user"&&it.sourceMessageId.isEmpty()}.content.endsWith("\n继续聊"))
     }
 
     @Test fun assistantStickerOnlyUsesSystemMessageInOutgoingJson(){
@@ -55,9 +57,10 @@ class StickerPromptTest {
         val json=JSONObject(String(bytes,Charsets.UTF_8)).getJSONArray("messages")
         val rows=(0 until json.length()).map{json.getJSONObject(it)}
         assertTrue(rows.none{it.getString("role")=="assistant"})
-        assertEquals(listOf("user","system","user","system"),rows.subList(2,6).map{it.getString("role")})
-        assertEquals("此时你通过 send_sticker 工具发了一张表情包（标签：捂脸猫）",rows[3].getString("content"))
-        assertEquals("此时你通过 send_sticker 工具发了一张表情包（标签：未标注）",rows[5].getString("content"))
+        assertTrue(rows[2].getString("content").startsWith("[1970年1月1日"))
+        assertEquals(listOf("user","system","user","system"),rows.subList(3,7).map{it.getString("role")})
+        assertEquals("此时你通过 send_sticker 工具发了一张表情包（标签：捂脸猫）",rows[4].getString("content"))
+        assertEquals("此时你通过 send_sticker 工具发了一张表情包（标签：未标注）",rows[6].getString("content"))
     }
 
     @Test fun pinnedNetworkCardKeepsLegacyBackupReadableAndCustomOrderIntact(){
