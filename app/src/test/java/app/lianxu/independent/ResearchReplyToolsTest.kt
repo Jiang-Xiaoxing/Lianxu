@@ -64,4 +64,27 @@ class ResearchReplyToolsTest {
         // 摘录里不再带内部前缀。
         assertFalse("搜索结果：" in block.text)
     }
+
+    @Test fun researchVoiceKeysFollowLatestLayoutPartsAndAttempt() {
+        val parts=listOf(ReplyPart("先说",false),ReplyPart("语音一",true),ReplyPart("语音二",true))
+        val body=OrderedChatReply.body(parts)
+        val media=org.json.JSONObject().put("layout",OrderedChatReply.encode(parts))
+        val task=ResearchTask(
+            "rid","role","turn",1,2,3,"search","问题","stamp","done",0,false,"[]",body,42,0,
+            mediaJson=media.toString(),
+        )
+        val turn=requireNotNull(task.forPlayback())
+        assertEquals("research-rid",turn.id)
+        assertEquals(3,turn.attempt)
+        assertEquals(listOf(
+            OrderedChatReply.audioKey(turn,body,1,parts[1]),
+            OrderedChatReply.audioKey(turn,body,2,parts[2]),
+        ),ResearchDelivery.voiceKeys(task))
+        val downgraded=listOf(parts[0],parts[1].copy(voice=false,audioOrigin=null),parts[2])
+        val updated=ResearchTask(
+            "rid","role","turn",1,2,3,"search","问题","stamp","done",0,false,"[]",body,42,0,
+            mediaJson=org.json.JSONObject().put("layout",OrderedChatReply.encode(downgraded)).toString(),
+        )
+        assertEquals(listOf(OrderedChatReply.audioKey(turn,body,2,parts[2])),ResearchDelivery.voiceKeys(updated))
+    }
 }

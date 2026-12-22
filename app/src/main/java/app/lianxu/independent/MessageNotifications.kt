@@ -50,10 +50,24 @@ internal object MessageNotifications {
     const val MAX_BUBBLES=8
     private const val SUMMARY_TAG="lianxu-role-summary:"
 
-    fun bubbles(message:Message,layout:String?):List<String> {
+    fun bubbles(
+        message: Message,
+        layout: String?,
+        voiceReady: ((Int, ReplyPart) -> Boolean)? = null,
+        legacyVoice: Boolean = false,
+    ): List<String> {
         val parts=OrderedChatReply.forMessage(message,layout)
-        val texts=parts?.map{if(it.sticker)requireNotNull(message.sticker).summary else it.text}
-            ?:listOfNotNull("发来了一张图片".takeIf{message.image!=null})+ChatBubbleSegments.split(message.text)
+        val texts=when {
+            parts!=null -> parts.mapIndexed { index, part ->
+                when {
+                    part.sticker -> requireNotNull(message.sticker).summary
+                    part.voice -> if (voiceReady?.invoke(index, part) == true) "[语音]" else part.text
+                    else -> part.text
+                }
+            }
+            legacyVoice && message.sticker == null && message.image == null -> listOf("[语音]")
+            else -> listOfNotNull("发来了一张图片".takeIf{message.image!=null})+ChatBubbleSegments.split(message.text)
+        }
         val visible=texts.ifEmpty{listOf(preview(message.searchText,message.image!=null))}
         return if(visible.size<=MAX_BUBBLES)visible
             else visible.take(MAX_BUBBLES-1)+visible.drop(MAX_BUBBLES-1).joinToString("\n")
@@ -85,11 +99,74 @@ internal object MessageNotifications {
 
     data class Batch(val children:List<Notification>,val summary:Notification)
 
-    suspend fun build(store: Store, message: Message, name: String?, pending: PendingIntent):Batch = withContext(Dispatchers.IO) {
-        val layout=store.readableDatabase.rawQuery("""SELECT p.value FROM chat_turns t JOIN preferences p
-            ON p.key=?||t.id WHERE t.friend_id=? AND t.assistant_message_id=?""",
-            arrayOf(OrderedChatReply.PREFIX,message.friendId,message.id.toString())).use{if(it.moveToFirst())it.getString(0)else null}
-        val bodies=bubbles(message,layout)
+    private data class Playback(val turn: ChatTurn?, val layout: String?)
+
+    /** Resolve the latest saved layout (and chat/research turn identity for audio keys) at notification time. */
+    private fun latestPlayback(store: Store, message: Message, playbackTurn: ChatTurn?): Playback {
+        val db = store.readableDatabase
+        val explicitResearch = playbackTurn?.id?.startsWith("research-") == true
+        if (!explicitResearch) {
+            val row = db.rawQuery(
+                """SELECT t.id,t.friend_id,t.user_message_id,t.assistant_message_id,t.state,t.attempt,t.config_id,t.error_code,COALESCE(p.value,'')
+                   FROM chat_turns t LEFT JOIN preferences p ON p.key=?||t.id
+                   WHERE t.friend_id=? AND t.assistant_message_id=?
+                   ORDER BY t.user_message_id DESC LIMIT 1""",
+                arrayOf(OrderedChatReply.PREFIX, message.friendId, message.id.toString()),
+            ).use { c ->
+                if (c.moveToFirst()) listOf(
+                    c.getString(0), c.getString(1), c.getLong(2), if (c.isNull(3)) null else c.getLong(3),
+                    c.getString(4), c.getInt(5), c.getString(6), c.getString(7), c.getString(8),
+                ) else null
+            }
+            if (row != null) {
+                val layout = (row[8] as String).ifEmpty { null } ?: playbackTurn?.replyLayout
+                val turn = ChatTurn(
+                    row[0] as String, row[1] as String, row[2] as Long, row[3] as Long?,
+                    TurnState.valueOf(row[4] as String), row[5] as Int, row[6] as String,
+                    (row[7] as String?)?.let { runCatching { ChatFailure.valueOf(it) }.getOrNull() },
+                    replyLayout = layout,
+                )
+                return Playback(turn, layout)
+            }
+        }
+        val researchId = db.rawQuery("SELECT id FROM research_tasks WHERE message_id=? AND friend_id=? LIMIT 1",
+            arrayOf(message.id.toString(), message.friendId)).use { if (it.moveToFirst()) it.getString(0) else null }
+            ?: playbackTurn?.id?.takeIf { it.startsWith("research-") }?.removePrefix("research-")
+                ?.takeIf { id ->
+                    db.rawQuery("SELECT 1 FROM research_tasks WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
+                }
+        if (researchId != null) {
+            val row = db.rawQuery("SELECT friend_id,attempt,state FROM research_tasks WHERE id=?",
+                arrayOf(researchId)).use {
+                if (it.moveToFirst()) Triple(it.getString(0), it.getInt(1), it.getString(2)) else null
+            }
+            val layout = ResearchDelivery.metadata(db, researchId)?.optString("layout")?.takeIf { it.isNotEmpty() }
+                ?: playbackTurn?.replyLayout
+            val turn = if (row != null && row.third == "done")
+                ChatTurn("research-$researchId", row.first, 0L, message.id, TurnState.COMPLETED, row.second, "", null, replyLayout = layout)
+            else playbackTurn
+            return Playback(turn, layout ?: playbackTurn?.replyLayout)
+        }
+        if (playbackTurn != null) {
+            val layout = db.rawQuery("SELECT value FROM preferences WHERE key=?",
+                arrayOf(OrderedChatReply.PREFIX + playbackTurn.id)).use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }?.ifEmpty { null } ?: playbackTurn.replyLayout
+            return Playback(playbackTurn.copy(replyLayout = layout), layout)
+        }
+        return Playback(null, null)
+    }
+
+    suspend fun build(store: Store, message: Message, name: String?, pending: PendingIntent, playbackTurn: ChatTurn? = null):Batch = withContext(Dispatchers.IO) {
+        val playback=latestPlayback(store,message,playbackTurn)
+        val layout=playback.layout
+        val turn=playback.turn
+        val voiceReady:((Int, ReplyPart) -> Boolean)?=turn?.let{t -> { index, part ->
+            ChatVoiceDelivery.file(store.applicationContext, OrderedChatReply.audioKey(t, message.text, index, part)).isFile
+        }}
+        val legacyVoice=layout==null && turn!=null && message.sticker==null && message.image==null &&
+            ChatVoiceDelivery.file(store.applicationContext, ChatVoiceDelivery.key(message.friendId, turn.id, turn.attempt, message.text)).isFile
+        val bodies=bubbles(message,layout,voiceReady,legacyVoice)
         val bitmap = roleAvatar(store,message.friendId)
         fun notification(body:String)=builder(store.applicationContext,message.friendId,message.id,name,pending,bitmap,body)
         val children=bodies.mapIndexed{index,body->notification(body)

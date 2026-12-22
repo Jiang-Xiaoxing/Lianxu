@@ -31,4 +31,45 @@ class MessageNotificationsTest {
         val fenced="代码\n```\n甲\n\n乙\n```"
         assertEquals(listOf(fenced,"最后一句"),MessageNotifications.bubbles(mixed.copy(text=fenced+"\n\n最后一句",sticker=null),null))
     }
+
+    @Test fun voiceBubblesUsePlaceholderOnlyForReadyAudioAndFallbackTextInOrder() {
+        val sticker=StickerSnapshot("fixture","抱着","manual")
+        val parts=listOf(
+            ReplyPart("先说",false),
+            ReplyPart("语音一",true),
+            ReplyPart("",false,sticker=true),
+            ReplyPart("语音二",true),
+            ReplyPart("收尾",false),
+        )
+        val body=OrderedChatReply.body(parts)
+        val layout=OrderedChatReply.encode(parts)
+        val mixed=Message(2,"r",body,false,10,sticker=sticker,stickerPosition=2)
+        assertEquals(listOf("先说","[语音]","[表情：抱着]","语音二","收尾"),
+            MessageNotifications.bubbles(mixed,layout,voiceReady={index,_->index==1}))
+        assertEquals(listOf("先说","[语音]","[表情：抱着]","[语音]","收尾"),
+            MessageNotifications.bubbles(mixed,layout,voiceReady={_,_->true}))
+        assertEquals(listOf("先说","语音一","[表情：抱着]","语音二","收尾"),
+            MessageNotifications.bubbles(mixed,layout))
+    }
+
+    @Test fun legacySingleVoiceWithoutLayoutNeedsPlayableAudioFlag() {
+        val message=Message(3,"r","老语音正文",false,10)
+        assertEquals(listOf("老语音正文"),MessageNotifications.bubbles(message,null))
+        assertEquals(listOf("[语音]"),MessageNotifications.bubbles(message,null,legacyVoice=true))
+        val withSticker=message.copy(sticker=StickerSnapshot("fixture","旧表情","manual"),stickerPosition=0)
+        assertEquals(listOf("[表情：旧表情]","老语音正文"),MessageNotifications.bubbles(withSticker,null,legacyVoice=true))
+    }
+
+    @Test fun mixedVoiceBatchKeepsSingleOrderedEightBubbleCap() {
+        val parts=List(10){ index ->
+            if(index%2==0)ReplyPart("文字$index",false) else ReplyPart("语音$index",true)
+        }
+        val body=OrderedChatReply.body(parts)
+        val layout=OrderedChatReply.encode(parts)
+        val message=Message(4,"r",body,false,10)
+        val rows=MessageNotifications.bubbles(message,layout,voiceReady={_,_->true})
+        assertEquals(8,rows.size)
+        assertEquals(listOf("文字0","[语音]","文字2","[语音]","文字4","[语音]","文字6"),rows.take(7))
+        assertEquals("[语音]\n文字8\n[语音]",rows.last())
+    }
 }

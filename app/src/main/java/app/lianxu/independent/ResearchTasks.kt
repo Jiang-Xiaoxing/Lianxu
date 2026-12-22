@@ -397,4 +397,9 @@ internal class ResearchTasks(val store:Store) {
     /** 把这一轮临时行标成同轮查询：它只跟着这一轮的回复收尾，不单独投递。 */
     suspend fun markInline(id:String)=repo.tx { db -> markInline(db,id) }
     suspend fun notified(id:String)=repo.tx { it.execSQL("UPDATE research_tasks SET notified=1 WHERE id=?",arrayOf(id)) }
+    /** Conditional closure: never mark a later retry/attempt or replacement message as notified. */
+    suspend fun notified(id:String,attempt:Int,messageId:Long)=repo.tx {
+        it.execSQL("UPDATE research_tasks SET notified=1 WHERE id=? AND attempt=? AND message_id=?",
+            arrayOf(id,attempt.toString(),messageId.toString()))
+    }
 }

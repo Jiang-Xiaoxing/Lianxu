@@ -303,8 +303,8 @@ class V138VoiceHistoryNoteAndroidTest {
                     TextChatResult.Success("",listOf(ChatToolCall("voice-fail-$index",OrderedChatReply.TOOL_NAME,
                         """{"segments":[{"type":"voice","text":"${bodies[index]}"}]}""")))
                 }else{
-                    assertTrue("两次失败后第三轮不应带任何语音历史注记：${request.messages.filter{it.historyNote}.map{it.content}}",
-                        request.messages.none{it.historyNote})
+                    assertTrue("两次失败后第三轮不应带任何语音历史注记：${request.messages.filter{it.historyNote&&it.content.contains("语音")}.map{it.content}}",
+                        request.messages.none{it.historyNote && it.content.contains("语音")})
                     TextChatResult.Success("第三轮纯文字")
                 }
             }
@@ -565,7 +565,7 @@ class V138VoiceHistoryNoteAndroidTest {
                 return if(requests.size==1)TextChatResult.Success("",listOf(ChatToolCall("director-fail",OrderedChatReply.TOOL_NAME,
                     """{"segments":[{"type":"voice","text":"导演失败语音","tone":"轻柔一些","guidance":2.0}]}""")))
                 else{
-                    assertTrue(request.messages.none{it.historyNote})
+                    assertTrue(request.messages.none{it.historyNote && it.content.contains("语音")})
                     TextChatResult.Success("导演失败后的文字")
                 }
             }

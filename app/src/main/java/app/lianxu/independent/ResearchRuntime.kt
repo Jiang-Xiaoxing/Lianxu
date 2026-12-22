@@ -3,6 +3,7 @@ package app.lianxu.independent
 import android.content.Context
 import androidx.work.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -232,6 +233,28 @@ internal object ResearchRuntime {
     val process=UUID.randomUUID().toString()
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val notificationLock=Mutex()
+    /** One batch of newly created synthesis jobs for db:id:attempt; removed only once every job in the batch completes. */
+    private class VoiceBatchJobs {
+        val jobs:MutableSet<Job> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    }
+    private val voiceJobs=java.util.concurrent.ConcurrentHashMap<String,VoiceBatchJobs>()
+    private fun voiceKey(dbName:String,id:String,attempt:Int)="$dbName:$id:$attempt"
+    private fun registerVoiceJobs(key:String,jobs:List<Job>){
+        if(jobs.isEmpty())return
+        val batch=VoiceBatchJobs()
+        jobs.forEach{batch.jobs.add(it)}
+        voiceJobs[key]=batch
+        val remaining=java.util.concurrent.atomic.AtomicInteger(jobs.size)
+        jobs.forEach{job->job.invokeOnCompletion{
+            if(remaining.decrementAndGet()==0)voiceJobs.remove(key,batch)
+        }}
+    }
+    private suspend fun cancelVoiceJobs(dbName:String,id:String,attempt:Int){
+        notificationLock.lock()
+        try{
+            voiceJobs[voiceKey(dbName,id,attempt)]?.jobs?.toList()?.forEach{it.cancel()}
+        }finally{notificationLock.unlock()}
+    }
     private val active=java.util.concurrent.ConcurrentHashMap<String,Job>()
     private val sourceJobs=java.util.concurrent.ConcurrentHashMap<String,Job>()
     internal fun activeTaskIds():Set<String> {
@@ -291,6 +314,13 @@ internal object ResearchRuntime {
             // 这次的原提问不再有效，临时资料夹里跟着这份提问留下的材料一并淘汰。
             tasks.one(id)?.let{ ResearchDepot.clearSource(store.databaseName,it.role,it.source) }
             publishCancellation(store,vault,tasks,id)
+            refresh(store,vault)
+            return
+        }
+        // 独立研究已 done、正在锁外等 TTS：停止只取消本轮已登记的合成批，触发 onFallback 降级并让等待协程自然收口。
+        val done=tasks.one(id)
+        if(done?.state=="done"){
+            cancelVoiceJobs(store.databaseName,id,done.attempt)
             refresh(store,vault)
         }
     }
@@ -1411,29 +1441,195 @@ internal object ResearchRuntime {
         }
         return publish(store,vault,tasks,access,id)
     }
+    private data class NoticeRow(
+        val state:String,val role:String,val sourceId:Long,val attempt:Int,val messageId:Long,
+        val answer:String,val revision:Long,val turnSourceRev:Long,val userMessageId:Long,
+        val messageBody:String,val messageFriend:String,val messageMine:Int,val messageRev:Long,val messageDeleted:Int,
+        val sourceBody:String,val sourceFriend:String,val sourceMine:Int,val sourceRev:Long,val sourceDeleted:Int,
+        val friend:String,
+    )
+    private data class NoticeBaseline(
+        val taskId:String,val role:String,val attempt:Int,val messageId:Long,val state:String,
+        val answer:String,val messageRevision:Long,val sourceId:Long,val sourceBody:String,
+        val sourceMessageRevision:Long,val revision:Long,
+    )
+    private sealed interface NoticeRead {
+        data class Ok(val baseline:NoticeBaseline):NoticeRead
+        data object Invalid:NoticeRead
+        data object Transient:NoticeRead
+    }
+    private enum class NoticeCheck { VALID, INVALID, TRANSIENT }
+
+    private fun queryNoticeRow(store:Store, whereClause:String, args:Array<String>):NoticeRow? {
+        val sql="""SELECT r.state,r.friend_id,r.source_id,r.attempt,r.message_id,r.answer,r.revision,
+            t.source_revision,t.user_message_id,
+            m.body,m.friend_id,m.mine,COALESCE(ms.revision,0),COALESCE(ms.deleted,0),
+            u.body,u.friend_id,u.mine,COALESCE(us.revision,0),COALESCE(us.deleted,0),
+            f.id
+            FROM research_tasks r
+            JOIN friends f ON f.id=r.friend_id
+            JOIN chat_turns t ON t.id=r.turn_id AND t.friend_id=r.friend_id
+            JOIN messages m ON m.id=r.message_id AND m.friend_id=r.friend_id
+            JOIN messages u ON u.id=r.source_id AND u.id=t.user_message_id AND u.friend_id=r.friend_id
+            LEFT JOIN message_state ms ON ms.message_id=m.id
+            LEFT JOIN message_state us ON us.message_id=u.id
+            WHERE $whereClause"""
+        store.readableDatabase.rawQuery(sql,args).use { c ->
+            if(!c.moveToFirst())return null
+            return NoticeRow(
+                state=c.getString(0),role=c.getString(1),sourceId=c.getLong(2),attempt=c.getInt(3),
+                messageId=c.getLong(4),answer=c.getString(5),revision=c.getLong(6),
+                turnSourceRev=c.getLong(7),userMessageId=c.getLong(8),
+                messageBody=c.getString(9),messageFriend=c.getString(10),messageMine=c.getInt(11),
+                messageRev=c.getLong(12),messageDeleted=c.getInt(13),
+                sourceBody=c.getString(14),sourceFriend=c.getString(15),sourceMine=c.getInt(16),
+                sourceRev=c.getLong(17),sourceDeleted=c.getInt(18),friend=c.getString(19),
+            )
+        }
+    }
+    /** Validates the original answer, message revision/deleted state, source revision/deleted state and original question. */
+    private fun noticeBaselineOf(taskId:String,row:NoticeRow,expectedAttempt:Int,expectedMessageId:Long):NoticeBaseline? {
+        val sourceStateRevision=if(row.sourceRev==0L)1L else row.sourceRev
+        val ok=(row.state=="done"||row.state=="tool_offline") && row.role==row.friend &&
+            row.attempt==expectedAttempt && row.messageId==expectedMessageId &&
+            row.sourceId==row.userMessageId && row.messageFriend==row.role && row.messageMine==0 &&
+            row.sourceFriend==row.role && row.sourceMine==1 &&
+            row.turnSourceRev==row.revision && sourceStateRevision==row.revision &&
+            row.messageDeleted==0 && row.sourceDeleted==0 &&
+            row.messageRev<=1L && row.messageBody==row.answer
+        return if(ok)NoticeBaseline(taskId,row.role,row.attempt,row.messageId,row.state,row.answer,
+            row.messageRev,row.sourceId,row.sourceBody,row.sourceRev,row.revision) else null
+    }
+    private fun readNoticeBaseline(store:Store,id:String,attempt:Int,messageId:Long):NoticeRead {
+        if(!store.applicationContext.getDatabasePath(store.databaseName).isFile)return NoticeRead.Invalid
+        return try {
+            val row=queryNoticeRow(store,"r.id=? AND r.attempt=? AND r.message_id=?",
+                arrayOf(id,attempt.toString(),messageId.toString()))
+            if(row==null)NoticeRead.Invalid
+            else noticeBaselineOf(id,row,attempt,messageId)?.let{NoticeRead.Ok(it)} ?: NoticeRead.Invalid
+        } catch(e:CancellationException){ throw e }
+        catch(e:Exception){ NoticeRead.Transient }
+    }
+    private fun validateNoticeBaseline(store:Store,b:NoticeBaseline):NoticeCheck {
+        if(!store.applicationContext.getDatabasePath(store.databaseName).isFile)return NoticeCheck.INVALID
+        return try {
+            val row=queryNoticeRow(store,"r.id=?",arrayOf(b.taskId))
+            if(row==null)NoticeCheck.INVALID else {
+                val sourceStateRevision=if(row.sourceRev==0L)1L else row.sourceRev
+                val ok=row.state==b.state && row.role==b.role && row.attempt==b.attempt && row.messageId==b.messageId &&
+                    row.sourceId==b.sourceId && row.sourceId==row.userMessageId &&
+                    row.friend==row.role && row.messageFriend==row.role && row.messageMine==0 &&
+                    row.sourceFriend==row.role && row.sourceMine==1 &&
+                    row.revision==b.revision && row.turnSourceRev==b.revision && sourceStateRevision==b.revision &&
+                    row.messageDeleted==0 && row.sourceDeleted==0 &&
+                    row.messageRev==b.messageRevision && row.messageRev<=1L &&
+                    row.answer==b.answer && row.messageBody==b.answer &&
+                    row.sourceBody==b.sourceBody && row.sourceRev==b.sourceMessageRevision
+                if(ok)NoticeCheck.VALID else NoticeCheck.INVALID
+            }
+        } catch(e:CancellationException){ throw e }
+        catch(e:Exception){ NoticeCheck.TRANSIENT }
+    }
     private suspend fun publish(store:Store,vault:ModelVault,tasks:ResearchTasks,access:ModelAccess,id:String):Boolean {
+        return try { publishLocked(store,vault,tasks,access,id) }
+        catch(e:CancellationException){ throw e }
+        catch(e:Exception){ Diagnostics.failure("chat.reply.notification.failed",e); false }
+    }
+    private suspend fun publishLocked(store:Store,vault:ModelVault,tasks:ResearchTasks,access:ModelAccess,id:String):Boolean {
         // Pending ordinary replies get their place first; a worker may return retry on long waits.
         repeat(45) {
-            val t=tasks.one(id) ?: return true
-            if(t.state=="working" || t.state=="queued")return false
-            val message=tasks.deliver(id,rendered=t.stamp.endsWith(RENDERING)){validStamp(store,access,t.backend,it)}
-            if(message!=null){
-                notificationLock.lock()
-                try {
-                    if(tasks.notificationPending(id)){
-                        val delivered = tasks.one(id)
-                        if (delivered?.state == "done" && delivered.layout != null)
-                            ResearchDelivery.publishVoice(store, delivered)
-                        if(delivered?.state in setOf("done","tool_offline")) {
-                            ChatReplyNotifications.post(store,t.role,id,message){role->ChatRunnerBinding.reading(store,vault,role)}
+            var message:Long?=null
+            var pending:Set<String> = emptySet()
+            var baseline:NoticeBaseline?=null
+            var immediate:Boolean?=null
+            notificationLock.lock()
+            try {
+                val t=tasks.one(id) ?: return true
+                if(t.state=="working" || t.state=="queued")return false
+                val newlyPersisted=t.message<=0
+                val deliveredMessage=tasks.deliver(id,rendered=t.stamp.endsWith(RENDERING)){validStamp(store,access,t.backend,it)}
+                message=deliveredMessage
+                if(deliveredMessage!=null){
+                    val delivered=requireNotNull(tasks.one(id))
+                    val attempt=delivered.attempt
+                    val key=voiceKey(store.databaseName,id,attempt)
+                    if(!tasks.notificationPending(id)){
+                        immediate=true
+                    }else{
+                        val state=delivered.state
+                        if(state!="done" && state!="tool_offline"){
+                            tasks.notified(id,delivered.attempt,deliveredMessage)
+                            immediate=true
+                        }else{
+                            when(val read=readNoticeBaseline(store,id,attempt,deliveredMessage)){
+                                is NoticeRead.Ok->{
+                                    val b=read.baseline
+                                    baseline=b
+                                    if(newlyPersisted && b.state=="done" && delivered.layout!=null){
+                                        val batch=ResearchDelivery.publishVoice(store,delivered)
+                                        registerVoiceJobs(key,batch.newJobs)
+                                        pending=batch.keys.toSet()
+                                    }else{
+                                        // Already persisted (same-process rerun or true cold start): never re-synthesize.
+                                        // Wait only if this task's TTS keys are still active; a cold process has no pending keys.
+                                        val keys=ResearchDelivery.voiceKeys(delivered).toSet()
+                                        val activeNow=ChatVoiceDelivery.pendingByRole.value[b.role].orEmpty()
+                                        pending=keys.intersect(activeNow)
+                                    }
+                                    if(pending.isEmpty()){
+                                        ChatReplyNotifications.post(store,b.role,id,deliveredMessage,
+                                            {role->ChatRunnerBinding.reading(store,vault,role)},
+                                            playbackTurn=delivered.forPlayback())
+                                        tasks.notified(id,b.attempt,deliveredMessage)
+                                        immediate=true
+                                    }
+                                }
+                                NoticeRead.Invalid->{
+                                    tasks.notified(id,attempt,deliveredMessage)
+                                    immediate=true
+                                }
+                                NoticeRead.Transient->{ immediate=false }
+                            }
                         }
-                        tasks.notified(id)
                     }
-                } finally { notificationLock.unlock() }
-                refresh(store,vault)
-                return true
+                }
+            } finally { notificationLock.unlock() }
+            val deliveredId=message
+            if(deliveredId==null){
+                delay(250)
+                return@repeat
             }
-            delay(250)
+            refresh(store,vault)
+            if(immediate!=null)return immediate
+            val b=baseline ?: return false
+            // Wait outside notificationLock so other roles' notifications are never blocked.
+            ChatVoiceDelivery.pendingByRole.first { current ->
+                val active=current[b.role].orEmpty()
+                pending.none { it in active }
+            }
+            var result=true
+            notificationLock.lock()
+            try {
+                if(tasks.notificationPending(id)){
+                    when(validateNoticeBaseline(store,b)){
+                        NoticeCheck.VALID->{
+                            val latest=tasks.one(id)
+                            if(latest!=null && latest.state==b.state && latest.attempt==b.attempt && latest.message==b.messageId){
+                                ChatReplyNotifications.post(store,b.role,id,deliveredId,
+                                    {role->ChatRunnerBinding.reading(store,vault,role)},
+                                    playbackTurn=latest.forPlayback())
+                                tasks.notified(id,b.attempt,deliveredId)
+                            }else{
+                                tasks.notified(id,b.attempt,deliveredId)
+                            }
+                        }
+                        NoticeCheck.INVALID->{ tasks.notified(id,b.attempt,deliveredId) }
+                        NoticeCheck.TRANSIENT->{ result=false }
+                    }
+                }
+            } finally { notificationLock.unlock() }
+            refresh(store,vault)
+            return result
         }
         return false
     }
