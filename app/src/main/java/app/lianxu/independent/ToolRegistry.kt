@@ -80,6 +80,43 @@ internal class ToolRegistry(private val store:Store) {
         private fun builtinRow(status: String) = JSONObject().put("id", BILIBILI)
             .put("name", "哔哩哔哩").put("endpoint", "").put("status", status)
             .put("tools", JSONArray(BilibiliAdapter.tools)).put("rev", newRevision())
+        private fun clearBilibiliAuthFields(row: JSONObject): String? {
+            val oldKey = row.optString("auth_key_gen").takeIf { it.isNotBlank() }
+            row.remove("auth_cipher")
+            row.remove("auth_key_gen")
+            row.remove("auth_name")
+            row.put("auth_state", "none")
+            row.put("auth_gen", newRevision())
+            return oldKey
+        }
+
+        /** After a committed restore: wipe all local Bilibili keys, bump rev, cancel in-flight work. */
+        suspend fun purgeBilibiliAuthKeysAfterRestore(store: Store) {
+            val repo = ProcessingRepository(store)
+            val cancelled = repo.tx { db ->
+                val doc = document(db)
+                val row = plugins(doc).find { it.optString("id") == BILIBILI }
+                if (row != null) {
+                    clearBilibiliAuthFields(row)
+                    row.put("rev", newRevision())
+                    db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)", arrayOf(PREF, doc.toString()))
+                }
+                val ids = mutableListOf<String>()
+                db.rawQuery(
+                    "SELECT id FROM research_tasks WHERE backend LIKE ? AND state IN ('queued','working','ready') AND message_id IS NULL",
+                    arrayOf(BILIBILI + ".%"),
+                ).use { c -> while (c.moveToNext()) ids += c.getString(0) }
+                for (id in ids) {
+                    db.execSQL(
+                        "UPDATE research_tasks SET state='cancelled',answer='已取消',evidence='[]',updated=? WHERE id=?",
+                        arrayOf<Any>(System.currentTimeMillis(), id),
+                    )
+                }
+                ids
+            }
+            BilibiliAuthVault.deleteAllForStore(store.databaseName)
+            if (cancelled.isNotEmpty()) ResearchRuntime.revoked(store, cancelled)
+        }
 
         // Only the installation and usage preference travel. A connection on another phone
         // says nothing about reachability on this one, so restored tools wait for a fresh probe.
@@ -164,6 +201,140 @@ internal class ToolRegistry(private val store:Store) {
     suspend fun setBrowserAutoRepair(value:Boolean) {
         mutate { it.put("browser-auto-repair",value); Unit }
     }
+
+    // ---- Bilibili read-only B account credential lifecycle (local-only, Keystore AES-GCM) ----
+    suspend fun bilibiliAuth(): BilibiliAuthSnapshot = withContext(Dispatchers.IO) {
+        val doc = repo.read { document(it) }
+        val row = plugins(doc).find { it.optString("id") == BILIBILI }
+            ?: return@withContext BilibiliAuthSnapshot()
+        val enabled = row.optString("status") != "disabled"
+        val rawState = row.optString("auth_state", "none").let { if (it in setOf("none", "active", "expired")) it else "none" }
+        var state = rawState
+        var sessdata: String? = null
+        if (rawState == "active") {
+            val keyGen = row.optString("auth_key_gen")
+            val cipher = row.optString("auth_cipher")
+            sessdata = if (keyGen.isNotBlank() && cipher.isNotBlank())
+                BilibiliAuthVault.decrypt(store.databaseName, keyGen, cipher) else null
+            if (sessdata != null) Diagnostics.registerSecret(sessdata) else state = "expired"
+        }
+        val name = row.optString("auth_name").let(BilibiliSecurity::sanitizeNickname)
+        BilibiliAuthSnapshot(
+            enabled = enabled,
+            present = true,
+            state = state,
+            name = name,
+            gen = row.optString("auth_gen"),
+            rev = row.optString("rev"),
+            sessdata = sessdata,
+        )
+    }
+
+    private fun bilibiliAuthContext(doc: JSONObject): BilibiliAuthContext {
+        val row = plugins(doc).find { it.optString("id") == BILIBILI }
+        val gen = row?.optString("auth_gen").orEmpty()
+        val state = row?.optString("auth_state", "none") ?: "none"
+        var sessdata: String? = null
+        if (state == "active" && row != null) {
+            val keyGen = row.optString("auth_key_gen")
+            val cipher = row.optString("auth_cipher")
+            if (keyGen.isNotBlank() && cipher.isNotBlank()) {
+                sessdata = BilibiliAuthVault.decrypt(store.databaseName, keyGen, cipher)
+                sessdata?.let { Diagnostics.registerSecret(it) }
+            }
+        }
+        return BilibiliAuthContext(
+            storeKey = store.databaseName,
+            sessdata = sessdata,
+            state = if (state == "active" && sessdata == null) "expired" else state,
+            authGen = gen,
+            expire = { markBilibiliExpired(gen) },
+        )
+    }
+
+    /** Atomically marks the matching auth generation expired without touching rev or cancelling the current query. */
+    private suspend fun markBilibiliExpired(expectedGen: String): Boolean {
+        if (expectedGen.isBlank()) return false
+        var keyGen: String? = null
+        val changed = repo.tx { db ->
+            val doc = document(db)
+            val row = plugins(doc).find { it.optString("id") == BILIBILI } ?: return@tx false
+            if (row.optString("auth_gen") != expectedGen || row.optString("auth_state") != "active") return@tx false
+            keyGen = row.optString("auth_key_gen").takeIf { it.isNotBlank() }
+            row.put("auth_state", "expired")
+            row.remove("auth_cipher")
+            row.remove("auth_name")
+            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)", arrayOf(PREF, doc.toString()))
+            true
+        }
+        if (changed) keyGen?.let { BilibiliAuthVault.delete(store.databaseName, it) }
+        return changed
+    }
+
+    /** Saves only after nav succeeded; the transaction verifies auth token, plugin rev and enabled state. */
+    suspend fun saveBilibiliLogin(
+        expectedRev: String,
+        sessdata: String,
+        rawName: String,
+        token: BilibiliLoginToken = BilibiliLoginToken(),
+    ): Boolean {
+        if (!BilibiliSecurity.validSessdata(sessdata)) return false
+        if (token.isRevoked()) return false
+        Diagnostics.registerSecret(sessdata)
+        val name = BilibiliSecurity.sanitizeNickname(rawName).ifBlank { "B 站小号" }
+        val keyGen = newRevision()
+        val cipher = runCatching { BilibiliAuthVault.encrypt(store.databaseName, keyGen, sessdata) }.getOrNull()
+            ?: return false
+        var oldKey: String? = null
+        val saved = try {
+            mutate { doc ->
+                check(token.commitAtomically {
+                    val row = plugins(doc).find { it.optString("id") == BILIBILI }
+                        ?: error("请先添加 B 站插件")
+                    check(row.optString("status") != "disabled") { "B 站插件已关闭，请开启后重新扫码" }
+                    check(row.optString("rev") == expectedRev) { "插件状态已变化，请重新扫码" }
+                    oldKey = row.optString("auth_key_gen").takeIf { it.isNotBlank() }
+                    row.put("rev", newRevision())
+                    row.put("auth_gen", newRevision())
+                    row.put("auth_key_gen", keyGen)
+                    row.put("auth_cipher", cipher)
+                    row.put("auth_name", name)
+                    row.put("auth_state", "active")
+                }) { "登录已取消" }
+                Unit
+            }
+            true
+        } catch (e: CancellationException) {
+            if (!token.isCommitted()) BilibiliAuthVault.delete(store.databaseName, keyGen)
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (!saved) {
+            // A cancelled/aborted transaction never published the new key; a committed token that
+            // still failed SQLite has no active credential either. Only a published commit keeps it.
+            if (!token.isCommitted()) BilibiliAuthVault.delete(store.databaseName, keyGen)
+            return false
+        }
+        // Only remove the replaced old key generation after the new one has committed.
+        oldKey?.takeIf { it != keyGen }?.let { BilibiliAuthVault.delete(store.databaseName, it) }
+        return true
+    }
+
+    /** Logout clears ciphertext/name in a transaction, rotates rev (cancelling tasks), then deletes its key. */
+    suspend fun logoutBilibili() {
+        var oldKey: String? = null
+        mutate { doc ->
+            val row = plugins(doc).find { it.optString("id") == BILIBILI }
+            if (row != null) {
+                oldKey = clearBilibiliAuthFields(row)
+                row.put("rev", newRevision())
+            }
+            Unit
+        }
+        oldKey?.let { BilibiliAuthVault.delete(store.databaseName, it) }
+    }
+
     private fun cipher(provider:String, value:String, encrypt:Boolean):String {
         val alias = "lianxu.search."+stableDigest(store.databaseName)+"."+provider
         val vault = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -253,7 +424,21 @@ internal class ToolRegistry(private val store:Store) {
         }
     }
     suspend fun enablePlugin(id:String,enabled:Boolean) {
-        if(enabled)reconnect(id) else mutate { doc->row(doc,id).apply{put("status","disabled");put("rev",newRevision())};Unit }
+        if(enabled)reconnect(id)
+        else if(id==BILIBILI){
+            var oldKey: String? = null
+            mutate { doc ->
+                row(doc,id).run{
+                    oldKey = clearBilibiliAuthFields(this)
+                    put("status","disabled")
+                    put("rev",newRevision())
+                }
+                Unit
+            }
+            oldKey?.let { BilibiliAuthVault.delete(store.databaseName, it) }
+        } else {
+            mutate { doc->row(doc,id).apply{put("status","disabled");put("rev",newRevision())};Unit }
+        }
     }
     suspend fun checkDisabledBilibili() {
         fun revision(db: SQLiteDatabase) = row(document(db), BILIBILI).run {
@@ -264,7 +449,18 @@ internal class ToolRegistry(private val store:Store) {
         bilibili.probe()
         check(expected == repo.read(::revision)) { "插件状态已变化" }
     }
-    suspend fun removePlugin(id:String) { mutate{doc->doc.put("plugins",JSONArray(plugins(doc).filterNot{it.getString("id")==id}));Unit} }
+    suspend fun removePlugin(id:String) {
+        var oldKey: String? = null
+        mutate { doc ->
+            val rows = plugins(doc)
+            if (id == BILIBILI) rows.find { it.optString("id") == BILIBILI }?.let {
+                oldKey = it.optString("auth_key_gen").takeIf { key -> key.isNotBlank() }
+            }
+            doc.put("plugins", JSONArray(rows.filterNot { it.getString("id") == id }))
+            Unit
+        }
+        oldKey?.let { BilibiliAuthVault.delete(store.databaseName, it) }
+    }
     suspend fun reorderPlugins(ids:List<String>) {
         mutate { doc->val list=plugins(doc).associateBy{it.getString("id")};require(ids.size==list.size && ids.toSet()==list.keys)
             doc.put("plugins",JSONArray(ids.map(list::getValue)));Unit }
@@ -286,8 +482,10 @@ internal class ToolRegistry(private val store:Store) {
             else -> {
                 val id = target.id.substringBefore('.')
                 val tool = target.id.substringAfter('.')
-                if (id == BILIBILI) bilibili.query(tool,question)
-                else {
+                if (id == BILIBILI) {
+                    val context = withContext(Dispatchers.IO) { bilibiliAuthContext(doc) }
+                    bilibili.query(tool, question, context)
+                } else {
                     network.queryMcp(row(doc,id).getString("endpoint"),tool,question)
                 }
             }

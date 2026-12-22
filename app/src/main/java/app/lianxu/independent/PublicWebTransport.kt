@@ -93,10 +93,14 @@ private fun interruptedRead(e: IOException): Boolean =
         (e is java.net.ProtocolException && e.message?.contains("unexpected end of stream",ignoreCase=true)==true)
 
 /** Short-lived responses, no cookies, implicit redirects, auth or transparent retries. */
-internal class PublicWebTransport(internal val client: OkHttpClient = OkHttpClient.Builder()
+internal class PublicWebTransport(client: OkHttpClient = OkHttpClient.Builder()
     .proxy(Proxy.NO_PROXY).dns(PublicWeb.publicDns()).followRedirects(false).followSslRedirects(false)
     .retryOnConnectionFailure(false).protocols(listOf(Protocol.HTTP_1_1))
     .callTimeout(25, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).connectTimeout(8, TimeUnit.SECONDS).build()) {
+
+    /** Never follow redirects, even when a caller injects a custom client. */
+    internal val client: OkHttpClient = client.newBuilder()
+        .followRedirects(false).followSslRedirects(false).build()
 
     suspend fun <T> use(request: Request, safety: RequestSafety = RequestSafety.SingleAttempt, block: suspend (Response) -> T): T = withContext(Dispatchers.IO) {
         val started = AtomicBoolean(false)
