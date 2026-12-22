@@ -607,9 +607,10 @@ class V206MemoryStarMapAndroidTest {
 
             // Tapping the inscription body opens the memory detail directly.
             ui.onNodeWithText(targetMemory.text).performClick()
-            pumpUntil(10_000, "memory detail") { ui.onAllNodesWithTag("memory-detail-menu").fetchSemanticsNodes().isNotEmpty() }
+            pumpUntil(10_000, "memory detail") { ui.onAllNodesWithTag("memory-detail-dock").fetchSemanticsNodes().isNotEmpty() }
             pumpFrames(260)
-            ui.onNodeWithTag("memory-detail-menu").assertExists()
+            ui.onNodeWithTag("memory-detail-dock").assertExists()
+            ui.onNodeWithTag("memory-detail-menu").assertDoesNotExist()
             assertTrue(ui.onAllNodesWithTag("starmap-preview-card").fetchSemanticsNodes().isEmpty())
             ui.onNodeWithTag("back").performClick()
             pumpUntil(10_000, "preview restored") { ui.onAllNodesWithTag("starmap-preview-card").fetchSemanticsNodes().isNotEmpty() }
@@ -620,7 +621,7 @@ class V206MemoryStarMapAndroidTest {
             ui.onNodeWithTag("starmap-preview-close").performClick()
             pumpFrames(150)
             assertTrue("× must close the preview", ui.onAllNodesWithTag("starmap-preview-card").fetchSemanticsNodes().isEmpty())
-            assertTrue("× must not open detail", ui.onAllNodesWithTag("memory-detail-menu").fetchSemanticsNodes().isEmpty())
+            assertTrue("× must not open detail", ui.onAllNodesWithTag("memory-detail-dock").fetchSemanticsNodes().isEmpty())
             assertTrue(ui.onAllNodesWithTag(canvasTag).fetchSemanticsNodes().isNotEmpty())
 
             // Real staged drag across animated frames must not misfire a star tap.

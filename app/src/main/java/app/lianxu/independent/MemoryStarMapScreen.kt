@@ -2248,7 +2248,6 @@ private fun DrawScope.drawCrossGalaxyBridge(
 ) {
     val motion = rememberStarMapMotion()
     val ambientPhase = rememberStarMapPhase(motion)
-    var menuOpen by remember(memory.id) { mutableStateOf(false) }
     var activeCompanion by remember(memory.id) { mutableIntStateOf(0) }
     val starColor = starCategoryColor(memory.category)
     val displayAt = memory.memoryDisplayTime()
@@ -2291,38 +2290,36 @@ private fun DrawScope.drawCrossGalaxyBridge(
                         modifier = Modifier.offset(y = (-1).dp)
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MemoryCoreToggleChip(
-                        core = memory.core, enabled = editable && !busy, onClick = onToggleCore,
-                        dark = true, tag = "starmap-detail-core-chip",
-                    )
-                    Box {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (memory.category.modern) {
                         Box(
-                            Modifier.size(40.dp).clip(CircleShape)
-                                .clickable(role = Role.Button) { menuOpen = true }
-                                .testTag("memory-detail-menu")
-                                .semantics { contentDescription = "更多选项" },
+                            Modifier.clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = editable && !busy, role = Role.Button, onClick = onEdit)
+                                .testTag("memory-edit")
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                "⋮",
-                                color = StarMuted.copy(alpha = .82f),
-                                fontSize = 20.sp,
-                                style = MaterialTheme.typography.titleMedium.copy(shadow = StarTextShadow)
+                                "修改",
+                                color = if (editable && !busy) StarChampagne else StarMuted.copy(alpha = .35f),
+                                style = MaterialTheme.typography.labelLarge.copy(shadow = StarGoldGlowShadow),
+                                fontWeight = FontWeight.Medium
                             )
                         }
-                        DropdownMenu(menuOpen, { menuOpen = false }) {
-                            DropdownMenuItem(
-                                { Text(if (memory.locked) "解锁" else "锁定") },
-                                { menuOpen = false; onToggleLock() },
-                                enabled = editable,
-                                modifier = Modifier.testTag("memory-lock-toggle")
-                            )
-                            DropdownMenuItem(
-                                { Text("查看来源快照") },
-                                { menuOpen = false; onOpenSnapshot() }
-                            )
-                        }
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = editable && !busy, role = Role.Button, onClick = onDelete)
+                            .testTag("memory-delete")
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "删除",
+                            color = if (editable && !busy) Color(0xFFF0A29A) else StarMuted.copy(alpha = .35f),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
@@ -2516,8 +2513,8 @@ private fun DrawScope.drawCrossGalaxyBridge(
                 Spacer(Modifier.height(18.dp))
             }
 
-            // Borderless cosmic bottom actions
-            Column(
+            // Unified cosmic floating island (Core pearl prism + mechanical Lock + Source)
+            Box(
                 Modifier.fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
@@ -2526,54 +2523,21 @@ private fun DrawScope.drawCrossGalaxyBridge(
                             1f to Color(0xFA030610)
                         )
                     )
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 6.dp)
             ) {
-                Canvas(Modifier.fillMaxWidth().height(1.dp)) {
-                    drawLine(
-                        Brush.horizontalGradient(listOf(Color.Transparent, StarChampagne.copy(alpha = .18f), Color.Transparent)),
-                        Offset.Zero,
-                        Offset(size.width, 0f),
-                        strokeWidth = .8.dp.toPx()
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    if (memory.category.modern) {
-                        Box(
-                            Modifier.weight(1f).clip(RoundedCornerShape(50))
-                                .clickable(enabled = editable && !busy, role = Role.Button, onClick = onEdit)
-                                .testTag("memory-edit")
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "修改",
-                                color = if (editable && !busy) StarChampagne else StarMuted.copy(alpha = .35f),
-                                style = MaterialTheme.typography.labelLarge.copy(shadow = StarGoldGlowShadow),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Box(Modifier.width(1.dp).height(14.dp).background(StarMuted.copy(alpha = .18f)))
-                    }
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(50))
-                            .clickable(enabled = editable && !busy, role = Role.Button, onClick = onDelete)
-                            .testTag("memory-delete")
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "删除",
-                            color = if (editable && !busy) Color(0xFFF0A29A) else StarMuted.copy(alpha = .35f),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
+                MemoryDetailFloatingDock(
+                    core = memory.core,
+                    locked = memory.locked,
+                    showSource = memory.evidence.isNotEmpty() || !memory.category.modern,
+                    enabled = editable && !busy,
+                    lockEnabled = editable,
+                    theme = MemoryDockTheme.COSMIC,
+                    coreTag = "starmap-detail-core-chip",
+                    onToggleCore = onToggleCore,
+                    onToggleLock = onToggleLock,
+                    onOpenSource = onOpenSnapshot,
+                )
             }
         }
     }

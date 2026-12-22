@@ -87,8 +87,9 @@ class MemoryV2UiTest {
         shot("polish-timeline")
         ui.onNodeWithTag("memory-link-film-rain").performClick()
         ui.onNodeWithText("那天一直下雨").assertIsDisplayed()
-        ui.onNodeWithTag("memory-detail-menu").performClick()
-        ui.onNodeWithText("查看来源快照").assertIsDisplayed()
+        ui.onNodeWithTag("memory-detail-menu").assertDoesNotExist()
+        ui.onNodeWithTag("memory-detail-dock").assertIsDisplayed()
+        ui.onNodeWithTag("memory-source-snapshot").assertIsDisplayed()
         ui.onNodeWithText("版本历史").assertDoesNotExist()
         ui.captureSheet("06-memory-detail-menu-light")
         ui.onNodeWithTag("memory-lock-toggle").performClick()
@@ -158,7 +159,7 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-filter-legacy").assertDoesNotExist()
         val original=runBlocking{repo.memories("modern-ui").single{it.id==legacyId}}
         ui.onNodeWithTag("memory-list").performScrollToNode(hasTestTag("memory-$legacyId"));ui.onNodeWithTag("memory-$legacyId").performClick()
-        ui.onNodeWithTag("memory-edit").assertDoesNotExist();ui.onNodeWithTag("memory-detail-menu").performClick();ui.onNodeWithText("查看来源快照").performClick();ui.onNodeWithText("原分类：旧版：用户画像",substring=true).assertExists();ui.onNodeWithText("关闭").performClick()
+        ui.onNodeWithTag("memory-edit").assertDoesNotExist();ui.onNodeWithTag("memory-source-snapshot").performClick();ui.onNodeWithText("原分类：旧版：用户画像",substring=true).assertExists();ui.onNodeWithText("关闭").performClick()
         ui.activityRule.scenario.recreate();ui.onNodeWithText("旧版原文，不做迁移。").assertExists()
         assertEquals(original,runBlocking{repo.memories("modern-ui").single{it.id==legacyId}})
         runBlocking{val p=repo.memories("modern-ui").first{it.id==preferenceId};assertEquals(MemoryAbout.USER,p.about);assertTrue(p.core&&p.locked&&p.manual);assertEquals(listOf("饮食"),p.tags);assertEquals(MemoryLife.ACTIVE,repo.memories("modern-ui").first{it.category==MemoryCategory.COMMITMENT_OPEN}.life);assertTrue(repo.memories("seed-an").isEmpty())}

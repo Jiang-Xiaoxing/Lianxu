@@ -16,9 +16,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -104,51 +101,6 @@ internal fun memoryHighlightRanges(text:String,terms:List<String>):List<IntRange
         else merged+=range
     }
     return merged
-}
-
-/** 普通记忆详情与星图深空详情共用的星标胶囊：显性展示并一键切换核心状态。 */
-@Composable
-internal fun MemoryCoreToggleChip(
-    core: Boolean, enabled: Boolean, onClick: () -> Unit,
-    modifier: Modifier = Modifier, dark: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
-    tag: String = "memory-core-chip",
-) {
-    val shape = RoundedCornerShape(50)
-    val accent = if (dark) Color(0xFFDEB274) else Color(0xFFB3803B)
-    val bg = when {
-        core -> if (dark) Color(0xFF362C20) else Color(0xFFF6ECE0)
-        dark -> Color(0xFF1A2233).copy(alpha = 0.72f)
-        else -> Paper
-    }
-    val borderColor = when {
-        core -> accent.copy(alpha = if (dark) 0.85f else 0.55f)
-        dark -> Color.White.copy(alpha = 0.22f)
-        else -> Line
-    }
-    val fg = when {
-        core -> accent
-        dark -> Color(0xFFC8D3E6)
-        else -> Muted
-    }
-    Box(
-        modifier.clip(shape).background(bg, shape)
-            .border(if (core) 1.dp else .5.dp, borderColor, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics {
-                contentDescription = if (core) "已为核心，点按改为普通记忆" else "设为核心记忆"
-                stateDescription = if (core) "已为核心" else "普通记忆"
-            }
-            .testTag(tag).heightIn(min = 32.dp).padding(horizontal = 11.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            if (core) "★ 已为核心" else "☆ 设为核心",
-            color = fg.copy(alpha = if (enabled) 1f else .5f),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (core) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-        )
-    }
 }
 
 @Composable internal fun MemoryTimeline(
