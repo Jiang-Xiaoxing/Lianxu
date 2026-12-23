@@ -52,7 +52,7 @@ internal object QizhiManual {
             "toolbox", "扩展包", "集中管理联网、表情包、图片与视频理解、记忆工具、主动联系和外接插件。",
             listOf(
                 QizhiManualSection("入口", "设置 → 聊天与陪伴 → 扩展包。"),
-                QizhiManualSection("联网", "在「联网」卡片里开关网页搜索、读正文与浏览器，并配置搜索服务密钥。"),
+                QizhiManualSection("联网", "在「联网」卡片里开关网页搜索、读正文与浏览器，并配置搜索服务密钥。栖枝也会按这里的开关只读搜索公开资料或读取公开网页，只记录来源域名与读取状态。"),
                 QizhiManualSection("互动", "表情包、图片理解、视频理解、记忆工具与主动联系都在内建卡片中，点开即可设置。"),
                 QizhiManualSection("外部插件", "可添加只读 HTTPS MCP 或内置的哔哩哔哩只读插件；长按卡片可拖动排序，排序会保存。"),
             ),

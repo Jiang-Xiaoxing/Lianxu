@@ -72,7 +72,7 @@ internal class QizhiSessionStore(
                                 if (action !in actions) actions += action
                             }
                         }
-                        messages += QizhiChatMessage.Assistant(key, text, actions = actions)
+                        messages += QizhiChatMessage.Assistant(key, text, actions = actions, usedPrivateTurns = item.optBoolean("privateTurns", false))
                     }
                 }
             }
@@ -123,6 +123,7 @@ internal class QizhiSessionStore(
                                 .filter { wire -> QizhiAction.parse(wire) != null }
                                 .distinct()
                                 .take(3),
+                            privateTurns = message.usedPrivateTurns,
                         )
                     }
                 }
@@ -144,6 +145,7 @@ internal class QizhiSessionStore(
         val role: String,
         val text: String,
         val actions: List<String>,
+        val privateTurns: Boolean = false,
     )
 
     private fun encode(generation: String, session: QizhiStoredSession, entries: List<StoredEntry>): ByteArray {
@@ -158,7 +160,10 @@ internal class QizhiSessionStore(
             item.put("key", entry.key)
             item.put("role", entry.role)
             item.put("text", entry.text)
-            if (entry.role == "assistant") item.put("actions", JSONArray(entry.actions))
+            if (entry.role == "assistant") {
+                item.put("actions", JSONArray(entry.actions))
+                if (entry.privateTurns) item.put("privateTurns", true)
+            }
             array.put(item)
         }
         root.put("messages", array)

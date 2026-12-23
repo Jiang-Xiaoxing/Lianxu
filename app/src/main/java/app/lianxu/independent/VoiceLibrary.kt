@@ -25,17 +25,18 @@ import androidx.compose.ui.unit.dp
     voices: List<SavedVoice>, connected: Boolean, busy: Boolean, refreshing: Boolean,
     playingVoiceId: String?, status: String, back: () -> Unit, onRefresh: () -> Unit,
     onPlay: (SavedVoice) -> Unit, onStop: () -> Unit, onEdit: (SavedVoice) -> Unit,
-    onCreate: (clone: Boolean) -> Unit, readLine: () -> String, saveLine: (String) -> Unit
+    onCreate: (clone: Boolean) -> Unit, readLine: () -> String, saveLine: (String) -> Unit,
+    canRefresh: Boolean = connected,
 ) {
     var currentLine by remember { mutableStateOf(readLine()) }
     var editLine by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Chrome).testTag("voice-studio-page")) {
         AppTopBar("音色库", back) {
-            if (connected) SoftTextButton(onRefresh, enabled = !busy && !refreshing, modifier = Modifier.testTag("voice-library-refresh")) {
-                Text("刷新", color = GreenText)
+            if (connected || canRefresh) SoftTextButton(onRefresh, enabled = !busy && !refreshing, modifier = Modifier.testTag("voice-library-refresh")) {
+                Text(if (connected) "刷新" else "重新验证", color = GreenText)
             } else Spacer(Modifier.width(48.dp))
         }
-        PullToRefreshBox(refreshing, { if (connected && !busy && !refreshing) onRefresh() }, Modifier.fillMaxSize()) {
+        PullToRefreshBox(refreshing, { if ((connected || canRefresh) && !busy && !refreshing) onRefresh() }, Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().testTag("voice-library-list"), contentPadding = PaddingValues(UiSpace.page),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {

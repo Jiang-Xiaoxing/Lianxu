@@ -867,4 +867,118 @@ class CompleteBackupAndroidTest {
         }
     }
 
+    private data class BubbleTurn(val source:SourceDialogue,val turnId:String,val assistantId:Long,val body:String,val layout:String,val parts:List<ReplyPart>)
+    private suspend fun seedBubbleTurn():BubbleTurn {
+        val ledger=ChatLedger(f.store)
+        val parts=listOf(ReplyPart("第一段气泡。",false),ReplyPart("第二段气泡。",false))
+        val body=OrderedChatReply.body(parts);val layout=OrderedChatReply.encode(parts)
+        val t=ledger.begin("a","带两个气泡的原话","service")
+        assertTrue(ledger.finishWithMemory(t.id,t.attempt,body,onCompleted={db->OrderedChatReply.save(db,t.id,layout)}))
+        val dialogue=f.repo.sources("a").last()
+        val assistant=requireNotNull(dialogue.assistant)
+        val evidence=MemoryEvidence(dialogue.source,"assistant",assistant.text,assistant.text,assistant.created,dialogue.zone)
+        f.repo.tx{db->f.repo.saveMemory(db,StoredMemory("memory-assistant-evidence","a",MemoryCategory.STATE_FACT,"基于助手旧回复",
+            evidence=listOf(evidence),about=MemoryAbout.BOTH))}
+        return BubbleTurn(dialogue,t.id,assistant.id,body,layout,parts)
+    }
+    private suspend fun legacyArchiveRoundTrip() {
+        val old=RoleArchiveRepository(f.store);val root=old.export("a",true)
+        val pkg=RoleArchive.read(ByteArrayOutputStream().also{RoleArchive.write(root,it)}.toByteArray().inputStream())
+        val other=fixture();val repo=RoleArchiveRepository(other.store)
+        repo.commit(repo.preview(pkg,null))
+        assertEquals(1,other.store.friends().size)
+    }
+
+    @Test fun partialBubbleEditWithStaleAssistantEvidenceSurvivesBackupAndLegacyArchive()=runBlocking {
+        val data=seedBubbleTurn()
+        val changes=SourceChanges(f.repo)
+        val plan=changes.previewChatBubbleDeletion(f.store.message(data.assistantId)!!,1,"text",data.layout)
+        changes.confirmChatDeletion(plan,false)
+        assertFalse(f.store.message(data.assistantId)!!.text.contains("第二段气泡"))
+        val memory=f.repo.memories("a").single{it.id=="memory-assistant-evidence"}
+        assertFalse("原地部分删气泡后旧助手证据记忆应失效",memory.valid)
+        val target=fixture()
+        roundTrip(target,all=true)
+        val restored=target.store.friends().single{it.name=="合成甲"}.id
+        val restoredMemory=target.repo.memories(restored).single{it.text=="基于助手旧回复"}
+        assertFalse(restoredMemory.valid)
+        legacyArchiveRoundTrip()
+    }
+
+    @Test fun regeneratedSuccessWithNewAssistantIdSurvivesBackupAndLegacyArchive()=runBlocking {
+        val data=seedBubbleTurn()
+        val changes=SourceChanges(f.repo)
+        val preview=changes.previewRegeneration(f.store.message(data.assistantId)!!)
+        changes.confirmRegeneration(preview,false,"service")
+        val newAssistant=f.repo.tx{db->
+            val id=db.insertOrThrow("messages",null,ContentValues().apply{
+                put("friend_id","a");put("body","重生成成功回复");put("mine",0);put("created",System.currentTimeMillis()+5000)
+            })
+            db.execSQL("UPDATE chat_turns SET state='COMPLETED',assistant_message_id=?,error_code=NULL WHERE id=?",arrayOf<Any>(id,data.turnId))
+            id
+        }
+        assertNotEquals(data.assistantId,newAssistant)
+        val target=fixture();roundTrip(target,all=true)
+        val restored=target.store.friends().single{it.name=="合成甲"}.id
+        assertTrue(target.store.messages().any{it.friendId==restored&&it.text=="重生成成功回复"})
+        assertTrue(target.repo.memories(restored).any{it.text=="基于助手旧回复"&&!it.valid})
+        legacyArchiveRoundTrip()
+    }
+
+    @Test fun regeneratedFailureWithoutAssistantSurvivesBackupAndLegacyArchive()=runBlocking {
+        val data=seedBubbleTurn()
+        val changes=SourceChanges(f.repo)
+        val preview=changes.previewRegeneration(f.store.message(data.assistantId)!!)
+        changes.confirmRegeneration(preview,false,"service")
+        f.repo.tx{db->db.execSQL("UPDATE chat_turns SET state='FAILED',error_code='NETWORK',assistant_message_id=NULL WHERE id=?",arrayOf(data.turnId))}
+        val target=fixture();roundTrip(target,all=true)
+        val restored=target.store.friends().single{it.name=="合成甲"}.id
+        assertTrue(ChatLedger(target.store).all().any{it.friendId==restored&&it.state==TurnState.FAILED})
+        assertTrue(target.repo.memories(restored).any{it.text=="基于助手旧回复"&&!it.valid})
+        legacyArchiveRoundTrip()
+    }
+
+    @Test fun pausedSummarySurvivesBackupRestoreAndKeepsContinuePrompt()=runBlocking {
+        f.repo.saveMemoryRules(MemoryRules(adaptiveContext=true))
+        val batches=MemoryBatchRepository(f.repo)
+        batches.markPaused("a")
+        assertEquals("1",f.store.preference(MemoryBatchRepository.PAUSE_PREFIX+"a",""))
+        val export=f.backup.export(null,false)
+        export.use { out->
+            val role=out.root["roles"].asJsonArray.map{it.asJsonObject}.single{it["character"].asJsonObject["id"].asString=="a"}
+            assertEquals("1",role["preferences"].asJsonObject[MemoryBatchRepository.PAUSE_PREFIX+"a"].asString)
+        }
+        val target=fixture();roundTrip(target,all=true)
+        val restored=target.store.friends().single{it.name=="合成甲"}.id
+        val targetBatches=MemoryBatchRepository(target.repo)
+        assertTrue(targetBatches.paused(restored))
+        assertEquals("1",target.store.preference(MemoryBatchRepository.PAUSE_PREFIX+restored,""))
+        val rules=target.repo.memoryRules().first
+        assertTrue(rules.adaptiveContext)
+        val guard=ChatSummaryGuard.evaluate(rules,70,null,summarizing=false,hasUnacknowledgedReview=false,showRunning=false,paused=true,needsSummary=true)
+        assertEquals(ChatSummaryGuard.State.Warning,guard.state)
+        assertEquals("继续总结",guard.primary)
+        val probeScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        try{
+            var calls=0
+            val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{calls++;return TextChatResult.Success("不应自动总结")}}
+            val run=MemoryEngine(probeScope,target.repo,ModelAccess(target.vault),client,{}).ensureRoom(restored,historyBudget=128000)
+            assertFalse(run.success);assertEquals("MANUAL_RETRY",run.code);assertEquals(0,calls)
+        }finally{probeScope.cancel()}
+
+        val singleTarget=fixture()
+        val p=pack(f.backup.export("a"))
+        singleTarget.backup.commit(singleTarget.backup.preview(p,"ADD"),false)
+        val singleRole=singleTarget.store.friends().single().id
+        assertTrue(MemoryBatchRepository(singleTarget.repo).paused(singleRole))
+        assertEquals("1",singleTarget.store.preference(MemoryBatchRepository.PAUSE_PREFIX+singleRole,""))
+
+        val tampered=f.backup.export("a")
+        tampered.use{out->
+            val role=out.root["roles"].asJsonArray[0].asJsonObject
+            role["preferences"].asJsonObject.addProperty(MemoryBatchRepository.PAUSE_PREFIX+"a","1700000000000")
+            assertTrue(runCatching{f.backup.preview(pack(out),"ADD")}.isFailure)
+        }
+    }
+
 }

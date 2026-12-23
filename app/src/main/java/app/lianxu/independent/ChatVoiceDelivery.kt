@@ -8,14 +8,54 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import java.io.IOException
 
+internal data class VoiceBatchNotice(val batchId:String,val role:String,val text:String,val at:Long)
+
 internal object ChatVoiceDelivery {
     val pending = MutableStateFlow(emptySet<String>())
     /** Same pending keys grouped by role; kept in step with [pending] under the object lock. */
     val pendingByRole = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val revision = MutableStateFlow(0L)
+    /** One deduplicated chat notice per failed voice batch/role. */
+    val batchNotices = MutableStateFlow<Map<String, VoiceBatchNotice>>(emptyMap())
+    private val batchFailures = mutableMapOf<String, VoiceReason>()
+    private fun batchKey(role:String,batchId:String)="$role\u0000$batchId"
+    fun voiceFailureMessage(reason:VoiceReason?):String?=when(reason){
+        VoiceReason.HTTP_403->"微风蓝语音合成被拒绝（403），可能是余额不足或权限失效，已先转为文字；请检查余额后前往「大模型配置 → 语音」刷新恢复。"
+        VoiceReason.HTTP_401->"微风蓝语音密钥已失效（401），已先转为文字；请前往「大模型配置 → 语音」重新连接。"
+        VoiceReason.HTTP_429->"微风蓝语音请求较频繁（429），本条已先转为文字，稍后再试。"
+        else->null
+    }
+    @Synchronized fun reportBatchFailure(role:String,batchId:String,reason:VoiceReason?){
+        val message=voiceFailureMessage(reason)?:return
+        batchFailures[batchKey(role,batchId)]=reason!!
+        val old=batchNotices.value[role]
+        if(old!=null&&old.batchId==batchId&&old.text==message)return
+        batchNotices.value=batchNotices.value+(role to VoiceBatchNotice(batchId,role,message,System.currentTimeMillis()))
+    }
+    @Synchronized fun dismissBatchNotice(role:String){batchNotices.value=batchNotices.value-role}
+    @Synchronized fun clearBatchNotices(){batchNotices.value=emptyMap();batchFailures.clear()}
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val tails = mutableMapOf<String, CompletableDeferred<Unit>>()
     private val activeIds = mutableSetOf<String>()
+    private val activeJobs = mutableMapOf<String, Job>()
+    /** Cancel old voice work and remove its cached audio so a late completion cannot resurrect it. */
+    fun cancelAndClear(context:Context, ids:Collection<String>) {
+        if (ids.isEmpty()) return
+        val targets = ids.distinct()
+        val jobs = synchronized(this@ChatVoiceDelivery) {
+            val found = targets.mapNotNull { activeJobs.remove(it) }
+            targets.forEach { activeIds.remove(it) }
+            found
+        }
+        jobs.forEach { it.cancel() }
+        synchronized(this@ChatVoiceDelivery) {
+            val remove = targets.toSet()
+            pending.value = pending.value - remove
+            pendingByRole.value = pendingByRole.value.mapValues { (_, set) -> set - remove }.filterValues { it.isNotEmpty() }
+            revision.value = revision.value + 1
+        }
+        targets.forEach { runCatching { file(context, it).delete() } }
+    }
     val definition = OrderedChatReply.definition
     fun key(role:String,turn:String,attempt:Int,text:String) = stableDigest(listOf(role,turn,attempt.toString(),text).joinToString("\u0000"))
     fun file(context:Context,id:String) = File(File(context.cacheDir,"reply-audio"),"$id.mp3")
@@ -56,21 +96,28 @@ internal object ChatVoiceDelivery {
     }
 
     fun submit(context:Context, role:String, id:String, valid:()->Boolean, trace:VoiceTrace?=null,
-        visibility:(()->VoiceStatus)?=null, onFallback:(suspend()->Unit)?=null, synthesize:suspend()->ByteArray):Job? {
-        return submitFile(file(context,id), role,id,valid,trace,visibility?.let { read ->
+        visibility:(()->VoiceStatus)?=null, onFallback:(suspend()->Unit)?=null, batchId:String?=null,
+        synthesize:suspend()->ByteArray):Job? {
+        return submitFileCore(file(context,id), role,id,valid,trace,visibility?.let { read ->
             suspend { withContext(Dispatchers.Main.immediate) { read() } }
-        },decode={VoiceAudio.decode(it)},synthesize=synthesize,onFallback=onFallback)
+        },decode={VoiceAudio.decode(it)},synthesize=synthesize,onFallback=onFallback,batchId=batchId)
     }
 
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
-    @Synchronized internal fun submitFile(file:File, role:String, id:String, valid:()->Boolean,
+    internal fun submitFile(file:File, role:String, id:String, valid:()->Boolean,
         trace:VoiceTrace?, visibility:(suspend ()->VoiceStatus)?, decode:(File)->Unit, synthesize:suspend()->ByteArray):Job? =
-        submitFile(file,role,id,valid,trace,visibility,decode,synthesize,null)
+        submitFileCore(file,role,id,valid,trace,visibility,decode,synthesize,null,null)
 
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
-    @Synchronized internal fun submitFile(file:File, role:String, id:String, valid:()->Boolean,
+    internal fun submitFile(file:File, role:String, id:String, valid:()->Boolean,
         trace:VoiceTrace?, visibility:(suspend ()->VoiceStatus)?, decode:(File)->Unit, synthesize:suspend()->ByteArray,
-        onFallback:(suspend()->Unit)?):Job? {
+        onFallback:(suspend()->Unit)?):Job? =
+        submitFileCore(file,role,id,valid,trace,visibility,decode,synthesize,onFallback,null)
+
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    @Synchronized internal fun submitFileCore(file:File, role:String, id:String, valid:()->Boolean,
+        trace:VoiceTrace?, visibility:(suspend ()->VoiceStatus)?, decode:(File)->Unit, synthesize:suspend()->ByteArray,
+        onFallback:(suspend()->Unit)?, batchId:String?):Job? {
         if(id in activeIds) return null
         val reported=java.util.concurrent.atomic.AtomicBoolean(false)
         fun outcome(status:VoiceStatus, reason:VoiceReason?=null) {
@@ -117,6 +164,12 @@ internal object ChatVoiceDelivery {
                 previous?.join()
                 currentCoroutineContext().ensureActive()
                 if(!stillValid()) return@launch
+                val aborted=if(batchId!=null)synchronized(this@ChatVoiceDelivery){batchFailures[batchKey(role,batchId)]}else null
+                if(aborted!=null){
+                    end(VoiceStatus.CANCELLED,aborted)
+                    outcome(VoiceStatus.TEXT_FALLBACK,aborted)
+                    return@launch
+                }
                 begin(VoiceStage.SYNTHESIS)
                 val bytes=synthesize()
                 end(VoiceStatus.SUCCEEDED)
@@ -142,6 +195,7 @@ internal object ChatVoiceDelivery {
                 throw e
             } catch(e:Exception){
                 val reason=if(stage==VoiceStage.CACHE && e is IllegalStateException) VoiceReason.RENAME_FAILED else safeReason(stage,e)
+                if(batchId!=null && reason in setOf(VoiceReason.HTTP_401,VoiceReason.HTTP_403,VoiceReason.HTTP_429))reportBatchFailure(role,batchId,reason)
                 end(VoiceStatus.FAILED,reason)
                 outcome(VoiceStatus.TEXT_FALLBACK,reason)
             } finally {
@@ -149,7 +203,12 @@ internal object ChatVoiceDelivery {
                 try {
                     if(!ready)withContext(NonCancellable+Dispatchers.IO){runCatching{onFallback?.invoke()}}
                 } finally {
-                    synchronized(this@ChatVoiceDelivery){activeIds.remove(id);removePending(role,id);revision.update{it+1}}
+                    val self=currentCoroutineContext()[Job]
+                    synchronized(this@ChatVoiceDelivery){
+                        if(activeJobs[id]===self){
+                            activeJobs.remove(id);activeIds.remove(id);removePending(role,id);revision.update{it+1}
+                        }
+                    }
                 }
             }
         }
@@ -163,6 +222,7 @@ internal object ChatVoiceDelivery {
                 }
             }
         }
+        activeJobs[id]=job
         job.start()
         return job
     }

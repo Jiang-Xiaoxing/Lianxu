@@ -12,38 +12,56 @@ internal data class ChatSummaryGuard(
 
     companion object {
         fun evaluate(rules: MemoryRules, unsummarizedRounds: Int, failure: MemoryBatchRepository.Failure?,
-                     summarizing: Boolean, hasUnacknowledgedReview: Boolean, showRunning: Boolean): ChatSummaryGuard {
+                     summarizing: Boolean, hasUnacknowledgedReview: Boolean, showRunning: Boolean,
+                     paused: Boolean = false, needsSummary: Boolean = true): ChatSummaryGuard {
+            val adaptive = rules.adaptiveContext
             val cap = rules.recentRounds.toLong() + rules.summaryRounds
-            val blocked = !rules.adaptiveContext && unsummarizedRounds > cap
+            val blocked = !adaptive && unsummarizedRounds > cap
+            // Adaptive mode never blocks sending; actionable failure/pause notices only appear past its own threshold.
+            val actionable = !adaptive || needsSummary || hasUnacknowledgedReview
+            val relevantPaused = paused && actionable
+            val relevantFailure = failure?.takeIf { actionable }
             val reason = buildString {
-                if (hasUnacknowledgedReview) append("有条目被改动，需要核对。")
-                if (failure != null && (blocked || !hasUnacknowledgedReview)) append(MemoryRepairFeedback.reason(failure.code)).append("。")
+                if (hasUnacknowledgedReview) append("有条目被改动，需要核对；")
+                if (relevantPaused) append("你之前手动停下了记忆总结；")
+                else if (relevantFailure != null && !hasUnacknowledgedReview) append(MemoryRepairFeedback.reason(relevantFailure.code)).append("；")
             }
             val primary = when {
                 hasUnacknowledgedReview -> "去核对"
-                failure != null -> "重试总结"
+                relevantPaused -> "继续总结"
+                relevantFailure != null -> "重试总结"
                 else -> "立即总结"
             }
-            val rounds = failure?.takeIf { it.firstRound > 0 }?.let { "第 ${it.firstRound}—${it.lastRound} 轮" }
+            val rounds = relevantFailure?.takeIf { it.firstRound > 0 }?.let { "第 ${it.firstRound}—${it.lastRound} 轮" }
             if (summarizing) {
                 if (!showRunning && !blocked && reason.isEmpty()) return ChatSummaryGuard()
                 val remaining = ((unsummarizedRounds.toLong() - rules.recentRounds).coerceAtLeast(1) +
                     rules.summaryRounds - 1) / rules.summaryRounds
                 return ChatSummaryGuard(State.Running, blocked, "正在补跑记忆总结…",
-                    if (rules.adaptiveContext) "整理中" else "还剩 ${remaining} 批",
-                    "正在整理聊天记录，每完成一批就会保存进度。")
+                    if (adaptive) "整理中" else "还剩 $remaining 批",
+                    "正在整理聊天记录，每完成一批就会保存进度…")
             }
             if (blocked) {
                 val action = if (hasUnacknowledgedReview) "核对" else "整理"
-                return ChatSummaryGuard(State.Blocked, true, "积压 ${unsummarizedRounds} 轮未总结，先${action}再聊",
-                    rounds?.let { "卡在$it" } ?: "上限 ${cap} 轮",
-                    "已超过你设的上限（${rules.recentRounds} + ${rules.summaryRounds} = ${cap} 轮）。${reason}先跑通总结就能接着发。", primary)
+                return ChatSummaryGuard(State.Blocked, true, "积压 $unsummarizedRounds 轮未总结，先${action}再聊",
+                    rounds?.let { "卡在$it" } ?: "上限 $cap 轮",
+                    "已超过你设的上限（${rules.recentRounds} + ${rules.summaryRounds} = $cap 轮）。${reason}先跑通总结就能接着发。", primary)
             }
             if (reason.isEmpty()) return ChatSummaryGuard()
-            val limit = if (rules.adaptiveContext) "。" else "（上限 ${cap} 轮）。"
-            val action = if (hasUnacknowledgedReview) "核对后可继续总结" else "点一下重试"
-            return ChatSummaryGuard(State.Warning, false, if (hasUnacknowledgedReview) "记忆总结待核对" else "记忆总结卡住了",
-                rounds, "${reason}当前已攒 ${unsummarizedRounds} 轮${limit}${action}，不会丢聊天记录。", primary)
+            val limit = if (adaptive) "" else "（上限 $cap 轮）"
+            val action = when {
+                hasUnacknowledgedReview -> "核对后可继续总结"
+                relevantPaused -> "点「继续总结」"
+                else -> "点一下重试"
+            }
+            val title = when {
+                hasUnacknowledgedReview -> "记忆总结待核对"
+                relevantPaused -> "记忆总结已暂停"
+                else -> "记忆总结卡住…"
+            }
+            val label = if (relevantPaused) "已攒 $unsummarizedRounds 轮" else rounds
+            return ChatSummaryGuard(State.Warning, false, title, label,
+                "${reason}当前已攒 $unsummarizedRounds 轮${limit}${action}，不会丢聊天记录。", primary)
         }
     }
 }

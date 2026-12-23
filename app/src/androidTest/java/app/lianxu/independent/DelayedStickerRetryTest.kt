@@ -42,6 +42,8 @@ class DelayedStickerRetryTest {
             val failed=ledger.all().last()
             assertEquals(failed.failureDetail,ChatFailure.NETWORK,failed.failure)
             assertEquals(1,requests.size)
+            val batchPrefixBefore=store.preference(ReplyDelay.BATCH_PREFIX+failed.id,"")
+            assertTrue(batchPrefixBefore.isNotEmpty())
             withContext(Dispatchers.Main){assertTrue(runner.retry(failed))}
             awaitIdle()
             assertEquals(2,requests.size)
@@ -52,7 +54,7 @@ class DelayedStickerRetryTest {
                 assertFalse(message.content.contains("画面内容未知"))
             }
             assertEquals(TurnState.COMPLETED,ledger.all().last().state)
-            assertEquals("",store.preference(ReplyDelay.BATCH_PREFIX+failed.id,""))
+            assertEquals(batchPrefixBefore,store.preference(ReplyDelay.BATCH_PREFIX+failed.id,""))
         } finally {
             scope.cancel()
             vault.list().forEach{vault.delete(it.id)}

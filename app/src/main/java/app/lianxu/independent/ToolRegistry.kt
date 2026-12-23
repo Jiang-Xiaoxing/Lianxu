@@ -164,7 +164,7 @@ internal class ToolRegistry(private val store:Store) {
     }
 
     private suspend fun <T> mutate(edit:(JSONObject)->T):T {
-        val (value, cancelled) = repo.tx { db ->
+        val (value, cancelled, revoked) = repo.tx { db ->
             val doc = document(db)
             val old = targets(doc)
             val result = edit(doc)
@@ -178,8 +178,9 @@ internal class ToolRegistry(private val store:Store) {
                     arrayOf<Any>(System.currentTimeMillis(),target.id))
             }
             db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(PREF,doc.toString()))
-            result to ids
+            Triple(result, ids, revoked.toList())
         }
+        QizhiWebRevocationRegistry.revoke(revoked)
         ResearchRuntime.revoked(store,cancelled)
         return value
     }

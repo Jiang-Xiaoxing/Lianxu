@@ -111,6 +111,13 @@ class SettingsHierarchyTest {
         ui.onNodeWithTag("settings-home").assertIsDisplayed()
         assertEquals(a.id,vault.defaultId())
     }
+    @Test fun qizhiEntryKeepsStewardDescriptionWithoutAlertBadge(){
+        val row=ui.onNodeWithTag("settings-qizhi-steward").performScrollTo().assertIsDisplayed()
+        row.assertHasClickAction()
+        ui.onNodeWithTag("settings-qizhi-description",useUnmergedTree=true).assertTextEquals("有问必答")
+        ui.onNodeWithText("栖枝").assertIsDisplayed()
+        assertTrue(ui.onAllNodesWithText("项提醒",substring=true).fetchSemanticsNodes().isEmpty())
+    }
     @Test fun darkDirectoryBadgesContrastWithTheirGlaze(){
         ui.activityRule.scenario.onActivity { activity->
             activity.setContent{LianxuTheme(dark=true){SettingsDirectory(app,models)}}

@@ -373,8 +373,8 @@ internal fun QizhiChatList(
     busy: Boolean,
     onAction: (QizhiAction) -> Unit,
     onEvidence: (QizhiChatMessage.Assistant) -> Unit,
-    topClearance: Dp = 0.dp,
     modifier: Modifier = Modifier,
+    topClearance: Dp = 0.dp,
     liveStage: QizhiLiveStage = QizhiLiveStage.THINKING,
     reducedMotion: Boolean = false,
 ) {
@@ -560,7 +560,7 @@ internal fun QizhiEvidenceSheet(message: QizhiChatMessage.Assistant, dismiss: ()
                     contentAlignment = Alignment.Center,
                 ) { Text("×", color = Muted, fontSize = 20.sp) }
             }
-            Text("以下为本次只读核对到的脱敏摘要，不含密钥与聊天正文。", style = MaterialTheme.typography.bodySmall, color = Muted)
+            Text("以下为本次只读核对到的脱敏摘要，不含密钥与聊天正文；公开网页仅显示来源域名与读取状态。", style = MaterialTheme.typography.bodySmall, color = Muted)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 message.evidence.forEachIndexed { index, entry ->
                     Surface(

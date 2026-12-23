@@ -37,6 +37,7 @@ class QizhiSessionStoreTest {
                             text = "回复 Authorization: Bearer $secretBearer",
                             evidence = listOf(QizhiEvidenceEntry("evidence-title-SENTINEL", "evidence-detail-SENTINEL")),
                             actions = listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_GUIDE),
+                            usedPrivateTurns = true,
                         ),
                     ),
                 ),
@@ -57,7 +58,7 @@ class QizhiSessionStoreTest {
             assertEquals(2, array.length())
             val userJson = array.getJSONObject(0)
             val assistantJson = array.getJSONObject(1)
-            for (key in listOf("draft", "evidence", "liveSteps", "liveStage", "liveVisible", "continuation", "payload", "busy", "toolResults")) {
+            for (key in listOf("draft", "evidence", "liveSteps", "liveStage", "liveVisible", "continuation", "payload", "busy", "toolResults", "usedPrivateTurns")) {
                 assertFalse("unexpected field $key", userJson.has(key))
                 assertFalse("unexpected field $key", assistantJson.has(key))
             }
@@ -79,6 +80,27 @@ class QizhiSessionStoreTest {
             assertFalse(assistant.text.contains(secretBearer))
             assertTrue(assistant.evidence.isEmpty())
             assertEquals(listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_GUIDE), assistant.actions)
+            assertTrue(assistant.usedPrivateTurns)
+            assertTrue(assistantJson.optBoolean("privateTurns", false))
+            assertFalse(userJson.has("privateTurns"))
+            assertFalse("usedPrivateTurns" in raw)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun legacyFileWithoutPrivateTurnsFieldLoadsAsFalse() = runBlocking {
+        val root = tempRoot()
+        try {
+            val sessionStore = store(root) { "gen" }
+            val file = QizhiSessionStore.fileIn(root, "synthetic.db", "synthetic-ns")
+            file.writeText(
+                """{"version":1,"vaultGeneration":"gen","conversationId":"old-conv","nextKey":3,"messages":[{"key":1,"role":"user","text":"旧问题"},{"key":2,"role":"assistant","text":"旧回答","actions":[]}]}""",
+                Charsets.UTF_8,
+            )
+            val loaded = requireNotNull(sessionStore.load())
+            assertEquals(2, loaded.messages.size)
+            assertFalse((loaded.messages[1] as QizhiChatMessage.Assistant).usedPrivateTurns)
         } finally {
             root.deleteRecursively()
         }

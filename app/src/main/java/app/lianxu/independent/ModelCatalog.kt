@@ -19,7 +19,9 @@ data class ModelDirectoryEntry(
     val efforts: Set<String>? = null,
     val context: Int? = null,
     val output: Int? = null,
-    val type: String = ""
+    val type: String = "",
+    /** Whitelisted api.chat-completions.compatibility.reasoning_field; null when absent. */
+    val reasoningField: String? = null
 ) {
     fun isEmbeddingOnly(): Boolean =
         type.equals("embedding", true) || (apis.isNotEmpty() && apis.all { it == "embeddings" })
@@ -61,6 +63,7 @@ internal class ModelCatalogStore(private val context: Context, private val names
         val recommended = recommendedApi?.lowercase()?.takeIf { ModelDirectoryCodec.name.matches(it) }
         val levels = efforts?.map { it.lowercase() }?.filter { ModelDirectoryCodec.name.matches(it) }?.take(32)?.toSet()
         val type = type.lowercase().takeIf { ModelDirectoryCodec.type.matches(it) } ?: ""
+        val reasoning = reasoningField?.trim()?.lowercase()?.takeIf { it in ModelDirectoryCodec.reasoningFields }
         return ModelDirectoryEntry(
             id,
             apis,
@@ -68,7 +71,8 @@ internal class ModelCatalogStore(private val context: Context, private val names
             levels,
             context?.takeIf { it > 0 },
             output?.takeIf { it > 0 },
-            type
+            type,
+            reasoning
         )
     }
 
@@ -84,6 +88,8 @@ internal object ModelDirectoryCodec {
     val name = Regex("[a-z0-9._-]{1,64}")
     val type = Regex("[a-z0-9_-]{1,32}")
     val effort = Regex("[a-z0-9_-]{1,24}")
+    /** Known Chat Completions response fields that can carry recoverable reasoning text. */
+    val reasoningFields = setOf("reasoning_content", "reasoning_details", "reasoning", "thinking_content", "thinking")
 }
 
 internal object ModelCatalogCodec {
@@ -102,6 +108,7 @@ internal object ModelCatalogCodec {
                     entry.context?.let { put("context", it) }
                     entry.output?.let { put("output", it) }
                     if (entry.type.isNotEmpty()) put("type", entry.type)
+                    entry.reasoningField?.trim()?.lowercase()?.takeIf { it in ModelDirectoryCodec.reasoningFields }?.let { put("reasoning_field", it) }
                 })
             }
         }).toString()
@@ -116,7 +123,7 @@ internal object ModelCatalogCodec {
         val entries = mutableListOf<ModelDirectoryEntry>()
         for (i in 0 until models.length()) {
             val obj = models.optJSONObject(i) ?: return@runCatching null
-            val allowed = setOf("id", "recommended_api", "api", "efforts", "context", "output", "type")
+            val allowed = setOf("id", "recommended_api", "api", "efforts", "context", "output", "type", "reasoning_field")
             require(obj.keys().asSequence().all { it in allowed })
             val id = obj.optString("id", "")
             require(ModelDirectoryCodec.id.matches(id))
@@ -154,7 +161,11 @@ internal object ModelCatalogCodec {
                 require(it is String && ModelDirectoryCodec.type.matches(it.lowercase()))
                 it.lowercase()
             } ?: ""
-            entries += ModelDirectoryEntry(id, apis, recommended, efforts, positive("context"), positive("output"), type)
+            val reasoningField = obj.opt("reasoning_field")?.takeUnless { it == JSONObject.NULL }?.let {
+                require(it is String)
+                it.trim().lowercase().also { field -> require(field in ModelDirectoryCodec.reasoningFields) }
+            }
+            entries += ModelDirectoryEntry(id, apis, recommended, efforts, positive("context"), positive("output"), type, reasoningField)
         }
         ModelCatalogSnapshot(version, entries.distinctBy { it.id })
     }.getOrNull()
@@ -228,7 +239,12 @@ internal fun parseModelDirectoryEntry(obj: JSONObject): ModelDirectoryEntry? {
     } }
     val type = (obj.opt("type") as? String)?.trim()?.lowercase()?.takeIf { ModelDirectoryCodec.type.matches(it) } ?: ""
     val efforts = parseModelEfforts(obj)
-    return ModelDirectoryEntry(id, apis, recommended, efforts, context, output, type)
+    val reasoningField = (obj.optJSONObject("api")
+        ?.optJSONObject("chat-completions")
+        ?.optJSONObject("compatibility")
+        ?.opt("reasoning_field") as? String)
+        ?.trim()?.lowercase()?.takeIf { it in ModelDirectoryCodec.reasoningFields }
+    return ModelDirectoryEntry(id, apis, recommended, efforts, context, output, type, reasoningField)
 }
 
 private fun parseModelEfforts(obj: JSONObject): Set<String>? {

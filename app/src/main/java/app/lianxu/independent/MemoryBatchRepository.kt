@@ -24,6 +24,20 @@ internal fun canonicalJson(value:Any?):String=when(value){
 }
 
 class MemoryBatchRepository(private val repo:ProcessingRepository) {
+    /** Earliest unfinished, source-valid batch snapshot shared by engine, overview and chat guard. */
+    data class PendingSnapshot(
+        val work: MemoryWork,
+        val state: String,
+        val attempt: Int,
+        val error: String,
+        val appliedOpCount: Int,
+    )
+    data class SummaryStatus(
+        val pending: PendingSnapshot? = null,
+        val failure: Failure? = null,
+        val paused: Boolean = false,
+        val exhausted: Boolean = false,
+    )
     // Android 8 treats SQL starting with ROL as a full transaction rollback.
     // The leading empty statement lets SQLite handle the named savepoint itself.
     private fun SQLiteDatabase.discardSavepoint(name:String) {
@@ -37,10 +51,11 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         return stableDigest(m.json().toString()+work.targets.joinToString{it.json().toString()}+ops)
     }
     private fun acknowledged(db:SQLiteDatabase,work:MemoryWork,m:StoredMemory)=db.rawQuery("SELECT 1 FROM memory_batch_reviews WHERE batch_id=? AND memory_id=? AND version=? AND digest=? AND decision='KEEP_CURRENT'",arrayOf(work.id,m.id,m.version.toString(),reviewDigest(db,work,m))).use{it.moveToFirst()}
-    suspend fun reviews(friendId:String):List<Review> = repo.read{db->
-        val work=pendingWork(db,friendId)?:return@read emptyList()
-        db.rawQuery("SELECT result_id,MAX(result_version) FROM memory_operations WHERE batch_id=? GROUP BY result_id",arrayOf(work.id)).use{c->buildList{while(c.moveToNext()){val m=repo.memory(db,friendId,c.getString(0))?:continue;if(!m.userDeleted&&m.version!=c.getInt(1))add(Review(work.id,m,c.getInt(1),acknowledged(db,work,m)))}}}
+    internal fun reviews(db:SQLiteDatabase,friendId:String):List<Review> {
+        val work=pendingWork(db,friendId)?:return emptyList()
+        return db.rawQuery("SELECT result_id,MAX(result_version) FROM memory_operations WHERE batch_id=? GROUP BY result_id",arrayOf(work.id)).use{c->buildList{while(c.moveToNext()){val m=repo.memory(db,friendId,c.getString(0))?:continue;if(!m.userDeleted&&m.version!=c.getInt(1))add(Review(work.id,m,c.getInt(1),acknowledged(db,work,m)))}}}
     }
+    suspend fun reviews(friendId:String):List<Review> = repo.read{db->reviews(db,friendId)}
     /** Explicit local decision only. A valid model receipt is still required to finish this batch. */
     suspend fun keepCurrent(friendId:String,batchId:String,memoryId:String,expectedVersion:Int)=repo.tx{db->
         repo.store.memorySummary.requireEditable(friendId)
@@ -51,7 +66,19 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         rejectUnless(db.rawQuery("SELECT 1 FROM memory_operations WHERE batch_id=? AND result_id=?",arrayOf(batchId,memoryId)).use{it.moveToFirst()},"STALE_TASK")
         db.insertWithOnConflict("memory_batch_reviews",null,ContentValues().apply{put("batch_id",batchId);put("memory_id",memoryId);put("version",m.version);put("digest",reviewDigest(db,work,m));put("decision","KEEP_CURRENT");put("created",System.currentTimeMillis())},SQLiteDatabase.CONFLICT_REPLACE)
     }
-    private fun pendingWork(db:SQLiteDatabase,friendId:String):MemoryWork?=db.rawQuery("SELECT json FROM memory_batches WHERE friend_id=? AND state NOT IN('COMMITTED','ARCHIVED','INVALIDATED') ORDER BY rowid",arrayOf(friendId)).use{c->var found:MemoryWork?=null;while(found==null&&c.moveToNext()){val w=MemoryWork.from(JSONObject(c.getString(0)));if(repo.sourcesMatch(db,w.targets))found=w};found}
+    private fun pendingSnapshot(db:SQLiteDatabase,friendId:String):PendingSnapshot?=
+        db.rawQuery("SELECT id,json,state,attempt,error FROM memory_batches WHERE friend_id=? AND state NOT IN('COMMITTED','ARCHIVED','INVALIDATED') ORDER BY rowid",arrayOf(friendId)).use{c->
+            while(c.moveToNext()){
+                val work=runCatching{MemoryWork.from(JSONObject(c.getString(1)))}.getOrNull()?:continue
+                if(!repo.sourcesMatch(db,work.targets))continue
+                val id=c.getString(0)
+                val applied=db.rawQuery("SELECT COUNT(*) FROM memory_operations WHERE batch_id=?",arrayOf(id)).use{if(it.moveToFirst())it.getInt(0) else 0}
+                return@use PendingSnapshot(work,c.getString(2),c.getInt(3),if(c.isNull(4))"" else c.getString(4),applied)
+            }
+            null
+        }
+    private fun pendingWork(db:SQLiteDatabase,friendId:String):MemoryWork?=pendingSnapshot(db,friendId)?.work
+    suspend fun pendingSnapshot(friendId:String):PendingSnapshot?=repo.read{pendingSnapshot(it,friendId)}
     suspend fun prepare(friendId:String,targets:List<SourceDialogue>,configStamp:String,existingIds:Set<String>?=null,expectedRulesVersion:Int?=null,associationIds:Set<String> = emptySet(),expectedExistingVersions:Map<String,Int>?=null,taskCurrent:()->Boolean={true}):MemoryWork=repo.tx{db->
         rejectUnless(taskCurrent(),"CANCELLED")
         rejectUnless(targets.isNotEmpty()&&targets.all{it.source.characterId==friendId})
@@ -69,7 +96,12 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         rejectUnless(old!="RUNNING","BUSY")
         rejectUnless(old!="COMMITTED","ALREADY_COMMITTED")
         db.insertWithOnConflict("memory_batches",null,ContentValues().apply{put("id",id);put("friend_id",friendId);put("json",work.json().toString());put("state","PENDING");put("attempt",0);put("config_stamp",configStamp)},SQLiteDatabase.CONFLICT_IGNORE)
-        db.update("memory_batches",ContentValues().apply{put("json",work.json().toString());put("config_stamp",configStamp);put("state","PENDING");putNull("error")},"id=?",arrayOf(id))
+        val updated=ContentValues().apply{put("json",work.json().toString());put("config_stamp",configStamp);put("state","PENDING");putNull("error")}
+        if(old=="ARCHIVED"||old=="INVALIDATED"){
+            // A reused deterministic batch id starts a fresh attempt budget, never inheriting an old terminal row.
+            updated.put("attempt",0);updated.put("next_retry",0)
+        }
+        db.update("memory_batches",updated,"id=?",arrayOf(id))
         work
     }
     suspend fun beginAttempt(work:MemoryWork,session:String,taskCurrent:()->Boolean={true})=repo.tx{db->
@@ -285,6 +317,8 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         val cursor=maxOf(repo.cursor(db,work.friendId),work.targets.last().source.turnId)
         db.insertWithOnConflict("memory_progress",null,ContentValues().apply{put("friend_id",work.friendId);put("cursor",cursor)},SQLiteDatabase.CONFLICT_REPLACE)
         db.update("memory_batches",ContentValues().apply{put("state","COMMITTED");putNull("error");put("next_retry",0)},"id=?",arrayOf(work.id))
+        // A committed batch clears same-batch failure detail and any remembered manual pause in the same transaction.
+        db.delete("preferences","key IN (?,?)",arrayOf(failureKey(work.friendId),pausedKey(work.friendId)))
         // Same transaction as the commit: a rolled-back or repaired batch can never leave a pill behind.
         ChatMemoryPills.record(db,work.friendId,work.id,ChatMemoryPills.savedCount(db,work.id))
         Diagnostics.event("memory.batch.receipt.staged",mapOf("character" to work.friendId,"batch" to work.id,"operation_count" to declaredCount,"cursor" to cursor))
@@ -375,8 +409,22 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
     /** The whole batch is void; nothing of it was published. The next summary is rebuilt from the latest content. */
     suspend fun invalidate(work:MemoryWork,reason:String)=repo.tx{db->db.update("memory_batches",ContentValues().apply{put("state","INVALIDATED");put("error",reason);put("attempt",0);put("next_retry",0)},"id=? AND json=? AND state NOT IN('COMMITTED','ARCHIVED')",arrayOf(work.id,work.json().toString()))}
     data class Failure(val batchId:String,val code:String,val detail:String,val attempts:Int,val firstRound:Int,val lastRound:Int,val at:Long)
-    private fun failureKey(friendId:String)="memory-batch-failure:$friendId"
+    companion object {
+        const val FAILURE_PREFIX="memory-batch-failure:"
+        const val PAUSE_PREFIX="memory-summary-paused:"
+    }
+    private fun failureKey(friendId:String)="$FAILURE_PREFIX$friendId"
+    private fun pausedKey(friendId:String)="$PAUSE_PREFIX$friendId"
+    private fun hasPaused(db:SQLiteDatabase,friendId:String)=db.rawQuery("SELECT 1 FROM preferences WHERE key=?",arrayOf(pausedKey(friendId))).use{it.moveToFirst()}
+    suspend fun paused(friendId:String):Boolean=repo.read{db->hasPaused(db,friendId)}
+    suspend fun markPaused(friendId:String)=repo.tx{db->
+        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",pausedKey(friendId));put("value","1")},SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    suspend fun clearPaused(friendId:String)=repo.tx{db->db.delete("preferences","key=?",arrayOf(pausedKey(friendId)))}
     /** Visible record of the batch that failed after all attempts; its rounds stay in the recent window. */
+    private fun writeFailure(db:SQLiteDatabase,friendId:String,batchId:String,code:String,detail:String,attempts:Int,first:Int,last:Int,at:Long=System.currentTimeMillis()){
+        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",failureKey(friendId));put("value",JSONObject().put("batch",batchId).put("code",code).put("detail",detail.take(2000)).put("attempts",attempts).put("first",first).put("last",last).put("at",at).toString())},SQLiteDatabase.CONFLICT_REPLACE)
+    }
     suspend fun recordFailure(work:MemoryWork,code:String,detail:String,attempts:Int)=repo.tx{db->
         val firstId=work.targets.first().source.turnId;val lastId=work.targets.last().source.turnId
         var first=0;var last=0
@@ -385,10 +433,80 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
             AND t.user_message_id<=? ORDER BY t.user_message_id""",arrayOf(work.friendId,maxOf(firstId,lastId).toString())).use{c->
             while(c.moveToNext()){val id=c.getLong(0);if(id==firstId)first=c.position+1;if(id==lastId)last=c.position+1}
         }
-        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",failureKey(work.friendId));put("value",JSONObject().put("batch",work.id).put("code",code).put("detail",detail.take(2000)).put("attempts",attempts).put("first",first).put("last",last).put("at",System.currentTimeMillis()).toString())},SQLiteDatabase.CONFLICT_REPLACE)
+        writeFailure(db,work.friendId,work.id,code,detail,attempts,first,last)
     }
-    suspend fun clearFailure(friendId:String)=repo.tx{db->db.delete("preferences","key=?",arrayOf(failureKey(friendId)))}
-    suspend fun failure(friendId:String):Failure?=repo.read{db->db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(failureKey(friendId))).use{c->if(!c.moveToFirst())null else runCatching{val j=JSONObject(c.getString(0));Failure(j.getString("batch"),j.getString("code"),j.optString("detail"),j.optInt("attempts"),j.optInt("first"),j.optInt("last"),j.optLong("at"))}.getOrNull()}}
+    /** Pre-batch hard errors have no batch row; keep them as standalone visible failure detail. */
+    suspend fun recordStandaloneFailure(friendId:String,code:String,detail:String="",attempts:Int=0)=repo.tx{db->
+        writeFailure(db,friendId,"",code,detail,attempts,0,0)
+    }
+    private fun readFailure(db:SQLiteDatabase,friendId:String):Failure?=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(failureKey(friendId))).use{c->if(!c.moveToFirst())null else runCatching{val j=JSONObject(c.getString(0));Failure(j.getString("batch"),j.getString("code"),j.optString("detail"),j.optInt("attempts"),j.optInt("first"),j.optInt("last"),j.optLong("at"))}.getOrNull()}
+    suspend fun clearFailure(friendId:String)=repo.tx{db->
+        db.delete("preferences","key=?",arrayOf(failureKey(friendId)))
+        // Best-effort cleanup of a stale zero-operation failed row so clearing a notice never resurrects it from the batch row.
+        val pending=pendingSnapshot(db,friendId)
+        if(pending!=null&&pending.state=="FAILED"&&pending.error!="CANCELLED"&&pending.appliedOpCount==0){
+            db.update("memory_batches",ContentValues().apply{put("state","ARCHIVED");putNull("error")},"id=? AND state='FAILED'",arrayOf(pending.work.id))
+        }
+    }
+    suspend fun failure(friendId:String):Failure?=repo.read{db->readFailure(db,friendId)}
+    /** Unified effective status: source-valid earliest pending batch, same-batch/pre-batch failure detail and manual pause. */
+    private fun summaryStatus(db:SQLiteDatabase,friendId:String):SummaryStatus{
+        val pending=pendingSnapshot(db,friendId)
+        val stored=readFailure(db,friendId)
+        val paused=hasPaused(db,friendId)||(pending!=null&&pending.state=="FAILED"&&pending.error=="CANCELLED")
+        val exhausted=pending!=null&&pending.state!="RUNNING"&&pending.attempt>=MemoryRepairFeedback.MAX_ATTEMPTS
+        val recoverableInterrupted=pending!=null&&pending.state=="FAILED"&&pending.error=="INTERRUPTED"&&!exhausted
+        var failure:Failure?=null
+        if(!paused){
+            if(pending!=null){
+                val failedState=pending.state=="FAILED"||exhausted
+                if(failedState&&!recoverableInterrupted){
+                    val same=stored?.takeIf{it.batchId==pending.work.id}
+                    failure=if(same!=null) same.copy(attempts=maxOf(same.attempts,pending.attempt)) else {
+                        val code=pending.error.ifBlank{if(exhausted)"ATTEMPTS_EXHAUSTED" else "MANUAL_RETRY"}
+                        Failure(pending.work.id,code,"",pending.attempt,0,0,stored?.at?:0L)
+                    }
+                }
+            }else if(stored!=null&&stored.batchId.isEmpty()){
+                failure=stored
+            }
+        }
+        return SummaryStatus(pending,failure,paused,exhausted)
+    }
+    suspend fun summaryStatus(friendId:String):SummaryStatus=repo.read{db->summaryStatus(db,friendId)}
+    /**
+     * Rule-change self-heal: archive an unfinished old-rules batch only when it is not running,
+     * carries no applied operations, is not manually stopped/exhausted and has no standalone hard error.
+     */
+    suspend fun archiveForRuleChange(work:MemoryWork,allowStopped:Boolean=false,taskCurrent:()->Boolean={true}):Boolean=repo.tx{db->
+        rejectUnless(taskCurrent(),"CANCELLED")
+        rejectUnless(repo.sourcesMatch(db,work.targets),"SOURCE_CHANGED")
+        val row=db.rawQuery("SELECT json,state,attempt,error FROM memory_batches WHERE id=? AND friend_id=?",arrayOf(work.id,work.friendId)).use{
+            rejectUnless(it.moveToFirst(),"STALE_TASK")
+            Quad(it.getString(0),it.getString(1),it.getInt(2),if(it.isNull(3))"" else it.getString(3))
+        }
+        rejectUnless(row.first==work.json().toString(),"STALE_TASK")
+        rejectUnless(row.second !in setOf("RUNNING","COMMITTED","ARCHIVED","INVALIDATED"),"SOURCE_CHANGED")
+        if(row.third>=MemoryRepairFeedback.MAX_ATTEMPTS)return@tx false
+        if(!allowStopped){
+            if(row.fourth=="CANCELLED"||hasPaused(db,work.friendId))return@tx false
+            if(db.rawQuery("SELECT 1 FROM memory_operations WHERE batch_id=?",arrayOf(work.id)).use{it.moveToFirst()})return@tx false
+            val stored=readFailure(db,work.friendId)
+            if(stored!=null&&stored.batchId.isEmpty())return@tx false
+        }else{
+            if(db.rawQuery("SELECT 1 FROM memory_operations WHERE batch_id=?",arrayOf(work.id)).use{it.moveToFirst()})return@tx false
+            val stored=readFailure(db,work.friendId)
+            if(stored!=null&&stored.batchId.isEmpty())return@tx false
+        }
+        val changed=db.update("memory_batches",ContentValues().apply{put("state","ARCHIVED");putNull("error")},"id=? AND json=? AND state=?",arrayOf(work.id,work.json().toString(),row.second))==1
+        if(changed){if(readFailure(db,work.friendId)?.batchId==work.id)db.delete("preferences","key=?",arrayOf(failureKey(work.friendId)))}
+        changed
+    }
+    private data class Quad(val first:String,val second:String,val third:Int,val fourth:String)
+    /** Explicitly resume from a manual stop or failed overview action. */
+    suspend fun clearAttention(friendId:String)=repo.tx{db->
+        db.delete("preferences","key IN (?,?)",arrayOf(failureKey(friendId),pausedKey(friendId)))
+    }
     private fun appliedKeys(db:SQLiteDatabase,work:MemoryWork)=db.rawQuery("SELECT op_key FROM memory_operations WHERE batch_id=?",arrayOf(work.id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
     suspend fun fail(work:MemoryWork,code:String,retryAt:Long=0)=repo.tx{db->db.update("memory_batches",ContentValues().apply{put("state",if(retryAt>0)"WAITING" else "FAILED");put("error",code);put("next_retry",retryAt)},"id=? AND json=? AND state NOT IN('COMMITTED','ARCHIVED')",arrayOf(work.id,work.json().toString()))}
 }

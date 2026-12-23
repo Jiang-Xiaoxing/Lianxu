@@ -119,6 +119,133 @@ class QizhiSessionStateTest {
         }
     }
 
+    @Test fun privateTurnFlagAndBoldCleanupStayInMemoryAndNeverPersist() = runBlocking {
+        val env = env()
+        try {
+            var calls = 0
+            env.client.responder = {
+                calls++
+                if (calls == 1) {
+                    TextChatResult.Success("先核对记录。", listOf(ChatToolCall("turn-1", "read_recent_turns", """{"limit":1}""")))
+                } else {
+                    TextChatResult.Success("**核对好了**。")
+                }
+            }
+            assertTrue(env.state.send("刚才聊了什么", QizhiStyle.GENTLE))
+            awaitUntil { !env.state.busy && env.state.messages.size == 2 }
+            val assistant = env.state.messages[1] as QizhiChatMessage.Assistant
+            assertTrue(assistant.usedPrivateTurns)
+            assertEquals("核对好了。", assistant.text)
+            awaitUntil { env.store.load()?.messages?.size == 2 }
+            val persisted = requireNotNull(env.store.load()).messages[1] as QizhiChatMessage.Assistant
+            assertTrue(persisted.usedPrivateTurns)
+            assertEquals("核对好了。", persisted.text)
+            val fileText = QizhiSessionStore.fileIn(env.root, "state.db", "state-ns").readText(Charsets.UTF_8)
+            assertFalse("usedPrivateTurns" in fileText)
+            assertTrue("\"privateTurns\":true" in fileText)
+            assertFalse("**" in fileText)
+        } finally {
+            env.close()
+        }
+    }
+
+    @Test fun coldLoadRestoresPrivateTurnsProvenance() = runBlocking {
+        val root = Files.createTempDirectory("qizhi-state-private-load").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val file = QizhiSessionStore.fileIn(root, "state.db", "state-ns")
+            val store = QizhiSessionStore(
+                file = file,
+                generationKey = QizhiSessionStore.generationKeyFor("state-ns"),
+                generationReader = { "gen-1" },
+            )
+            store.save(
+                QizhiStoredSession(
+                    "conv-private", 5,
+                    listOf(
+                        QizhiChatMessage.User(1, "刚才聊了什么"),
+                        QizhiChatMessage.Assistant(2, "私密摘要 SENTINEL_PRIVATE", usedPrivateTurns = true),
+                        QizhiChatMessage.User(3, "普通问题"),
+                        QizhiChatMessage.Assistant(4, "普通回答", usedPrivateTurns = false),
+                    ),
+                ),
+            )
+            val state = QizhiSessionState(
+                scope = scope,
+                store = store,
+                runtimeFactory = { error("cold load only") },
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            state.ensureLoaded()
+            awaitUntil { state.messages.size == 4 }
+            val messages = state.messages
+            assertTrue((messages[1] as QizhiChatMessage.Assistant).usedPrivateTurns)
+            assertFalse((messages[3] as QizhiChatMessage.Assistant).usedPrivateTurns)
+        } finally {
+            scope.cancel()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun webPageBodyNeverPersistsToPrivateSessionStore() = runBlocking {
+        val root = Files.createTempDirectory("qizhi-web-state-test").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val file = QizhiSessionStore.fileIn(root, "state.db", "state-ns")
+            val sessionStore = QizhiSessionStore(
+                file = file,
+                generationKey = QizhiSessionStore.generationKeyFor("state-ns"),
+                generationReader = { "gen-1" },
+            )
+            val source = object : QizhiToolSource {
+                override suspend fun readHelpTopic(topicId: String): String = "{}"
+                override suspend fun readHealthReport(): String = "{}"
+                override suspend fun readRecentDiagnostics(limit: Int): String = "{}"
+                override suspend fun readRecentTurns(roleQuery: String?, limit: Int): String = "{}"
+                override suspend fun webTools(): QizhiWebTools = QizhiWebTools(readRevision = "rev-read")
+                override suspend fun readPublicPage(url: String, revision: String): QizhiWebOutcome =
+                    QizhiWebOutcome.Success(
+                        listOf(ResearchEvidence("公开页面", url, "网页正文：WEB_BODY_SENTINEL", body = "WEB_BODY_SENTINEL", layer = "网页正文")),
+                    )
+            }
+            var calls = 0
+            val client = FakeClient {
+                calls++
+                if (calls == 1) {
+                    TextChatResult.Success(
+                        "先读网页。",
+                        listOf(ChatToolCall("read-1", "read_public_page", """{"url":"https://docs.example.com/guide"}""")),
+                    )
+                } else {
+                    TextChatResult.Success("读完了。")
+                }
+            }
+            val state = QizhiSessionState(
+                scope = scope,
+                store = sessionStore,
+                runtimeFactory = { id -> QizhiAgentRuntime(client, { credential }, source, initialConversationId = id) },
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            assertTrue(state.send("看看 https://docs.example.com/guide", QizhiStyle.GENTLE))
+            awaitUntil { !state.busy && state.messages.size == 2 }
+            awaitUntil { sessionStore.load()?.messages?.size == 2 }
+            val assistant = state.messages[1] as QizhiChatMessage.Assistant
+            assertTrue(assistant.evidence.any { it.title == "已读取网页正文" && it.detail == "来源域名：docs.example.com" })
+            val evidenceText = assistant.evidence.joinToString("\n") { "${it.title}|${it.detail}" }
+            assertFalse("WEB_BODY_SENTINEL" in evidenceText)
+            val persisted = requireNotNull(sessionStore.load()).messages[1] as QizhiChatMessage.Assistant
+            assertTrue(persisted.evidence.isEmpty())
+            assertFalse(persisted.usedPrivateTurns)
+            assertEquals("读完了。", persisted.text)
+            val fileText = file.readText(Charsets.UTF_8)
+            assertFalse("WEB_BODY_SENTINEL" in fileText)
+            assertFalse("已读取网页正文" in fileText)
+        } finally {
+            scope.cancel()
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun sendReportsStagesKeepsEvidenceInMemoryAndPersistsOnlyRedactedTurns() = runBlocking {
         val env = env()
         try {

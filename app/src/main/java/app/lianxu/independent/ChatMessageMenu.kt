@@ -56,7 +56,7 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
         .combinedClickable(role=Role.Button,onClick=click,onLongClick=longPress,hapticFeedbackEnabled=false)
 }
 
-@Composable internal fun MessageMenuOverlay(target:BubbleAction?, viewport:Rect, speakingKey:String?, canResend:Boolean, dismiss:()->Unit, act:(String,BubbleAction)->Unit) {
+@Composable internal fun MessageMenuOverlay(target:BubbleAction?, viewport:Rect, speakingKey:String?, resendAction:MessageResend?, dismiss:()->Unit, act:(String,BubbleAction)->Unit) {
     var shown by remember { mutableStateOf<BubbleAction?>(null) }
     val progress=remember { Animatable(0f) }
     LaunchedEffect(target) {
@@ -98,7 +98,11 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
                 if(item.kind=="image"||item.kind=="video")add("save" to "保存")
                 if(item.text.isNotBlank())add("copy" to "复制")
                 add("quote" to "引用")
-                if(canResend)add("resend" to "重发")
+                if(resendAction!=null)add("resend" to when(resendAction){
+                    MessageResend.RETRY->"重发"
+                    MessageResend.REGENERATE->if(item.message.mine)"重发" else "重新生成"
+                    MessageResend.SEND_TEXT->"再发一遍"
+                })
                 if (!item.message.mine && item.kind=="text" && item.text.isNotBlank())
                     add("speak" to if(speakingKey=="${item.message.id}:${item.segmentIndex}") "停止" else "朗读")
                 add("select" to "多选")

@@ -232,7 +232,24 @@ internal class RoleArchiveRepository(private val store:Store) {
                     return@forEach
                 }
                 require(e.image==null)
-                val mid=if(e.side=="user")e.source.turnId else t["assistant_message_id"].asLong
+                val currentAssistantId=t["assistant_message_id"].takeUnless{it.isJsonNull}?.asLong
+                val mid=if(e.side=="user")e.source.turnId else {
+                    val current=currentAssistantId?.let{messages[it]}
+                    val currentMatches=current!=null&&current["mine"].asLong==0L&&current["friend_id"].asString==id&&current["created"].asLong==e.sourceAt
+                    if(currentMatches){
+                        // Same assistant message may have been edited in place (partial bubble deletion) on an old version.
+                        if(e.source.version==t["source_revision"].asLong)require(current!!["body"].asString==e.snapshot){"当前来源快照不一致"}
+                        currentAssistantId!!
+                    }else{
+                        // Whole-turn regeneration replaced the assistant id or the turn is incomplete: locate the old assistant snapshot.
+                        // Full backups blank the body of soft-deleted messages, so a deleted assistant at the same created time
+                        // still proves the old snapshot after redaction; explicit archive exports keep the body and match it first.
+                        val sameSlot=messages.values.filter{it["mine"].asLong==0L&&it["friend_id"].asString==id&&it["created"].asLong==e.sourceAt}
+                        val match=sameSlot.filter{it["body"].asString==e.snapshot}.minByOrNull{it["id"].asLong}
+                            ?:sameSlot.filter{states[it["id"].asLong]?.get("deleted")?.asLong==1L}.minByOrNull{it["id"].asLong}
+                        match?.get("id")?.asLong ?:error("旧回复证据快照与包内消息不一致")
+                    }
+                }
                 require(e.sourceAt==messages.getValue(mid)["created"].asLong && e.zone==t["source_zone"].asString){"来源时间或时区不一致"}
                 if(e.source.version==t["source_revision"].asLong)require(messages.getValue(mid)["body"].asString==e.snapshot){"当前来源快照不一致"}
             };return m

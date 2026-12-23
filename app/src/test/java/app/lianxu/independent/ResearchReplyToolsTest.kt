@@ -19,10 +19,10 @@ class ResearchReplyToolsTest {
     @Test fun capabilitiesFollowOnlyThisStepsTools() {
         val built = ready().request
         // 刚建出来的请求带着给普通聊天用的翻记录提示，终答这一轮要先按实际工具收掉它。
-        assertTrue(built.messages.first().content.contains("翻一下聊天记录"))
+        assertTrue(built.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
         val cleaned = CompanionPrompt.withCapabilities(built, emptyList())
         val head = cleaned.messages.first()
-        assertFalse(head.content.contains("翻一下聊天记录"))
+        assertFalse(head.content.contains(CompanionPrompt.RECALL_HINT))
         assertTrue(head.content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
         // 消息顺序、这一问、本轮时间与思考段都原样保留。
         assertEquals(built.messages.map { it.role }, cleaned.messages.map { it.role })

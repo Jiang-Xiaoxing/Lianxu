@@ -54,7 +54,7 @@ class ChatSummaryGuardUiTest {
 
     @Test fun warningAllowsDraftAndOpensMaintenanceWithDirectReturn() {
         val vm = prepare(3)
-        ui.onNodeWithTag("chat-summary-banner-title").assertTextEquals("记忆总结卡住了")
+        ui.onNodeWithTag("chat-summary-banner-title").assertTextEquals("记忆总结卡住…")
         ui.onNodeWithTag("message-input").performTextInput("草稿")
         ui.onNodeWithTag("send-message").assertIsEnabled()
         ui.onNodeWithTag("chat-summary-detail").performClick()
@@ -165,7 +165,8 @@ class ChatSummaryGuardUiTest {
             ui.onNodeWithTag("message-input").assertTextContains("保留这句")
         } finally { gates.forEach { it.complete(Unit) } }
         ui.waitUntil(15000) { ui.onAllNodesWithTag("chat-summary-banner").fetchSemanticsNodes().isEmpty() }
-        ui.onNodeWithTag("pending-picture").assertExists()
+        ui.onNodeWithTag("pending-image-strip").assertExists()
+        ui.onNodeWithTag("pending-image-0").assertExists()
         ui.onNodeWithTag("chat-composer-quote").assertExists()
         ui.runOnIdle {
             assertSame(image,vm.chatDrafts.getValue(role).image.value)

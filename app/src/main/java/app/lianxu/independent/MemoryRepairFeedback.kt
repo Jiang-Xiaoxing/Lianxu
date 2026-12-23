@@ -53,6 +53,8 @@ internal object MemoryRepairFeedback {
         "MODEL_UNAUTHORIZED"->"认证失败";"MODEL_FORBIDDEN"->"无权访问";"MODEL_PAYMENT"->"服务账户余额不足（HTTP 402），请充值或更换记忆模型";"MODEL_RATE_LIMIT"->"服务限流";"MODEL_NETWORK"->"网络错误";"MODEL_TLS"->"HTTPS 证书校验失败"
         "MODEL_STREAM_LIMIT"->"模型一次回的内容太长，超过读取上限（本次没有采用）";"MODEL_STREAM_PROTOCOL"->"模型返回的不是正常的事件流（本次没有采用）"
         "CAPACITY","TURN_TOO_LARGE","INPUT_TOO_LARGE"->"模型容量不足"
+        "NO_MEMORY_MODEL"->"尚未选择可用的记忆模型"
+        "MANUAL_RETRY","ATTEMPTS_EXHAUSTED"->"已连续尝试 3 次仍未成功"
         "CANCELLED"->"已停止"
         "INTERRUPTED"->"总结中途被打断"
         else->if(code.startsWith("MODEL_"))"模型服务错误（${code.removePrefix("MODEL_")}）" else code

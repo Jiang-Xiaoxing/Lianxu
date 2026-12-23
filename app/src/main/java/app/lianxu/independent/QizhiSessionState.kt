@@ -2,6 +2,7 @@ package app.lianxu.independent
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.TextFieldValue
@@ -29,7 +30,7 @@ internal class QizhiSessionState(
 ) {
     var messages by mutableStateOf<List<QizhiChatMessage>>(emptyList())
         private set
-    var nextKey by mutableStateOf(1L)
+    var nextKey by mutableLongStateOf(1L)
         private set
     var draft by mutableStateOf(TextFieldValue(""))
         private set
@@ -132,6 +133,7 @@ internal class QizhiSessionState(
                     nextKey = assistantKey + 1L
                     messages = messages + QizhiChatMessage.Assistant(
                         assistantKey, answer.text, answer.evidence, answer.actions,
+                        usedPrivateTurns = answer.usedPrivateTurns,
                     )
                     enqueueSave(sessionToken)
                 }

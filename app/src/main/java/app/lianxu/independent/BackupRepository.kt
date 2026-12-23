@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -9,6 +10,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** One database transaction publishes both data and the prepared encrypted vault generation. */
+@SuppressLint("UsableSpace")
 internal class BackupRepository(private val store:Store,private val vault:ModelVault,private val availableSpace:(java.io.File)->Long={it.usableSpace}){
     data class Export(val root:JsonObject,val files:Map<String,ByteArray>):java.io.Closeable{override fun close()=BackupAssetIO.close(files);override fun toString()="BackupExport(redacted)"}
     data class Preview(val pack:BackupArchive.Package,val mode:String,val target:String?,val fingerprint:String,val contentDigest:String,val impact:String,val relationReport:RelationRestoreReport=RelationRestoreReport(0),val assetDigests:Map<String,String> = emptyMap()){override fun toString()="BackupPreview(redacted)"}
@@ -48,7 +50,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         if (storedTurnKey(key,turns)) return true
         return key == RolePromptStore.key(id) || key == RelationStorage.key(id) || key == ReplyAccountingQueue.batchKey(id) ||
             key == "role-examples:$id" || key == RoleCardStore.key(id) || key == MemoryAssociations.key(id) || key == LearningControls.key(id) ||
-            key.startsWith("memory-reference-v1:$id:")
+            key == MemoryBatchRepository.PAUSE_PREFIX + id || key.startsWith("memory-reference-v1:$id:")
     }
     /**
      * Rebuildable rows that a backup leaves out: relationship caches and the derived core-memory selection
@@ -58,7 +60,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     // Research journals are keyed by a regenerated task id and the done receipt already carries
     // its sources and layout, so they are rebuilt/omitted rather than exported as loose prefs.
     private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX)
-    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:")
     private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
@@ -169,6 +171,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val candidateIds=tables["memory_candidates"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
             val proposedIds=tables["memory_candidates"].asJsonArray.map{JsonParser.parseString(it.asJsonObject["json"].asString).asJsonObject["proposed"].asJsonObject["id"].asString}.toSet()
             role["preferences"].asJsonObject.entrySet().forEach{(k,value)->require(roleKey(k,id,turns,batches)&&value.isJsonPrimitive&&value.asJsonPrimitive.isString);RoleArchive.parse(("{\"value\":"+value.asString+"}").toByteArray())
+                if(k==MemoryBatchRepository.PAUSE_PREFIX+id)require(value.asString in setOf("1","true")){"记忆暂停标记无效"}
                 if(k.startsWith(ChatReplyQuote.PREFIX))require(ChatReplyQuote.decode(value.asString)?.messageId in messageIds){"引用消息不属于包内角色"}
                 if(k.startsWith(ChatImageOriginals.PREFIX))require(value.asString=="1"){"发原图标记无效"}
                 if(k==LearningControls.key(id))LearningControls.decode(value.asString)
@@ -296,7 +299,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val keys=db.rawQuery("SELECT key FROM preferences ORDER BY key",null).use{c->buildList{while(c.moveToNext()){
                 val key=c.getString(0)
                 if(!derivedPrefixes.any(key::startsWith) && (roleKey(key,role,turns,batches)||transientTurnKey(key,turns)||
-                    key==ChatUnread.KEY_PREFIX+role||key==RelationFeeling.key(role)||key=="memory-batch-failure:$role"))add(key)
+                    key==ChatUnread.KEY_PREFIX+role||key==RelationFeeling.key(role)||key==MemoryBatchRepository.FAILURE_PREFIX+role||key==MemoryBatchRepository.PAUSE_PREFIX+role))add(key)
             }}}
             keys.chunked(400).forEach{part->hashPrefs("key IN ("+part.joinToString(","){"?"}+")",part.toTypedArray())}
         }
@@ -433,7 +436,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
-        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key=="memory-batch-failure:$id"||key=="memory-core-set:$id"||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key==MemoryBatchRepository.FAILURE_PREFIX+id||key==MemoryBatchRepository.PAUSE_PREFIX+id||key=="memory-core-set:$id"||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
         companionTables.reversed().forEach{db.delete(it,ownerFilter(it),arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             db.delete(table,ownerFilter(table),arrayOf(id))
@@ -512,7 +515,7 @@ internal class BackupRemapper(private val old:String,private val id:String,priva
         if(key.startsWith(ReplyAccountingQueue.READ_PREFIX))return ReplyAccountingQueue.readsKey(strings[key.removePrefix(ReplyAccountingQueue.READ_PREFIX)]?:error("轮次引用缺失"))
         if(key==ReplyAccountingQueue.batchKey(old))return ReplyAccountingQueue.batchKey(id)
         if(key.startsWith(ReplyAccountingQueue.PREFIX))return ReplyAccountingQueue.key(strings[key.removePrefix(ReplyAccountingQueue.PREFIX)]?:error("轮次引用缺失"))
-        listOf("role-prompts:","role-examples:","role-card:","memory-associations-v1:","learning-controls-v1:","relationship-history:").forEach{if(key==it+old)return it+id}
+        listOf("role-prompts:","role-examples:","role-card:","memory-associations-v1:","learning-controls-v1:","relationship-history:",MemoryBatchRepository.PAUSE_PREFIX).forEach{if(key==it+old)return it+id}
         if(key.startsWith("memory-reference-v1:$old:")){val n=key.substringAfterLast(':').toLong();return "memory-reference-v1:$id:${messages[n]?:error("原话引用缺失")}"}
         if(key.startsWith("memory-recall-usage:"))return "memory-recall-usage:"+(strings[key.removePrefix("memory-recall-usage:")]?:error("轮次引用缺失"))
         if(key.startsWith("memory-dropped:"))return "memory-dropped:"+(strings[key.removePrefix("memory-dropped:")]?:error("批次引用缺失"))

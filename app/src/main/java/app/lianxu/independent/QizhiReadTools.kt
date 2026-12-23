@@ -1,10 +1,133 @@
 package app.lianxu.independent
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Availability of the two controlled public-web targets allowed for the steward. */
+internal data class QizhiWebTools(
+    val searchRevision: String? = null,
+    val readRevision: String? = null,
+) {
+    val searchAvailable: Boolean get() = searchRevision != null
+    val readAvailable: Boolean get() = readRevision != null
+    val any: Boolean get() = searchAvailable || readAvailable
+}
+
+internal sealed interface QizhiWebOutcome {
+    data class Success(val items: List<ResearchEvidence>) : QizhiWebOutcome
+    object Revoked : QizhiWebOutcome
+    data class Failed(val code: String = "failed") : QizhiWebOutcome
+}
+
+/** Narrow boundary over ToolRegistry's raw search/read targets; never accepts a browser renderer. */
+internal interface QizhiWebGateway {
+    suspend fun targets(): List<ResearchTarget>
+    suspend fun read(target: ResearchTarget, question: String): List<ResearchEvidence>
+}
+
+internal class ToolRegistryWebGateway(private val registry: ToolRegistry) : QizhiWebGateway {
+    override suspend fun targets(): List<ResearchTarget> = withContext(Dispatchers.IO) { registry.targets() }
+
+    override suspend fun read(target: ResearchTarget, question: String): List<ResearchEvidence> =
+        // Renderer is deliberately null: no ResearchRuntime, browser rendering, Bilibili state or MCP path is reachable.
+        registry.read(target, question, render = null)
+}
+
+/** In-flight steward web calls keyed by exact tool target id/revision so ToolRegistry revocation cancels them immediately. */
+internal object QizhiWebRevocationRegistry {
+    internal class Registration internal constructor(val target: ResearchTarget, val job: Job) {
+        private val revoked = AtomicBoolean(false)
+        internal fun revoke() {
+            revoked.set(true)
+            job.cancel()
+        }
+        fun wasRevoked(): Boolean = revoked.get()
+    }
+    private val lock = Any()
+    private val active = mutableSetOf<Registration>()
+    fun register(target: ResearchTarget, job: Job): Registration {
+        val registration = Registration(target, job)
+        synchronized(lock) { active += registration }
+        return registration
+    }
+    fun unregister(registration: Registration) {
+        synchronized(lock) { active -= registration }
+    }
+    fun revoke(targets: Collection<ResearchTarget>) {
+        if (targets.isEmpty()) return
+        val revoked = targets.mapTo(hashSetOf()) { it.id to it.revision }
+        val hits = synchronized(lock) { active.filter { (it.target.id to it.target.revision) in revoked } }
+        hits.forEach { it.revoke() }
+    }
+}
+
+/** Revalidates the exact target revision before and after each ToolRegistry call. */
+internal class QizhiWebTargetRunner(private val gateway: QizhiWebGateway) {
+    suspend fun tools(): QizhiWebTools {
+        val targets = runCatching { gateway.targets() }.getOrDefault(emptyList())
+        return QizhiWebTools(
+            searchRevision = targets.firstOrNull { it.id == "search" }?.revision,
+            readRevision = targets.firstOrNull { it.id == "read" }?.revision,
+        )
+    }
+
+    suspend fun search(query: String, revision: String): QizhiWebOutcome {
+        val target = currentTarget("search", revision) ?: return QizhiWebOutcome.Revoked
+        return execute(target) { gateway.read(target, query) }
+    }
+
+    suspend fun read(url: String, revision: String): QizhiWebOutcome {
+        val target = currentTarget("read", revision) ?: return QizhiWebOutcome.Revoked
+        return execute(target) { gateway.read(target, url) }
+    }
+
+    private suspend fun currentTarget(id: String, revision: String): ResearchTarget? =
+        runCatching { gateway.targets().firstOrNull { it.id == id && it.revision == revision } }.getOrNull()
+
+    private suspend fun execute(
+        target: ResearchTarget,
+        action: suspend () -> List<ResearchEvidence>,
+    ): QizhiWebOutcome {
+        val parent = currentCoroutineContext()
+        val childJob = kotlinx.coroutines.SupervisorJob(parent[Job])
+        val registration = QizhiWebRevocationRegistry.register(target, childJob)
+        val childScope = CoroutineScope(parent + childJob)
+        val deferred = childScope.async(start = CoroutineStart.DEFAULT) { action() }
+        try {
+            val items = try {
+                deferred.await()
+            } catch (e: CancellationException) {
+                parent.ensureActive()
+                if (registration.wasRevoked()) return QizhiWebOutcome.Revoked
+                throw e
+            }
+            if (registration.wasRevoked() || !stillCurrent(target)) return QizhiWebOutcome.Revoked
+            return QizhiWebOutcome.Success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return if (registration.wasRevoked() || !stillCurrent(target)) QizhiWebOutcome.Revoked
+            else QizhiWebOutcome.Failed(if (e is BrowserReadUnavailable) "needs_browser" else "failed")
+        } finally {
+            QizhiWebRevocationRegistry.unregister(registration)
+            childJob.cancel()
+        }
+    }
+
+    private suspend fun stillCurrent(target: ResearchTarget): Boolean =
+        runCatching { gateway.targets().any { it == target } }.getOrDefault(false)
+}
 
 /** Narrow read-only boundary used by the steward runtime; implementations never write user data. */
 internal interface QizhiToolSource {
@@ -16,6 +139,10 @@ internal interface QizhiToolSource {
     fun resetReadSnapshots() {}
     /** Re-checks every turn snapshot read during this ask against the live local database. */
     suspend fun verifyReadSnapshots(): Boolean = true
+    /** Currently enabled public-web targets (search needs key; read needs switch); disabled by default. */
+    suspend fun webTools(): QizhiWebTools = QizhiWebTools()
+    suspend fun webSearch(query: String, revision: String): QizhiWebOutcome = QizhiWebOutcome.Failed("unavailable")
+    suspend fun readPublicPage(url: String, revision: String): QizhiWebOutcome = QizhiWebOutcome.Failed("unavailable")
 }
 
 internal class QizhiReadTools(
@@ -24,10 +151,16 @@ internal class QizhiReadTools(
     private val diagnosticsDirectory: File,
     private val epoch: () -> Long,
     private val health: suspend () -> QizhiHealthReport,
+    webGateway: QizhiWebGateway = ToolRegistryWebGateway(ToolRegistry(store)),
 ) : QizhiToolSource {
+    private val web = QizhiWebTargetRunner(webGateway)
     private val snapshotLock = Any()
     private val snapshots = ArrayList<TurnReadSnapshot>()
     private var epochInvalidated = false
+
+    override suspend fun webTools(): QizhiWebTools = web.tools()
+    override suspend fun webSearch(query: String, revision: String): QizhiWebOutcome = web.search(query, revision)
+    override suspend fun readPublicPage(url: String, revision: String): QizhiWebOutcome = web.read(url, revision)
 
     override fun resetReadSnapshots() {
         synchronized(snapshotLock) {

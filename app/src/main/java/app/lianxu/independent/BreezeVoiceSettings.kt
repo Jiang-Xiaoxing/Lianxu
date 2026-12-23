@@ -80,6 +80,8 @@ import kotlinx.coroutines.launch
         val voices=remember { account.voices() }
         var selected by remember { mutableStateOf(account.selected(role.id)) }
         var picking by remember { mutableStateOf(false) }
+        var refreshing by remember { mutableStateOf(false) }
+        val scope=rememberCoroutineScope()
         var error by remember { mutableStateOf("") }
         var directorEnabled by remember { mutableStateOf(account.directorEnabled(role.id)) }
         var toneMode by remember { mutableStateOf(account.directorToneMode(role.id)) }
@@ -116,8 +118,22 @@ import kotlinx.coroutines.launch
                         JournalRightArrow()
                     }
                 }
-                if(!catalog.third||voices.isEmpty())Text("请前往「大模型配置 → 语音」连接 BreezeBlue，再打开「AI 语音」准备音色。",
-                    Modifier.padding(horizontal=16.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
+                if(!catalog.third||voices.isEmpty()){
+                    val canRefresh=catalog.third||account.hasSavedCredential()
+                    Text("请前往「大模型配置 → 语音」连接 BreezeBlue，再打开「AI 语音」准备音色。",
+                        Modifier.padding(horizontal=16.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
+                    if(canRefresh) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        SoftTextButton({ if(!refreshing) scope.launch{
+                            refreshing=true
+                            try{ account.refresh(); error="" }
+                            catch(e:CancellationException){throw e}
+                            catch(_:Exception){ error="刷新未完成，请检查密钥、权限或网络后再试。" }
+                            finally{ refreshing=false }
+                        } }, enabled=!refreshing, modifier=Modifier.testTag("voice-role-refresh")){
+                            Text(if(refreshing)"正在重新验证…" else "刷新 / 重新验证", color=GreenText)
+                        }
+                    }
+                }
                 if(error.isNotEmpty())Text(error,Modifier.padding(horizontal=16.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
 
                 Text("语气导演",Modifier.padding(start=16.dp),style=MaterialTheme.typography.labelSmall,color=Muted)

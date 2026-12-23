@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.annotation.SuppressLint
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
@@ -108,6 +109,9 @@ internal data class RequestedVoiceReply(
     val guidanceScale: Double? = null,
 )
 
+internal data class SpeechFaultSnapshot(val account:String,val generation:Long,val ready:Boolean,val code:String?)
+
+@SuppressLint("UseKtx")
 internal class BreezeVoiceAccount(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("breezeblue-roles", Context.MODE_PRIVATE)
@@ -116,6 +120,7 @@ internal class BreezeVoiceAccount(context: Context) {
     companion object {
         private val updates = Mutex()
         private val stateLock = Any()
+        private const val SPEECH_FAULT = "speech-fault"
         @Volatile private var switching = false
     }
 
@@ -217,13 +222,40 @@ internal class BreezeVoiceAccount(context: Context) {
             if (e.code in listOf(401,403,404) || e.reason==BreezeBlueSpeechException.Reason.MISSING_CREDENTIAL)
                 synchronized(stateLock) {
                     if (current()==reply.target) {
-                        if(e.code==404) prefs.edit().putString("blocked:${reply.target.account}:$role",reply.target.voice).apply()
-                        else prefs.edit().putBoolean("ready",false).apply()
+                        when {
+                            e.code==404 -> prefs.edit().putString("blocked:${reply.target.account}:$role",reply.target.voice).apply()
+                            e.code==401 -> prefs.edit().putBoolean("ready",false).putString(SPEECH_FAULT,"HTTP_401").apply()
+                            e.code==403 -> prefs.edit().putBoolean("ready",false).putString(SPEECH_FAULT,"HTTP_403").apply()
+                            else -> prefs.edit().putBoolean("ready",false).putString(SPEECH_FAULT,"MISSING_CREDENTIAL").apply()
+                        }
                     }
                 }
             throw e
         }
     }
+    fun speechFaultCode(): String? = speechFaultSnapshot().code
+    fun speechFaultSnapshot(): SpeechFaultSnapshot = synchronized(stateLock) {
+        SpeechFaultSnapshot(
+            account = account,
+            generation = prefs.getLong("catalog", 0L),
+            ready = prefs.getBoolean("ready", false),
+            code = prefs.getString(SPEECH_FAULT, null)?.takeIf { it in setOf("HTTP_401", "HTTP_403") },
+        )
+    }
+    val speechFaultChanges = callbackFlow {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "speech-fault" || key == "ready" || key == "catalog" || key == "account") {
+                trySend(speechFaultSnapshot())
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(speechFaultSnapshot())
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+    fun hasSavedCredential(): Boolean = synchronized(stateLock) {
+        account.isNotEmpty() && currentKey() != null
+    }
+    private fun clearSpeechFault(edit: android.content.SharedPreferences.Editor) { edit.remove(SPEECH_FAULT) }
 
     // Publish the new credential and catalog only after every requested page succeeds.
     suspend fun refresh(candidate: String? = null) = withContext(Dispatchers.IO) {
@@ -244,6 +276,7 @@ internal class BreezeVoiceAccount(context: Context) {
                 synchronized(stateLock) {
                     val edit=prefs.edit().putString("account",owner).putString("voices",json.toString())
                         .putLong("catalog",System.nanoTime()).putBoolean("ready",true)
+                    clearSpeechFault(edit)
                     prefs.all.keys.filter{it.startsWith("blocked:$owner:")}.forEach(edit::remove)
                     check(edit.commit())
                 }
@@ -251,7 +284,10 @@ internal class BreezeVoiceAccount(context: Context) {
                 list
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (e is CatalogFailure && e.status in setOf(401,403) && owner == account) prefs.edit().putBoolean("ready",false).apply()
+                if (e is CatalogFailure && e.status in setOf(401,403) && owner == account) {
+                    val edit=prefs.edit().putBoolean("ready",false).putString(SPEECH_FAULT,"HTTP_${e.status}")
+                    edit.apply()
+                }
                 if(e is CatalogFailure && e.status==429)throw IOException("音色服务暂时限流，请稍后再试")
                 throw IOException("无法更新 BreezeBlue 音色，请检查密钥、权限或网络")
             } finally { switching=false }
