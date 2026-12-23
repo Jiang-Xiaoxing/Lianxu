@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
@@ -36,11 +37,26 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** HIDDEN drops thinking text but always keeps tool receipts in their recorded order. */
+internal fun chatThinkingVisibleParts(parts:List<ChatThinkingPart>,display:ThinkingDisplay):List<ChatThinkingPart> =
+    parts.filter{ when(display){
+        ThinkingDisplay.HIDDEN -> it is ChatThinkingPart.Tool
+        else -> it !is ChatThinkingPart.Text || it.text.isNotBlank()
+    }}
+
+internal fun chatThinkingInitiallyExpanded(display:ThinkingDisplay,inProgress:Boolean,defaultExpanded:Boolean):Boolean =
+    when(display){
+        ThinkingDisplay.EXPAND -> inProgress || defaultExpanded
+        ThinkingDisplay.COLLAPSED,ThinkingDisplay.HIDDEN -> false
+    }
+
 /** One piece of the live thinking stream: model text, or the receipt of a tool called inside it. */
 internal sealed interface ChatThinkingPart {
     data class Text(val text:String):ChatThinkingPart
     data class Tool(val item:ChatToolActivity):ChatThinkingPart
 }
+/** Chat-scoped display preference; defaults to the existing expand behavior. */
+internal val LocalThinkingDisplay = compositionLocalOf { ThinkingDisplay.EXPAND }
 /** A research call shown by the top live card or merged into the finished receipt stays out of inline capsules while pending. */
 internal fun ChatToolActivity.pendingResearchInlineHidden():Boolean =
     tool==ResearchRuntime.TOOL&&state!=ChatToolActivity.SUPERSEDED&&state!="failed"
@@ -64,14 +80,14 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
 
 /** Plain message thinking without tool receipts: one independent timeline entry. */
 @Composable internal fun ChatReasoningPanel(owner:String,text:String,inProgress:Boolean,modifier:Modifier=Modifier,defaultExpanded:Boolean=false){
-    if(text.isBlank())return
+    if(text.isBlank()||LocalThinkingDisplay.current==ThinkingDisplay.HIDDEN)return
     Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)){
         ChatThinkingCard(owner,text,inProgress,Modifier.fillMaxWidth(),defaultExpanded)
     }
 }
 
 @Composable internal fun ChatReasoningPanel(owner:String,textProvider:()->String,hasReasoning:Boolean,inProgress:Boolean,modifier:Modifier=Modifier,defaultExpanded:Boolean=false){
-    if(!hasReasoning)return
+    if(!hasReasoning||LocalThinkingDisplay.current==ThinkingDisplay.HIDDEN)return
     Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)){
         ChatThinkingCard(owner,textProvider,hasReasoning,inProgress,Modifier.fillMaxWidth(),defaultExpanded)
     }
@@ -90,7 +106,8 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
 @Composable internal fun ChatThinkingStream(owner:String,text:String,inProgress:Boolean,breaks:List<ChatThinkingBreak>,tools:List<ChatToolActivity>,modifier:Modifier=Modifier,loadMemory:(suspend(String)->StoredMemory?)?=null,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null){
     val parts=chatThinkingParts(text,breaks,tools)
     if(parts==null){ChatReasoningPanel(owner,text,inProgress,modifier);return}
-    val visible=parts.filter{it !is ChatThinkingPart.Text||it.text.isNotBlank()}
+    val display=LocalThinkingDisplay.current
+    val visible=chatThinkingVisibleParts(parts,display)
     var textIndex=0
     Column(modifier.testTag("thinking-stream-$owner")){
         visible.forEachIndexed{index,part->
@@ -108,6 +125,10 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
 @Composable internal fun ChatThinkingStream(owner:String,textProvider:()->String,hasReasoning:Boolean,inProgress:Boolean,breaks:List<ChatThinkingBreak>,tools:List<ChatToolActivity>,modifier:Modifier=Modifier,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null){
     if(!hasReasoning)return
     val text=textProvider()
+    if(LocalThinkingDisplay.current==ThinkingDisplay.HIDDEN){
+        ChatThinkingStream(owner,"",inProgress,breaks,tools,modifier,loadMemory=null,loadRecall=loadRecall)
+        return
+    }
     if(text.isBlank())return
     ChatThinkingStream(owner,text,inProgress,breaks,tools,modifier,loadMemory=null,loadRecall=loadRecall)
 }
@@ -126,8 +147,10 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
 }
 
 @Composable private fun ChatThinkingCardBody(owner:String,text:String,inProgress:Boolean,modifier:Modifier,defaultExpanded:Boolean,first:Boolean,last:Boolean){
-    val initiallyExpanded = inProgress || defaultExpanded
-    var expanded by rememberSaveable(owner, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    val display=LocalThinkingDisplay.current
+    if(display==ThinkingDisplay.HIDDEN)return
+    val initiallyExpanded = chatThinkingInitiallyExpanded(display,inProgress,defaultExpanded)
+    var expanded by rememberSaveable(owner, display, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     val breath = if (inProgress && !reduced) {
         rememberInfiniteTransition(label = "思考文字呼吸").animateFloat(
@@ -203,7 +226,8 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
     // Once there is thinking to cut into, receipts move out of the card and into the chat flow.
     val interleaved=current?.let{chatThinkingInterleaved(it.hasReasoning,breaks,items)}==true
     val shown=current?.bubbles?.take(visible).orEmpty()
-    val hasUpper=items.isNotEmpty()||beforeOnly.isNotEmpty()||current?.hasReasoning==true
+    val display=LocalThinkingDisplay.current
+    val hasUpper=items.isNotEmpty()||beforeOnly.isNotEmpty()||(current?.hasReasoning==true&&display!=ThinkingDisplay.HIDDEN)
     val statusText=when(current?.phase){
         ChatReplyPhase.REPLYING->"正在回复…"
         ChatReplyPhase.THINKING->"正在接收回复…"
@@ -213,7 +237,7 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
         current?.let{
             if(it.hasReasoning){
                 if(interleaved)ChatThinkingStream(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,breaks,items,mod,loadRecall=loadRecall)
-                else ChatReasoningPanel(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,mod)
+                else if(display!=ThinkingDisplay.HIDDEN)ChatReasoningPanel(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,mod)
             }
         }
         ChatToolActivities(items,mod,capsules=!interleaved,loadRecall=loadRecall)

@@ -77,6 +77,22 @@ class CompleteBackupAndroidTest {
             assertEquals("",target.store.preference(key,""))
         }
     }
+    @Test fun thinkingDisplayPreferenceRoundTripsDefaultsForLegacyAndRejectsInvalidValues()=runBlocking{
+        f.store.setPreference(ThinkingDisplay.KEY,"collapsed")
+        val target=fixture();roundTrip(target,all=true)
+        assertEquals("collapsed",target.store.preference(ThinkingDisplay.KEY,""))
+        assertEquals(ThinkingDisplay.COLLAPSED,ThinkingDisplay.current(target.store))
+        f.repo.tx{db->db.delete("preferences","key=?",arrayOf(ThinkingDisplay.KEY))}
+        val legacy=fixture();roundTrip(legacy,all=true)
+        assertEquals("",legacy.store.preference(ThinkingDisplay.KEY,""))
+        assertEquals(ThinkingDisplay.EXPAND,ThinkingDisplay.current(legacy.store))
+        f.backup.export(null,false).use{export->
+            export.root["preferences"].asJsonObject.addProperty(ThinkingDisplay.KEY,"bogus")
+            assertTrue(runCatching{legacy.backup.preview(pack(export),"REPLACE")}.isFailure)
+            export.root["preferences"].asJsonObject.addProperty(ThinkingDisplay.KEY,"hidden")
+            assertTrue(runCatching{legacy.backup.preview(pack(export),"REPLACE")}.isSuccess)
+        }
+    }
     @Test fun fullBackupRestoresThinkingKeysAndLegacyOmissions() = runBlocking {
         val fixtures = listOf(
             ModelConfig("effort", "合成强度", "opendesign-go", ProviderPresets.get("opendesign-go").base,
@@ -484,7 +500,11 @@ class CompleteBackupAndroidTest {
         assertTrue(other.store.preference("role-examples:$id","").contains("ACTIVE"));assertEquals(1,other.repo.read{MemoryAssociations(other.repo).read(it,id)}.size)
         val friend=other.store.friends().single{it.id==id}
         val reply=(CompanionPrompt.build(friend,prompts,emptyList(),"本轮独立问题") as PromptBuild.Ready).request.messages
-        assertFalse(reply.any{"[语气示例]" in it.content});assertEquals(listOf("本轮独立问题"),reply.filter{it.role=="user"}.map{it.content})
+        assertFalse(reply.any{"[语气示例]" in it.content})
+        val userRows=reply.filter{it.role=="user"}
+        assertEquals(1,userRows.size)
+        assertTrue(userRows.single().content.startsWith("[当前时间] "))
+        assertEquals(listOf("本轮独立问题"),userRows.map{it.content.substring(it.sourcePrefix)})
         assertTrue(other.vault.list().isEmpty())
     }
     @Test fun fullBackupKeepsCustomThinkingAndLegacyDefaultPerRole()=runBlocking {

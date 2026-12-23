@@ -176,6 +176,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val pendingIds=remember(turns){turns.filter{it.state==TurnState.PENDING}.flatMap{listOfNotNull(it.userMessageId,it.assistantMessageId)}.toSet()}
     val entrance = remember(friend.id) { ChatBubbleEntranceTracker(messageById.keys) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val thinkingStore=vm.processing.store
+    val thinkingRevision by ThinkingDisplay.revision.collectAsState()
+    var thinkingDisplay by remember { mutableStateOf(ThinkingDisplay.DEFAULT) }
+    LaunchedEffect(lifecycleState,thinkingStore,thinkingRevision){
+        if(lifecycleState==Lifecycle.State.RESUMED||thinkingRevision>0L)thinkingDisplay=ThinkingDisplay.current(thinkingStore)
+    }
     val latestSettled = vm.latestSettledMessage(friend.id)
     LaunchedEffect(friend.id, latestSettled, lifecycleState) {
         if (vm.isReadingChat(friend.id)) vm.markChatRead(friend.id)
@@ -736,7 +742,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     }
     Box(Modifier.fillMaxSize()) {
     val openBubble=remember { { item:BubbleAction -> menu=item } }
-    CompositionLocalProvider(LocalOpenBubble provides openBubble, LocalFocusedBubble provides menu?.anchor, LocalChatCapsuleMotion provides capsuleUpdate.events){
+    CompositionLocalProvider(LocalOpenBubble provides openBubble, LocalFocusedBubble provides menu?.anchor, LocalChatCapsuleMotion provides capsuleUpdate.events, LocalThinkingDisplay provides thinkingDisplay){
     Column(Modifier.fillMaxSize().background(ChatPageBackground)){
         if(selecting)ChatSelectionBar(selection.orEmpty().size){leaveSelection()}
         else ChatTopBar(
@@ -895,18 +901,20 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     val shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp)
                                     val bubbleHighlight=colors.primary.copy(alpha=if(single.id==quoteHighlight) .22f else if(single.id in cd.aHighlightIds)cd.aHighlightAlpha else 0f)
                                     val receipt=rememberReplyReceipt(voiceTurn?.toolActivities.orEmpty(),cd.aResearchMessages[single.id],cd.aAttached[single.id].orEmpty())
+                                    val showReasoning=reasoning.isNotBlank()&&thinkingDisplay!=ThinkingDisplay.HIDDEN
+                                    val showStreamTools=interleaved&&placed.any{it.state!=ChatToolActivity.SUPERSEDED}
                                     Column(Modifier.onGloballyPositioned{position->
                                             val p=position.localToWindow(Offset.Zero)
                                             scrollMessageBounds[single.id]=Rect(p,position.size.toSize())
                                         },verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                                        if(visibleOutside.isNotEmpty() || reasoning.isNotBlank()) {
+                                        if(visibleOutside.isNotEmpty() || showReasoning || showStreamTools) {
                                             Row(Modifier.fillMaxWidth().padding(start=6.dp,end=6.dp)) {
                                                 Spacer(Modifier.width(70.dp))
                                                 Column(Modifier.weight(1f,fill=false).widthIn(max=width),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                                     CompositionLocalProvider(LocalChatCapsuleOwner provides voiceTurn?.id.orEmpty()){
                                                         if(interleaved)ChatThinkingStream("message-${single.id}",reasoning,false,
                                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader)
-                                                        else ChatReasoningPanel("message-${single.id}",reasoning,false,Modifier.widthIn(max=width))
+                                                        else if(showReasoning)ChatReasoningPanel("message-${single.id}",reasoning,false,Modifier.widthIn(max=width))
                                                         ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                         if(interleaved)ChatToolActivities(placed.filter{it.before.isNotBlank()},Modifier.widthIn(max=width),capsules=false,loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                     }
@@ -1014,13 +1022,15 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                         val interleaved=placed.isNotEmpty()&&reasoning.isNotBlank()
                                         val outside=if(interleaved)activities.filterNot{it in placed} else activities
                                         val visibleOutside=outside.filter{!it.belowReply() || it.before.isNotBlank()}
-                                        if(visibleOutside.isNotEmpty() || reasoning.isNotBlank()){
+                                        val showReasoning=reasoning.isNotBlank()&&thinkingDisplay!=ThinkingDisplay.HIDDEN
+                                        val showStreamTools=interleaved&&placed.any{it.state!=ChatToolActivity.SUPERSEDED}
+                                        if(visibleOutside.isNotEmpty() || showReasoning || showStreamTools){
                                             Row(Modifier.fillMaxWidth().padding(start=40.dp),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
                                                 Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                                     CompositionLocalProvider(LocalChatCapsuleOwner provides turn?.id.orEmpty()){
                                                         if(interleaved)ChatThinkingStream("message-${message.id}",reasoning,false,
                                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader)
-                                                        else ChatReasoningPanel("message-${message.id}",reasoning,false,Modifier.widthIn(max=width))
+                                                        else if(showReasoning)ChatReasoningPanel("message-${message.id}",reasoning,false,Modifier.widthIn(max=width))
                                                         ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                         if(interleaved)ChatToolActivities(placed.filter{it.before.isNotBlank()},Modifier.widthIn(max=width),capsules=false,loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                     }
