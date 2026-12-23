@@ -96,10 +96,19 @@ internal class QizhiAgentRuntime(
                     return privacyStopped(trace, requests, calls, toolTokens)
                 }
             }
-            val toolsClosed = calls >= maxToolCalls || toolTokens >= toolTokenBudget || requests == maxRequests - 1
+            val effectiveOutput = minOf(
+                2048,
+                cred.config.outputTokens.coerceAtLeast(1),
+                (cred.config.contextTokens / 3).coerceAtLeast(256),
+            )
+            val effectiveBudget = minOf(
+                toolTokenBudget,
+                (cred.config.contextTokens - effectiveOutput - 600).coerceAtLeast(300),
+            )
+            val toolsClosed = calls >= maxToolCalls || toolTokens >= effectiveBudget || requests == maxRequests - 1
             val request = TextChatRequest(
                 messages = messages.toList(),
-                outputLimit = minOf(2048, cred.config.outputTokens.coerceAtLeast(1)),
+                outputLimit = effectiveOutput,
                 timeoutMillis = 60000,
                 tools = if (toolsClosed) emptyList() else QizhiPrompt.toolDefinitions(),
                 conversationId = conversationId,
@@ -158,12 +167,12 @@ internal class QizhiAgentRuntime(
             batch.forEachIndexed { index, call ->
                 val remainingInBatch = batch.size - index
                 if (calls >= maxToolCalls) {
-                    val next = appendReceipt(messages, call, TOOL_LIMIT_RECEIPT, toolTokens)
+                    val next = appendReceipt(messages, call, TOOL_LIMIT_RECEIPT, toolTokens, effectiveBudget)
                     if (next == null) halted = true else toolTokens = next
                     return@forEachIndexed
                 }
-                if (toolTokens >= toolTokenBudget) {
-                    val next = appendReceipt(messages, call, BUDGET_EXHAUSTED_RECEIPT, toolTokens)
+                if (toolTokens >= effectiveBudget) {
+                    val next = appendReceipt(messages, call, BUDGET_EXHAUSTED_RECEIPT, toolTokens, effectiveBudget)
                     if (next == null) halted = true else toolTokens = next
                     return@forEachIndexed
                 }
@@ -174,9 +183,9 @@ internal class QizhiAgentRuntime(
                 val raw = executeTool(call, trace)
                 steps[steps.lastIndex] = steps.last().copy(done = true)
                 onProgress(steps.toList())
-                val capped = capResult(raw, toolTokens, remainingInBatch)
+                val capped = capResult(raw, toolTokens, remainingInBatch, effectiveBudget)
                 val cost = estimateToolTokens(capped)
-                if (capped.isBlank() || toolTokens + cost > toolTokenBudget) {
+                if (capped.isBlank() || toolTokens + cost > effectiveBudget) {
                     halted = true
                     return@forEachIndexed
                 }
@@ -228,10 +237,10 @@ internal class QizhiAgentRuntime(
     }
 
     private fun appendReceipt(
-        messages: MutableList<WireMessage>, call: ChatToolCall, receipt: String, used: Int,
+        messages: MutableList<WireMessage>, call: ChatToolCall, receipt: String, used: Int, budget: Int,
     ): Int? {
         val cost = estimateToolTokens(receipt)
-        if (used + cost > toolTokenBudget) return null
+        if (used + cost > budget) return null
         messages += WireMessage("tool", receipt, toolCallId = call.id, name = call.name)
         return used + cost
     }
@@ -286,15 +295,15 @@ internal class QizhiAgentRuntime(
         }
     }
 
-    private fun capResult(raw: String, usedTokens: Int, remainingInBatch: Int): String {
-        val remaining = (toolTokenBudget - usedTokens).coerceAtLeast(0)
+    private fun capResult(raw: String, usedTokens: Int, remainingInBatch: Int, budget: Int): String {
+        val remaining = (budget - usedTokens).coerceAtLeast(0)
         if (remaining <= 0) return "{}"
         if (raw.isBlank()) return "{}"
         val others = (remainingInBatch - 1).coerceAtLeast(0)
         val reserveForRest = if (others == 0) 0 else minOf(remaining / 2, 400 * others)
         val spendable = (remaining - reserveForRest).coerceAtLeast(1)
         if (estimateToolTokens(raw) <= spendable) return raw
-        val note = "…[工具结果已截断：超出 $toolTokenBudget token 预算]"
+        val note = "…[工具结果已截断：超出 $budget token 预算]"
         if (spendable <= estimateToolTokens(note)) return "{}"
         var low = 0
         var high = raw.length

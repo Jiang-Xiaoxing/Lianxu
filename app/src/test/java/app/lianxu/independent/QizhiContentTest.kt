@@ -154,6 +154,15 @@ class QizhiContentTest {
         assertTrue(toolJson.contains("\"readiness\":\"READY\""))
     }
 
+    @Test fun readinessRoutesSelectedChatWithoutKeyBackToModels() {
+        assertEquals(QizhiReadiness.NEEDS_API, qizhiReadiness(readError = false, chatCapableCount = 0, chatSelected = false, keyPresent = false))
+        assertEquals(QizhiReadiness.NEEDS_API, qizhiReadiness(readError = true, chatCapableCount = 1, chatSelected = true, keyPresent = true))
+        assertEquals(QizhiReadiness.NEEDS_API, qizhiReadiness(readError = false, chatCapableCount = 1, chatSelected = true, keyPresent = false))
+        assertEquals(QizhiReadiness.NEEDS_PURPOSE, qizhiReadiness(readError = false, chatCapableCount = 1, chatSelected = false, keyPresent = false))
+        assertEquals(QizhiReadiness.NEEDS_PURPOSE, qizhiReadiness(readError = false, chatCapableCount = 2, chatSelected = false, keyPresent = false))
+        assertEquals(QizhiReadiness.READY, qizhiReadiness(readError = false, chatCapableCount = 1, chatSelected = true, keyPresent = true))
+    }
+
     @Test fun updatedOpeningCopyAndCopySummaryActionStayScoped() {
         assertEquals("你连模型 API 都还没添呢，先配一条就能和我聊啦。", QizhiStyle.TSUNDERE.noApiLine)
         assertEquals("配置添好啦，但忘了选给「聊天」用途哦，只保存不算数。", QizhiStyle.TSUNDERE.noPurposeLine)

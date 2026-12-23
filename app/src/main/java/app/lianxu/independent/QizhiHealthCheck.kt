@@ -56,6 +56,13 @@ internal data class QizhiHealthReport(
     fun summaryText(versionLabel: String? = null): String = QizhiHealthSummary.render(this, versionLabel)
 }
 
+/** Shared readiness routing: a selected chat config without a usable key must return to Models to fill the key. */
+internal fun qizhiReadiness(readError: Boolean, chatCapableCount: Int, chatSelected: Boolean, keyPresent: Boolean): QizhiReadiness = when {
+    readError || chatCapableCount == 0 || (chatSelected && !keyPresent) -> QizhiReadiness.NEEDS_API
+    !chatSelected -> QizhiReadiness.NEEDS_PURPOSE
+    else -> QizhiReadiness.READY
+}
+
 /** Offline, read-only local status aggregation; it never returns secrets, chat text or memory text. */
 internal object QizhiHealthCheck {
     suspend fun inspect(
@@ -74,11 +81,7 @@ internal object QizhiHealthCheck {
         val chatId = purposeSelections[ModelPurpose.CHAT].orEmpty()
         val chat = chatCapable.firstOrNull { it.id == chatId }
         val keyPresent = chat != null && runCatching { vault.hasKey(chat.id) }.getOrDefault(false)
-        val readiness = when {
-            readError || chatCapable.isEmpty() -> QizhiReadiness.NEEDS_API
-            chat == null || !keyPresent -> QizhiReadiness.NEEDS_PURPOSE
-            else -> QizhiReadiness.READY
-        }
+        val readiness = qizhiReadiness(readError, chatCapable.size, chat != null, keyPresent)
         val protocols = chatCapable.map { ChatWireProtocol.of(it).name }.distinct().sorted()
         val thinking = chatCapable.map { ThinkingFields.effectiveMode(it).label }.distinct().sorted()
         val background = DiagnosticEnvironment.backgroundState(context)

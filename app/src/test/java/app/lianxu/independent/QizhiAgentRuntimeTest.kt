@@ -524,6 +524,39 @@ class QizhiAgentRuntimeTest {
         }
     }
 
+    @Test fun smallContextModelAdaptsOutputLimitAndToolBudget() = runBlocking {
+        val small = config.copy(id = "small-context", contextTokens = 4096, outputTokens = 4096)
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先查诊断。", listOf(
+                call("read_recent_diagnostics", """{"limit":30}"""),
+                call("read_recent_diagnostics", """{"limit":30}"""),
+            )),
+            TextChatResult.Success("小上下文收尾。", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(
+            client,
+            { ModelCredential(small, "synthetic-secret-key", "stamp") },
+            FakeSource(longResult = "汉".repeat(4000)),
+            toolTokenBudget = 3000,
+        )
+        val reply = runtime.ask(emptyList(), "查诊断", QizhiStyle.CRISP)
+        val expectedOutput = minOf(2048, 4096, (4096 / 3).coerceAtLeast(256))
+        val expectedBudget = minOf(3000, (4096 - expectedOutput - 600).coerceAtLeast(300))
+        assertEquals(1365, expectedOutput)
+        assertEquals(2131, expectedBudget)
+        assertEquals("小上下文收尾。", reply.text)
+        assertEquals(2, client.requests.size)
+        assertEquals(expectedOutput, client.requests[0].outputLimit)
+        assertEquals(expectedOutput, client.requests[1].outputLimit)
+        assertEquals(expectedBudget, reply.toolTokensUsed)
+        assertTrue(client.requests[1].tools.isEmpty())
+        val toolMessages = client.requests[1].messages.filter { it.role == "tool" }
+        assertEquals(2, toolMessages.size)
+        assertTrue(toolMessages.all { it.content.isNotBlank() })
+        assertEquals(expectedBudget, toolMessages.sumOf { estimateToolTokens(it.content) })
+        assertTrue(toolMessages.all { "超出 2131 token 预算" in it.content })
+    }
+
     @Test fun missingCredentialReturnsGuideWithoutNetworkRequest() = runBlocking {
         val client = ScriptedClient(mutableListOf())
         val runtime = QizhiAgentRuntime(client, { null }, FakeSource())
