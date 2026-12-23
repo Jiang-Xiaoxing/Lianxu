@@ -7,9 +7,9 @@ android {
         applicationId = "app.lianxu.independent"
         minSdk = 26
         targetSdk = 37
-        versionCode = localTestCode ?: 217
-        versionName = if (localTestCode == null) "2.2.0" else
-            "2.2.0-test.$localTestCode+" + providers.gradleProperty("lianxuSourceTree").get()
+        versionCode = localTestCode ?: 218
+        versionName = if (localTestCode == null) "2.2.1" else
+            "2.2.1-test.$localTestCode+" + providers.gradleProperty("lianxuSourceTree").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true }

@@ -4,6 +4,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release218(){
+        val latest=InstalledBuild("app.lianxu.independent","2.2.1",218)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.2.1"))
+        assertEquals(218L,note.code)
+        assertEquals("2.2.1",note.version)
+        assertEquals("恋叙 2.2.1",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(4,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(6,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(6,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"栖枝（有问必答）" in it&&"三阶段呼吸圆点气泡" in it&&"跨页保活" in it&&"本机私有保存" in it&&"切页与旋转" in it&&"不进入备份" in it&&"整库覆盖恢复自动清理" in it})
+        assertTrue(note.changes.any{"受控只读联网查公开资料与网页" in it&&"搜索与读页开关" in it&&"绝不接入浏览器、B 站小号或 MCP" in it&&"严格隔离且撤权即停" in it&&"** 加粗星号" in it})
+        assertTrue(note.changes.any{"已停止 / 切规则 / 批前失败" in it&&"统一有效待处理批次判定" in it&&"尊重手动停止" in it&&"备份恢复时保留暂停状态" in it&&"继续总结" in it&&"归档重算" in it})
+        assertTrue(note.changes.any{"重做长按「重发」" in it&&"最新角色回复新增「重新生成」" in it&&"单事务整轮原地重新生成" in it&&"关联追问/语音/回执" in it&&"原话、图文、引用与连发合并批次" in it&&"再发一遍" in it&&"部分删气泡与完整备份往返" in it})
+        assertTrue(note.changes.any{"微风蓝语音 401/403/429" in it&&"按批次去重提醒" in it&&"冷启动仍可见" in it&&"重连健康后自动消失" in it&&"大模型配置 → 语音" in it&&"已有凭据状态下开放刷新按钮" in it&&"充值后无需重登" in it})
+        assertTrue(note.changes.any{"移除设置页「栖枝」幽灵「X 项提醒」角标" in it&&"主动翻阅回忆与旧原话引导" in it&&"OpenCode Go" in it&&"reasoning_field" in it&&"四款新模型兜底配置" in it})
+        assertTrue(highlights.any{"即时呼吸气泡" in it&&"跨页保活" in it&&"本机私有保存" in it&&"只读联网查公开资料" in it&&"撤权即停" in it&&"裸露 ** 星号" in it&&"幽灵提醒角标" in it})
+        assertTrue(highlights.any{"自适应记忆总结静默卡死" in it&&"尊重手动停止" in it&&"继续总结" in it&&"切规则自动归档未落库旧批重算" in it})
+        assertTrue(highlights.any{"重发" in it&&"重新生成" in it&&"单事务撤旧重来" in it&&"原话、图文与引用" in it&&"再发一遍" in it&&"完整备份往返兼容" in it})
+        assertTrue(highlights.any{"余额不足/失效" in it&&"去重提醒" in it&&"一键刷新重连" in it&&"主动翻阅记忆引导" in it&&"OpenCode Go 新模型思考续传" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级无须重装" in it&&"覆盖安装前仍建议先做一次应用内完整备份" in it})
+        assertTrue(note.limits.any{"严格只读且不随备份迁移" in it&&"扩展包开启对应开关" in it&&"明确查公开资料" in it&&"绝不外发你的私密聊天正文" in it})
+        assertEquals(217L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.2.0",LocalReleaseNotes.forVersion(217)?.version)
+        assertEquals(217L,LocalReleaseNotes.forRelease("2.2.0")?.code)
+    }
+
     @Test fun release216(){
         val latest=InstalledBuild("app.lianxu.independent","2.1.0",216)
         val note=requireNotNull(UpdatesPresentation.current(latest))
