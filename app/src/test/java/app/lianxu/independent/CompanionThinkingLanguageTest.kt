@@ -5,7 +5,7 @@ import org.junit.Test
 
 class CompanionThinkingLanguageTest {
     @Test fun defaultOrBlankUsesTheApprovedBodyOnceInTheOpening() {
-        val expected = "心里想事情全程用简体中文，直接站在你自己的性格、情绪和当下心境里顺着想，想到{{user}}就按平时习惯的方式叫；想清楚直接开口说给{{user}}听。"
+        val expected = "心里想事情全程用简体中文，始终以「我」的第一人称直接从此刻的念头起笔，带着你自己的性格、情绪和当下心境，像意识流一样顺着思绪整段自然涌动；心里念到{{user}}时，直接用平时习惯的称呼或名字。念头落定后自然收住思绪，紧接着一定把真正想说的话开口说给{{user}}听。"
         assertEquals(expected,CompanionPrompt.DEFAULT_THINKING_BODY)
         for (raw in listOf("", " \n\t")) {
             val sent = assemble(raw)

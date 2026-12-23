@@ -1,0 +1,326 @@
+package app.lianxu.independent
+
+import android.content.ClipboardManager
+import android.graphics.Bitmap
+import android.os.SystemClock
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.FixMethodOrder
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runners.MethodSorters
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
+
+/** Device UI acceptance for Qizhi readiness states, arch portrait, chat receipts/live capsule, private style, summary privacy and screenshots. */
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class QizhiStewardUiTest {
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val shots get() = File(context.getExternalFilesDir(null), "research-217-shots").apply { mkdirs() }
+    private val responder = AtomicReference<suspend (TextChatRequest) -> TextChatResult> { TextChatResult.Success("收到") }
+    private val requests = CopyOnWriteArrayList<TextChatRequest>()
+
+    @get:Rule(order = 0) val fixture = MockChatFixture(clientFactory = {
+        object : TextChatClient {
+            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
+                requests += request
+                return responder.get().invoke(request)
+            }
+        }
+    }, wrapFinalReply = false)
+    @get:Rule(order = 1) val ui = createAndroidComposeRule<MainActivity>()
+    private lateinit var vm: AppState
+
+    private fun app(): AppState {
+        QizhiPreferences(context).saveStyle(QizhiStyle.TSUNDERE)
+        ui.activityRule.scenario.onActivity { vm = ViewModelProvider(it)[AppState::class.java] }
+        ui.waitUntil(20000) { vm.ready }
+        return vm
+    }
+
+    private fun openSettings() {
+        ui.runOnIdle { vm.home(); vm.tab = 2 }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("settings-home").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun openQizhiFromSettings() {
+        openSettings()
+        ui.onNodeWithTag("settings-qizhi-steward").performScrollTo().assertIsDisplayed().performClick()
+        ui.waitUntil(15000) { vm.page == "qizhi-steward" }
+    }
+
+    private fun waitTag(tag: String, timeout: Long = 15000) =
+        ui.waitUntil(timeout) { runCatching { ui.onNodeWithTag(tag).assertExists(); true }.getOrDefault(false) }
+
+    private fun waitGone(tag: String, timeout: Long = 15000) =
+        ui.waitUntil(timeout) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty() }
+
+    private fun shot(name: String) {
+        ui.waitForIdle()
+        SystemClock.sleep(3600)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        inst.uiAutomation.waitForIdle(300, 3000)
+        val bitmap = inst.uiAutomation.takeScreenshot()
+        try {
+            File(shots, "$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun clipboardText(): String {
+        val manager = context.getSystemService(ClipboardManager::class.java)
+        return manager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+    }
+
+    @Test fun a_settingsQizhiEntryAndNoApiGuideState() {
+        app()
+        val vault = ModelVault(context, fixture.namespace)
+        vault.list().forEach { vault.delete(it.id) }
+        openSettings()
+        val row = ui.onNodeWithTag("settings-qizhi-steward").performScrollTo()
+        row.assertIsDisplayed()
+        ui.onNodeWithText("栖枝").assertIsDisplayed()
+        ui.onNodeWithText("有问必答").assertIsDisplayed()
+        ui.onNodeWithText("栖枝 · 恋叙管家").assertDoesNotExist()
+        shot("settings-qizhi-entry")
+        row.performClick()
+        waitTag("qizhi-guide-no-api")
+        ui.onNodeWithTag("qizhi-arch-portrait").assertIsDisplayed()
+        ui.onNodeWithText("✦ 栖枝 ✦").assertExists()
+        ui.onNodeWithText("去添加 API 配置 ›").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-step-progress").assertExists()
+        ui.onNodeWithText("● 添加 API").assertExists()
+        ui.onNodeWithText("○ 选定用途").assertExists()
+        ui.onNodeWithTag("qizhi-guide-link").assertTextEquals("第一次配？看看使用指南 ›")
+        ui.onNodeWithTag("qizhi-input").assertDoesNotExist()
+        ui.onNodeWithText("新对话").assertDoesNotExist()
+        shot("qizhi-guide-no-api")
+
+        ui.onNodeWithTag("qizhi-guide-link").performClick()
+        waitTag("qizhi-guide-sheet")
+        ui.onNodeWithTag("qizhi-guide-api").assertExists()
+        ui.onNodeWithTag("qizhi-copy-summary").assertExists().assertTextEquals("复制排查摘要（不含密钥与聊天）")
+        ui.onNodeWithTag("qizhi-guide-list").performScrollToNode(hasTestTag("qizhi-guide-backup"))
+        ui.onNodeWithTag("qizhi-guide-backup").assertExists()
+        ui.onNodeWithContentDescription("关闭使用指南").performClick()
+        waitGone("qizhi-guide-sheet", 8000)
+
+        ui.onNodeWithTag("qizhi-style-pill").performClick()
+        ui.onNodeWithTag("qizhi-style-gentle").performClick()
+        ui.onNodeWithText("温柔细心 ▾").assertIsDisplayed()
+        assertEquals(QizhiStyle.GENTLE, QizhiPreferences(context).style())
+        val dbKeys = vm.processing.store.readableDatabase.rawQuery("SELECT key FROM preferences WHERE key LIKE '%qizhi%'", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        assertTrue(dbKeys.isEmpty())
+    }
+
+    @Test fun b_noPurposeGuideOpensModelsPurposesAndReturnRefreshesReady() {
+        app()
+        val fixtureVault = ModelVault(context, fixture.namespace)
+        fixtureVault.setPurpose(ModelPurpose.CHAT, "")
+        openQizhiFromSettings()
+        waitTag("qizhi-guide-no-purpose")
+        ui.onNodeWithTag("qizhi-arch-portrait").assertIsDisplayed()
+        ui.onNodeWithText("去选择「聊天」用途 ›").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-step-progress").assertExists()
+        ui.onNodeWithText("✓ 已添配置").assertExists()
+        ui.onNodeWithText("● 选「聊天」用途").assertExists()
+        ui.onNodeWithTag("qizhi-guide-link").assertTextEquals("用途怎么分？看看使用指南 ›")
+        shot("qizhi-guide-no-purpose")
+        ui.onNodeWithTag("qizhi-primary-action").performClick()
+        ui.waitUntil(12000) { vm.page == "models-purposes" }
+        fixtureVault.setPurpose(ModelPurpose.CHAT, "fixture")
+        ui.runOnIdle { vm.back() }
+        ui.waitUntil(12000) { vm.page == "qizhi-steward" }
+        waitTag("qizhi-home-ready")
+        ui.onNodeWithTag("qizhi-arch-portrait").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-health-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-quick-voice").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-health-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-arch-badge").assertExists()
+    }
+
+    @Test fun c_readyHomePureChatReceiptLiveOverlayPrivacyAndScreenshots() {
+        app()
+        val store = vm.processing.store
+        runBlocking {
+            vm.processing.tx { db ->
+                vm.processing.saveMemory(db, StoredMemory("secret-memory", "seed-lin", MemoryCategory.STATE_FACT,
+                    "记忆原文哨兵_不要进摘要", manual = true))
+            }
+        }
+        openQizhiFromSettings()
+        waitTag("qizhi-home-ready")
+        shot("qizhi-home-ready")
+        ui.onNodeWithTag("qizhi-arch-portrait").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-arch-badge").assertExists()
+        ui.onNodeWithText("✦ 栖枝 ✦").assertExists()
+        ui.onNodeWithTag("qizhi-home-hint").assertTextEquals("配置、用法或报错，都可以直接问")
+        ui.onNodeWithTag("qizhi-health-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-quick-voice").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-quick-vector").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-quick-guide").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-input").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-send").assertIsDisplayed()
+
+        val gate = CompletableDeferred<Unit>()
+        responder.set {
+            if (requests.size == 1) TextChatResult.Success("先查一下本机状态。", listOf(ChatToolCall("health-1", "read_health_report", "{}")))
+            else {
+                gate.await()
+                TextChatResult.Success("查清了，状态正常。\n[actions:open_thinking_display]", emptyList())
+            }
+        }
+        ui.onNodeWithTag("qizhi-input").performTextInput("帮我看看状态")
+        ui.onNodeWithTag("qizhi-input").assertTextContains("帮我看看状态")
+        ui.onNodeWithTag("qizhi-send").assertIsEnabled().performClick()
+        ui.waitUntil(10000) { requests.size >= 2 }
+        waitTag("qizhi-live-capsule")
+        ui.onNodeWithTag("qizhi-live-title", useUnmergedTree = true).assertTextEquals("正在查看软件状态…")
+        ui.onNodeWithTag("qizhi-replying").assertDoesNotExist()
+        ui.waitUntil(3000) {
+            val bubble = ui.onAllNodesWithTag("qizhi-user-bubble-1").fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+            val capsule = ui.onAllNodesWithTag("qizhi-live-capsule").fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+            bubble != null && capsule != null && bubble.top >= capsule.bottom
+        }
+        shot("qizhi-chat-live-capsule")
+
+        ui.onNodeWithTag("qizhi-live-capsule").performClick()
+        waitTag("qizhi-live-card")
+        waitTag("qizhi-live-step-0")
+        ui.onNodeWithTag("qizhi-live-step-label-0", useUnmergedTree = true).assertTextEquals("已查看软件状态")
+        ui.onNodeWithTag("qizhi-live-step-count-0", useUnmergedTree = true).assertTextEquals("完成")
+        gate.complete(Unit)
+        ui.waitUntil(15000) { ui.onAllNodesWithTag("qizhi-action-open_thinking_display").fetchSemanticsNodes().isNotEmpty() }
+        SystemClock.sleep(2000)
+        ui.waitForIdle()
+        // An expanded live card stays until the user collapses it.
+        ui.onNodeWithTag("qizhi-live-card").assertExists()
+        ui.onNodeWithTag("qizhi-live-collapse").performClick()
+        waitGone("qizhi-live-capsule", 5000)
+        ui.onNodeWithTag("qizhi-live-card").assertDoesNotExist()
+
+        assertEquals(2, requests.size)
+        assertTrue(requests.all { it.omitPayloadLogs })
+        assertEquals(1, requests.map { it.conversationId }.distinct().size)
+        assertEquals(setOf("read_help_topic", "read_health_report", "read_recent_diagnostics", "read_recent_turns"),
+            requests.first().tools.map { toolNameOf(it) }.toSet())
+        ui.onNodeWithTag("qizhi-new-chat").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-trace-2").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-receipt-2").assertIsDisplayed().assertTextContains("核对了 1 项记录", substring = true)
+        ui.onNodeWithTag("qizhi-receipt-2").performClick()
+        waitTag("qizhi-evidence-sheet")
+        ui.onNodeWithTag("qizhi-evidence-0").assertExists()
+        ui.onNodeWithText("读取本机离线健康快照（不含密钥与正文）", substring = true).assertExists()
+        ui.onNodeWithContentDescription("关闭核对记录").performClick()
+        waitGone("qizhi-evidence-sheet", 8000)
+        shot("qizhi-chat-active")
+
+        ui.onNodeWithTag("qizhi-action-open_thinking_display").performClick()
+        waitTag("thinking-display-sheet")
+        ui.onNodeWithTag("thinking-demo-card").assertExists()
+        ui.onNodeWithTag("thinking-demo-chevron").assertExists()
+        shot("thinking-display-sheet")
+        ui.onNodeWithTag("thinking-mode-collapsed").performClick()
+        ui.onNodeWithTag("thinking-save").performClick()
+        ui.waitUntil(8000) { runBlocking { ThinkingDisplay.current(store) } == ThinkingDisplay.COLLAPSED }
+        waitGone("thinking-display-sheet", 8000)
+        ui.onNodeWithTag("qizhi-new-chat").performClick()
+        waitTag("qizhi-home-ready")
+        assertTrue(ui.onAllNodesWithTag("qizhi-new-chat").fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithTag("qizhi-health-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-home-hint").performClick()
+        waitTag("qizhi-guide-sheet")
+        ui.onNodeWithTag("qizhi-copy-summary").performClick()
+        waitTag("qizhi-copied")
+        val summary = clipboardText()
+        assertTrue(summary.contains("恋叙 · 栖枝排查摘要"))
+        for (sentinel in listOf("synthetic-key-only", "记忆原文哨兵_不要进摘要", "聊天正文哨兵_不要进摘要")) {
+            assertFalse(sentinel, summary.contains(sentinel))
+        }
+    }
+
+    @Test fun d_stopAndLeaveCancelRequestsAndLateReplyIsDiscarded() {
+        app()
+        openQizhiFromSettings()
+        waitTag("qizhi-home-ready")
+        val late = CompletableDeferred<Unit>()
+        responder.set {
+            try {
+                late.await()
+                TextChatResult.Success("LATE_REPLY_SENTINEL")
+            } catch (_: CancellationException) {
+                TextChatResult.Success("LATE_REPLY_SENTINEL")
+            }
+        }
+        ui.onNodeWithTag("qizhi-input").performTextInput("停止测试")
+        ui.onNodeWithTag("qizhi-send").performClick()
+        waitTag("qizhi-stop")
+        ui.onNodeWithTag("qizhi-stop").performClick()
+        late.complete(Unit)
+        SystemClock.sleep(500)
+        ui.waitForIdle()
+        assertTrue(ui.onAllNodesWithText("LATE_REPLY_SENTINEL", substring = true).fetchSemanticsNodes().isEmpty())
+        waitTag("qizhi-send")
+        assertTrue(ui.onAllNodesWithTag("qizhi-replying").fetchSemanticsNodes().isEmpty())
+        assertTrue(ui.onAllNodesWithTag("qizhi-live-capsule").fetchSemanticsNodes().isEmpty())
+
+        val gate = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        responder.set {
+            try {
+                gate.await()
+                TextChatResult.Success("LATE_REPLY_SENTINEL")
+            } catch (_: CancellationException) {
+                cancelled.complete(Unit)
+                TextChatResult.Success("LATE_REPLY_SENTINEL")
+            }
+        }
+        ui.onNodeWithTag("qizhi-input").performTextInput("离开页面测试")
+        ui.onNodeWithTag("qizhi-send").performClick()
+        waitTag("qizhi-stop")
+        ui.runOnIdle { vm.back() }
+        ui.waitUntil(10000) { vm.page != "qizhi-steward" }
+        ui.waitUntil(5000) { cancelled.isCompleted }
+        gate.complete(Unit)
+        SystemClock.sleep(300)
+        ui.runOnIdle { vm.open("qizhi-steward") }
+        waitTag("qizhi-home-ready")
+        assertTrue(ui.onAllNodesWithText("LATE_REPLY_SENTINEL", substring = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun e_collapsedLiveCapsuleFadesShortlyAfterCompletion() {
+        app()
+        openQizhiFromSettings()
+        waitTag("qizhi-home-ready")
+        val gate = CompletableDeferred<Unit>()
+        responder.set {
+            if (requests.size == 1) TextChatResult.Success("先看看。", listOf(ChatToolCall("health-e", "read_health_report", "{}")))
+            else {
+                gate.await()
+                TextChatResult.Success("看好了。", emptyList())
+            }
+        }
+        ui.onNodeWithTag("qizhi-input").performTextInput("状态如何")
+        ui.onNodeWithTag("qizhi-send").performClick()
+        ui.waitUntil(10000) { requests.size >= 2 }
+        waitTag("qizhi-live-capsule")
+        ui.onNodeWithTag("qizhi-live-title", useUnmergedTree = true).assertTextEquals("正在查看软件状态…")
+        gate.complete(Unit)
+        waitTag("qizhi-receipt-2")
+        waitGone("qizhi-live-capsule", 6000)
+    }
+}

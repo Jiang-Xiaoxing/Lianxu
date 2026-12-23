@@ -12,9 +12,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -32,19 +36,41 @@ private val SettingsPaper:androidx.compose.ui.graphics.Color @Composable get()=C
 private val SettingsInk:androidx.compose.ui.graphics.Color @Composable get()=Ink
 private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=Muted
 
-@Composable internal fun SettingsDirectory(vm:AppState,models:ModelConfigState=viewModel()) {
+@Composable internal fun SettingsDirectory(vm:AppState,models:ModelConfigState=viewModel(),onQizhiRowBounds:(androidx.compose.ui.geometry.Rect)->Unit={},revealQizhiRowKey:Int=0) {
     val store=vm.processing.store
+    val scrollState=rememberScrollState()
+    LaunchedEffect(revealQizhiRowKey) {
+        if (revealQizhiRowKey > 0) {
+            snapshotFlow { scrollState.maxValue }.first { it > 0 }
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+    val context=LocalContext.current
+    var qizhiAlerts by remember { mutableStateOf<Int?>(null) }
+    val vaultVersion=models.vaultVersion
+    LaunchedEffect(vaultVersion,vm.processingRevision) {
+        qizhiAlerts=try{QizhiHealthCheck.inspect(context,vm.modelVault,store).warningCount}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+    }
     var seconds by remember { mutableIntStateOf(ReplyDelay.DEFAULT) }
     var editing by remember { mutableStateOf(false) }
+    var thinkingDisplay by remember { mutableStateOf(ThinkingDisplay.DEFAULT) }
+    var thinkingOpen by remember { mutableStateOf(false) }
+    val thinkingRevision by ThinkingDisplay.revision.collectAsState()
     LaunchedEffect(store) { seconds=ReplyDelay.seconds(store) }
+    LaunchedEffect(store,thinkingRevision) { thinkingDisplay=ThinkingDisplay.current(store) }
     if(editing)ReplyDelaySheet(seconds,{editing=false}) { value ->
         if(store.savePreference(ReplyDelay.KEY,value.toString())==-1L)throw android.database.SQLException("保存失败")
         seconds=value
         editing=false
     }
+    if(thinkingOpen)ThinkingDisplaySheet(thinkingDisplay,{thinkingOpen=false}) { value ->
+        ThinkingDisplay.save(store,value)
+        thinkingDisplay=value
+        thinkingOpen=false
+    }
     LaunchedEffect(models,models.vaultVersion){models.loadDirectory()}
     val summary=modelDirectorySummary(models.loaded,models.readError,models.configs,models.defaultId)
-    Column(Modifier.fillMaxSize().background(SettingsPaper).verticalScroll(rememberScrollState()).padding(UiSpace.page).testTag("settings-home"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().background(SettingsPaper).verticalScroll(scrollState).padding(UiSpace.page).testTag("settings-home"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         SectionLabel("聊天与陪伴")
         DirectoryGroup {
             DirectoryRow("model","大模型配置",tag="settings-models",descriptionTag="settings-model-summary",value=summary){vm.open("models")}
@@ -58,10 +84,16 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
             DirectoryDivider()
             DirectoryRow("delay","回复延迟",tag="settings-reply-delay",value=if(seconds==0)"立刻回复" else "${seconds} 秒"){editing=true}
             DirectoryDivider()
-            DirectoryRow("tools","工具包",tag="settings-toolbox"){vm.open("toolbox")}
+            DirectoryRow("thinking","思考显示",tag="settings-thinking-display",value=thinkingDisplay.label){thinkingOpen=true}
+            DirectoryDivider()
+            DirectoryRow("tools","扩展包",tag="settings-toolbox"){vm.open("toolbox")}
         }
-        SectionLabel("数据")
+        SectionLabel("帮助与数据")
         DirectoryGroup {
+            DirectoryRow("qizhi","栖枝",description="有问必答",tag="settings-qizhi-steward",
+                descriptionTag="settings-qizhi-description",versionBadge=qizhiAlerts?.takeIf{it>0}?.let{"$it 项提醒"},
+                badgeColor=androidx.compose.ui.graphics.Color(0xFF9A6A32),onBounds=onQizhiRowBounds){vm.open("qizhi-steward")}
+            DirectoryDivider()
             DirectoryRow("archive","备份与诊断",tag="settings-role-archive"){vm.open("role-archive")}
         }
         SectionLabel("应用")
@@ -107,18 +139,19 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
  * 角色资料等页面在批准稿里保留尾箭头，用 chevron=true 打开。
  */
 @Composable internal fun DirectoryRow(icon:String,title:String,description:String="",tag:String,descriptionTag:String="",value:String="",
-    enabled:Boolean=true, versionBadge:String?=null, chevron:Boolean=false, onClick:()->Unit) {
+    enabled:Boolean=true, versionBadge:String?=null, badgeColor:androidx.compose.ui.graphics.Color=ConfigSuccess, chevron:Boolean=false, onBounds:((androidx.compose.ui.geometry.Rect)->Unit)?=null, onClick:()->Unit) {
     val hasDescription = description.isNotBlank()
     val summaryTag = if (descriptionTag.isEmpty()) Modifier else Modifier.testTag(descriptionTag)
-    Row(Modifier.fillMaxWidth().heightIn(min=if (hasDescription) 66.dp else 56.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+    val boundsModifier = if (onBounds == null) Modifier else Modifier.onGloballyPositioned { onBounds(it.boundsInRoot()) }
+    Row(Modifier.fillMaxWidth().heightIn(min=if (hasDescription) 66.dp else 56.dp).then(boundsModifier).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
         DirectoryBadge(icon);Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(title,color=SettingsInk,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium)
             if (hasDescription) Text(description,summaryTag,style=MaterialTheme.typography.bodySmall,color=SettingsMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
         if (versionBadge != null) Text(versionBadge,
-            Modifier.widthIn(max=140.dp).background(ConfigSuccess.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=9.dp,vertical=3.dp),
-            color=ConfigSuccess,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Modifier.widthIn(max=140.dp).background(badgeColor.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=9.dp,vertical=3.dp),
+            color=badgeColor,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
         if(value.isNotEmpty()) Text(value,Modifier.widthIn(max=150.dp).then(if (hasDescription) Modifier else summaryTag).padding(start=8.dp),
             color=SettingsMuted,style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
         if (chevron) { Spacer(Modifier.width(10.dp)); Text("›",color=SettingsMuted,fontSize=19.sp) }

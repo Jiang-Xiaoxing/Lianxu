@@ -48,6 +48,7 @@ class WarmNeutralUiTest {
     private lateinit var previousClient:()->TextChatClient
     private lateinit var app:AppState
     private lateinit var palette:ColorScheme
+    private var spotlightSnapshot:SpotlightPrefsSnapshot?=null
     private var dark by mutableStateOf(false)
     private var width by mutableStateOf(411)
     private var fontScale by mutableStateOf(1f)
@@ -63,8 +64,10 @@ class WarmNeutralUiTest {
                 }
             }}
             runBlocking{val store=Store(context,database);try{LocalUpdateRepository(store).acknowledge(InstalledBuild.read(context).versionCode)}finally{store.close()}}
+            spotlightSnapshot=suppressSpotlightForTest(context)
         }
         override fun after(){
+            spotlightSnapshot?.let{restoreSpotlightForTest(context,it)}
             AppServices.databaseName=previousDatabase;AppServices.vaultNamespace=previousNamespace;AppServices.createTextClient=previousClient
             context.deleteDatabase(database)
             assertEquals(0,calls.get())
@@ -137,9 +140,7 @@ class WarmNeutralUiTest {
         checkPixel(8, 8, palette.surfaceContainerLow)
     }
     private fun enterEmptyHome() {
-        val closedDoor = hasTestTag("first-encounter") and hasClickAction()
-        if (ui.onAllNodes(closedDoor).fetchSemanticsNodes().isNotEmpty()) ui.onNode(closedDoor).performClick()
-        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("roles-empty-chat").fetchSemanticsNodes().isNotEmpty()}
     }
     @Test fun menuFitsLargeTextAndDismissesWithoutNavigation() {
         // A native popup obtains its density from the Android view context.

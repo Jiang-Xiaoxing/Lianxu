@@ -2224,6 +2224,41 @@ private fun DrawScope.drawCrossGalaxyBridge(
     }
 }
 
+@Composable
+private fun StarMapCompanionSlot(
+    memoryId: String,
+    similarHits: List<SimilarMemoryHit>?,
+    ambientPhase: Float,
+    motion: Boolean,
+    onOpenCompanion: (StoredMemory) -> Unit,
+) {
+    var activeCompanion by remember(memoryId) { mutableIntStateOf(0) }
+    val hits = similarHits.orEmpty()
+    val safeCompanion = if (hits.isEmpty()) 0 else activeCompanion.coerceIn(0, hits.lastIndex)
+    LaunchedEffect(hits.size) {
+        if (hits.isNotEmpty() && activeCompanion !in hits.indices) activeCompanion = 0
+    }
+    when {
+        similarHits == null -> Text(
+            "正在感应附近共鸣星芒…",
+            Modifier.padding(vertical = 18.dp),
+            color = StarMuted.copy(alpha = .52f),
+            style = MaterialTheme.typography.labelSmall,
+        )
+        hits.isNotEmpty() -> SoftReveal(!motion) {
+            StarMapCompanionOrbit(
+                memoryId = memoryId,
+                hits = hits,
+                selectedIndex = safeCompanion,
+                ambientPhase = ambientPhase,
+                motion = motion,
+                onSelect = { activeCompanion = it },
+                onOpen = onOpenCompanion,
+            )
+        }
+    }
+}
+
 /**
  * Seamless deep-space detail view opened from Memory Star Map.
  * Keeps the user inside the same obsidian starry sky: zoomed-in hero star,
@@ -2248,14 +2283,8 @@ private fun DrawScope.drawCrossGalaxyBridge(
 ) {
     val motion = rememberStarMapMotion()
     val ambientPhase = rememberStarMapPhase(motion)
-    var activeCompanion by remember(memory.id) { mutableIntStateOf(0) }
     val starColor = starCategoryColor(memory.category)
     val displayAt = memory.memoryDisplayTime()
-    val hits = similarHits.orEmpty()
-    val safeCompanion = if (hits.isEmpty()) 0 else activeCompanion.coerceIn(0, hits.lastIndex)
-    LaunchedEffect(hits.size) {
-        if (hits.isNotEmpty() && activeCompanion !in hits.indices) activeCompanion = 0
-    }
 
     Box(Modifier.fillMaxSize().background(SpaceObsidianTop).testTag("starmap-cosmic-detail")) {
         StarMapDeepSpaceBackdrop(
@@ -2488,27 +2517,13 @@ private fun DrawScope.drawCrossGalaxyBridge(
                 Spacer(Modifier.height(22.dp))
 
                 // Interactive curved satellite orbit arc (tap OR swipe / slide across stars!)
-                when {
-                    similarHits == null -> {
-                        Text(
-                            "正在感应附近共鸣星芒…",
-                            Modifier.padding(vertical = 18.dp),
-                            color = StarMuted.copy(alpha = .52f),
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                    hits.isNotEmpty() -> {
-                        StarMapCompanionOrbit(
-                            memoryId = memory.id,
-                            hits = hits,
-                            selectedIndex = safeCompanion,
-                            ambientPhase = ambientPhase,
-                            motion = motion,
-                            onSelect = { activeCompanion = it },
-                            onOpen = onOpenCompanion
-                        )
-                    }
-                }
+                StarMapCompanionSlot(
+                    memoryId = memory.id,
+                    similarHits = similarHits,
+                    ambientPhase = ambientPhase,
+                    motion = motion,
+                    onOpenCompanion = onOpenCompanion
+                )
 
                 Spacer(Modifier.height(18.dp))
             }

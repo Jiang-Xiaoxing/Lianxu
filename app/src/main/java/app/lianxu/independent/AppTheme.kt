@@ -62,6 +62,7 @@ private val DarkColors=darkColorScheme(
         CompositionLocalProvider(LocalIndication provides SoftIndication(wash), content = content)
     }
 }
+internal val FirstEncounterPaper=Color(0xFFFFEED6)
 internal val Paper:Color @Composable get()=MaterialTheme.colorScheme.surface
 internal val Ink:Color @Composable get()=MaterialTheme.colorScheme.onSurface
 internal val Accent:Color @Composable get()=MaterialTheme.colorScheme.secondaryContainer

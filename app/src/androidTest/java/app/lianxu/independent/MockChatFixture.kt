@@ -84,6 +84,24 @@ internal suspend fun recordLoop(request:TextChatRequest,record:(suspend(String)-
     return complete(request.copy(messages=messages.toList()))
 }
 
+internal data class SpotlightPrefsSnapshot(val had:Boolean,val value:Boolean)
+
+/** Test-only: hides the first-run spotlight unless a dedicated spotlight test explicitly re-enables it. */
+internal fun suppressSpotlightForTest(context:android.content.Context):SpotlightPrefsSnapshot {
+    val prefs=context.getSharedPreferences(QizhiPreferences.PREFS_NAME,android.content.Context.MODE_PRIVATE)
+    val snapshot=SpotlightPrefsSnapshot(prefs.contains(QizhiPreferences.KEY_SPOTLIGHT_SEEN),prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN,false))
+    prefs.edit().putBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN,true).commit()
+    return snapshot
+}
+
+internal fun restoreSpotlightForTest(context:android.content.Context,snapshot:SpotlightPrefsSnapshot) {
+    val prefs=context.getSharedPreferences(QizhiPreferences.PREFS_NAME,android.content.Context.MODE_PRIVATE)
+    prefs.edit().apply{
+        if(snapshot.had)putBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN,snapshot.value)
+        else remove(QizhiPreferences.KEY_SPOTLIGHT_SEEN)
+    }.commit()
+}
+
 /** Old seeded roles exist only in explicit synthetic fixtures, never in a fresh production database. */
 internal fun seedLegacyTestRoles(context:android.content.Context,database:String)=runBlocking {
     val store=Store(context,database)
@@ -93,7 +111,7 @@ internal fun seedLegacyTestRoles(context:android.content.Context,database:String
 }
 
 /** Instrumentation-only data/client injection; no credentials or fake reply in the production default. */
-class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,private val base:String="https://example.invalid/v1",private val wrapFinalReply:Boolean=true):ExternalResource(){
+class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,private val base:String="https://example.invalid/v1",private val wrapFinalReply:Boolean=true,private val spotlightSeen:Boolean=true,private val seedLegacyRoles:Boolean=true):ExternalResource(){
     private val id=System.nanoTime().toString()
     val namespace="mock-chat-$id"
     val database="mock-chat-$id.db"
@@ -101,13 +119,19 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
     private lateinit var previousNamespace:String
     private lateinit var previousClient:()->TextChatClient
     private lateinit var previousFeed:suspend () -> ReleaseManifest
+    private var previousSpotlightHad=false
+    private var previousSpotlightValue=false
     override fun before(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val spotlightPrefs=context.getSharedPreferences(QizhiPreferences.PREFS_NAME,android.content.Context.MODE_PRIVATE)
+        previousSpotlightHad=spotlightPrefs.contains(QizhiPreferences.KEY_SPOTLIGHT_SEEN)
+        previousSpotlightValue=spotlightPrefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN,false)
+        spotlightPrefs.edit().putBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN,spotlightSeen).commit()
         previousDatabase=AppServices.databaseName;previousNamespace=AppServices.vaultNamespace;previousClient=AppServices.createTextClient
         AppServices.databaseName=database;AppServices.vaultNamespace=namespace
         previousFeed = AppServices.releaseFeed
         AppServices.releaseFeed = { throw java.io.IOException("更新服务未接入此测试夹具") }
-        seedLegacyTestRoles(context,database)
+        if(seedLegacyRoles)seedLegacyTestRoles(context,database)
         runBlocking { val store=Store(context,database); try {
             val code=InstalledBuild.read(context).versionCode
             if(LocalReleaseNotes.forVersion(code)!=null)LocalUpdateRepository(store).acknowledge(code)
@@ -131,6 +155,11 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
         AppServices.releaseFeed = previousFeed
         AppServices.createTextClient=previousClient;AppServices.databaseName=previousDatabase;AppServices.vaultNamespace=previousNamespace
         val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val spotlightPrefs=context.getSharedPreferences(QizhiPreferences.PREFS_NAME,android.content.Context.MODE_PRIVATE)
+        spotlightPrefs.edit().apply{
+            if(previousSpotlightHad)putBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN,previousSpotlightValue)
+            else remove(QizhiPreferences.KEY_SPOTLIGHT_SEEN)
+        }.commit()
         ModelVault(context,namespace).let{v->v.list().forEach{v.delete(it.id)}}
         context.deleteDatabase(database)
     }

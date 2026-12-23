@@ -115,7 +115,7 @@ class HttpsTextChatClient(
                 // ImageWire's metadata tree contains media descriptions and sizes, never the binary.
                 // Private provider continuation must stay out of both journal formats.
                 val session = Diagnostics.detailSession
-                if (session != null && Diagnostics.collectText) {
+                if (session != null && Diagnostics.collectText && !request.omitPayloadLogs) {
                     Diagnostics.detail(session,"http.request.body") {
                         val summary = JSONObject()
                         body.keys().forEach { field -> if (field != "messages" && field != "input") summary.put(field,body.get(field)) }
@@ -131,7 +131,7 @@ class HttpsTextChatClient(
                         mapOf("method" to "POST","endpoint" to endpoint,"body" to summary.toString())
                     }
                 } else {
-                    Diagnostics.event("http.request.body",mapOf("method" to "POST","planned_body_bytes" to requestBytes),trace=diagnosticTrace)
+                    Diagnostics.event("http.request.body",mapOf("method" to "POST","planned_body_bytes" to requestBytes,"payload_omitted" to request.omitPayloadLogs),trace=diagnosticTrace)
                 }
                 active.setFixedLengthStreamingMode(requestBytes)
                 requestDiagnostics?.phase("acquire_output_stream",mapOf("connect_timeout_ms" to active.connectTimeout,"read_timeout_ms" to active.readTimeout))
@@ -157,7 +157,7 @@ class HttpsTextChatClient(
                 val status=active.responseCode;responded=status
                 requestDiagnostics?.phase("read_response_body",mapOf("http_status" to status))
                 Diagnostics.event("http.response",mapOf("status" to status,"content_type" to active.contentType,"content_encoding" to active.contentEncoding,"content_length" to active.contentLengthLong,"stream" to (onEvent!=null)),trace=diagnosticTrace,secrets=listOf(key))
-                val error=if(status !in 200..299)diagnosticErrorBody(active,deadline,diagnosticTrace,key) else ErrorBody("",true)
+                val error=if(status !in 200..299)diagnosticErrorBody(active,deadline,diagnosticTrace,key,request.omitPayloadLogs) else ErrorBody("",true)
                 val errorBody=error.text
                 noteBackground()
                 if(status !in 200..299)TextChatResult.Failure(if(request.tools.isNotEmpty()&&status in setOf(400,422)&&explicitToolsUnsupported(errorBody))ChatFailure.UNSUPPORTED_TOOLS else when(status){401->ChatFailure.UNAUTHORIZED;402->ChatFailure.PAYMENT;403->ChatFailure.FORBIDDEN;413->if(ImageWire.hasVideo(request))ChatFailure.VIDEO_PROVIDER_LIMIT else ChatFailure.IMAGE_PROVIDER_LIMIT;429->ChatFailure.RATE_LIMIT;in 300..399->ChatFailure.REDIRECT;in 500..599->ChatFailure.SERVER;else->ChatFailure.REJECTED},status,
@@ -257,7 +257,7 @@ class HttpsTextChatClient(
             catch(e:StreamRejected){
                 noteBackground()
                 val inBg=sawBackground||requestDiagnostics?.experiencedBackground==true
-                Diagnostics.event("http.stream_rejected",mapOf("reason" to e.reason.name,"check" to e.check,"detail" to e.detail)+guard.snapshot(),trace=diagnosticTrace,secrets=listOf(key))
+                Diagnostics.event("http.stream_rejected",mapOf("reason" to e.reason.name,"check" to e.check,"detail" to if(request.omitPayloadLogs) "[已省略]" else e.detail)+guard.snapshot(),trace=diagnosticTrace,secrets=listOf(key))
                 val detail=if(e.reason==ChatFailure.CONTENT_FILTERED)e.detail
                     else (responded?.let{"HTTP $it\n"}?:"")+"回复流没有通过检查：${e.check}"+(if(e.detail.isNotBlank())"\n${e.detail}" else "")
                 TextChatResult.Failure(e.reason,responded,shown(detail),meta=failureMeta("read_response_body",inBg))}
@@ -322,14 +322,16 @@ class HttpsTextChatClient(
         Diagnostics.requestState()?.let{it.stop("total_timeout");it.stage("http.total_timeout",mapOf("timeout_ms" to budget))}
         return TextChatResult.Failure(ChatFailure.TIMEOUT,detail="等了 ${budget/1000} 秒仍没有完成回复，已停止等待。")
     }
-    private fun diagnosticErrorBody(connection:HttpsURLConnection,deadline:Long,trace:String,key:String):ErrorBody {
+    private fun diagnosticErrorBody(connection:HttpsURLConnection,deadline:Long,trace:String,key:String,omitPayloadLogs:Boolean):ErrorBody {
         var complete=false
         val bytes=runCatching{connection.errorStream?.let{Diagnostics.requestState()?.count(it)?:it}?.use{input->
             val out=ByteArrayOutputStream();val buffer=ByteArray(2048)
             while(out.size()<16384){val remaining=((deadline-System.nanoTime())/1_000_000L).toInt();if(remaining<=0)break;connection.readTimeout=minOf(2000,remaining);val n=input.read(buffer,0,minOf(buffer.size,16384-out.size()));if(n<0){complete=true;break};out.write(buffer,0,n)}
             out.toByteArray()
         }?:ByteArray(0)}.getOrElse{Diagnostics.requestState()?.failure("http.error_body.unavailable",it)?:Diagnostics.event("http.error_body.unavailable",mapOf("error_type" to it.javaClass.simpleName),trace=trace);ByteArray(0)}
-        return ErrorBody(String(bytes,Charsets.UTF_8).also{Diagnostics.event("http.error_body",mapOf("body" to if(!complete)"[错误响应未完整读取或达到限额，正文已省略]" else Diagnostics.raw(it),"limited" to !complete),trace=trace,secrets=listOf(key))},complete)
+        val errorData=if(omitPayloadLogs) mapOf("body_bytes" to bytes.size,"payload_omitted" to true,"limited" to !complete)
+            else mapOf("body" to if(!complete)"[错误响应未完整读取或达到限额，正文已省略]" else Diagnostics.raw(String(bytes,Charsets.UTF_8)), "limited" to !complete)
+        return ErrorBody(String(bytes,Charsets.UTF_8).also{Diagnostics.event("http.error_body",errorData,trace=trace,secrets=listOf(key))},complete)
     }
     private class StreamRejected(val check:String,val detail:String="",val reason:ChatFailure=streamCheckFailure(check)):Exception()
     private fun usageCounts(response: JSONObject): Map<String, Long>? {

@@ -309,10 +309,8 @@ class SettingsHierarchyTest {
     @Test fun settingsMemoryHubEmptyRoleDirectoryAndReturn(){
         runBlocking { app.friends.toList().forEach { friend->app.deleteRole(app.previewRoleDeletion(friend.id),true) } }
         ui.waitUntil(15000){app.friends.isEmpty()}
-        ui.waitUntil(10000){ui.onAllNodesWithTag("first-encounter").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("first-encounter").performClick()
-        ui.waitUntil(15000){runCatching{ui.onNodeWithTag("first-encounter-enter-home").assertIsEnabled();true}.getOrDefault(false)}
-        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+        ui.runOnIdle { app.tab=0 }
+        ui.waitUntil(10000){ui.onAllNodesWithTag("roles-empty-chat").fetchSemanticsNodes().isNotEmpty()}
         ui.runOnIdle { app.tab=2 }
         ui.waitUntil(10000){ui.onAllNodesWithTag("settings-home").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("settings-memory-hub").performScrollTo().assertIsDisplayed()

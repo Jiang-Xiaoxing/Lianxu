@@ -44,6 +44,7 @@ class RoleCreationPolishUiTest {
     private lateinit var configState:ModelConfigState
     private lateinit var vault:ModelVault
     private var damagedSelections:ByteArray?=null
+    private var spotlightSnapshot:SpotlightPrefsSnapshot?=null
     private val calls=AtomicInteger()
     private val directoryCalls=AtomicInteger()
     private val probeCalls=AtomicInteger()
@@ -112,9 +113,11 @@ class RoleCreationPolishUiTest {
                     })
                 }
             }}
+            spotlightSnapshot=suppressSpotlightForTest(context)
         }
         override fun failed(error:Throwable,description:Description){testFailed=true}
         override fun finished(description:Description){
+            spotlightSnapshot?.let{restoreSpotlightForTest(context,it)}
             if(::app.isInitialized)app.creationPolisher.cancel()
             gates.forEach{it.complete(TextChatResult.Failure(ChatFailure.NETWORK))}
             probeGates.forEach{it.complete(TextChatResult.Failure(ChatFailure.NETWORK))}
@@ -152,7 +155,7 @@ class RoleCreationPolishUiTest {
         editable()
     }
     private fun model(withKeyboard: Boolean = false){
-        ui.onNodeWithTag("first-encounter").performClick();ui.onNodeWithTag("first-encounter-create").performClick()
+        ui.runOnIdle{app.open("create-guide")}
         editable()
         ui.onNodeWithTag("friend-name").performTextInput(source.name);next()
         ui.onNodeWithTag("friend-bio").performTextInput(source.definition);next()
@@ -173,9 +176,7 @@ class RoleCreationPolishUiTest {
     }
     /** 创建引导之外的正式入口：首页底栏「设置」→「大模型配置」。 */
     private fun enterHome(){
-        if(ui.onAllNodesWithTag("first-encounter").fetchSemanticsNodes().isNotEmpty())ui.onNodeWithTag("first-encounter").performClick()
-        ui.waitUntil(15000){ui.onAllNodesWithTag("first-encounter-enter-home").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+        ui.runOnIdle{app.home()}
         ui.waitUntil(15000){ui.onAllNodesWithTag("tab-2").fetchSemanticsNodes().isNotEmpty()}
     }
     private fun openModels(){
@@ -317,7 +318,7 @@ class RoleCreationPolishUiTest {
     @Test fun aStaleEditorCannotReadOrSendARotatedDifferentTargetKey(){
         ui.waitUntil(10000){configState.configs.any{it.id==chat.id}}
         val stale=configState.configs.single{it.id==chat.id}
-        for(updated in listOf(chat.copy(baseUrl="https://different.example.invalid/v1"),chat.copy(providerId="deepseek"))){
+        for(updated in listOf(chat.copy(providerId="deepseek"),chat.copy(providerId="silicon-cn"))){
             vault.save(updated,"synthetic-rotated-not-a-real-credential")
             assertEquals("",runBlocking{configState.savedKey(stale)})
             ui.runOnIdle{configState.request(stale,"",false)}

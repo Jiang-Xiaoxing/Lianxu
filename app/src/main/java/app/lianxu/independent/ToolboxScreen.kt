@@ -129,7 +129,7 @@ private val toolboxCards=mapOf(
         }
     }
     Column(Modifier.fillMaxSize().background(Chrome).testTag("toolbox-page")){
-        AppTopBar("工具包",{vm.back()})
+        AppTopBar("扩展包",{vm.back()})
         if(error.isNotEmpty())Row(Modifier.padding(horizontal=UiSpace.page),verticalAlignment=Alignment.CenterVertically){Text(error,Modifier.weight(1f),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);if(!ready)SoftTextButton({reload++}){Text("重试")}}
         if(ready)LazyColumn(Modifier.fillMaxSize().testTag("toolbox-list").pointerInput(Unit){
             awaitEachGesture{

@@ -56,6 +56,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -284,7 +285,10 @@ internal class MemoryNavigation(
     val safeCandidateIdx=if(candidates.isEmpty())0 else candidateIndex.coerceIn(0,candidates.lastIndex)
     var deleting by remember{mutableStateOf<StoredMemory?>(null)}
     var dialogue by remember(detailId){mutableStateOf<SourceDialogue?>(null)}
-    LaunchedEffect(detail,vm.processingRevision){dialogue=detail?.evidence?.firstOrNull()?.let{e->repo.sources(friend.id).let{memorySourceDialogue(it,e)}}}
+    LaunchedEffect(detail?.id,detail?.evidence,vm.processingRevision){
+        val evidence=detail?.evidence?.firstOrNull()
+        dialogue=if(evidence==null)null else repo.sources(friend.id,evidence.source.turnId-1,evidence.source.turnId).let{memorySourceDialogue(it,evidence)}
+    }
     val cosmicHost=mode=="starmap"
     Column(Modifier.fillMaxSize().background(if(cosmicHost)Color(0xFF030610) else Chrome)){
         val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="starmap"->"记忆星图";mode=="similar"->"意思相近的回忆";else->"记忆与向量"}
@@ -337,10 +341,7 @@ internal class MemoryNavigation(
         val detail=memories.firstOrNull{it.id==panel.second}
         val shownMode=panel.first
         if(detail!=null && shownMode=="starmap"){
-            val similarHits by produceState<List<SimilarMemoryHit>?>(null,detail.id,detail.version,detail.text,vectorState?.configured,vectorState?.indexed){
-                value=null
-                value=runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,detail,limit=5)}}.getOrDefault(emptyList())
-            }
+            val similarHits=rememberSharedSimilarHits(vm,friend.id,detail,memories,vectorState)
             val firstEv=detail.evidence.firstOrNull()
             StarMapCosmicDetailScreen(
                 memory=detail,
@@ -367,6 +368,7 @@ internal class MemoryNavigation(
                 vm=vm,
                 friend=friend,
                 detail=detail,
+                memories=memories,
                 clarity=clarity,
                 dialogue=dialogue,
                 vectorState=vectorState,
@@ -542,6 +544,7 @@ private fun MemoryDetailPanel(
     vm: AppState,
     friend: Friend,
     detail: StoredMemory,
+    memories: List<StoredMemory>,
     clarity: Map<String, Double>,
     dialogue: SourceDialogue?,
     vectorState: VectorBackfillState?,
@@ -554,9 +557,7 @@ private fun MemoryDetailPanel(
     onOpenSnapshot: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
-    val similarHits by produceState<List<SimilarMemoryHit>>(emptyList(),detail.id,detail.version,detail.text,vectorState?.configured,vectorState?.indexed){
-        value=runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,detail)}}.getOrDefault(emptyList())
-    }
+    val similarHits=rememberSharedSimilarHits(vm,friend.id,detail,memories,vectorState).orEmpty()
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val quoteRule = if (dark) Color(0x2EECE4DE) else Color(0x386B5847)
     val originLabel = when {
@@ -693,16 +694,17 @@ private fun MemoryDetailPanel(
             if (similarHits.isNotEmpty()) {
                 Spacer(Modifier.height(24.dp))
                 HorizontalDivider(color = Line, thickness = 0.5.dp)
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable(role = Role.Button) { onOpenSimilar() }
-                        .testTag("memory-similar-entry")
-                        .padding(vertical = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("意思相近的回忆", color = Ink, style = MaterialTheme.typography.bodyMedium)
-                    Text("${similarHits.size} 条 ›", color = Muted, style = MaterialTheme.typography.bodySmall)
+                SoftReveal {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(role = Role.Button) { onOpenSimilar() }
+                            .testTag("memory-similar-entry")
+                            .padding(vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start,
+                    ) {
+                        Text("意思相近的回忆 · ${similarHits.size} 条 ›", color = Ink, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -941,11 +943,7 @@ private fun MemorySimilarPanel(
     onOpenHit: (String) -> Unit,
 ) {
     val anchor=memories.firstOrNull{it.id==similarAnchorId}
-    val hits by produceState<List<SimilarMemoryHit>?>(null,anchor?.id,anchor?.version,anchor?.text,vectorState?.configured,vectorState?.indexed){
-        val target=anchor
-        value=null
-        value=if(target==null)emptyList() else runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(role,target,limit=5)}}.getOrDefault(emptyList())
-    }
+    val hits=rememberSharedSimilarHits(vm,role,anchor,memories,vectorState)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page)
         .testTag("memory-similar-page"),verticalArrangement=Arrangement.spacedBy(14.dp)){
         Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper){
@@ -959,16 +957,22 @@ private fun MemorySimilarPanel(
         if(loadedHits==null){
             Text("正在查找意思相近的记忆…",Modifier.padding(horizontal=4.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
         }else if(loadedHits.isEmpty())Text("还没有找到更多意思相近的记忆。",Modifier.padding(horizontal=4.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
-        else loadedHits.forEach{hit->
-            val percent=(hit.score*100).let{it.toInt()+if(it-it.toInt()>=0.5)1 else 0}.coerceIn(0,100)
-            Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
-                modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){onOpenHit(hit.memory.id)}.testTag("similar-memory-${hit.memory.id}")){
-                Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    Text(hit.memory.text,style=MaterialTheme.typography.bodyLarge,color=Ink,maxLines=4,overflow=TextOverflow.Ellipsis)
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        Text("${hit.memory.category.label} · ${memoryUiDate(hit.memory.memoryDisplayTime())}",
-                            Modifier.weight(1f),color=Muted,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text("$percent% 相似 ›",color=GreenText,style=MaterialTheme.typography.labelMedium,maxLines=1)
+        else{
+            SoftReveal {
+                Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                    loadedHits.forEach{hit->
+                        val percent=(hit.score*100).let{it.toInt()+if(it-it.toInt()>=0.5)1 else 0}.coerceIn(0,100)
+                        Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
+                            modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){onOpenHit(hit.memory.id)}.testTag("similar-memory-${hit.memory.id}")){
+                            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                Text(hit.memory.text,style=MaterialTheme.typography.bodyLarge,color=Ink,maxLines=4,overflow=TextOverflow.Ellipsis)
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    Text("${hit.memory.category.label} · ${memoryUiDate(hit.memory.memoryDisplayTime())}",
+                                        Modifier.weight(1f),color=Muted,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    Text("$percent% 相似 ›",color=GreenText,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1102,39 +1106,46 @@ private fun MemoryBrowsePanel(
         }
         val trimmedQuery=query.trim()
         val terms=remember(query){memorySearchTerms(query)}
-        val filtered=remember(memories,memoryFilter,query){filterMemories(memories,memoryFilter,query)}
         val scoresForQuery=if(semanticMode&&trimmedQuery.isNotEmpty()&&semanticQuery==trimmedQuery)semanticScores else null
         val semanticPending=semanticMode&&trimmedQuery.isNotEmpty()&&scoresForQuery==null
         val semanticWaiting=semanticPending&&semanticRunning
         val semanticPrompt=semanticPending&&!semanticRunning
-        val semanticHits=if(scoresForQuery!=null)remember(memories,memoryFilter,scoresForQuery){semanticSearchResults(memories,memoryFilter,scoresForQuery)} else emptyList()
-        val displayed=when{semanticPending->emptyList();scoresForQuery!=null->semanticHits.map{it.first};else->filtered}
-        val scoreMap=if(scoresForQuery!=null)semanticHits.associate{it.first.id to it.second} else null
-        val semanticEmpty=scoresForQuery!=null
-        val emptyText=when{
-            semanticWaiting->"正在按意思查找…"
-            semanticPrompt->"点键盘搜索，按意思查找「$trimmedQuery」"
-            semanticEmpty->"没有找到意思相近的记忆"
-            filtered.isEmpty()&&trimmedQuery.isNotEmpty()->"没有找到「$trimmedQuery」相关的记忆"
-            memoryFilter==1->"还没有设为核心的记忆"
-            memoryFilter==3->"写下希望记住的小事。"
-            else->"还没有记下什么，多聊聊吧"
+        val tabs=rememberPageTabs(4,memoryFilter.coerceIn(0,3))
+        LaunchedEffect(memoryFilter,tabs){if(tabs.selected!=memoryFilter)tabs.pager.scrollToPage(memoryFilter.coerceIn(0,3))}
+        val latestFilterChange by rememberUpdatedState(onMemoryFilterChange)
+        val latestFilter by rememberUpdatedState(memoryFilter)
+        LaunchedEffect(tabs){snapshotFlow{tabs.pager.settledPage}.distinctUntilChanged().collect{page->if(page!=latestFilter)latestFilterChange(page)}}
+        PageTabContent(tabs,Modifier.fillMaxWidth().weight(1f)){page->
+            val filtered=remember(memories,page,query){filterMemories(memories,page,query)}
+            val semanticHits=if(scoresForQuery!=null)remember(memories,page,scoresForQuery){semanticSearchResults(memories,page,scoresForQuery)} else emptyList()
+            val displayed=when{semanticPending->emptyList();scoresForQuery!=null->semanticHits.map{it.first};else->filtered}
+            val scoreMap=if(scoresForQuery!=null)semanticHits.associate{it.first.id to it.second} else null
+            val semanticEmpty=scoresForQuery!=null
+            val emptyText=when{
+                semanticWaiting->"正在按意思查找…"
+                semanticPrompt->"点键盘搜索，按意思查找「$trimmedQuery」"
+                semanticEmpty->"没有找到意思相近的记忆"
+                filtered.isEmpty()&&trimmedQuery.isNotEmpty()->"没有找到「$trimmedQuery」相关的记忆"
+                page==1->"还没有设为核心的记忆"
+                page==3->"写下希望记住的小事。"
+                else->"还没有记下什么，多聊聊吧"
+            }
+            val trySemantic=!semanticMode&&trimmedQuery.isNotEmpty()&&filtered.isEmpty()&&vectorAvailable
+            MemoryTimeline(displayed,memories,edges,clarity,candidates.mapNotNull{it.targetId}.toSet(),memoryLists[page],
+                page==3,!summarizing&&!busy,{onOpenMemory(it)},query=trimmedQuery,
+                searchTerms=if(semanticEmpty||semanticPending)emptyList() else terms,scoreById=scoreMap,
+                emptyActionLabel=when{
+                    trySemantic->"试试按意思搜「$trimmedQuery」›"
+                    semanticPrompt&&vectorAvailable->"按意思搜「$trimmedQuery」›"
+                    else->null
+                },
+                onEmptyAction={
+                    if(trySemantic){onSemanticModeChange(true);onTriggerSemanticSearch()}
+                    else if(semanticPrompt&&vectorAvailable){focusManager.clearFocus();keyboard?.hide();onTriggerSemanticSearch()}
+                },
+                emptyText=emptyText,
+                showCoreDemote=page==1&&budget?.overGoal==true,onDemote=onDemote,onChooseCore=onChooseCore)
         }
-        val trySemantic=!semanticMode&&trimmedQuery.isNotEmpty()&&filtered.isEmpty()&&vectorAvailable
-        MemoryTimeline(displayed,memories,edges,clarity,candidates.mapNotNull{it.targetId}.toSet(),memoryLists[memoryFilter],
-            memoryFilter==3,!summarizing&&!busy,{onOpenMemory(it)},query=trimmedQuery,
-            searchTerms=if(semanticEmpty||semanticPending)emptyList() else terms,scoreById=scoreMap,
-            emptyActionLabel=when{
-                trySemantic->"试试按意思搜「$trimmedQuery」›"
-                semanticPrompt&&vectorAvailable->"按意思搜「$trimmedQuery」›"
-                else->null
-            },
-            onEmptyAction={
-                if(trySemantic){onSemanticModeChange(true);onTriggerSemanticSearch()}
-                else if(semanticPrompt&&vectorAvailable){focusManager.clearFocus();keyboard?.hide();onTriggerSemanticSearch()}
-            },
-            emptyText=emptyText,
-            showCoreDemote=memoryFilter==1&&budget?.overGoal==true,onDemote=onDemote,onChooseCore=onChooseCore)
     }
 }
 

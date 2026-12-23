@@ -79,8 +79,8 @@ internal object BasicDiagnosticFields {
             number("status",100L..599); number("http_status",100L..599)
             choice("status",setOf("success","failure"))
             for(key in listOf("request_bytes","response_bytes","planned_body_bytes","write_attempted_bytes","client_write_completed_bytes",
-                "timeout_ms","connect_timeout_ms","read_timeout_ms","first_byte_ms","last_byte_ms","chunks","stream_chars")) number(key,0L..Int.MAX_VALUE.toLong())
-            flag("stream"); flag("after_terminal_decision"); flag("saw_background"); flag("network_blocked")
+                "timeout_ms","connect_timeout_ms","read_timeout_ms","first_byte_ms","last_byte_ms","chunks","stream_chars","body_bytes","messages_count","tools_count")) number(key,0L..Int.MAX_VALUE.toLong())
+            flag("stream"); flag("after_terminal_decision"); flag("saw_background"); flag("network_blocked"); flag("payload_omitted")
             choice("request_role",setOf("ordinary_chat","aux_vision"))
             if (event=="http.request_sent") flag("voice_tool_provided")
             choice("terminal_status",failures + setOf("SUCCESS","CANCELLED","EXCEPTION"))

@@ -54,7 +54,7 @@ class ChatQuickSwitchesStoreTest {
         } finally {
             reopened.close()
         }
-        // 移除入口保留剧场开关和工具包排序。
+        // 移除入口保留剧场开关和扩展包排序。
         assertTrue(ToolboxPreferences.theaterEnabled(store))
         assertEquals(order, ToolboxPreferences.loadOrder(store))
     }

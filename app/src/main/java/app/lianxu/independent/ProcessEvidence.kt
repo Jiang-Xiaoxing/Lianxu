@@ -114,7 +114,7 @@ internal class ProcessEvidence(private val dir: File, private val pid: Int, priv
         private val pages=setOf("startup","home","settings","contacts","profile","chat","models","model-editor","model-providers","voice-studio",
             "keepsake","create","detail","search","role-archive","search-detail","toolbox","models-purposes","processing-role","settings-memory","settings-memory-hub","settings-info",
             "settings-updates","role-prompts","role-card","role-learning","role-relationship","role-companion","role-voice","toolbox-image","toolbox-video",
-            "toolbox-memory","toolbox-contact","toolbox-theater","other")
+            "toolbox-memory","toolbox-contact","toolbox-theater","qizhi-steward","other")
         internal fun prune(dir:File,now:Long) {
             val files=dir.listFiles().orEmpty()
             for(prefix in listOf("run-","fault-","exit-")) {
