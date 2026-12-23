@@ -45,12 +45,6 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
             scrollState.animateScrollTo(scrollState.maxValue)
         }
     }
-    val context=LocalContext.current
-    var qizhiAlerts by remember { mutableStateOf<Int?>(null) }
-    val vaultVersion=models.vaultVersion
-    LaunchedEffect(vaultVersion,vm.processingRevision) {
-        qizhiAlerts=try{QizhiHealthCheck.inspect(context,vm.modelVault,store).warningCount}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
-    }
     var seconds by remember { mutableIntStateOf(ReplyDelay.DEFAULT) }
     var editing by remember { mutableStateOf(false) }
     var thinkingDisplay by remember { mutableStateOf(ThinkingDisplay.DEFAULT) }
@@ -91,8 +85,7 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
         SectionLabel("帮助与数据")
         DirectoryGroup {
             DirectoryRow("qizhi","栖枝",description="有问必答",tag="settings-qizhi-steward",
-                descriptionTag="settings-qizhi-description",versionBadge=qizhiAlerts?.takeIf{it>0}?.let{"$it 项提醒"},
-                badgeColor=androidx.compose.ui.graphics.Color(0xFF9A6A32),onBounds=onQizhiRowBounds){vm.open("qizhi-steward")}
+                descriptionTag="settings-qizhi-description",onBounds=onQizhiRowBounds){vm.open("qizhi-steward")}
             DirectoryDivider()
             DirectoryRow("archive","备份与诊断",tag="settings-role-archive"){vm.open("role-archive")}
         }

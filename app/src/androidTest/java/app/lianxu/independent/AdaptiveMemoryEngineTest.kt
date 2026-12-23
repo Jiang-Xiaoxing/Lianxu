@@ -452,6 +452,104 @@ class AdaptiveMemoryEngineTest {
         // 引擎 3 秒超时即收敛：远不到两层 300 秒叠加的量级。
         assertTrue("elapsed=$elapsed",elapsed<60_000)
     }
+    @Test fun manualPauseIntentRemainsUntilExplicitContinueThenCatchesUpToTarget()=runBlocking {
+        val chat=ModelConfig("bigchat","big","custom","https://example.invalid/v1","big",128000,2048)
+        vault.save(chat,"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,chat.id);vault.setPurpose(ModelPurpose.MEMORY,chat.id)
+        turns(200,size=4)
+        val batches=MemoryBatchRepository(repo)
+        var calls=0
+        val engine=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{})
+        engine.cancel("a")
+        withTimeout(5000){while(!batches.summaryStatus("a").paused)delay(10)}
+        assertTrue(batches.summaryStatus("a").paused)
+        val budget=AdaptiveContext.inputLimit(chat.contextTokens,chat.outputTokens)
+        val auto=engine.ensureRoom("a",historyBudget=budget)
+        assertFalse(auto.success);assertEquals("MANUAL_RETRY",auto.code);assertEquals(0,calls)
+        assertTrue(batches.summaryStatus("a").paused);assertNull(batches.pendingSnapshot("a"))
+        assertTrue(AdaptiveContext.needsSummary(repo.recentSources("a").sumOf{it.tokens},budget,repo.recentSources("a").size))
+        val resumed=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).catchUp("a",forceFirst=true,manualRetry=true)
+        assertTrue(resumed.success);assertTrue(calls>=1)
+        val after=repo.recentSources("a")
+        assertTrue(after.size<=AdaptiveContext.TARGET_ROUNDS)
+        assertTrue(after.sumOf{it.tokens}<=(AdaptiveContext.historyCap(budget)*AdaptiveContext.TARGET).toLong())
+        assertFalse(batches.summaryStatus("a").paused);assertNull(batches.failure("a"))
+    }
+
+    @Test fun ruleChangeArchivesZeroOperationOldBatchResetsAttemptsAndReusesSameId()=runBlocking {
+        repo.saveMemoryRules(MemoryRules(1,1,relatedCount=15,adaptiveContext=false))
+        turns(2)
+        val original=repo.recentSources("a")
+        val batches=MemoryBatchRepository(repo)
+        val old=batches.prepare("a",original.take(1),"old-stamp")
+        batches.beginAttempt(old,"s1");batches.fail(old,"FORMAT")
+        batches.beginAttempt(old,"s2");batches.fail(old,"FORMAT")
+        assertEquals(2,repo.read{db->db.rawQuery("SELECT attempt FROM memory_batches WHERE id=?",arrayOf(old.id)).use{it.moveToFirst();it.getInt(0)}})
+        repo.saveMemoryRules(MemoryRules(1,1,relatedCount=16,adaptiveContext=false))
+        var calls=0
+        val run=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).ensureRoom("a",forceOne=true)
+        assertTrue("${run.code}",run.success)
+        assertEquals(1,calls)
+        val row=repo.read{db->db.rawQuery("SELECT state,attempt,error FROM memory_batches WHERE id=? ORDER BY rowid DESC LIMIT 1",arrayOf(old.id)).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),if(it.isNull(2))"" else it.getString(2))else Triple("","",-1)}}
+        assertEquals("COMMITTED",row.first)
+        assertEquals("same deterministic id should reset attempt to 1",1,row.second)
+        assertEquals("",row.third)
+    }
+
+    @Test fun ruleChangeKeepsOldBatchWithAppliedOperationsVisibleForManualReview()=runBlocking {
+        repo.saveMemoryRules(MemoryRules(1,1,relatedCount=15,adaptiveContext=false))
+        turns(2)
+        val original=repo.recentSources("a")
+        val batches=MemoryBatchRepository(repo)
+        val old=batches.prepare("a",original.take(1),"old-stamp")
+        batches.beginAttempt(old,"s1")
+        val first=old.targets.first()
+        batches.apply(old,JSONObject().put("id","op-1").put("op","ADD").put("target","new:N1")
+            .put("category","STATE_FACT").put("about","USER").put("text","saved fact from first attempt")
+            .put("evidence",JSONArray().put(JSONObject().put("turn",first.source.turnId).put("version",first.source.version)
+                .put("side","user").put("quote",first.user.text))))
+        batches.fail(old,"FORMAT")
+        repo.saveMemoryRules(MemoryRules(1,1,relatedCount=16,adaptiveContext=false))
+        var calls=0
+        val run=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).ensureRoom("a",forceOne=true)
+        assertFalse(run.success);assertEquals("MANUAL_RETRY",run.code);assertEquals(0,calls)
+        val status=batches.summaryStatus("a")
+        assertEquals(old.id,status.pending?.work?.id)
+        assertEquals(1,status.pending?.appliedOpCount)
+        assertEquals("SOURCE_CHANGED",status.failure?.code)
+        val state=repo.read{db->db.rawQuery("SELECT state,error FROM memory_batches WHERE id=?",arrayOf(old.id)).use{if(it.moveToFirst())it.getString(0) to it.getString(1) else "" to ""}}
+        assertEquals("FAILED" to "SOURCE_CHANGED",state)
+    }
+
+    @Test fun adaptiveNoChatModelManualTriggerReturnsNoMemoryModelAndStaysVisible()=runBlocking {
+        repo.saveMemoryRules(MemoryRules(adaptiveContext=true))
+        turns(3)
+        var calls=0
+        val failed=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).catchUp("a",forceFirst=true,manualRetry=true)
+        assertFalse(failed.success);assertEquals("NO_MEMORY_MODEL",failed.code);assertEquals(0,calls)
+        val batches=MemoryBatchRepository(repo)
+        assertEquals("NO_MEMORY_MODEL",batches.summaryStatus("a").failure?.code)
+        assertEquals("NO_MEMORY_MODEL",batches.failure("a")?.code)
+        val config=vault.list().single()
+        vault.setPurpose(ModelPurpose.CHAT,config.id)
+        val retry=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).ensureRoom("a",forceOne=true,manualRetry=true,historyBudget=AdaptiveContext.inputLimit(config.contextTokens,config.outputTokens))
+        assertTrue("${retry.code}",retry.success);assertTrue(calls>=1)
+        assertNull(batches.failure("a"));assertNull(batches.summaryStatus("a").failure)
+    }
+
+    @Test fun preBatchSmallModelCapacityFailureIsVisibleWithoutModelCalls()=runBlocking {
+        repo.saveMemoryRules(MemoryRules(adaptiveContext=true))
+        val config=vault.list().single()
+        vault.save(config.copy(contextTokens=4096,outputTokens=2048),"synthetic-key-only")
+        vault.setPurpose(ModelPurpose.MEMORY,config.id)
+        turns(3,900)
+        var calls=0
+        val run=MemoryEngine(scope,repo,ModelAccess(vault),client{calls++},{}).ensureRoom("a",forceOne=true,historyBudget=4096)
+        assertFalse(run.success);assertEquals("CAPACITY",run.code);assertEquals(0,calls)
+        val batches=MemoryBatchRepository(repo)
+        assertEquals("CAPACITY",batches.summaryStatus("a").failure?.code)
+        assertEquals("CAPACITY",batches.failure("a")?.code)
+    }
+
     private fun runner(client:TextChatClient):ConversationRunner {
         val access=ModelAccess(vault)
         return ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,access,client,{}),{}, {})

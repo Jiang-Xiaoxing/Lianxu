@@ -141,10 +141,32 @@ class CompanionPromptTest {
         val m=(CompanionPrompt.build(f,p,emptyList(),raw,listOf(PromptReference("已确认","当前事实",true,"M1")),listOf("未确认建议")) as PromptBuild.Ready).request.messages
         val fixed=m.first().content
         assertTrue(fixed.contains(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")));assertEquals(1,fixed.split(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")).size-1);assertFalse(fixed.contains("{{user}}"))
-        assertTrue(fixed.contains("手头记得的旧事可以自然带进聊天里"));assertTrue(fixed.contains("想核对以前聊过的事，可以顺手翻一下聊天记录。"))
+        assertTrue(fixed.contains("手头记得的旧事可以自然带进聊天里"));assertTrue(fixed.contains(CompanionPrompt.RECALL_HINT))
         assertTrue(fixed.contains("自定义语气"));assertTrue(fixed.contains("保留附加要求"))
         val user=m.single{it.role=="user"};assertEquals(raw,user.content.substring(user.sourcePrefix));assertTrue(user.content.startsWith("[当前时间] "));assertTrue(fixed.contains("[思考语言]"));assertTrue(m.none{it.turnContext})
         assertTrue(m.any{"几条还不确定的旧印象" in it.content&&"未确认建议" in it.content})
+    }
+    @Test fun proactiveRecallGuidanceStaysPositiveAndOnlyShowsWithSearchTools(){
+        val guidance=CompanionPrompt.REMEMBERING_GUIDANCE
+        for(phrase in listOf("具体的过往","由来","细节","换不同关键词","翻记忆","翻聊天记录","确认后再回应"))assertTrue("positive guidance should include '$phrase'",guidance.contains(phrase))
+        for(negative in listOf("别编","不要编","不能编","瞎编","胡编","乱编","别瞎"))assertFalse("positive guidance must not include '$negative'",guidance.contains(negative))
+        assertTrue(CompanionPrompt.REMEMBERING_EMPTY.contains("以前的事"))
+        val ready=(CompanionPrompt.build(f,RolePrompts(),emptyList(),"聊聊以前") as PromptBuild.Ready).request
+        assertTrue(ready.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+        fun tool(name:String)=mapOf<String,Any>("type" to "function","function" to mapOf("name" to name))
+        val recall=CompanionPrompt.withCapabilities(ready,listOf(tool("agent_recall_search")))
+        val history=CompanionPrompt.withCapabilities(ready,listOf(tool("agent_history_search")))
+        val none=CompanionPrompt.withCapabilities(ready,emptyList())
+        val writeOnly=CompanionPrompt.withCapabilities(ready,listOf(tool("agent_memory_update")))
+        val historyRead=CompanionPrompt.withCapabilities(ready,listOf(tool("agent_history_read")))
+        assertTrue(recall.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+        assertTrue(history.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+        assertFalse(none.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+        assertFalse(writeOnly.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+        assertFalse(historyRead.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+        assertTrue(writeOnly.messages.first().content.contains("本次仅提供记忆写入工具"))
+        assertTrue(recall.messages.first().content.contains("本次仅提供记忆回查工具"))
+        assertTrue(history.messages.first().content.contains("本次仅提供记忆回查工具"))
     }
     @Test fun overhauledPromptsDropCustomerServiceToneAndBackendStateJargon(){
         val planner=RolePlanner(object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Failure(ChatFailure.NETWORK)})

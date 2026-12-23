@@ -49,6 +49,18 @@ class RoleArchiveTest {
             val bytes=ByteArrayOutputStream().also{out->ZipOutputStream(out).use{z->listOf("manifest.json" to m.toByteArray(),"role.json" to raw).forEach{(n,b)->z.putNextEntry(ZipEntry(n));z.write(b);z.closeEntry()}}}.toByteArray();fails{RoleArchive.read(bytes.inputStream())}}
     }
     @Test fun oversizedStreamRejected(){fails{RoleArchive.read(ByteArray(RoleArchive.MAX_BYTES+1).inputStream())}}
+    @Test fun historicalAssistantSelectionRejectsAmbiguousSoftDeletedMatches() {
+        fun message(id:Long,body:String)=JsonObject().apply{addProperty("id",id);addProperty("body",body)}
+        val snapshot="旧回复原件"
+        // a) exact body match wins for the replaced assistant snapshot.
+        assertEquals(7L,selectHistoricalAssistantId(listOf(message(7,snapshot),message(8,"其他回复")),setOf(8L),setOf(8L),snapshot))
+        // b) a unique unclaimed soft-deleted assistant (partial bubble edit before whole-turn regeneration) is accepted.
+        assertEquals(9L,selectHistoricalAssistantId(listOf(message(9,"部分删气泡后的正文")),setOf(9L),emptySet(),snapshot))
+        // c) two unclaimed soft-deleted assistants at the same slot are ambiguous and rejected.
+        assertNull(selectHistoricalAssistantId(listOf(message(10,"甲"),message(11,"乙")),setOf(10L,11L),emptySet(),snapshot))
+        // d) a soft-deleted assistant claimed by another turn is excluded and cannot satisfy the old snapshot.
+        assertNull(selectHistoricalAssistantId(listOf(message(12,"其他 turn 的回复")),setOf(12L),setOf(12L),snapshot))
+    }
     @Test fun foreignRoleOwnershipRejected(){val r=root();r.addProperty("scope","records");val data=r["records"].asJsonObject;RoleArchive.tables.keys.forEach{data.add(it,JsonArray())}
         data["messages"].asJsonArray.add(JsonParser.parseString("""{"id":1,"friend_id":"another-role","body":"test","mine":1,"created":0}"""));fails{archive(r)}}
 }

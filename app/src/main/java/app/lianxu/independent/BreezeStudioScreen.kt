@@ -122,7 +122,8 @@ private class StudioPlayer(private val cache:File) {
             onStop = { player.stop(); playing = false },
             onEdit = { open(it, VoicePage.REMIX) },
             onCreate = { clone -> open(null, if (clone) VoicePage.CLONE else VoicePage.DESIGN) },
-            readLine = account::auditionLine, saveLine = account::saveAuditionLine)
+            readLine = account::auditionLine, saveLine = account::saveAuditionLine,
+            canRefresh = connected || account.hasSavedCredential())
         return
     }
     ToolboxPage(page.title,back,"voice-studio-page") {

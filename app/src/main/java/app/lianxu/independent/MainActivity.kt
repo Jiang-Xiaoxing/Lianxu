@@ -134,8 +134,13 @@ class MainActivity:ComponentActivity(){
     // Role generation belongs to the ViewModel; backgrounding only pauses its animation.
     DisposableEffect(lifecycle, vm) {
         vm.chatHostLifecycle = lifecycle
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) vm.foreground()
-            if(event==Lifecycle.Event.ON_STOP && vm.page=="chat") vm.leaveChat(vm.activeId) }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) vm.foreground()
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (vm.page == "chat") vm.leaveChat(vm.activeId)
+                if (activity?.isChangingConfigurations != true) vm.qizhiSession.cancelInFlight()
+            }
+        }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)

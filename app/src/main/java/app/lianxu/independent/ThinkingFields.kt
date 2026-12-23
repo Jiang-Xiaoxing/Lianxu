@@ -109,11 +109,23 @@ internal object ThinkingFields {
     /**
      * Directory effort values only control a Go route when explicitly listed. Missing field falls back to
      * series rules; an explicit non-adjustable entry keeps only DEFAULT. OFF compares with its wire value "none".
+     * Chat Completions entries also inherit reasoning-text continuation from their catalog compatibility field
+     * or from the official Go fallback table.
      */
     private fun catalogRule(config: ModelConfig): Rule? {
         if (config.providerId != "opencode-go" || !ProviderRequestMetadata.verifiedGoBase(config.baseUrl)) return null
-        val efforts = config.catalogEntry?.efforts ?: return null
-        val encoding = when (ChatWireProtocol.of(config)) {
+        val entry = config.catalogEntry ?: return null
+        val protocol = ChatWireProtocol.of(config)
+        val textContinuation = protocol == ChatWireProtocol.OPENAI_CHAT &&
+            (entry.reasoningField == "reasoning_content" || goFallbackRule(config)?.textContinuation == true)
+        val efforts = entry.efforts
+        if (efforts == null) {
+            if (!textContinuation) return null
+            val fallback = goFallbackRule(config)
+            return if (fallback == null) Rule({ false }, Encoding.NONE, listOf(DEFAULT), true)
+                else Rule(fallback.model, fallback.encoding, fallback.modes, true, fallback.streamingOnly)
+        }
+        val encoding = when (protocol) {
             ChatWireProtocol.ANTHROPIC_MESSAGES -> Encoding.ANTHROPIC_ADAPTIVE
             ChatWireProtocol.OPENAI_RESPONSES -> Encoding.RESPONSES_EFFORT
             ChatWireProtocol.OPENAI_CHAT -> Encoding.EFFORT
@@ -122,8 +134,14 @@ internal object ThinkingFields {
             val wire = effortWire[mode] ?: return@filter false
             wire in efforts
         }
-        if (modes.isEmpty()) return Rule({ false }, Encoding.NONE, listOf(DEFAULT))
-        return Rule({ false }, encoding, listOf(DEFAULT) + modes)
+        if (modes.isEmpty()) return Rule({ false }, Encoding.NONE, listOf(DEFAULT), textContinuation)
+        return Rule({ false }, encoding, listOf(DEFAULT) + modes, textContinuation)
+    }
+
+    private fun goFallbackRule(config: ModelConfig): Rule? {
+        val model = config.modelId.trim().lowercase(Locale.ROOT)
+        if (nonChatVariant.containsMatchIn(model)) return null
+        return rules["opencode-go"]?.firstOrNull { it.model(model) }
     }
 
     private val nonChatVariant = Regex("""(?:^|[./:-])(?:image|tts|embedding|audio|transcribe|realtime|instruct)(?=$|[./:-])""")
@@ -141,7 +159,8 @@ internal object ThinkingFields {
         ))
         // Public Go catalog: these entries declare api.chat-completions. Iceman uses reasoning_details.
         put("opencode-go", listOf(
-            rule(ids("deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "glm-5.4", "kimi-k3.1-pro"),
+            rule(ids("deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "glm-5.3", "glm-5.3-fast", "glm-5.3-flash", "glm-5.4",
+                    "kimi-k3.1-pro", "kimi-k3.1-pro-fast", "kimi-k3.2-flash"),
                 Encoding.EFFORT, LOW, HIGH, MAX, textContinuation = true),
             rule(ids("deepseek-v4-pro"), Encoding.EFFORT, HIGH, MAX, textContinuation = true),
             rule(ids("minimax-m4", "minimax-m3.1-flash", "beam-contributor"),

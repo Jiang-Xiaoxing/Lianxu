@@ -62,11 +62,12 @@ internal object ContactSchedule {
     fun cancelMemory(db:SQLiteDatabase,role:String,id:String){
         db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE role=? AND memory_id=? AND kind='remind' AND state IN ('queued','running','paused','failed')",arrayOf(role,id))
     }
-    fun add(db:SQLiteDatabase,role:String,kind:String,due:Long,body:String,number:Int?=null,repeat:Boolean=false,memory:String?=null,key:String?=null,minute:Int?=null):String {
+    fun add(db:SQLiteDatabase,role:String,kind:String,due:Long,body:String,number:Int?=null,repeat:Boolean=false,memory:String?=null,key:String?=null,minute:Int?=null,sourceId:Long?=null,sourceRevision:Long=0L):String {
         val id=UUID.randomUUID().toString()
         val state=db.rawQuery("SELECT epoch,policy_version FROM companion_state WHERE role=? AND policy='enabled'",arrayOf(role)).use{check(it.moveToFirst()){"主动联系已暂停"};it.getLong(0) to it.getLong(1)}
         db.insertOrThrow("companion_opportunities",null,ContentValues().apply{
-            put("id",id);put("role",role);put("revision",0);put("epoch",state.first);put("policy_version",state.second);put("not_before",due);put("expires_at",0)
+            put("id",id);put("role",role);put("revision",sourceRevision);put("epoch",state.first);put("policy_version",state.second);put("not_before",due);put("expires_at",0)
+            if(sourceId==null)putNull("source_id") else put("source_id",sourceId)
             put("kind",kind);put("reason",body);put("state","queued");put("r_number",number);put("memory_id",memory);put("request_key",key);put("repeats",if(repeat)1 else 0);put("local_minute",minute)
         })
         return id
@@ -75,7 +76,7 @@ internal object ContactSchedule {
         if(o.kind=="wake")anchor(db,o.role,now)
         if(!o.repeats)return
         val due=nextOccurrence(o.localMinute,now,ZoneId.systemDefault())
-        add(db,o.role,o.kind,due,o.reason,o.number,true,o.memoryId,minute=o.localMinute)
+        add(db,o.role,o.kind,due,o.reason,o.number,true,o.memoryId,minute=o.localMinute,sourceId=o.source.takeIf{it>0},sourceRevision=o.revision)
     }
     fun nextOccurrence(minute:Int,now:Long,zone:ZoneId):Long{
         val today=Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -93,6 +94,7 @@ internal object ContactSchedule {
         db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND kind='followup' AND state IN ('queued','running')",arrayOf(turn.friendId))
         val due=now+minutes*60_000L
         val quiet=QuietHours.read(db);val zone=ZoneId.systemDefault()
-        add(db,turn.friendId,"followup",if(quiet.contains(due,zone))quiet.nextMorning(due,zone) else due,"接着上次聊的话自然问候")
+        val revision=db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=? AND friend_id=? AND user_message_id=?",arrayOf(turn.id,turn.friendId,turn.userMessageId.toString())).use{if(it.moveToFirst())it.getLong(0)else return}
+        add(db,turn.friendId,"followup",if(quiet.contains(due,zone))quiet.nextMorning(due,zone) else due,"接着上次聊的话自然问候",sourceId=turn.userMessageId,sourceRevision=revision)
     }
 }

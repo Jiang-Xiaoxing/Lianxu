@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.annotation.SuppressLint
 import android.content.Context
 
 /** One of the three steward voices; the choice lives only in a private app preference. */
@@ -43,6 +44,7 @@ internal enum class QizhiStyle(
 }
 
 /** Private steward preferences; deliberately separate from SQLite and the backup archive. */
+@SuppressLint("UseKtx")
 internal class QizhiPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -98,5 +100,7 @@ internal sealed interface QizhiChatMessage {
         val text: String,
         val evidence: List<QizhiEvidenceEntry> = emptyList(),
         val actions: List<QizhiAction> = emptyList(),
+        /** In-memory only: this reply was produced after reading private local turns. Never persisted. */
+        val usedPrivateTurns: Boolean = false,
     ) : QizhiChatMessage
 }

@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -151,6 +152,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
     }
     val turnOwnedReplies=remember(turns){turns.mapNotNullTo(HashSet()){it.assistantMessageId}}
+    val latestTurn=turns.lastOrNull()
     val openTurn=turns.lastOrNull()?.takeIf{it.state!=TurnState.COMPLETED}
     val previewState=remember(friend.id,openTurn?.id,openTurn?.state,openTurn?.attempt){
         derivedStateOf {
@@ -204,8 +206,32 @@ private suspend fun LazyListState.showEndOf(index:Int){
     }
     val context=LocalContext.current
     val voiceFileFor=LocalChatVoiceFile.current
+    val speechAccount = rememberBreezeAccount()
+    val speechFault by speechAccount.speechFaultChanges.collectAsState(initial = speechAccount.speechFaultSnapshot())
     val pendingVoiceByRole by ChatVoiceDelivery.pendingByRole.collectAsState()
     val pendingVoice=pendingVoiceByRole[friend.id].orEmpty()
+    val voiceNotices by ChatVoiceDelivery.batchNotices.collectAsState()
+    val voiceEvent=voiceNotices[friend.id]
+    val persistentVoiceReason=if(!speechFault.ready&&speechFault.code!=null&&speechAccount.enabled(friend.id)) when(speechFault.code){
+        "HTTP_401"->VoiceReason.HTTP_401
+        "HTTP_403"->VoiceReason.HTTP_403
+        else->null
+    }else null
+    val persistentVoiceNotice=persistentVoiceReason?.let{reason->
+        VoiceBatchNotice("speech:${speechFault.account}:${speechFault.generation}:${speechFault.code}",friend.id,ChatVoiceDelivery.voiceFailureMessage(reason)!!,0L)
+    }
+    val voiceFaultKey=persistentVoiceNotice?.batchId
+    var dismissedVoiceFault by remember(friend.id){mutableStateOf<String?>(null)}
+    val healthyVoice=speechFault.ready&&speechFault.code==null
+    val staleAuthEvent=voiceEvent!=null&&healthyVoice&&(
+        voiceEvent.text==ChatVoiceDelivery.voiceFailureMessage(VoiceReason.HTTP_401)||
+        voiceEvent.text==ChatVoiceDelivery.voiceFailureMessage(VoiceReason.HTTP_403))
+    val voiceNotice=when{
+        staleAuthEvent->null
+        voiceEvent!=null->voiceEvent
+        persistentVoiceNotice!=null&&dismissedVoiceFault!=voiceFaultKey->persistentVoiceNotice
+        else->null
+    }
     val voiceRevision by ChatVoiceDelivery.revision.collectAsState()
     fun storedVoiceFile(id:String)=voiceFileFor(context,id).isFile
     val voiceStates=remember(messages,byAssistant,deletedIds,pendingVoice,voiceRevision,voiceFileFor,context){
@@ -361,9 +387,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val photo=rememberChatPhotoController(vm,friend.id,draftState)
     var viewedImage by remember(friend.id){mutableStateOf<ChatMediaPreview?>(null)}
     val voicePlayback = rememberChatVoicePlayback()
-    val speechAccount = rememberBreezeAccount()
     val speech = rememberBubbleSpeech(friend.id,speechAccount,voicePlayback)
     LaunchedEffect(vm.page,vm.activeId) { if(vm.page!="chat" || vm.activeId!=friend.id) speech.stop() }
+    LaunchedEffect(vm.voiceStopToken) { speech.stop(); voicePlayback.cancelChain() }
     val voiceChainProvider=remember(messages,messageById,byAssistant,deletedIds,voiceFileFor,context){
         VoiceChainProvider { after->
             val next=VoiceReveal.nextVoice(messages,byAssistant,deletedIds,after,
@@ -400,6 +426,19 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var notice by remember(friend.id) { mutableStateOf<Pair<Long,String>?>(null) }
     var deletion by remember(friend.id){mutableStateOf<ChatDeletion?>(null)}
     var deleting by remember(friend.id){mutableStateOf(false)}
+    var regeneration by remember(friend.id){mutableStateOf<RegenerationPreview?>(null)}
+    var regenerating by remember(friend.id){mutableStateOf(false)}
+    fun regenerationError(error:Exception):String=when((error as? ProcessingRejected)?.code){
+        "LEGACY_BATCH_UNKNOWN"->"旧版记录无法确认合并连发范围，请重新发送这条原话"
+        "SOURCE_RETIRED"->"这轮内容已整理进长期记忆，不能再原地重新生成"
+        "BATCH_REVIEW_REQUIRED"->"有记忆条目待核对，请先到记忆管理处理后再重新生成"
+        "MEMORY_SUMMARIZING"->"正在整理记忆，稍后再重新生成"
+        "MISSING_CONFIG"->"请先配置聊天模型"
+        "MESSAGE_REPLY_PENDING"->"正在回复中，稍后再重新生成"
+        "SUMMARY_BLOCKED"->"请先处理上方整理记忆提示"
+        "SOURCE_CHANGED","STALE_TASK"->"这轮对话或记忆已变化，请重新打开菜单"
+        else->"重新生成未完成，请重试"
+    }
     fun deletionError(error:Exception){
         val label=when((error as? ProcessingRejected)?.code){
             "MESSAGE_REPLY_PENDING"->"正在回复中，稍后再删。"
@@ -778,6 +817,21 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
 
         ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
+        voiceNotice?.let { alert ->
+            val shape=RoundedCornerShape(12.dp)
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp).clip(shape)
+                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha=.55f)).border(.5.dp,Line,shape)
+                .testTag("chat-voice-notice").padding(start=12.dp,end=4.dp,top=8.dp,bottom=8.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text(alert.text,Modifier.weight(1f).testTag("chat-voice-notice-text"),style=MaterialTheme.typography.bodySmall,color=Ink)
+                Box(Modifier.size(36.dp).clip(CircleShape).clickable(role=Role.Button){
+                    ChatVoiceDelivery.dismissBatchNotice(friend.id)
+                    if(persistentVoiceNotice!=null&&(voiceEvent==null||voiceEvent.text==persistentVoiceNotice.text))dismissedVoiceFault=voiceFaultKey
+                }.testTag("chat-voice-notice-dismiss").semantics{contentDescription="关闭语音提示"},contentAlignment=Alignment.Center){
+                    Text("×",color=Muted,fontSize=18.sp)
+                }
+            }
+        }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{val p=it.localToWindow(Offset.Zero);viewport=Rect(p,it.size.toSize())}){
             val width=minOf(320.dp,maxWidth*.78f-32.dp)
             val historyHeight=maxHeight
@@ -1334,10 +1388,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         )
     }
     }
-    val canResend=menu?.let{item->
-        item.message.resendAction(openTurn)!=null
-    }==true
-    MessageMenuOverlay(menu,viewport,speech.key,canResend,{ menu=null }) { action,item ->
+    val menuResendAction=menu?.let{item->item.message.resendAction(latestTurn)}
+    MessageMenuOverlay(menu,viewport,speech.key,menuResendAction,{ menu=null }) { action,item ->
         when(action) {
             "select"->{
                 if(item.message.id in pendingIds)notice=System.nanoTime() to "正在回复中，稍后再删。"
@@ -1366,10 +1418,25 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     is ManualSpeechStatus.Ready -> speech.start(id,item.text,status.target){ notice=System.nanoTime() to it }
                 }
             }
-            "resend" -> when {
-                guard.sendBlocked -> notice=System.nanoTime() to "请先处理上方整理记忆提示"
-                vm.chatSending || !vm.chatInputAvailable -> notice=System.nanoTime() to "正在等待回复，请稍候"
-                else -> vm.resendMessage(item.message)
+            "resend" -> when(item.message.resendAction(latestTurn)){
+                MessageResend.REGENERATE -> when {
+                    guard.sendBlocked -> notice=System.nanoTime() to "请先处理上方整理记忆提示"
+                    vm.chatSending || !vm.chatInputAvailable || vm.isReplying(friend.id) -> notice=System.nanoTime() to "正在等待回复，请稍后再重新生成"
+                    else -> imageScope.launch {
+                        try {
+                            val preview=vm.previewRegeneration(item.message)
+                            if(preview.memories.isEmpty())vm.confirmRegeneration(preview,false)
+                            else regeneration=preview
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){notice=System.nanoTime() to regenerationError(e)}
+                    }
+                }
+                MessageResend.RETRY,MessageResend.SEND_TEXT -> when {
+                    guard.sendBlocked -> notice=System.nanoTime() to "请先处理上方整理记忆提示"
+                    vm.chatSending || !vm.chatInputAvailable -> notice=System.nanoTime() to "正在等待回复，请稍候"
+                    else -> vm.resendMessage(item.message)
+                }
+                null -> Unit
             }
             "transcript" -> item.transcript?.invoke()
             "quote" -> { draftState.quote.value=ChatReplyQuote(item.message.id,item.message.mine,ChatReplyQuote.shorten(item.text),item.kind);draftVersion++ }
@@ -1382,6 +1449,19 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
         }
     }
+    }
+    regeneration?.let { preview ->
+        ChatRegenerateDialog(preview,regenerating,{if(!regenerating)regeneration=null}){ retract ->
+            if(!regenerating){
+                regenerating=true
+                imageScope.launch{
+                    try{ vm.confirmRegeneration(preview,retract);regeneration=null }
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){notice=System.nanoTime() to regenerationError(e);regeneration=null}
+                    finally{regenerating=false}
+                }
+            }
+        }
     }
     deletion?.let { plan ->
         ChatDeleteDialog(plan,selecting,deleting,{deletion=null}){deleteMemories->

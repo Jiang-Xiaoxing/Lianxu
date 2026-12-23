@@ -21,22 +21,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner as ComposeLocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
@@ -60,36 +55,16 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
     val vaultVersion = models.vaultVersion
     val lifecycle = ComposeLocalLifecycleOwner.current.lifecycle
     val reducedMotion = rememberReducedMotion()
+    val session = vm.qizhiSession
+    val messages = session.messages
+    val busy = session.busy
+    val draft = session.draft
+    val liveSteps = session.liveSteps
+    val liveVisible = session.liveVisible
+    val liveExpanded = session.liveExpanded
+    val liveCompleted = session.liveCompleted
 
-    val source = remember(store, vm, diagnosticsDirectory) {
-        QizhiReadTools(
-            store = store,
-            repo = vm.processing,
-            diagnosticsDirectory = diagnosticsDirectory,
-            epoch = { AppMutationGate.dataEpoch() },
-            health = { QizhiHealthCheck.inspect(context, vm.modelVault, store, diagnosticsDirectory) },
-        )
-    }
-    val runtime = remember(source) {
-        QizhiAgentRuntime(
-            client = AppServices.createTextClient(),
-            credential = { vm.modelAccess.credential(ModelPurpose.CHAT) },
-            source = source,
-        )
-    }
-
-    var messages by remember { mutableStateOf<List<QizhiChatMessage>>(emptyList()) }
-    var nextKey by remember { mutableStateOf(1L) }
-    var draft by remember { mutableStateOf(TextFieldValue("")) }
-    var busy by remember { mutableStateOf(false) }
-    var requestJob by remember { mutableStateOf<Job?>(null) }
-    var requestGeneration by remember { mutableIntStateOf(0) }
-    var liveSteps by remember { mutableStateOf<List<QizhiLiveStep>>(emptyList()) }
-    var liveVisible by remember { mutableStateOf(false) }
-    var liveExpanded by remember { mutableStateOf(false) }
-    var liveCompleted by remember { mutableStateOf(false) }
-    var liveGeneration by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
+    LaunchedEffect(session) { session.ensureLoaded() }
     val liveClearance by animateDpAsState(
         targetValue = if (liveVisible && liveSteps.isNotEmpty()) 48.dp else 0.dp,
         animationSpec = if (reducedMotion) snap() else tween(180, easing = FastOutSlowInEasing),
@@ -121,33 +96,13 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
             copied = false
         }
     }
-    LaunchedEffect(liveCompleted, liveVisible, liveExpanded) {
-        if (liveCompleted && liveVisible && !liveExpanded) {
+    LaunchedEffect(session.liveCompleted, session.liveVisible, session.liveExpanded) {
+        if (session.liveCompleted && session.liveVisible && !session.liveExpanded) {
             delay(1500)
-            liveVisible = false
+            session.autoHideCompletedLive()
         }
     }
 
-    fun resetLive() {
-        liveGeneration++
-        liveSteps = emptyList()
-        liveVisible = false
-        liveExpanded = false
-        liveCompleted = false
-    }
-    fun cancelInFlight() {
-        requestGeneration++
-        requestJob?.cancel()
-        requestJob = null
-        busy = false
-        resetLive()
-    }
-    fun newConversation() {
-        cancelInFlight()
-        messages = emptyList()
-        draft = TextFieldValue("")
-        runtime.newConversation()
-    }
     fun copySummary() {
         val snapshot = report ?: return
         val text = snapshot.summaryText(versionLabel)
@@ -158,51 +113,10 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
         }
         copied = true
     }
-    fun toggleLive() {
-        if (liveExpanded && liveCompleted) {
-            liveVisible = false
-            liveExpanded = false
-        } else {
-            liveExpanded = !liveExpanded
-        }
-    }
     fun send(raw: String) {
         val question = raw.trim()
-        if (question.isEmpty() || busy || report?.readiness != QizhiReadiness.READY) return
-        val history = messages
-        messages = history + QizhiChatMessage.User(nextKey++, question)
-        draft = TextFieldValue("")
-        busy = true
-        resetLive()
-        val token = ++requestGeneration
-        val liveToken = liveGeneration
-        val answerStyle = style
-        requestJob = scope.launch {
-            var reply: QizhiReply? = null
-            try {
-                reply = runtime.ask(history, question, answerStyle) { steps ->
-                    if (token == requestGeneration && liveToken == liveGeneration) {
-                        liveSteps = steps
-                        liveVisible = true
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                reply = QizhiReply("这次没能顺利查下去，稍后再试一次。", failed = true)
-            } finally {
-                if (token == requestGeneration && reply != null) {
-                    messages = messages + QizhiChatMessage.Assistant(
-                        nextKey++, reply.text, reply.evidence, reply.actions,
-                    )
-                }
-                if (token == requestGeneration) {
-                    busy = false
-                    requestJob = null
-                    if (liveVisible) liveCompleted = true
-                }
-            }
-        }
+        if (question.isEmpty() || session.busy || report?.readiness != QizhiReadiness.READY) return
+        session.send(question, style)
     }
     fun chooseStyle(next: QizhiStyle) {
         style = next
@@ -224,19 +138,12 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
         }
     }
 
-    val stopRef by rememberUpdatedState(newValue = { cancelInFlight() })
-    DisposableEffect(lifecycle, vm) {
+    DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) resumeTick++
-            else if (event == Lifecycle.Event.ON_STOP) stopRef()
         }
         lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            requestGeneration++
-            liveGeneration++
-            requestJob?.cancel()
-        }
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     Box(Modifier.fillMaxSize().background(Chrome)) {
@@ -246,7 +153,7 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
                 hasMessages = messages.isNotEmpty(),
                 onBack = { vm.back() },
                 onStyle = ::chooseStyle,
-                onNewChat = ::newConversation,
+                onNewChat = { session.newConversation() },
             )
             val snapshot = report
             val readiness = snapshot?.readiness
@@ -264,11 +171,17 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         QizhiHomePanel(style = style, onGuide = { guideOpen = true })
                     }
-                    QizhiComposer(draft, { draft = it }, busy, { send(draft.text) }, { cancelInFlight() })
+                    QizhiComposer(draft, { session.updateDraft(it) }, busy, { send(draft.text) }, { session.cancelInFlight() })
                 }
                 else -> {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        QizhiChatList(messages, busy, ::handleAction, onEvidence = { evidenceOpen = it }, topClearance = liveClearance)
+                        QizhiChatList(
+                            messages, busy, ::handleAction,
+                            onEvidence = { evidenceOpen = it },
+                            topClearance = liveClearance,
+                            liveStage = session.liveStage,
+                            reducedMotion = reducedMotion,
+                        )
                         if (liveVisible && liveSteps.isNotEmpty()) {
                             QizhiLiveOverlay(
                                 steps = liveSteps,
@@ -276,12 +189,12 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
                                 completed = liveCompleted,
                                 expanded = liveExpanded,
                                 reduced = reducedMotion,
-                                onToggle = ::toggleLive,
+                                onToggle = { session.toggleLive() },
                                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp, start = 12.dp, end = 12.dp),
                             )
                         }
                     }
-                    QizhiComposer(draft, { draft = it }, busy, { send(draft.text) }, { cancelInFlight() })
+                    QizhiComposer(draft, { session.updateDraft(it) }, busy, { send(draft.text) }, { session.cancelInFlight() })
                 }
             }
         }

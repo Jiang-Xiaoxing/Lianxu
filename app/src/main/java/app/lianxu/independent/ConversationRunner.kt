@@ -38,6 +38,11 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     private val companion=CompanionRepository(store){AppServices.companionClock()}
     private val vectors=MemoryVectorIndex(processing,ModelAccess(vault))
     var sending by mutableStateOf(emptySet<String>());private set
+    private val regenerationLock=Any()
+    var regenerating by mutableStateOf(emptySet<String>());private set
+    private val regenerationJobs=mutableMapOf<String,Job>()
+    internal fun isRegenerating(role:String)=role in regenerating
+    internal fun isBusy(role:String)=role in sending||role in regenerating
     internal var previews by mutableStateOf(emptyMap<String,ChatReplyPreview>());private set
     /** What the panel showed when an external cancel clears the preview before the task records it. */
     private val shownSnapshots=java.util.concurrent.ConcurrentHashMap<String,ChatReplyPreview>()
@@ -179,7 +184,79 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         return launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded,
             labelOnlyAttempt=turn.attempt.takeIf { useStickerLabel })
     }
+    /** Starts generation on a turn already atomically reset to PENDING by the regeneration transaction. */
+    fun regenerate(turn:ChatTurn):Boolean {
+        if(turn.friendId in sending||isRegenerating(turn.friendId)||turn.state!=TurnState.PENDING||turn.assistantMessageId!=null)return false
+        return launch(turn.friendId,null,null,{},preparedTurn=turn)
+    }
+    private suspend fun finalizeOrphanTurn(turn:ChatTurn,failure:ChatFailure?)=withContext(NonCancellable){
+        runCatching{
+            if(failure==null)ledger.cancel(turn.id,turn.attempt)
+            else ledger.fail(turn.id,turn.attempt,failure)
+        }
+        runCatching{changed()}
+    }
+    /**
+     * Single-flight whole-turn regeneration owned by the runner/ViewModel scope:
+     * reserve, read the current CHAT credential/config, confirm, clean old voice/notifications,
+     * start generation, and safely settle a committed PENDING turn on cancellation/error.
+     */
+    internal suspend fun regenerate(preview:RegenerationPreview,retractMemories:Boolean,onCommitted:suspend (RegenerationResult)->Unit={}):Boolean {
+        val role=preview.role
+        val reserved=withContext(Dispatchers.Main.immediate){
+            synchronized(regenerationLock){
+                if(role in sending||role in regenerating)false
+                else{regenerating=regenerating+role;true}
+            }
+        }
+        if(!reserved)return false
+        val outcome=CompletableDeferred<Result<Unit>>()
+        val job=scope.launch(Dispatchers.Main.immediate){
+            var committed:ChatTurn?=null
+            try{
+                val credential=withContext(Dispatchers.IO){ModelAccess(vault).credential(ModelPurpose.CHAT)}
+                    ?:throw ProcessingRejected("MISSING_CONFIG","请先配置聊天模型")
+                val result=SourceChanges(processing).confirmRegeneration(preview,retractMemories,credential.config.id)
+                committed=result.turn
+                runCatching{ChatVoiceDelivery.cancelAndClear(store.applicationContext,result.oldVoiceKeys)}
+                runCatching{MessageNotifications.cancelMessages(store,role,result.oldMessageIds)}
+                try{onCommitted(result)}
+                catch(e:CancellationException){throw e}
+                catch(e:Exception){Diagnostics.failure("chat.regenerate.cleanup.failed",e,mapOf("turn" to result.turn.id))}
+                currentCoroutineContext().ensureActive()
+                // Keep the reservation until launch() has synchronously installed the sending lease, so
+                // isBusy()/single-flight never observe a gap between regeneration and generation.
+                val started=launch(role,null,null,{},preparedTurn=result.turn,fromRegeneration=true)
+                if(!started){
+                    val rejected=ProcessingRejected("MESSAGE_REPLY_PENDING","正在回复或整理记忆，请稍后再试")
+                    finalizeOrphanTurn(result.turn,ChatFailure.SOURCE_CHANGED)
+                    committed=null
+                    throw rejected
+                }
+                committed=null
+                outcome.complete(Result.success(Unit))
+            }catch(e:CancellationException){
+                committed?.let{finalizeOrphanTurn(it,null)}
+                outcome.complete(Result.failure(e))
+                throw e
+            }catch(e:Exception){
+                committed?.let{finalizeOrphanTurn(it,when(e){is CompanionModelFailure->e.failure;is ProcessingRejected->ChatFailure.SOURCE_CHANGED;else->ChatFailure.UNKNOWN})}
+                outcome.complete(Result.failure(e))
+            }finally{
+                val self=currentCoroutineContext().job
+                synchronized(regenerationLock){
+                    regenerating=regenerating-role
+                    if(regenerationJobs[role]===self)regenerationJobs.remove(role)
+                }
+            }
+        }
+        synchronized(regenerationLock){regenerationJobs[role]=job}
+        outcome.await().getOrThrow()
+        return true
+    }
     fun cancel(friendId:String,origin:String="caller"){
+        val regenerationJob=synchronized(regenerationLock){regenerationJobs.remove(friendId)}
+        regenerationJob?.cancel(ChatRequestCancellation(origin))
         val lease=leases.remove(friendId)?:return
         lease.cancel()
         val committed=lease.wasCommitted()
@@ -224,7 +301,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         "service_rejected","service_destroyed"->ChatFailure.INTERRUPTED
         else->null
     }
-    internal val hasActiveAttempts get()=attempts.isNotEmpty()
+    internal val hasActiveAttempts get()=attempts.isNotEmpty()||regenerating.isNotEmpty()
     fun cancelAll(){leases.keys.toList().forEach{cancel(it)}}
     /** A failure while settling must never strand the per-role lock, or the role stops answering. */
     private suspend fun releaseRole(friendId:String,turn:ChatTurn?,settled:Settlement,lease:ChatAttemptLease,locked:Boolean,lock:kotlinx.coroutines.sync.Mutex){
@@ -253,7 +330,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         ledger.waitingTurns().filterNot { it.friendId in sending }.forEach { turn -> launch(turn.friendId,null,null,{},waitingTurn=turn) }
         ledger.claimReceived().forEach{(turn,result)->launch(turn.friendId,null,null,{},recovered=turn to result)}
     }
-    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,images:List<PendingChatImage> = emptyList(),recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,waitingTurn:ChatTurn?=null,labelOnlyAttempt:Int?=null,sendOriginal:Boolean=false,onFailed:()->Unit={}):Boolean {
+    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,images:List<PendingChatImage> = emptyList(),recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,waitingTurn:ChatTurn?=null,labelOnlyAttempt:Int?=null,sendOriginal:Boolean=false,preparedTurn:ChatTurn?=null,onFailed:()->Unit={},fromRegeneration:Boolean=false):Boolean {
+        if(!fromRegeneration&&isRegenerating(friendId))return false
         val imageHolds=mutableListOf<java.io.Closeable>()
         try{ images.forEach{ imageHolds += it.retain() } }catch(e:Exception){ imageHolds.forEach{runCatching{it.close()}}; return false }
         // Bind the default chat model and its exact on-disk record at enqueue; explicit retry reads
@@ -281,7 +359,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             previous?.displaySave?.join()
             if(previous?.keepSpoken==true&&previous.epoch==AppMutationGate.dataEpoch())interrupt(previous)
             st.delaySeconds=if(input!=null) ReplyDelay.seconds(store) else 0
-            st.turn=waitingTurn?:recovered?.first?:run{
+            st.turn=preparedTurn?:waitingTurn?:recovered?.first?:run{
                 companion.beginInput(friendId)
                 if(retryId==null)ledger.beginBatch(friendId,input!!,boundConfigId,UUID.randomUUID().toString(),st.epoch,images,quote,sticker,st.delaySeconds>0,previous?.turn?.id,sendOriginal)
                 else ledger.retry(retryId,boundConfigId,st.epoch,allowEmptySuperseded,resendArchivedText=allowEmptySuperseded,labelOnlyAttempt=labelOnlyAttempt)
@@ -514,7 +592,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         VoiceFallback.downgradeTurn(fallback,turn.id,turn.attempt,part.text,id)
                     }
                     if(changedRow)withContext(Dispatchers.Main.immediate){runCatching{changed()}}
-                }){
+                },batchId="chat:${turn.id}:${turn.attempt}"){
                     val direction=resolveVoiceDirection(account.voiceDirector(turn.friendId),aiTone,aiGuidance)
                     account.synthesize(turn.friendId,RequestedVoiceReply(part.text,target,direction.instructions,direction.guidanceScale),moreVoiceParts=index<lastVoice)
                 }?.let{newJobs+=it}
@@ -1132,8 +1210,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             val beforeEnsure=context.recent.map{it.id}
             val ensureRemainingMs=((waitDeadlineNs-System.nanoTime())/1_000_000L).coerceAtLeast(0L)
             if(ensureRemainingMs<=0L){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_FAILED);changed();return null}
+            val manuallyStoppedSummary = retryId != null && MemoryBatchRepository(processing).summaryStatus(friendId).paused
             val run=awaitMemoryCapacity(friendId,store.memorySummary,timeoutMillis=ensureRemainingMs){
-                withTimeoutOrNull(ensureRemainingMs){memory.ensureRoom(friendId,context.input,forceOne=rules.adaptiveContext,manualRetry=retryId!=null,historyBudget=if(rules.adaptiveContext)available else null)}?:ProcessingRun(false,"SUMMARY_TIMEOUT")
+                withTimeoutOrNull(ensureRemainingMs){memory.ensureRoom(friendId,context.input,forceOne=rules.adaptiveContext,manualRetry=retryId!=null&&!manuallyStoppedSummary,historyBudget=if(rules.adaptiveContext)available else null)}?:ProcessingRun(false,"SUMMARY_TIMEOUT")
             }
             if(!run.success){ledger.fail(current.id,current.attempt,memoryFailureFor(run.code));changed();return null}
             ReplyGate.enter(friendId);st.gated=true

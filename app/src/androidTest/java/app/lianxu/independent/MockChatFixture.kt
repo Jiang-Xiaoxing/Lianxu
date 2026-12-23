@@ -132,6 +132,8 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
         previousFeed = AppServices.releaseFeed
         AppServices.releaseFeed = { throw java.io.IOException("更新服务未接入此测试夹具") }
         if(seedLegacyRoles)seedLegacyTestRoles(context,database)
+        QizhiSessionStore.clearForNamespace(context,database,namespace)
+        ChatVoiceDelivery.clearBatchNotices()
         runBlocking { val store=Store(context,database); try {
             val code=InstalledBuild.read(context).versionCode
             if(LocalReleaseNotes.forVersion(code)!=null)LocalUpdateRepository(store).acknowledge(code)
@@ -161,6 +163,8 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
             else remove(QizhiPreferences.KEY_SPOTLIGHT_SEEN)
         }.commit()
         ModelVault(context,namespace).let{v->v.list().forEach{v.delete(it.id)}}
+        QizhiSessionStore.clearForNamespace(context,database,namespace)
+        ChatVoiceDelivery.clearBatchNotices()
         context.deleteDatabase(database)
     }
 }

@@ -85,12 +85,17 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
     private val modelStatus=ModelStatusStore(repo.store,access.statusNamespace)
     private fun modelCalled(code:String)=code.startsWith("MODEL_")||MemoryRepairFeedback.repairable(code)||code=="LATE_DISCARDED"
     private val active=ConcurrentHashMap<String,Active>()
-    fun cancel(friendId:String){guard.stop(friendId);background.cancel(friendId)}
+    fun cancel(friendId:String,paused:Boolean=true){
+        guard.stop(friendId);background.cancel(friendId)
+        if(paused)scope.launch(NonCancellable){runCatching{batches.markPaused(friendId)};changed()}
+    }
     fun afterChat(friendId:String){background.launch(friendId,Diagnostics.context("memory")){try{repo.maintainCore(friendId);catchUp(friendId,indexAfter=false);vectors.index(friendId)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.after_chat.failed",e)}}}
     suspend fun recover(){
         batches.recoverAbandoned(session)
         val friends=repo.store.friends()
-        friends.forEach{f->val work=batches.pending(f.id);val info=work?.let{status(it.id)}
+        friends.forEach{f->
+            if(batches.paused(f.id))return@forEach
+            val work=batches.pending(f.id);val info=work?.let{status(it.id)}
             if (work != null && info?.third == "INTERRUPTED" && info.second >= MemoryRepairFeedback.MAX_ATTEMPTS) {
                 if (batches.failure(f.id)?.batchId != work.id) {
                     batches.recordFailure(work, "INTERRUPTED", "", info.second)
@@ -109,7 +114,13 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 // 无聊天模型时安全跳过：算不出活跃历史预算就不追平。
                 access.credential(ModelPurpose.CHAT)?.let{AdaptiveContext.inputLimit(it.config.contextTokens, it.config.outputTokens)}
             } else null
-            if(adaptive&&historyBudget==null) ProcessingRun(true)
+            if(adaptive&&historyBudget==null){
+                if(forceFirst||manualRetry){
+                    batches.recordStandaloneFailure(friendId,"NO_MEMORY_MODEL")
+                    changed()
+                    ProcessingRun(false,"NO_MEMORY_MODEL")
+                } else ProcessingRun(true)
+            }
             else {
                 var entered = forceFirst
                 catchUpBatches(forceFirst, needsBatch = {
@@ -143,6 +154,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
 
     private suspend fun status(id:String):Triple<String,Int,String> = repo.read{db->db.rawQuery("SELECT state,attempt,error FROM memory_batches WHERE id=?",arrayOf(id)).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),if(it.isNull(2))"" else it.getString(2)) else Triple("",0,"")}}
     suspend fun ensureRoom(friendId:String,input:String="",forceOne:Boolean=false,manualRetry:Boolean=false,historyBudget:Int?=null,singleBatch:Boolean=false,continueToTarget:Boolean=false,progressTracker:ProgressTracker?=null):ProcessingRun {
+        if(!manualRetry&&batches.paused(friendId))return ProcessingRun(false,"MANUAL_RETRY")
         // catchUp 自带贯穿追平的 tracker；单独调用则创建本地 tracker 并在 finally 按 runId 清理。
         val owned=progressTracker?:ProgressTracker(java.util.UUID.randomUUID().toString())
         try {
@@ -166,203 +178,339 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
             if(ticket==null)false else {running.ticket=ticket;previous=active.put(friendId,running);true}
         }
         if(!started)return ProcessingRun(false,"BUSY")
-        fun taskCurrent()=job.isActive&&guard.current(running.ticket)
-        val watchdog=scope.launch{delay(summaryTimeoutMillis);guard.timeout(running.ticket)}
-        var didChange=false
-        // 整批总截止：单次请求与重试预算共享，避免撞死外层 300 秒。
-        val deadlineNs=System.nanoTime()+summaryTimeoutMillis*1_000_000L
-        fun remainingMs()=((deadlineNs-System.nanoTime())/1_000_000L).coerceAtLeast(0L)
-        // Keep the batch loop's coroutine state separate from cancellation and resource cleanup.
-        suspend fun processBatches():ProcessingRun {
-            previous?.let{old->attempts.void(old.attempt);old.work?.let{batches.fail(it,if(old.ticket.timedOut)"SUMMARY_TIMEOUT" else "CANCELLED")}}
-            repo.maintainCore(friendId)
-            if(batches.reviews(friendId).any{!it.acknowledged})return ProcessingRun(false,"BATCH_REVIEW_REQUIRED")
-            val rulesState=repo.memoryRules();val rules=rulesState.first
-            val core=repo.coreBudget(friendId)
-            var force=forceOne
-            var restarts=0
-            var inCatchUp=continueToTarget
-            // 追平进度发布：按当前 recentSources 估算剩余轮数，仅内存态、可观察。
-            suspend fun publishProgress(t:ProgressTracker,batchIndex:Int,batchRounds:Int,leftovers:List<SourceDialogue>){
-                val remainingAfterBatch=if(rules.adaptiveContext){
-                    val hb=historyBudget?:leftovers.sumOf{it.tokens}
-                    AdaptiveContext.summaryCount(leftovers.map{it.tokens},hb).coerceAtLeast(0)
-                }else (leftovers.size-rules.recentRounds).coerceAtLeast(0)
-                if(t.initialPendingRounds==0)t.initialPendingRounds=maxOf(1,batchRounds+remainingAfterBatch)
-                guard.updateProgress(friendId,MemorySummaryGuard.Progress(t.runId,batchIndex,t.completedBatches,batchRounds,remainingAfterBatch,maxOf(t.initialPendingRounds,batchRounds+remainingAfterBatch)),running.ticket)
-            }
-            while(true){
-                currentCoroutineContext().ensureActive()
-                var sources=repo.recentSources(friendId)
-                if(!force){
-                    val budget=historyBudget
-                    val done=if(rules.adaptiveContext&&budget!=null){
-                        val tokens=sources.sumOf{it.tokens}
-                        if(inCatchUp)!AdaptiveContext.aboveTarget(tokens,budget,sources.size)||sources.size<=1
-                        else !AdaptiveContext.needsSummary(tokens,budget,sources.size)
-                    }else if(rules.adaptiveContext)true else sources.size<=rules.recentRounds
-                    if(done)return ProcessingRun(true,changed=didChange)
-                }
-                // After an invalidation the withdrawn rounds may leave nothing to summarize: that is a clean no-op.
-                if(sources.isEmpty())return if(restarts>0)ProcessingRun(true,changed=didChange) else ProcessingRun(false,"CAPACITY",didChange)
-                val maxRetirable=if(rules.adaptiveContext)AdaptiveContext.retirableCount(sources.map{it.assistant!=null},allowLastAnswered=forceOne) else Int.MAX_VALUE
-                if(rules.adaptiveContext&&maxRetirable==0){
-                    // 只有受保护内容：后台无事可做直接返回；前台物理溢出明确报容量不足，绝不退掉末尾未答组。
-                    return if(forceOne)ProcessingRun(false,"CAPACITY",didChange) else ProcessingRun(true,changed=didChange)
-                }
-                val previous0=batches.pending(friendId)
-                // 超大旧失败批原子重切：零保存操作才归档，已启动/部分保存批原样重试。
-                var previous=previous0
-                if(rules.adaptiveContext&&manualRetry&&previous!=null&&previous.targets.size>AdaptiveContext.MAX_SUMMARY_BATCH_ROUNDS){
-                    val info=status(previous.id)
-                    if(info.first=="FAILED"&&info.third in setOf("MODEL_TIMEOUT","SUMMARY_TIMEOUT","FORMAT")&&batches.appliedOperations(previous).isEmpty()){
-                        if(batches.archiveOversizedFailedForResplit(previous,::taskCurrent)){previous=null;didChange=true;changed()}
-                    }
-                }
-                val cursor=if(previous==null)repo.cursor(friendId) else 0L
-                val planned=if(rules.adaptiveContext)AdaptiveContext.summaryCount(sources.map{it.tokens},historyBudget?:sources.sumOf{it.tokens},maxRetirable)
-                    .coerceAtLeast(if(force)1 else 0)else rules.summaryRounds
-                val retireCount=if(rules.adaptiveContext){if(historyBudget==null)1 else planned}
-                    else (sources.size-rules.recentRounds).coerceAtLeast(if(force)1 else 0)
-                val covered=sources.take(retireCount).takeWhile{it.source.coveredByCursor(cursor)}
-                if(covered.isNotEmpty()){
-                    // 先等活跃回复落地再推进游标；gate 超时则跳过本次写入直接返回未完成，不强改活历史快照。
-                    var gateTimedOut=false
-                    val retired=ReplyGate.save(friendId,replyWaitMillis,{_,timedOut->
-                        gateTimedOut=timedOut
-                        if(timedOut)Diagnostics.event("memory.cursor.wait_timeout",mapOf("character" to friendId,"covered" to covered.size))
-                    }){
-                        if(gateTimedOut)false
-                        else repo.retireCursorPrefix(friendId,covered,rulesState.second,::taskCurrent)
-                    }
-                    if(gateTimedOut)return ProcessingRun(false,"BUSY",didChange)
-                    if(!retired){
-                        if(++restarts<=2)continue
-                        return ProcessingRun(false,"SOURCE_CHANGED",didChange)
-                    }
-                    didChange=true
-                    changed()
-                    if(forceOne||singleBatch)return ProcessingRun(true,changed=true)
-                    inCatchUp=true
-                    continue
-                }
-                val credentials=access.memoryCredential()?:return ProcessingRun(false,"NO_MEMORY_MODEL",didChange)
-                val usable=repo.read{db->repo.usableMemories(db,friendId).filter{it.category.modern}}
-                val oldInfo=previous?.let{status(it.id)}
-                if(!manualRetry&&previous!=null&&previous.rulesVersion!=rulesState.second){batches.fail(previous,"SOURCE_CHANGED");changed();return ProcessingRun(false,"MANUAL_RETRY",didChange)}
-                if(!manualRetry&&oldInfo!=null&&((oldInfo.first=="FAILED"&&oldInfo.third!="INTERRUPTED")||oldInfo.second>=MemoryRepairFeedback.MAX_ATTEMPTS)){
-                    // Keep the real cause so a blocked chat can say "余额不足" instead of a generic retry hint.
-                    return ProcessingRun(false,if(oldInfo.third=="MODEL_PAYMENT")oldInfo.third else "MANUAL_RETRY",didChange)
-                }
-                if(oldInfo?.first=="WAITING"){
-                    running.work=previous
-                    val next=repo.read{db->db.rawQuery("SELECT next_retry FROM memory_batches WHERE id=?",arrayOf(previous.id)).use{if(it.moveToFirst())it.getLong(0) else 0L}}
-                    delay((next-System.currentTimeMillis()).coerceIn(0,2000))
-                }
-                sources=previous?.targets?:sources.take(planned).takeWhile{!it.source.coveredByCursor(cursor)}
-                if(sources.isEmpty())return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
-                // 自适应新批单批双限：最多 16 轮且原话不超过 6000 token；重试与已覆盖批不受影响。
-                if(rules.adaptiveContext&&previous==null){
-                    sources=sources.take(AdaptiveContext.batchPrefixCount(sources.map{it.tokens},sources.size))
-                    if(sources.isEmpty())return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
-                }
-                var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
-                fun batchContext()=MemoryRecall.summaryContext(summaryQuery,usable,sources.map { it.source }.toSet())
-                var existing=batchContext()
-                val sourceRefs=sources.mapTo(hashSetOf()){it.source}
-                var auxiliary=repo.recentSources(friendId).filterNot{it.source in sourceRefs}.takeLast(6)
-                while(auxiliary.sumOf{it.tokens}>2000&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
-                val applied=previous?.let{batches.appliedOperations(it)}?:emptyList()
-                val output=credentials.config.memoryOutputLimit()
-                val jsonDocument=StructuredResponsePolicy.supportsJsonObject(credentials.config)
-                fun request(prefix:List<SourceDialogue> = sources):TextChatRequest=makeRequest(friendId,batchId(friendId,prefix),prefix,existing,applied,output,core,auxiliary,jsonDocument)
-                while(inputCost(request())+output>credentials.config.contextTokens&&existing.isNotEmpty())existing=existing.dropLast(1)
-                while(inputCost(request())+output>credentials.config.contextTokens&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
-                // Only a not-yet-started adaptive batch may shrink. A retry keeps its original sources.
-                val requestLimit=if(rules.adaptiveContext)AdaptiveContext.inputLimit(credentials.config.contextTokens,output)-512 else credentials.config.contextTokens-output
-                if(rules.adaptiveContext&&previous==null){
-                    val originalCount=sources.size
-                    sources=sources.take(fittingPrefix(sources.size){count->inputCost(request(sources.take(count)))<=requestLimit})
-                    if(sources.size!=originalCount){
-                        summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
-                        existing=batchContext()
-                        while(inputCost(request())>requestLimit&&existing.isNotEmpty())existing=existing.dropLast(1)
-                    }
-                    if(inputCost(request())>requestLimit)return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
-                }
-                val work=batches.prepare(friendId,sources,credentials.stamp,existing.map{it.id}.toSet(),rulesState.second,MemoryRecall.relationCandidates(summaryQuery,existing).map{it.id}.toSet(),existing.associate{it.id to it.version}){taskCurrent()};running.work=work
-                // 新批准备成功即发布追平进度（重试同一批与纯游标退休不重复计数）。
-                tracker?.let{publishProgress(it,it.completedBatches+1,work.targets.size,repo.recentSources(friendId).filterNot{row->row.source in work.targets.mapTo(hashSetOf()){t->t.source}})}
-                currentCoroutineContext().ensureActive()
-                Diagnostics.event("memory.batch.prepared",mapOf("character" to friendId,"batch" to work.id,"sources" to sources.map{mapOf("turn" to it.source.turnId,"version" to it.source.version)},"existing_memories" to existing.map{it.id},"auxiliary_rounds" to auxiliary.size))
-                if(inputCost(request())+output>credentials.config.contextTokens){batches.fail(work,"CAPACITY");changed();return ProcessingRun(false,"CAPACITY",didChange)}
-                if(manualRetry)repo.tx{db->rejectUnless(taskCurrent(),"CANCELLED");db.execSQL("UPDATE memory_batches SET attempt=0 WHERE id=? AND json=?",arrayOf(work.id,work.json().toString()))}
-                val already=status(work.id).second
-                if(already>=3)return ProcessingRun(false,"MANUAL_RETRY",didChange)
-                // Initial attempt + at most two repairs carrying validation feedback: three model calls in total.
-                var finished=false;var lastCode="INCOMPLETE";var lastDetail="";var tries=already
-                var feedback=emptyList<MemoryRepairFeedback.Issue>();var invalidated:String?=null
-                for(attempt in (already+1)..MemoryRepairFeedback.MAX_ATTEMPTS){
-                    // 剩余预算不足 60 秒时不再硬开下一次注定撞死的请求：先把终态落库为 FAILED，再按上一次真实错误收敛。
-                    if(attempt>already+1&&remainingMs()<60_000L){batches.fail(work,lastCode,0);changed();break}
-                    currentCoroutineContext().ensureActive();batches.beginAttempt(work,session){taskCurrent()};changed();tries=attempt
-                    val token=attempts.begin(friendId,work.id,attempt,work.targets.associate{it.source.turnId to it.source.version},repo.cursor(friendId));running.attempt=token
-                    try{
-                        val accepted=batches.appliedOperations(work)
-                        val current=batches.currentContext(work){access.memoryCurrent(credentials.stamp)}
-                        val attemptTimeout=minOf(180_000L,(remainingMs()-20_000L).coerceAtLeast(15_000L)).toInt()
-                        val req=makeRequest(friendId,work.id,work.targets,current,accepted,output,core,auxiliary,jsonDocument,attempt,feedback,attemptTimeout)
-                        if(inputCost(req)+output>credentials.config.contextTokens)throw ProcessingRejected("CAPACITY")
-                        running.configId=credentials.config.id
-                        withContext(Diagnostics.linkedContext(mapOf("batch" to work.id,"attempt" to attempt,"attempt_id" to token.id))){consume(work,credentials,req,lease,accepted,token,{taskCurrent()},{remainingMs()},tracker)}
-                        tracker?.let{publishProgress(it,it.completedBatches,work.targets.size,repo.recentSources(friendId))}
-                        modelStatus.recordCall(credentials.config.id,"总结",true,"")
-                        batches.clearFailure(friendId)
-                        finished=true;didChange=true;changed();break
-                    }catch(e:CancellationException){throw e}
-                    catch(e:ReplyGateBusy){
-                        attempts.void(token)
-                        batches.deferForBusy(work,session)
-                        return ProcessingRun(false,"BUSY",didChange)
-                    }
-                    catch(e:Exception){
-                        currentCoroutineContext().ensureActive()
-                        Diagnostics.failure("memory.batch.attempt_failed",e,mapOf("character" to friendId,"batch" to work.id,"attempt" to attempt,"attempt_id" to token.id,"detail" to (e as? ProcessingRejected)?.detail))
-                        lastCode=if(e is ProcessingRejected)e.code else "FORMAT"
-                        if(lastCode=="LATE_DISCARDED")discardLate(token)
-                        if(modelCalled(lastCode))modelStatus.recordCall(credentials.config.id,"总结",false,MemoryRepairFeedback.reason(lastCode))
-                        // A cited round edited/withdrawn (or a captured memory changed) voids the whole batch.
-                        if(lastCode=="SOURCE_CHANGED"){val why=batches.invalidation(work);if(why!=null){invalidated=why;lastCode=why;break}}
-                        feedback=if(MemoryRepairFeedback.repairable(lastCode))MemoryRepairFeedback.decode((e as? ProcessingRejected)?.detail.orEmpty()).ifEmpty{listOf(MemoryRepairFeedback.Issue("response",lastCode,MemoryRepairFeedback.hint(lastCode,"","")))} else emptyList()
-                        lastDetail=MemoryRepairFeedback.encode(feedback)
-                        val retry=MemoryRepairFeedback.retry(attempt,lastCode)
-                        val backoff=if(attempt==1)1000L else 2000L
-                        batches.fail(work,lastCode,if(retry)System.currentTimeMillis()+backoff else 0);changed()
-                        if(!retry)break
-                        delay(backoff)
-                    }
-                }
-                if(invalidated!=null){
-                    batches.invalidate(work,invalidated);changed()
-                    Diagnostics.event("memory.batch.invalidated",mapOf("character" to friendId,"batch" to work.id,"reason" to invalidated,"restart" to restarts+1))
-                    if(++restarts<=2)continue
-                    batches.recordFailure(work,invalidated,"",tries);changed()
-                    return ProcessingRun(false,invalidated,didChange)
-                }
-                if(!finished){
-                    // Not published: the rounds stay in the recent window; the notice names the batch and the reason.
-                    if(lastCode!="CANCELLED"){batches.recordFailure(work,lastCode,lastDetail,tries);changed()}
-                    return ProcessingRun(false,lastCode,didChange)
-                }
-                force=false
-                inCatchUp=true
-                if(forceOne||singleBatch)return ProcessingRun(true,changed=true)
-            }
+        if(manualRetry){
+            // Manual continue/retry clears the remembered pause and old failure detail before a fresh run.
+            batches.clearAttention(friendId);changed()
         }
-        return try{processBatches()}catch(e:CancellationException){cancelledSummary(friendId,running,e,didChange)}
-        catch(e:Exception){Diagnostics.failure("memory.batch.failed",e,mapOf("character" to friendId,"batch" to running.work?.id));val code=if(e is ProcessingRejected)e.code else "FORMAT";withContext(NonCancellable){running.work?.let{batches.fail(it,code)};changed()};ProcessingRun(false,code,didChange)}
+        val watchdog=scope.launch{delay(summaryTimeoutMillis);guard.timeout(running.ticket)}
+        val loop=BatchLoop(friendId,forceOne,manualRetry,historyBudget,singleBatch,continueToTarget,tracker,previous,running,lease,
+            System.nanoTime()+summaryTimeoutMillis*1_000_000L)
+        return try{loop.run()}catch(e:CancellationException){cancelledSummary(friendId,running,e,loop.didChange)}
+        catch(e:Exception){
+            Diagnostics.failure("memory.batch.failed",e,mapOf("character" to friendId,"batch" to running.work?.id))
+            val code=if(e is ProcessingRejected)e.code else "FORMAT"
+            withContext(NonCancellable){loop.failRun(code)}
+            ProcessingRun(false,code,loop.didChange)
+        }
         finally{watchdog.cancel();guard.finish(running.ticket);active.remove(friendId,running)}
     }
+
+    private sealed interface BatchPlanResult
+    private data class BatchPlanDone(val run:ProcessingRun):BatchPlanResult
+    private data class BatchPlanReady(
+        val work:MemoryWork,
+        val credentials:ModelCredential,
+        val core:CoreBudgetState,
+        val auxiliary:List<SourceDialogue>,
+        val jsonDocument:Boolean,
+        val output:Int,
+        val already:Int,
+    ):BatchPlanResult
+    private class AttemptResult {
+        var finished=false
+        var busy=false
+        var lastCode="INCOMPLETE"
+        var lastDetail=""
+        var tries=0
+        var invalidated:String?=null
+    }
+
+    /** Holds summary-run loop state in fields so the Dalvik methods stay small and reviewable. */
+    private inner class BatchLoop(
+        private val friendId:String,
+        private val forceOne:Boolean,
+        private val manualRetry:Boolean,
+        private val historyBudget:Int?,
+        private val singleBatch:Boolean,
+        continueToTarget:Boolean,
+        private val tracker:ProgressTracker?,
+        private val previousActive:Active?,
+        private val running:Active,
+        private val lease:ChatAttemptLease,
+        private val deadlineNs:Long,
+    ) {
+        var didChange=false;private set
+        private lateinit var rulesState:Pair<MemoryRules,Int>
+        private val rules get()=rulesState.first
+        private lateinit var core:CoreBudgetState
+        private var force=forceOne
+        private var restarts=0
+        private var inCatchUp=continueToTarget
+
+        private fun taskCurrent()=running.job.isActive&&guard.current(running.ticket)
+        private fun remainingMs()=((deadlineNs-System.nanoTime())/1_000_000L).coerceAtLeast(0L)
+
+        suspend fun failRun(code:String) {
+            val work=running.work
+            if(work!=null){
+                batches.fail(work,code)
+                val info=status(work.id)
+                batches.recordFailure(work,code,"",maxOf(1,info.second))
+            }else batches.recordStandaloneFailure(friendId,code)
+            changed()
+        }
+
+        private suspend fun failWork(work:MemoryWork,code:String) {
+            batches.fail(work,code)
+            batches.recordFailure(work,code,"",maxOf(1,status(work.id).second))
+            changed()
+        }
+
+        private suspend fun recordStandalone(code:String):ProcessingRun {
+            batches.recordStandaloneFailure(friendId,code)
+            changed()
+            return ProcessingRun(false,code,didChange)
+        }
+
+        private suspend fun recordWorkFailure(work:MemoryWork,code:String) {
+            batches.recordFailure(work,code,"",maxOf(1,status(work.id).second))
+            changed()
+        }
+
+        private suspend fun publishProgress(t:ProgressTracker,batchIndex:Int,batchRounds:Int,leftovers:List<SourceDialogue>) {
+            val remainingAfterBatch=if(rules.adaptiveContext){
+                val hb=historyBudget?:leftovers.sumOf{it.tokens}
+                AdaptiveContext.summaryCount(leftovers.map{it.tokens},hb).coerceAtLeast(0)
+            }else (leftovers.size-rules.recentRounds).coerceAtLeast(0)
+            if(t.initialPendingRounds==0)t.initialPendingRounds=maxOf(1,batchRounds+remainingAfterBatch)
+            guard.updateProgress(friendId,MemorySummaryGuard.Progress(t.runId,batchIndex,t.completedBatches,batchRounds,remainingAfterBatch,maxOf(t.initialPendingRounds,batchRounds+remainingAfterBatch)),running.ticket)
+        }
+
+        suspend fun run():ProcessingRun {
+            previousActive?.let{old->attempts.void(old.attempt);old.work?.let{batches.fail(it,if(old.ticket.timedOut)"SUMMARY_TIMEOUT" else "CANCELLED")}}
+            repo.maintainCore(friendId)
+            if(batches.reviews(friendId).any{!it.acknowledged})return ProcessingRun(false,"BATCH_REVIEW_REQUIRED")
+            rulesState=repo.memoryRules()
+            core=repo.coreBudget(friendId)
+            while(true){
+                val result=step()
+                if(result!=null)return result
+            }
+        }
+
+        private suspend fun compactOversized(previous:MemoryWork?):MemoryWork? {
+            if(previous==null||!rules.adaptiveContext||!manualRetry||previous.targets.size<=AdaptiveContext.MAX_SUMMARY_BATCH_ROUNDS)return previous
+            val info=status(previous.id)
+            if(info.first=="FAILED"&&info.third in setOf("MODEL_TIMEOUT","SUMMARY_TIMEOUT","FORMAT")&&batches.appliedOperations(previous).isEmpty()){
+                if(batches.archiveOversizedFailedForResplit(previous,::taskCurrent)){didChange=true;changed();return null}
+            }
+            return previous
+        }
+
+        private suspend fun retireCovered(covered:List<SourceDialogue>):ProcessingRun? {
+            var gateTimedOut=false
+            val retired=ReplyGate.save(friendId,replyWaitMillis,{_,timedOut->
+                gateTimedOut=timedOut
+                if(timedOut)Diagnostics.event("memory.cursor.wait_timeout",mapOf("character" to friendId,"covered" to covered.size))
+            }){
+                if(gateTimedOut)false
+                else repo.retireCursorPrefix(friendId,covered,rulesState.second,::taskCurrent)
+            }
+            if(gateTimedOut)return ProcessingRun(false,"BUSY",didChange)
+            if(!retired){
+                if(++restarts<=2)return null
+                return ProcessingRun(false,"SOURCE_CHANGED",didChange)
+            }
+            didChange=true
+            changed()
+            if(forceOne||singleBatch)return ProcessingRun(true,changed=true)
+            inCatchUp=true
+            return null
+        }
+
+        private suspend fun planBatch(previous:MemoryWork?, initialSources:List<SourceDialogue>, usable:List<StoredMemory>, credentials:ModelCredential):BatchPlanResult {
+            var sources=initialSources
+            var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
+            fun batchContext()=MemoryRecall.summaryContext(summaryQuery,usable,sources.map { it.source }.toSet())
+            var existing=batchContext()
+            val sourceRefs=sources.mapTo(hashSetOf()){it.source}
+            var auxiliary=repo.recentSources(friendId).filterNot{it.source in sourceRefs}.takeLast(6)
+            while(auxiliary.sumOf{it.tokens}>2000&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
+            val applied=previous?.let{batches.appliedOperations(it)}?:emptyList()
+            val output=credentials.config.memoryOutputLimit()
+            val jsonDocument=StructuredResponsePolicy.supportsJsonObject(credentials.config)
+            fun request(prefix:List<SourceDialogue> = sources):TextChatRequest=makeRequest(friendId,batchId(friendId,prefix),prefix,existing,applied,output,core,auxiliary,jsonDocument)
+            while(inputCost(request())+output>credentials.config.contextTokens&&existing.isNotEmpty())existing=existing.dropLast(1)
+            while(inputCost(request())+output>credentials.config.contextTokens&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
+            // Only a not-yet-started adaptive batch may shrink. A retry keeps its original sources.
+            val requestLimit=if(rules.adaptiveContext)AdaptiveContext.inputLimit(credentials.config.contextTokens,output)-512 else credentials.config.contextTokens-output
+            if(rules.adaptiveContext&&previous==null){
+                val originalCount=sources.size
+                sources=sources.take(fittingPrefix(sources.size){count->inputCost(request(sources.take(count)))<=requestLimit})
+                if(sources.size!=originalCount){
+                    summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
+                    existing=batchContext()
+                    while(inputCost(request())>requestLimit&&existing.isNotEmpty())existing=existing.dropLast(1)
+                }
+                if(inputCost(request())>requestLimit){
+                    batches.recordStandaloneFailure(friendId,"CAPACITY")
+                    changed()
+                    return BatchPlanDone(ProcessingRun(false,"CAPACITY",didChange))
+                }
+            }
+            val work=batches.prepare(friendId,sources,credentials.stamp,existing.map{it.id}.toSet(),rulesState.second,MemoryRecall.relationCandidates(summaryQuery,existing).map{it.id}.toSet(),existing.associate{it.id to it.version}){taskCurrent()};running.work=work
+            // 新批准备成功即发布追平进度（重试同一批与纯游标退休不重复计数）。
+            tracker?.let{publishProgress(it,it.completedBatches+1,work.targets.size,repo.recentSources(friendId).filterNot{row->row.source in work.targets.mapTo(hashSetOf()){t->t.source}})}
+            currentCoroutineContext().ensureActive()
+            Diagnostics.event("memory.batch.prepared",mapOf("character" to friendId,"batch" to work.id,"sources" to sources.map{mapOf("turn" to it.source.turnId,"version" to it.source.version)},"existing_memories" to existing.map{it.id},"auxiliary_rounds" to auxiliary.size))
+            if(inputCost(request())+output>credentials.config.contextTokens){
+                failWork(work,"CAPACITY")
+                return BatchPlanDone(ProcessingRun(false,"CAPACITY",didChange))
+            }
+            if(manualRetry)repo.tx{db->rejectUnless(taskCurrent(),"CANCELLED");db.execSQL("UPDATE memory_batches SET attempt=0 WHERE id=? AND json=?",arrayOf(work.id,work.json().toString()))}
+            val already=status(work.id).second
+            if(already>=3){
+                failWork(work,"MANUAL_RETRY")
+                return BatchPlanDone(ProcessingRun(false,"MANUAL_RETRY",didChange))
+            }
+            return BatchPlanReady(work,credentials,core,auxiliary,jsonDocument,output,already)
+        }
+
+        private suspend fun runAttempts(plan:BatchPlanReady):AttemptResult {
+            val work=plan.work
+            val credentials=plan.credentials
+            val result=AttemptResult()
+            var feedback=emptyList<MemoryRepairFeedback.Issue>()
+            for(attempt in (plan.already+1)..MemoryRepairFeedback.MAX_ATTEMPTS){
+                // 剩余预算不足 60 秒时不再硬开下一次注定撞死的请求：先把终态落库为 FAILED，再按上一次真实错误收敛。
+                if(attempt>plan.already+1&&remainingMs()<60_000L){batches.fail(work,result.lastCode,0);changed();break}
+                currentCoroutineContext().ensureActive();batches.beginAttempt(work,session){taskCurrent()};changed();result.tries=attempt
+                val token=attempts.begin(friendId,work.id,attempt,work.targets.associate{it.source.turnId to it.source.version},repo.cursor(friendId));running.attempt=token
+                try{
+                    val accepted=batches.appliedOperations(work)
+                    val current=batches.currentContext(work){access.memoryCurrent(credentials.stamp)}
+                    val attemptTimeout=minOf(180_000L,(remainingMs()-20_000L).coerceAtLeast(15_000L)).toInt()
+                    val req=makeRequest(friendId,work.id,work.targets,current,accepted,plan.output,plan.core,plan.auxiliary,plan.jsonDocument,attempt,feedback,attemptTimeout)
+                    if(inputCost(req)+plan.output>credentials.config.contextTokens)throw ProcessingRejected("CAPACITY")
+                    running.configId=credentials.config.id
+                    withContext(Diagnostics.linkedContext(mapOf("batch" to work.id,"attempt" to attempt,"attempt_id" to token.id))){consume(work,credentials,req,lease,accepted,token,{taskCurrent()},{remainingMs()},tracker)}
+                    tracker?.let{publishProgress(it,it.completedBatches,work.targets.size,repo.recentSources(friendId))}
+                    modelStatus.recordCall(credentials.config.id,"总结",true,"")
+                    batches.clearFailure(friendId)
+                    result.finished=true;didChange=true;changed();break
+                }catch(e:CancellationException){throw e}
+                catch(e:ReplyGateBusy){
+                    attempts.void(token)
+                    batches.deferForBusy(work,session)
+                    result.busy=true
+                    return result
+                }
+                catch(e:Exception){
+                    currentCoroutineContext().ensureActive()
+                    Diagnostics.failure("memory.batch.attempt_failed",e,mapOf("character" to friendId,"batch" to work.id,"attempt" to attempt,"attempt_id" to token.id,"detail" to (e as? ProcessingRejected)?.detail))
+                    result.lastCode=if(e is ProcessingRejected)e.code else "FORMAT"
+                    if(result.lastCode=="LATE_DISCARDED")discardLate(token)
+                    if(modelCalled(result.lastCode))modelStatus.recordCall(credentials.config.id,"总结",false,MemoryRepairFeedback.reason(result.lastCode))
+                    // A cited round edited/withdrawn (or a captured memory changed) voids the whole batch.
+                    if(result.lastCode=="SOURCE_CHANGED"){val why=batches.invalidation(work);if(why!=null){result.invalidated=why;result.lastCode=why;break}}
+                    feedback=if(MemoryRepairFeedback.repairable(result.lastCode))MemoryRepairFeedback.decode((e as? ProcessingRejected)?.detail.orEmpty()).ifEmpty{listOf(MemoryRepairFeedback.Issue("response",result.lastCode,MemoryRepairFeedback.hint(result.lastCode,"","")))} else emptyList()
+                    result.lastDetail=MemoryRepairFeedback.encode(feedback)
+                    val retry=MemoryRepairFeedback.retry(attempt,result.lastCode)
+                    val backoff=if(attempt==1)1000L else 2000L
+                    batches.fail(work,result.lastCode,if(retry)System.currentTimeMillis()+backoff else 0);changed()
+                    if(!retry)break
+                    delay(backoff)
+                }
+            }
+            return result
+        }
+
+        private suspend fun step():ProcessingRun? {
+            currentCoroutineContext().ensureActive()
+            var sources=repo.recentSources(friendId)
+            if(!force){
+                val budget=historyBudget
+                val done=if(rules.adaptiveContext&&budget!=null){
+                    val tokens=sources.sumOf{it.tokens}
+                    if(inCatchUp)!AdaptiveContext.aboveTarget(tokens,budget,sources.size)||sources.size<=1
+                    else !AdaptiveContext.needsSummary(tokens,budget,sources.size)
+                }else if(rules.adaptiveContext)true else sources.size<=rules.recentRounds
+                if(done)return ProcessingRun(true,changed=didChange)
+            }
+            // After an invalidation the withdrawn rounds may leave nothing to summarize: that is a clean no-op.
+            if(sources.isEmpty())return if(restarts>0)ProcessingRun(true,changed=didChange) else ProcessingRun(false,"CAPACITY",didChange)
+            val maxRetirable=if(rules.adaptiveContext)AdaptiveContext.retirableCount(sources.map{it.assistant!=null},allowLastAnswered=forceOne) else Int.MAX_VALUE
+            if(rules.adaptiveContext&&maxRetirable==0){
+                // 只有受保护内容：后台无事可做直接返回；前台物理溢出明确报容量不足，绝不退掉末尾未答组。
+                return if(forceOne)ProcessingRun(false,"CAPACITY",didChange) else ProcessingRun(true,changed=didChange)
+            }
+            var previous=compactOversized(batches.pending(friendId))
+            val cursor=if(previous==null)repo.cursor(friendId) else 0L
+            val planned=if(rules.adaptiveContext)AdaptiveContext.summaryCount(sources.map{it.tokens},historyBudget?:sources.sumOf{it.tokens},maxRetirable)
+                .coerceAtLeast(if(force)1 else 0)else rules.summaryRounds
+            val retireCount=if(rules.adaptiveContext){if(historyBudget==null)1 else planned}
+                else (sources.size-rules.recentRounds).coerceAtLeast(if(force)1 else 0)
+            val covered=sources.take(retireCount).takeWhile{it.source.coveredByCursor(cursor)}
+            if(covered.isNotEmpty()){
+                val result=retireCovered(covered)
+                return result
+            }
+            val credentials=access.memoryCredential()
+            if(credentials==null){
+                val info=previous?.let{status(it.id)}
+                if(previous!=null&&info!=null)failWork(previous,"NO_MEMORY_MODEL")
+                else{batches.recordStandaloneFailure(friendId,"NO_MEMORY_MODEL");changed()}
+                return ProcessingRun(false,"NO_MEMORY_MODEL",didChange)
+            }
+            val usable=repo.read{db->repo.usableMemories(db,friendId).filter{it.category.modern}}
+            val oldInfo=previous?.let{status(it.id)}
+            if(previous!=null&&previous.rulesVersion!=rulesState.second){
+                val stopped=(oldInfo?.first=="FAILED"&&oldInfo.third=="CANCELLED")||batches.paused(friendId)
+                if(!manualRetry&&stopped)return ProcessingRun(false,"MANUAL_RETRY",didChange)
+                val archived=batches.archiveForRuleChange(previous,allowStopped=manualRetry,::taskCurrent)
+                if(archived){didChange=true;changed();return null}
+                if(!manualRetry){
+                    batches.fail(previous,"SOURCE_CHANGED")
+                    batches.recordFailure(previous,"SOURCE_CHANGED","",maxOf(1,oldInfo?.second?:0))
+                    changed()
+                    return ProcessingRun(false,"MANUAL_RETRY",didChange)
+                }
+            }
+            if(!manualRetry&&oldInfo!=null&&((oldInfo.first=="FAILED"&&oldInfo.third!="INTERRUPTED")||oldInfo.second>=MemoryRepairFeedback.MAX_ATTEMPTS)){
+                // Keep the real cause so a blocked chat can say "余额不足" instead of a generic retry hint.
+                return ProcessingRun(false,if(oldInfo.third=="MODEL_PAYMENT")oldInfo.third else "MANUAL_RETRY",didChange)
+            }
+            val waiting=previous
+            if(waiting!=null&&oldInfo?.first=="WAITING"){
+                running.work=waiting
+                val next=repo.read{db->db.rawQuery("SELECT next_retry FROM memory_batches WHERE id=?",arrayOf(waiting.id)).use{if(it.moveToFirst())it.getLong(0) else 0L}}
+                delay((next-System.currentTimeMillis()).coerceIn(0,2000))
+            }
+            sources=previous?.targets?:sources.take(planned).takeWhile{!it.source.coveredByCursor(cursor)}
+            if(sources.isEmpty()){
+                if(previous!=null)recordWorkFailure(previous,"TURN_TOO_LARGE")
+                else{batches.recordStandaloneFailure(friendId,"TURN_TOO_LARGE");changed()}
+                return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
+            }
+            // 自适应新批单批双限：最多 16 轮且原话不超过 6000 token；重试与已覆盖批不受影响。
+            if(rules.adaptiveContext&&previous==null){
+                sources=sources.take(AdaptiveContext.batchPrefixCount(sources.map{it.tokens},sources.size))
+                if(sources.isEmpty())return recordStandalone("TURN_TOO_LARGE")
+            }
+            val plan=planBatch(previous,sources,usable,credentials)
+            if(plan is BatchPlanDone)return plan.run
+            val ready=plan as BatchPlanReady
+            val outcome=runAttempts(ready)
+            if(outcome.busy)return ProcessingRun(false,"BUSY",didChange)
+            val invalidated=outcome.invalidated
+            if(invalidated!=null){
+                batches.invalidate(ready.work,invalidated);changed()
+                Diagnostics.event("memory.batch.invalidated",mapOf("character" to friendId,"batch" to ready.work.id,"reason" to invalidated,"restart" to restarts+1))
+                if(++restarts<=2)return null
+                batches.recordFailure(ready.work,invalidated,"",outcome.tries);changed()
+                return ProcessingRun(false,invalidated,didChange)
+            }
+            if(!outcome.finished){
+                // Not published: the rounds stay in the recent window; the notice names the batch and the reason.
+                if(outcome.lastCode!="CANCELLED"){batches.recordFailure(ready.work,outcome.lastCode,outcome.lastDetail,outcome.tries);changed()}
+                return ProcessingRun(false,outcome.lastCode,didChange)
+            }
+            force=false
+            inCatchUp=true
+            return if(forceOne||singleBatch)ProcessingRun(true,changed=true) else null
+        }
+    }
+
     private suspend fun cancelledSummary(friendId:String,running:Active,error:CancellationException,didChange:Boolean):ProcessingRun {
         if(error is TimeoutCancellationException)guard.timeout(running.ticket)
         Diagnostics.event("memory.batch.cancelled",mapOf("character" to friendId,"batch" to running.work?.id))

@@ -89,6 +89,82 @@ internal val ChatDeleteInk:Color @Composable get() =
     ChatSelectableItem("chat-select-${message.id}",message.searchText,selected,toggle,content)
 }
 
+@Composable internal fun ChatRegenerateDialog(
+    preview:RegenerationPreview,
+    busy:Boolean,
+    dismiss:()->Unit,
+    confirm:(Boolean)->Unit,
+) {
+    var retractMemories by remember(preview.stamp){mutableStateOf(true)}
+    val memories=preview.memories
+    val retractable=memories.count{!it.manual&&!it.locked}
+    androidx.compose.ui.window.Dialog(onDismissRequest={if(!busy)dismiss()},
+        properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+        Surface(Modifier.padding(horizontal=20.dp,vertical=16.dp).widthIn(max=296.dp).fillMaxWidth()
+            .testTag("chat-regenerate-dialog"),
+            shape=RoundedCornerShape(22.dp),color=Paper,
+            border=androidx.compose.foundation.BorderStroke(1.dp,Line),shadowElevation=6.dp){
+            Column(Modifier.padding(start=20.dp,end=20.dp,top=20.dp,bottom=16.dp)){
+                Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState())){
+                    Text("重新生成这条回复？",Modifier.fillMaxWidth(),style=MaterialTheme.typography.titleSmall,
+                        fontWeight=FontWeight.SemiBold,color=Ink,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    Spacer(Modifier.height(8.dp))
+                    Text("将原地重写本轮回复，旧的回复会被替换；原话、图片与表情保留。",Modifier.fillMaxWidth(),
+                        style=MaterialTheme.typography.bodySmall,color=Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    if(memories.isNotEmpty()){
+                        Spacer(Modifier.height(10.dp))
+                        Text("以下记忆来自本轮回复",style=MaterialTheme.typography.bodySmall,color=Muted)
+                        Spacer(Modifier.height(8.dp))
+                        val cardShape=RoundedCornerShape(14.dp)
+                        Column(Modifier.fillMaxWidth().heightIn(max=156.dp).clip(cardShape).background(Chrome)
+                            .border(.5.dp,Line,cardShape).verticalScroll(rememberScrollState()).padding(12.dp),
+                            verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            memories.forEach { memory ->
+                                Row(horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                                    Text("·",color=Muted)
+                                    Column {
+                                        Text(memory.text,color=Ink,style=MaterialTheme.typography.bodyMedium)
+                                        if(memory.manual||memory.locked)Text(
+                                            if(memory.manual&&memory.locked)"人工锁定 · 保留" else if(memory.locked)"锁定 · 保留" else "人工 · 保留",
+                                            color=Muted,style=MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if(retractable>0)Row(Modifier.fillMaxWidth().heightIn(min=42.dp)
+                            .toggleable(retractMemories,enabled=!busy,role=Role.Checkbox){retractMemories=it}
+                            .testTag("chat-regenerate-memory-option"),verticalAlignment=Alignment.CenterVertically){
+                            Checkbox(retractMemories,onCheckedChange=null,enabled=!busy)
+                            Spacer(Modifier.width(9.dp))
+                            Text("同时撤回 $retractable 条相关记忆",color=Ink,style=MaterialTheme.typography.bodyMedium)
+                        }else Text("人工或锁定的记忆会保留，并留待核对。",color=Muted,style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Surface(onClick=dismiss,enabled=!busy,
+                        modifier=Modifier.weight(1f).heightIn(min=42.dp).testTag("chat-regenerate-cancel")
+                            .semantics{role=Role.Button},
+                        shape=RoundedCornerShape(50),color=Chrome,contentColor=Ink){
+                        Box(Modifier.padding(vertical=10.dp),contentAlignment=Alignment.Center){
+                            Text("取消",style=MaterialTheme.typography.bodyMedium,color=Ink)
+                        }
+                    }
+                    Surface(onClick={confirm(retractable>0&&retractMemories)},enabled=!busy,
+                        modifier=Modifier.weight(1f).heightIn(min=42.dp).testTag("chat-regenerate-confirm")
+                            .semantics{role=Role.Button},
+                        shape=RoundedCornerShape(50),color=GreenText.copy(alpha=.12f),contentColor=GreenText){
+                        Box(Modifier.padding(vertical=10.dp),contentAlignment=Alignment.Center){
+                            Text("重新生成",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,color=GreenText)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable internal fun ChatDeleteDialog(plan:ChatDeletion,batch:Boolean,busy:Boolean,dismiss:()->Unit,confirm:(Boolean)->Unit){
     var deleteMemories by remember(plan.stamp){mutableStateOf(true)}
     val deletable=plan.memories.count{!it.manual&&!it.locked}

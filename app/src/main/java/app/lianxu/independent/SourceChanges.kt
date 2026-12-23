@@ -26,6 +26,29 @@ internal data class ChatDeletion(
     val affectedMessageIds:Set<Long> get() = ids + bubbles.mapTo(hashSetOf()){it.id}
 }
 
+internal data class RegenerationPreview(
+    val role:String,
+    val turn:ChatTurn,
+    val assistantMessageId:Long,
+    val assistantBody:String,
+    val assistantLayout:String?,
+    val batchStart:Long,
+    val batchTurnIds:List<String>,
+    val batchUserMessageIds:List<Long>,
+    val researchMessageIds:List<Long>,
+    val followupMessageIds:List<Long>,
+    val memories:List<StoredMemory>,
+    val candidates:List<ProcessingRepository.Candidate>,
+    val sourceRevision:Long,
+    val expectedEpoch:Long,
+    val oldVoiceKeys:List<String>,
+    val stamp:String,
+) {
+    val linkedMessageIds:List<Long> get()=(researchMessageIds+followupMessageIds).distinct()
+    val affectedMessageIds:Set<Long> get()=(linkedMessageIds+listOf(assistantMessageId)).toSet()
+}
+internal data class RegenerationResult(val turn:ChatTurn,val oldMessageIds:Set<Long>,val oldVoiceKeys:List<String>)
+
 /** Preview and confirmation use the same source+affected-memory stamp; cancellation never writes. */
 class SourceChanges(private val repo:ProcessingRepository){
     private fun MemoryEvidence.touches(role:String,ids:Set<Long>) =
@@ -239,6 +262,135 @@ class SourceChanges(private val repo:ProcessingRepository){
             db.update("memory_candidates",ContentValues().apply{put("json",json.toString())},"id=? AND friend_id=?",args)
         }
         invalidated.forEach{memory->invalidate(db,memory,SourceMemoryChoice.KEEP,"$reviewPrefix-${memory.id}")}
+    }
+
+    private data class BatchTurn(val id:String,val userId:Long,val state:String,val sourceRevision:Long)
+
+    private fun regenerationBoundary(db:SQLiteDatabase,role:String,turn:ChatTurn):List<BatchTurn> {
+        // Regeneration requires the durable merged-send boundary saved by this build; old packages never guess it.
+        val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(ReplyDelay.BATCH_PREFIX+turn.id)).use{if(it.moveToFirst())it.getString(0) else null}
+        val start=raw?.trim()?.toLongOrNull()?:throw ProcessingRejected("LEGACY_BATCH_UNKNOWN","旧版记录没有合并连发边界，请重新发送这条原话")
+        rejectUnless(start in 1..turn.userMessageId,"LEGACY_BATCH_UNKNOWN")
+        val rows=db.rawQuery("SELECT id,user_message_id,state,source_revision FROM chat_turns WHERE friend_id=? AND user_message_id>=? AND user_message_id<=? ORDER BY user_message_id",arrayOf(role,start.toString(),turn.userMessageId.toString())).use{c->buildList{while(c.moveToNext())add(BatchTurn(c.getString(0),c.getLong(1),c.getString(2),c.getLong(3)))}}
+        rejectUnless(rows.isNotEmpty()&&rows.first().userId==start&&rows.last().id==turn.id,"SOURCE_CHANGED")
+        for(b in rows){
+            rejectUnless(b.state!="PENDING","MESSAGE_REPLY_PENDING")
+            val msg=db.rawQuery("SELECT m.friend_id,m.mine,COALESCE(s.deleted,0) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.id=?",arrayOf(b.userId.toString())).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),it.getInt(2))else null}?:throw ProcessingRejected("SOURCE_CHANGED")
+            rejectUnless(msg.first==role&&msg.second==1&&msg.third==0,"SOURCE_CHANGED")
+        }
+        return rows
+    }
+
+    private fun regenerationVoiceKeys(db:SQLiteDatabase,role:String,turn:ChatTurn,body:String,layout:String?,researchMessageIds:List<Long>):List<String> {
+        val keys=linkedSetOf<String>()
+        fun addTurn(turnId:String,attempt:Int,text:String,replyLayout:String?){
+            val t=ChatTurn(turnId,role,turn.userMessageId,if(turnId.startsWith("research-"))null else turn.assistantMessageId,TurnState.COMPLETED,attempt,"",null,replyLayout=replyLayout)
+            OrderedChatReply.decode(text,replyLayout)?.forEachIndexed { index,part -> if(part.voice)keys+=OrderedChatReply.audioKey(t,text,index,part) }
+            keys+=ChatVoiceDelivery.key(role,turnId,attempt,text)
+        }
+        addTurn(turn.id,turn.attempt,body,layout)
+        for(messageId in researchMessageIds){
+            val row=db.rawQuery("""SELECT r.id,r.revision,r.attempt,m.body,p.value FROM research_tasks r
+                JOIN messages m ON m.id=r.message_id
+                LEFT JOIN preferences p ON p.key=?||r.id
+                WHERE r.message_id=? AND r.friend_id=? AND r.state='done'""",arrayOf(ResearchDelivery.PREFIX,messageId.toString(),role)).use{
+                if(it.moveToFirst())QuadText(it.getString(0),it.getLong(1),it.getInt(2),it.getString(3),if(it.isNull(4))null else it.getString(4))else null
+            }?:continue
+            val layout=runCatching{org.json.JSONObject(row.extra.orEmpty()).optString("layout").takeIf{it.isNotBlank()}}.getOrNull()
+            addTurn("research-${row.id}",row.attempt,row.body,layout)
+        }
+        return keys.toList()
+    }
+    private data class QuadText(val id:String,val revision:Long,val attempt:Int,val body:String,val extra:String?)
+
+    private fun buildRegenerationPreview(db:SQLiteDatabase,message:Message,expectedEpoch:Long):RegenerationPreview {
+        val role=message.friendId
+        rejectUnless(db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(role)).use{it.moveToFirst()},"STALE_TASK")
+        val latestId=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1",arrayOf(role)).use{if(it.moveToFirst())it.getString(0)else null}?:throw ProcessingRejected("SOURCE_CHANGED")
+        val turn=ChatLedger(repo.store).turnById(db,latestId)?:throw ProcessingRejected("SOURCE_CHANGED")
+        rejectUnless(turn.state==TurnState.COMPLETED&&turn.assistantMessageId!=null,"SOURCE_CHANGED")
+        if(message.mine)rejectUnless(turn.userMessageId==message.id,"STALE_TASK")
+        else rejectUnless(turn.assistantMessageId==message.id,"STALE_TASK")
+        val sourceRevision=db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=?",arrayOf(turn.id)).use{if(it.moveToFirst())it.getLong(0)else throw ProcessingRejected("SOURCE_CHANGED")}
+        val user=db.rawQuery("SELECT m.friend_id,m.mine,m.body,COALESCE(s.deleted,0) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.id=?",arrayOf(turn.userMessageId.toString())).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),it.getInt(3))else null}
+        rejectUnless(user!=null&&user.first==role&&user.second==1&&user.third==0,"SOURCE_CHANGED")
+        val assistantId=requireNotNull(turn.assistantMessageId)
+        val assistant=db.rawQuery("SELECT m.friend_id,m.mine,m.body,COALESCE(s.deleted,0) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.id=?",arrayOf(assistantId.toString())).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),it.getInt(3)) to it.getString(2) else null}
+        rejectUnless(assistant!=null&&assistant.first.first==role&&assistant.first.second==0&&assistant.first.third==0,"SOURCE_CHANGED")
+        val assistantBody=requireNotNull(assistant).second
+        val layout=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(OrderedChatReply.PREFIX+turn.id)).use{if(it.moveToFirst())it.getString(0)else null}
+        if(layout!=null)rejectUnless(OrderedChatReply.decode(assistantBody,layout)!=null,"SOURCE_CHANGED")
+        val cursor=repo.cursor(db,role)
+        val retired=db.rawQuery("SELECT 1 FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?",arrayOf(role,turn.userMessageId.toString(),sourceRevision.toString())).use{it.moveToFirst()}
+        rejectUnless(!retired&&!SourceRef(role,turn.userMessageId,sourceRevision).coveredByCursor(cursor),"SOURCE_RETIRED")
+        rejectUnless(MemoryBatchRepository(repo).reviews(db,role).none{!it.acknowledged},"BATCH_REVIEW_REQUIRED")
+        val batch=regenerationBoundary(db,role,turn)
+        val batchTurnIds=batch.map{it.id}
+        val batchUserIds=batch.map{it.userId}
+        val researchIds=db.rawQuery("SELECT message_id FROM research_tasks WHERE friend_id=? AND turn_id=? AND message_id IS NOT NULL AND message_id<>?",arrayOf(role,turn.id,assistantId.toString())).use{c->buildList{while(c.moveToNext())add(c.getLong(0))}}
+        val followupIds=if(batchUserIds.isEmpty())emptyList() else {
+            val marks=batchUserIds.joinToString(","){"?"}
+            db.rawQuery("SELECT DISTINCT r.message_id FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id WHERE r.role=? AND o.kind='followup' AND o.source_id IN ($marks) AND r.message_id<>?",arrayOf(role)+batchUserIds.map{it.toString()}+assistantId.toString()).use{c->buildList{while(c.moveToNext())add(c.getLong(0))}}
+        }
+        val sourceIds=batchUserIds.toSet()
+        val memories=repo.memories(db,role).filter{it.valid&&it.evidence.any{e->e.touches(role,sourceIds)}}
+        val candidates=repo.candidates(db,role).filter{c->c.proposed.evidence.any{e->e.touches(role,sourceIds)}}
+        val voiceKeys=regenerationVoiceKeys(db,role,turn,assistantBody,layout,researchIds)
+        val stamp=stableDigest(listOf(expectedEpoch.toString(),role,turn.id,turn.userMessageId.toString(),assistantId.toString(),turn.attempt.toString(),sourceRevision.toString(),assistantBody,layout.orEmpty(),batch.joinToString(","){"${it.id}:${it.userId}:${it.state}:${it.sourceRevision}"},researchIds.sorted().joinToString(","),followupIds.sorted().joinToString(","),memories.joinToString("|"){"${it.id}@${it.version}"},candidates.joinToString("|"){it.id},voiceKeys.joinToString("|")).joinToString("\u0000"))
+        return RegenerationPreview(role,turn,assistantId,assistantBody,layout,batch.first().userId,batchTurnIds,batchUserIds,researchIds,followupIds,memories,candidates,sourceRevision,expectedEpoch,voiceKeys,stamp)
+    }
+
+    internal suspend fun previewRegeneration(message:Message):RegenerationPreview=repo.read{db->
+        repo.store.memorySummary.requireEditable(message.friendId)
+        buildRegenerationPreview(db,message,AppMutationGate.dataEpoch())
+    }
+
+    internal suspend fun confirmRegeneration(preview:RegenerationPreview,retractMemories:Boolean,currentConfigId:String,expectedEpoch:Long=preview.expectedEpoch):RegenerationResult=repo.txData{db->
+        rejectUnless(currentConfigId.isNotBlank(),"MISSING_CONFIG")
+        rejectUnless(AppMutationGate.dataEpoch()==expectedEpoch&&expectedEpoch==preview.expectedEpoch,"SOURCE_CHANGED")
+        repo.store.memorySummary.requireEditable(preview.role)
+        val fresh=buildRegenerationPreview(db,Message(preview.turn.assistantMessageId!!,preview.role,"",false,0),preview.expectedEpoch)
+        rejectUnless(fresh.stamp==preview.stamp,"SOURCE_CHANGED")
+        val role=preview.role;val turn=preview.turn;val assistantId=preview.assistantMessageId
+        val affectedIds=setOf(assistantId)+fresh.linkedMessageIds
+        fun softDelete(id:Long){
+            val next=db.rawQuery("SELECT COALESCE(MAX(revision),1) FROM message_state WHERE message_id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getLong(0)else 1L}+1L
+            db.insertWithOnConflict("message_state",null,ContentValues().apply{put("message_id",id);put("revision",next);put("deleted",1)},SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        affectedIds.forEach(::softDelete)
+        for(ids in affectedIds.toList().chunked(400)){
+            val marks=ids.joinToString(","){"?"}
+            db.delete("message_stickers","message_id IN ($marks)",ids.map{it.toString()}.toTypedArray())
+            db.delete("message_reasoning","message_id IN ($marks)",ids.map{it.toString()}.toTypedArray())
+            db.delete("companion_receipts","message_id IN ($marks)",ids.map{it.toString()}.toTypedArray())
+        }
+        val pillAnchors=(fresh.batchUserMessageIds+affectedIds.toList()).distinct()
+        for(ids in pillAnchors.chunked(400))db.delete("chat_memory_pills","friend_id=? AND after_message_id IN (${ids.joinToString(","){"?"}})",arrayOf(role)+ids.map{it.toString()})
+        if(fresh.batchUserMessageIds.isNotEmpty()){
+            val marks=fresh.batchUserMessageIds.joinToString(","){"?"}
+            db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE role=? AND kind='followup' AND source_id IN ($marks) AND state IN ('queued','running')",arrayOf(role)+fresh.batchUserMessageIds.map{it.toString()})
+        }
+        val removedKeys=listOf(OrderedChatReply.PREFIX+turn.id,ChatToolJournal.key(turn.id),ChatLedger.PARTIAL_REASONING_PREFIX+turn.id,ChatLedger.ERROR_PREFIX+turn.id,ChatLedger.ERROR_META_PREFIX+turn.id)
+        removedKeys.chunked(400).forEach{part->db.delete("preferences","key IN (${part.joinToString(","){"?"}})",part.toTypedArray())}
+        (fresh.batchTurnIds+turn.id).distinct().forEach{id->db.delete("preferences","key=?",arrayOf(ReplyAccountingQueue.readsKey(id)))}
+        fresh.candidates.forEach{repo.invalidateCandidate(db,role,it.id)}
+        val choice=if(retractMemories)SourceMemoryChoice.INVALIDATE else SourceMemoryChoice.KEEP
+        fresh.memories.forEach{m->invalidate(db,m,choice,"chat-regenerate-${turn.id}-${fresh.sourceRevision+1}-${m.id}")}
+        (fresh.batchUserMessageIds+affectedIds.toList()).distinct().forEach{id->
+            db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,id.toString()))
+        }
+        val updated=db.update("chat_turns",ContentValues().apply{
+            put("config_id",currentConfigId)
+            putNull("assistant_message_id");put("state",TurnState.PENDING.name);put("attempt",turn.attempt+1)
+            put("source_revision",fresh.sourceRevision+1);putNull("error_code");put("owner_session",ChatLedger.processSession)
+        },"id=? AND friend_id=? AND state='COMPLETED' AND attempt=? AND source_revision=? AND assistant_message_id=?",arrayOf(turn.id,role,turn.attempt.toString(),fresh.sourceRevision.toString(),assistantId.toString()))
+        rejectUnless(updated==1,"SOURCE_CHANGED")
+        db.delete("received_chat_replies","turn_id=?",arrayOf(turn.id))
+        ReplyAccountingQueue.enqueue(db,turn.id)
+        CompanionRepository.bump(db,role,keepAppointments=false,sourceOnly=true)
+        CompanionRepository(repo.store).relationship(db,role)
+        val next=ChatLedger(repo.store).turnById(db,turn.id)?:throw ProcessingRejected("SOURCE_CHANGED")
+        RegenerationResult(next,fresh.affectedMessageIds,fresh.oldVoiceKeys)
     }
 
     internal suspend fun confirmChatDeletion(plan:ChatDeletion,deleteMemories:Boolean):Boolean=repo.txData{db->

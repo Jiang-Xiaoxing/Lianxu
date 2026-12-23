@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.annotation.SuppressLint
 import androidx.compose.foundation.*
 import android.content.Context
 import androidx.compose.foundation.layout.*
@@ -55,6 +56,7 @@ internal object VoiceConnectProbe {
  * 语音服务连接面板：未连接时从列表点「连接」进入，已连接时点「管理」进入同一个面板。
  * 验证中禁用输入与按钮；失败保留已输入的密钥；换密钥失败不影响原来那一条连接。
  */
+@SuppressLint("UseKtx")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun BreezeVoiceConnectSheet(
     account:BreezeVoiceAccount,
@@ -103,7 +105,7 @@ internal object VoiceConnectProbe {
         }
         context.applicationContext
             .getSharedPreferences("breezeblue-roles",Context.MODE_PRIVATE)
-            .edit().remove("account").remove("voices").remove("catalog").putBoolean("ready",false).apply()
+            .edit().remove("account").remove("voices").remove("catalog").remove("speech-fault").putBoolean("ready",false).apply()
         onDismiss()
     }
 

@@ -29,9 +29,14 @@ class QizhiAgentRuntimeTest {
 
     private class FakeSource(private val longResult: String? = null) : QizhiToolSource {
         val calls = mutableListOf<String>()
+        val searchQueries = mutableListOf<String>()
+        val readUrls = mutableListOf<String>()
         var verifyResult = true
         var verifyCalls = 0
         var resetCalls = 0
+        var web = QizhiWebTools()
+        var searchOutcome: suspend (String, String) -> QizhiWebOutcome = { _, _ -> QizhiWebOutcome.Success(emptyList()) }
+        var readOutcome: suspend (String, String) -> QizhiWebOutcome = { _, _ -> QizhiWebOutcome.Success(emptyList()) }
         override fun resetReadSnapshots() { resetCalls++ }
         override suspend fun verifyReadSnapshots(): Boolean { verifyCalls++; return verifyResult }
         override suspend fun readHelpTopic(topicId: String): String {
@@ -50,6 +55,17 @@ class QizhiAgentRuntimeTest {
             calls += "turns:${roleQuery ?: "*"}:$limit"
             return """{"status":"ok","turns":[]}"""
         }
+        override suspend fun webTools(): QizhiWebTools = web
+        override suspend fun webSearch(query: String, revision: String): QizhiWebOutcome {
+            calls += "web_search:$revision"
+            searchQueries += query
+            return searchOutcome(query, revision)
+        }
+        override suspend fun readPublicPage(url: String, revision: String): QizhiWebOutcome {
+            calls += "web_read:$revision"
+            readUrls += url
+            return readOutcome(url, revision)
+        }
     }
 
     private class ScriptedClient(private val answers: MutableList<TextChatResult>) : TextChatClient {
@@ -64,6 +80,12 @@ class QizhiAgentRuntimeTest {
     }
 
     private fun call(name: String, args: String = "{}") = ChatToolCall("call-$name", name, args)
+
+    private fun searchEvidence(url: String, text: String = "公开摘要", title: String = "公开文档") =
+        ResearchEvidence(title, url, ("搜索结果：$text").take(1200), body = text.take(40000), layer = "搜索结果")
+
+    private fun pageEvidence(url: String, text: String = "网页正文内容", title: String = "公开页面") =
+        ResearchEvidence(title, url, ("网页正文：${text.take(1100)}").take(1200), body = text.take(40000), layer = "网页正文")
 
     @Test fun toolLoopKeepsReadOnlyToolsStableConversationAndWhitelistedActions() = runBlocking {
         val client = ScriptedClient(mutableListOf(
@@ -343,6 +365,26 @@ class QizhiAgentRuntimeTest {
         assertTrue(results.none { "工具结果已截断" in it.content })
     }
 
+    @Test fun stageCallbackReportsThinkingCheckingWritingAroundToolBatch() = runBlocking {
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先查状态。", listOf(call("read_health_report"))),
+            TextChatResult.Success("查好了。", emptyList()),
+        ))
+        val stages = mutableListOf<QizhiLiveStage>()
+        val runtime = QizhiAgentRuntime(client, { credential }, FakeSource())
+        val reply = runtime.ask(emptyList(), "状态", QizhiStyle.GENTLE, onStage = { stages += it })
+        assertEquals("查好了。", reply.text)
+        assertEquals(listOf(QizhiLiveStage.THINKING, QizhiLiveStage.CHECKING, QizhiLiveStage.WRITING), stages)
+        assertEquals(listOf("正在查看…", "正在核对记录…", "正在整理回复…"), stages.map { it.label })
+
+        val plainClient = ScriptedClient(mutableListOf(TextChatResult.Success("直接回答。", emptyList())))
+        val plainStages = mutableListOf<QizhiLiveStage>()
+        val plainRuntime = QizhiAgentRuntime(plainClient, { credential }, FakeSource())
+        assertEquals("直接回答。", plainRuntime.ask(emptyList(), "你好", QizhiStyle.CRISP, onStage = { plainStages += it }).text)
+        assertEquals(listOf(QizhiLiveStage.THINKING), plainStages)
+        assertTrue(plainClient.requests.single().omitPayloadLogs)
+    }
+
     @Test fun progressCallbackReportsRunningThenDoneForEachReadOnlyTool() = runBlocking {
         val client = ScriptedClient(mutableListOf(
             TextChatResult.Success("先查一下。", listOf(
@@ -565,5 +607,468 @@ class QizhiAgentRuntimeTest {
         assertEquals(0, reply.modelRequests)
         assertTrue(QizhiAction.OPEN_MODELS in reply.actions)
         assertTrue(client.requests.isEmpty())
+    }
+
+    @Test fun privateTurnsTaintBlocksPublicWebToolsForRestOfAsk() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先核对记录，再试联网。", listOf(
+                call("read_recent_turns", """{"limit":1}"""),
+                call("web_search", """{"query":"公开资料"}"""),
+            )),
+            TextChatResult.Success("已核对。", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(emptyList(), "刚才聊了什么", QizhiStyle.GENTLE)
+        assertEquals("已核对。", reply.text)
+        assertTrue(reply.usedPrivateTurns)
+        assertFalse(reply.failed)
+        assertEquals(2, client.requests.size)
+        val firstTools = client.requests[0].tools.map { toolNameOf(it) }.toSet()
+        assertTrue(firstTools.containsAll(setOf("read_recent_turns", "web_search", "read_public_page")))
+        val secondTools = client.requests[1].tools.map { toolNameOf(it) }.toSet()
+        assertFalse("web_search" in secondTools)
+        assertFalse("read_public_page" in secondTools)
+        assertTrue("read_recent_turns" in secondTools)
+        assertTrue(source.searchQueries.isEmpty())
+        assertTrue(source.readUrls.isEmpty())
+        val toolMessages = client.requests[1].messages.filter { it.role == "tool" }
+        assertTrue(toolMessages.any { it.toolCallId == "call-web_search" && "taint_blocked" in it.content })
+        assertTrue(toolMessages.none { it.toolCallId == "call-web_search" && "公开资料" in it.content })
+    }
+
+    @Test fun publicWebToolsTaintBlockPrivateTurnLookupForRestOfAsk() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+            searchOutcome = { _, _ -> QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/guide"))) }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先搜公开资料，再试本机记录。", listOf(
+                call("web_search", """{"query":"官方文档 用法"}"""),
+                call("read_recent_turns", """{"limit":1}"""),
+            )),
+            TextChatResult.Success("查到了。", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(emptyList(), "官网文档怎么用", QizhiStyle.CRISP)
+        assertEquals("查到了。", reply.text)
+        assertFalse(reply.usedPrivateTurns)
+        assertEquals(listOf("官方文档 用法"), source.searchQueries)
+        assertTrue(source.calls.none { it.startsWith("turns:") })
+        val secondTools = client.requests[1].tools.map { toolNameOf(it) }.toSet()
+        assertFalse("read_recent_turns" in secondTools)
+        assertFalse("web_search" in secondTools)
+        assertTrue("read_public_page" in secondTools)
+        val toolMessages = client.requests[1].messages.filter { it.role == "tool" }
+        assertTrue(toolMessages.any { it.toolCallId == "call-read_recent_turns" && "taint_blocked" in it.content })
+    }
+
+    @Test fun webAvailableHistoryIsSanitizedAndDropsPrivateTurnAssistantsAndPairQuestion() = runBlocking {
+        val history = listOf(
+            QizhiChatMessage.User(1, "SENTINEL_PRIVATE_QUESTION SESSDATA=raw_hist_secret 还有 Bearer raw_bearer_hist"),
+            QizhiChatMessage.Assistant(2, "私密摘录 SENTINEL_PRIVATE_EXCERPT", usedPrivateTurns = true),
+            QizhiChatMessage.User(3, "普通问题"),
+            QizhiChatMessage.Assistant(4, "普通回答 api_key=raw_hist_key SENTINEL_NORMAL"),
+        )
+        val source = FakeSource().apply { web = QizhiWebTools(searchRevision = "rev-search", readRevision = null) }
+        val client = ScriptedClient(mutableListOf(TextChatResult.Success("好了。", emptyList())))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(history, "联网怎么用", QizhiStyle.CRISP)
+        assertEquals("好了。", reply.text)
+        val joined = client.requests.single().messages.joinToString("\n") { it.content }
+        assertFalse("SENTINEL_PRIVATE_EXCERPT" in joined)
+        assertFalse("SENTINEL_PRIVATE_QUESTION" in joined)
+        assertFalse("raw_hist_secret" in joined)
+        assertFalse("raw_bearer_hist" in joined)
+        assertFalse("raw_hist_key" in joined)
+        assertTrue("SENTINEL_NORMAL" in joined)
+        assertTrue("普通问题" in joined)
+        assertTrue("[已脱敏]" in joined)
+
+        val localClient = ScriptedClient(mutableListOf(TextChatResult.Success("好了。", emptyList())))
+        val localRuntime = QizhiAgentRuntime(localClient, { credential }, FakeSource())
+        localRuntime.ask(history, "在吗", QizhiStyle.GENTLE)
+        val localJoined = localClient.requests.single().messages.joinToString("\n") { it.content }
+        assertTrue("SENTINEL_PRIVATE_EXCERPT" in localJoined)
+        assertTrue("SENTINEL_PRIVATE_QUESTION" in localJoined)
+        assertFalse("raw_hist_secret" in localJoined)
+        assertFalse("raw_hist_key" in localJoined)
+    }
+
+    @Test fun revokedWebTargetStopsBeforeNextHopAndDiscardsInFlightTerminalAnswer() = runBlocking {
+        // Revocation immediately after search blocks the next model hop.
+        run {
+            val source = FakeSource().apply {
+                web = QizhiWebTools(searchRevision = "rev-search", readRevision = null)
+                searchOutcome = { _, _ ->
+                    web = QizhiWebTools(searchRevision = "rev-search-2", readRevision = null)
+                    QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/a")))
+                }
+            }
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Success("先查。", listOf(call("web_search", """{"query":"公开文档"}"""))),
+                TextChatResult.Success("SHOULD_NOT_BE_SENT", emptyList()),
+            ))
+            val reply = QizhiAgentRuntime(client, { credential }, source).ask(emptyList(), "查公开文档", QizhiStyle.GENTLE)
+            assertTrue(reply.failed)
+            assertTrue(reply.text.contains("联网工具刚刚关闭") || reply.text.contains("停下了"))
+            assertEquals(listOf(QizhiAction.OPEN_TOOLBOX), reply.actions)
+            assertEquals(1, client.requests.size)
+            assertEquals(1, reply.modelRequests)
+        }
+        // Revocation while the terminal answer is in flight discards that late answer.
+        run {
+            val source = FakeSource().apply {
+                web = QizhiWebTools(searchRevision = "rev-search", readRevision = null)
+                searchOutcome = { _, _ -> QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/a"))) }
+            }
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Success("先查。", listOf(call("web_search", """{"query":"公开文档"}"""))),
+                TextChatResult.Success("LATE_TERMINAL_ANSWER", emptyList()),
+            ))
+            val lateClient = object : TextChatClient {
+                var calls = 0
+                override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
+                    calls++
+                    return if (calls == 1) client.complete(config, key, request)
+                    else {
+                        source.web = QizhiWebTools(searchRevision = "rev-search-2", readRevision = null)
+                        client.complete(config, key, request)
+                    }
+                }
+            }
+            val reply = QizhiAgentRuntime(lateClient, { credential }, source).ask(emptyList(), "查公开文档", QizhiStyle.GENTLE)
+            assertTrue(reply.failed)
+            assertTrue(reply.text.contains("联网工具刚刚关闭") || reply.text.contains("停下了"))
+            assertFalse("LATE_TERMINAL_ANSWER" in reply.text)
+            assertEquals(listOf(QizhiAction.OPEN_TOOLBOX), reply.actions)
+            assertEquals(2, reply.modelRequests)
+        }
+    }
+
+    @Test fun unsafeQueriesAndSensitiveWebUrlsAreBlockedBeforeOutboundCalls() = runBlocking {
+        // Encoded credential query is rejected without calling the search source.
+        run {
+            val source = FakeSource().apply { web = QizhiWebTools(searchRevision = "rev-search", readRevision = null) }
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Success("先查。", listOf(call("web_search", """{"query":"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="}"""))),
+                TextChatResult.Success("完成。", emptyList()),
+            ))
+            val reply = QizhiAgentRuntime(client, { credential }, source).ask(emptyList(), "查一下", QizhiStyle.CRISP)
+            assertEquals("完成。", reply.text)
+            assertTrue(source.searchQueries.isEmpty())
+            assertTrue(client.requests.last().messages.any { it.role == "tool" && "query_blocked" in it.content })
+        }
+        // Sensitive search-result URL is filtered and its result_id cannot be read.
+        run {
+            val source = FakeSource().apply {
+                web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+                searchOutcome = { _, _ ->
+                    QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/leak?SESSDATA=raw_secret")))
+                }
+            }
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Success("先查。", listOf(call("web_search", """{"query":"公开文档"}"""))),
+                TextChatResult.Success("再读。", listOf(call("read_public_page", """{"result_id":"R1"}"""))),
+                TextChatResult.Success("完成。", emptyList()),
+            ))
+            val reply = QizhiAgentRuntime(client, { credential }, source).ask(emptyList(), "查公开文档", QizhiStyle.CRISP)
+            assertEquals("完成。", reply.text)
+            assertTrue(source.readUrls.isEmpty())
+            assertTrue(client.requests.last().messages.any { it.role == "tool" && "url_not_allowed" in it.content })
+            assertFalse("raw_secret" in client.requests.joinToString("\n") { it.messages.joinToString("\n") { m -> m.content } })
+        }
+        // User-pasted sensitive HTTPS link is not accepted as an explicit read target; clean link still works.
+        run {
+            val source = FakeSource().apply {
+                web = QizhiWebTools(searchRevision = null, readRevision = "rev-read")
+                readOutcome = { url, _ -> QizhiWebOutcome.Success(listOf(pageEvidence(url))) }
+            }
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Success("读网页。", listOf(
+                    ChatToolCall("bad", "read_public_page", """{"url":"https://docs.example.com/leak?token=raw_secret"}"""),
+                    ChatToolCall("good", "read_public_page", """{"url":"https://docs.example.com/ok"}"""),
+                )),
+                TextChatResult.Success("完成。", emptyList()),
+            ))
+            val question = "看看 https://docs.example.com/leak?token=raw_secret 和 https://docs.example.com/ok"
+            val reply = QizhiAgentRuntime(client, { credential }, source).ask(emptyList(), question, QizhiStyle.GENTLE)
+            assertEquals("完成。", reply.text)
+            assertEquals(listOf("https://docs.example.com/ok"), source.readUrls)
+            val tools = client.requests.last().messages.filter { it.role == "tool" }
+            assertTrue(tools.any { it.toolCallId == "bad" && "url_not_allowed" in it.content })
+            assertTrue(tools.any { it.toolCallId == "good" && "网页正文" in it.content })
+        }
+    }
+
+    @Test fun readPublicPageAllowsExplicitUserLinkAndShowsOnlyDomainStatus() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(readRevision = "rev-read")
+            readOutcome = { url, _ -> QizhiWebOutcome.Success(listOf(pageEvidence(url, "PAGE_BODY_SENTINEL 详细步骤"))) }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("读一下。", listOf(call("read_public_page", """{"url":"https://docs.example.com/guide/start"}"""))),
+            TextChatResult.Success("读完了。", emptyList()),
+        ))
+        val steps = mutableListOf<List<QizhiLiveStep>>()
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(
+            emptyList(), "看看 https://docs.example.com/guide/start。", QizhiStyle.GENTLE,
+            onProgress = { steps += it },
+        )
+        assertEquals("读完了。", reply.text)
+        assertEquals(listOf("https://docs.example.com/guide/start"), source.readUrls)
+        val toolMessage = client.requests[1].messages.first { it.role == "tool" }
+        assertTrue("PAGE_BODY_SENTINEL" in toolMessage.content)
+        assertTrue(reply.evidence.any { it.title == "已读取网页正文" && it.detail == "来源域名：docs.example.com" })
+        val evidenceText = reply.evidence.joinToString("\n") { "${it.title}|${it.detail}" }
+        assertFalse("/guide/start" in evidenceText)
+        assertFalse("PAGE_BODY_SENTINEL" in evidenceText)
+        val labels = steps.flatten().map { it.label }.distinct()
+        assertTrue(labels.any { it == "读取网页正文 · docs.example.com" })
+        assertTrue(labels.none { "/guide/start" in it || "PAGE_BODY_SENTINEL" in it })
+        assertTrue(client.requests.all { it.omitPayloadLogs })
+    }
+
+    @Test fun readPublicPageRejectsInventedUrlsAndResultIdsButAcceptsSearchResult() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+            searchOutcome = { _, _ ->
+                QizhiWebOutcome.Success(
+                    listOf(
+                        searchEvidence("https://docs.example.com/a", "A 摘要"),
+                        searchEvidence("https://docs.example.com/b", "B 摘要"),
+                    ),
+                )
+            }
+            readOutcome = { url, _ -> QizhiWebOutcome.Success(listOf(pageEvidence(url))) }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先搜索。", listOf(ChatToolCall("call-search", "web_search", """{"query":"官方文档"}"""))),
+            TextChatResult.Success("再读几页。", listOf(
+                ChatToolCall("call-invented", "read_public_page", """{"url":"https://evil.example.com/phish"}"""),
+                ChatToolCall("call-r9", "read_public_page", """{"result_id":"R9"}"""),
+                ChatToolCall("call-r1", "read_public_page", """{"result_id":"R1"}"""),
+            )),
+            TextChatResult.Success("完成。", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(emptyList(), "查官方文档", QizhiStyle.CRISP)
+        assertEquals("完成。", reply.text)
+        assertEquals(listOf("https://docs.example.com/a"), source.readUrls)
+        val toolMessages = client.requests[2].messages.filter { it.role == "tool" }
+        assertTrue(toolMessages.any { it.toolCallId == "call-invented" && "url_not_allowed" in it.content })
+        assertTrue(toolMessages.any { it.toolCallId == "call-r9" && "url_not_allowed" in it.content })
+        assertTrue(toolMessages.any { it.toolCallId == "call-r1" && "\"domain\":\"docs.example.com\"" in it.content })
+        assertTrue(reply.evidence.any { it.title == "已搜索公开资料" && it.detail.contains("docs.example.com") })
+        val evidenceText = reply.evidence.joinToString("\n") { "${it.title}|${it.detail}" }
+        assertFalse("evil.example.com" in evidenceText)
+        assertFalse("/a" in evidenceText)
+    }
+
+    @Test fun readPublicPageAllowsExactSearchResultUrl() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+            searchOutcome = { _, _ ->
+                QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/only", "唯一摘要")))
+            }
+            readOutcome = { url, _ -> QizhiWebOutcome.Success(listOf(pageEvidence(url, "唯一正文"))) }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先搜。", listOf(ChatToolCall("call-search", "web_search", """{"query":"官方文档"}"""))),
+            TextChatResult.Success("读原页。", listOf(
+                ChatToolCall("call-exact", "read_public_page", """{"url":"https://docs.example.com/only"}"""),
+            )),
+            TextChatResult.Success("完成。", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(emptyList(), "查文档", QizhiStyle.GENTLE)
+        assertEquals("完成。", reply.text)
+        assertEquals(listOf("https://docs.example.com/only"), source.readUrls)
+        assertTrue(reply.evidence.any { it.title == "已读取网页正文" && it.detail == "来源域名：docs.example.com" })
+    }
+
+    @Test fun webSearchRejectsRedactionMarkersPathsAndOverlongQueries() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = null)
+            searchOutcome = { _, _ -> QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/a"))) }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("试搜。", listOf(
+                ChatToolCall("q1", "web_search", JSONObject().put("query", "SESSDATA=raw_q_secret").toString()),
+                ChatToolCall("q2", "web_search", JSONObject().put("query", "看 C:\\Users\\alice\\secret.txt").toString()),
+                ChatToolCall("q3", "web_search", JSONObject().put("query", "查".repeat(121)).toString()),
+                ChatToolCall("q4", "web_search", JSONObject().put("query", "合法公开词").toString()),
+            )),
+            TextChatResult.Success("好了。", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(emptyList(), "查一下", QizhiStyle.CRISP)
+        assertEquals("好了。", reply.text)
+        assertEquals(listOf("合法公开词"), source.searchQueries)
+        val toolMessages = client.requests.last().messages.filter { it.role == "tool" }
+        assertEquals(3, toolMessages.count { "query_blocked" in it.content })
+        assertEquals(1, toolMessages.count { "\"result_id\":\"R1\"" in it.content })
+    }
+
+    @Test fun webSearchAndPublicPageReadsEnforcePerAskLimits() = runBlocking {
+        val searchSource = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = null)
+            searchOutcome = { _, _ -> QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/a"))) }
+        }
+        val searchClient = ScriptedClient(mutableListOf(
+            TextChatResult.Success("搜两次。", listOf(
+                ChatToolCall("s1", "web_search", """{"query":"公开一"}"""),
+                ChatToolCall("s2", "web_search", """{"query":"公开二"}"""),
+            )),
+            TextChatResult.Success("搜完。", emptyList()),
+        ))
+        val searchReply = QizhiAgentRuntime(searchClient, { credential }, searchSource).ask(emptyList(), "查资料", QizhiStyle.CRISP)
+        assertEquals("搜完。", searchReply.text)
+        assertEquals(listOf("公开一"), searchSource.searchQueries)
+        assertTrue(searchClient.requests[1].messages.any { it.role == "tool" && "web_search_limit" in it.content })
+
+        val readSource = FakeSource().apply {
+            web = QizhiWebTools(readRevision = "rev-read")
+            readOutcome = { url, _ -> QizhiWebOutcome.Success(listOf(pageEvidence(url))) }
+        }
+        val readClient = ScriptedClient(mutableListOf(
+            TextChatResult.Success("读三页。", listOf(
+                ChatToolCall("p1", "read_public_page", """{"url":"https://a.example.com/1"}"""),
+                ChatToolCall("p2", "read_public_page", """{"url":"https://b.example.com/2"}"""),
+                ChatToolCall("p3", "read_public_page", """{"url":"https://c.example.com/3"}"""),
+            )),
+            TextChatResult.Success("读完。", emptyList()),
+        ))
+        val question = "看看 https://a.example.com/1 https://b.example.com/2 https://c.example.com/3"
+        val readReply = QizhiAgentRuntime(readClient, { credential }, readSource).ask(emptyList(), question, QizhiStyle.GENTLE)
+        assertEquals("读完。", readReply.text)
+        assertEquals(listOf("https://a.example.com/1", "https://b.example.com/2"), readSource.readUrls)
+        assertTrue(readClient.requests[1].messages.any { it.role == "tool" && "web_read_limit" in it.content })
+    }
+
+    @Test fun revokedWebTargetStopsAskImmediatelyWithToolboxAction() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+            searchOutcome = { _, _ -> QizhiWebOutcome.Revoked }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先搜。", listOf(call("web_search", """{"query":"公开资料"}"""))),
+            TextChatResult.Success("SHOULD_NOT_BE_SENT", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(emptyList(), "查公开资料", QizhiStyle.GENTLE)
+        assertTrue(reply.failed)
+        assertTrue(reply.text.contains("停下了"))
+        assertEquals(listOf(QizhiAction.OPEN_TOOLBOX), reply.actions)
+        assertEquals(1, client.requests.size)
+        assertEquals(1, reply.modelRequests)
+        assertTrue(source.searchQueries.isNotEmpty())
+        assertFalse("SHOULD_NOT_BE_SENT" in reply.text)
+    }
+
+    @Test fun webToolsTriggerRelaxedBudgetAndFourRequestCeiling() = runBlocking {
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+            searchOutcome = { _, _ ->
+                QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/a", "汉".repeat(3000))))
+            }
+            readOutcome = { url, _ ->
+                QizhiWebOutcome.Success(listOf(pageEvidence(url, "汉".repeat(5000))))
+            }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先搜索。", listOf(ChatToolCall("call-search", "web_search", """{"query":"官方文档"}"""))),
+            TextChatResult.Success("再读正文并看状态。", listOf(
+                ChatToolCall("call-read", "read_public_page", """{"result_id":"R1"}"""),
+                ChatToolCall("call-health-1", "read_health_report", "{}"),
+            )),
+            TextChatResult.Success("再查一次状态。", listOf(ChatToolCall("call-health-2", "read_health_report", "{}"))),
+            TextChatResult.Success("收尾。", emptyList()),
+            TextChatResult.Success("SHOULD_NOT_REACH_FIFTH", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, source)
+        val reply = runtime.ask(emptyList(), "查官方文档", QizhiStyle.CRISP)
+        assertEquals("收尾。", reply.text)
+        assertEquals(4, client.requests.size)
+        assertEquals(4, reply.toolCalls)
+        assertTrue(reply.toolTokensUsed <= 4500)
+        val toolMessages = client.requests.flatMap { it.messages }.filter { it.role == "tool" }.distinctBy { it.toolCallId }
+        assertEquals(4, toolMessages.size)
+        assertTrue(toolMessages.sumOf { estimateToolTokens(it.content) } <= 4500)
+        assertTrue(toolMessages.any { "超出 4500 token 预算" in it.content })
+        assertTrue(client.requests.all { it.omitPayloadLogs })
+        assertEquals(emptyList<String>(), client.requests.last().tools.map { toolNameOf(it) })
+        val secondTools = client.requests[1].tools.map { toolNameOf(it) }.toSet()
+        assertTrue("read_public_page" in secondTools)
+        assertFalse("web_search" in secondTools)
+        assertFalse("read_recent_turns" in secondTools)
+    }
+
+    @Test fun webAvailabilityAloneKeepsNormalThreeRequestBudgetUntilTriggered() = runBlocking {
+        val source = FakeSource().apply { web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read") }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("查。", listOf(ChatToolCall("h1", "read_health_report", "{}"))),
+            TextChatResult.Success("再查。", listOf(ChatToolCall("h2", "read_health_report", "{}"))),
+            TextChatResult.Success("收尾。", listOf(ChatToolCall("h3", "read_health_report", "{}"))),
+            TextChatResult.Success("SHOULD_NOT_BE_SENT", emptyList()),
+        ))
+        val reply = QizhiAgentRuntime(client, { credential }, source).ask(emptyList(), "查状态", QizhiStyle.CRISP)
+        assertEquals("收尾。", reply.text)
+        assertEquals(3, client.requests.size)
+        assertEquals(3, reply.modelRequests)
+        assertEquals(emptyList<String>(), client.requests.last().tools.map { toolNameOf(it) })
+        assertTrue(reply.toolTokensUsed <= 3000)
+    }
+
+    @Test fun smallContextWebBudgetStillAdaptsBelow4500() = runBlocking {
+        val small = config.copy(id = "small-web", contextTokens = 4096, outputTokens = 4096)
+        val source = FakeSource().apply {
+            web = QizhiWebTools(searchRevision = "rev-search", readRevision = "rev-read")
+            searchOutcome = { _, _ ->
+                QizhiWebOutcome.Success(
+                    (1..5).map { index ->
+                        searchEvidence("https://docs.example.com/$index", "汉".repeat(600), "文档$index")
+                    },
+                )
+            }
+        }
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先搜。", listOf(ChatToolCall("call-search", "web_search", """{"query":"公开"}"""))),
+            TextChatResult.Success("收尾。", emptyList()),
+        ))
+        val runtime = QizhiAgentRuntime(client, { ModelCredential(small, "synthetic-secret-key", "stamp") }, source)
+        val reply = runtime.ask(emptyList(), "查公开资料", QizhiStyle.CRISP)
+        val expectedOutput = minOf(2048, 4096, (4096 / 3).coerceAtLeast(256))
+        val expectedBudget = minOf(4500, (4096 - expectedOutput - 600).coerceAtLeast(300))
+        assertEquals(2131, expectedBudget)
+        assertEquals(expectedOutput, client.requests[0].outputLimit)
+        assertEquals("收尾。", reply.text)
+        assertEquals(2, client.requests.size)
+        val toolMessage = client.requests[1].messages.first { it.role == "tool" }
+        val toolTokens = estimateToolTokens(toolMessage.content)
+        assertEquals(toolTokens, reply.toolTokensUsed)
+        assertTrue(toolTokens <= expectedBudget)
+        assertTrue(toolTokens > 1800)
+        assertTrue("超出 2131 token 预算" in toolMessage.content)
+    }
+
+    @Test fun markdownBoldMarkersAreCleanedWithoutTouchingSingleStarsOrOrnaments() = runBlocking {
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success(
+                "**先看结论**：单星号 *保留*，装饰 ✦ 栖枝 ✦，空 **** 与 ** 空格 ** 保持。\n[actions:open_guide]",
+                emptyList(),
+            ),
+        ))
+        val runtime = QizhiAgentRuntime(client, { credential }, FakeSource())
+        val reply = runtime.ask(emptyList(), "你好", QizhiStyle.GENTLE)
+        assertEquals("先看结论：单星号 *保留*，装饰 ✦ 栖枝 ✦，空 **** 与 ** 空格 ** 保持。", reply.text)
+        assertEquals(listOf(QizhiAction.OPEN_GUIDE), reply.actions)
+        assertEquals("重点内容", QizhiPrompt.cleanBoldMarkers("**重点内容**"))
+        assertEquals("这是 加粗 和 另一处", QizhiPrompt.cleanBoldMarkers("这是 **加粗** 和 **另一处**"))
+        assertEquals("*斜体* 和 2 * 3 与 ✦ 星 ✦", QizhiPrompt.cleanBoldMarkers("*斜体* 和 2 * 3 与 ✦ 星 ✦"))
+        assertEquals("****", QizhiPrompt.cleanBoldMarkers("****"))
     }
 }

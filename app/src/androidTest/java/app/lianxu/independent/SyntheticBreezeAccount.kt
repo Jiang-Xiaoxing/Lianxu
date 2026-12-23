@@ -23,6 +23,7 @@ internal class SyntheticBreezeAccount(
         if (account.accountId() in owners) {
             check(prefs.edit().remove("account").remove("voices").remove("catalog").remove("ready").commit())
         }
+        check(prefs.edit().remove("speech-fault").commit())
         val speech = ModelVault(app, "breezeblue-speech")
         owners.forEach { speech.delete("tts-$it") }
     }

@@ -88,7 +88,8 @@ class ChatMessageMenuUiTest {
         ui.onNodeWithTag("send-message").performClick()
         ui.waitUntil(20000) { vm.messages.any { it.mine && it.text==reply } && !vm.chatSending }
         val sent=vm.messages.single { it.mine && it.text==reply }
-        assertTrue(requests.flatMap { it.messages }.any { it.role=="user" && it.content=="[引用你之前说的话：「$segment」]\n"+reply })
+        assertTrue("userContents=" + requests.flatMap { it.messages }.filter { it.role == "user" }.map { it.content },
+            requests.flatMap { it.messages }.any { it.role=="user" && it.content.endsWith("[引用你之前说的话：「$segment」]\n"+reply) })
         ui.onNodeWithTag("chat-composer-quote").assertDoesNotExist()
         ui.onNodeWithTag("message-quote-${sent.id}").performScrollTo().performClick()
         ui.waitUntil(3000) { ui.onAllNodesWithTag("chat-turn-highlight",true).fetchSemanticsNodes().isNotEmpty() }
@@ -111,7 +112,7 @@ class ChatMessageMenuUiTest {
         runBlocking { vm.processing.store.setPreference(ReplyDelay.KEY, "0") }
         val original=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
         hold(replyId)
-        ui.onNodeWithTag("chat-menu-resend").assertDoesNotExist()
+        val assistantResend=ui.onNodeWithTag("chat-menu-resend").assertIsDisplayed().assertTextEquals("重新生成")
         ui.onNodeWithTag("chat-menu-quote").performClick()
         ui.onNodeWithTag("message-input").performTextInput("正在写的草稿")
         ui.onNodeWithTag("bubble-${original.id}-0",true).performScrollTo().performTouchInput{longClick()}
@@ -124,19 +125,35 @@ class ChatMessageMenuUiTest {
         }
         shot.recycle()
         resend.performClick()
-        ui.waitUntil(20000){!vm.chatSending && vm.messages.count{it.mine&&it.text==original.text}==2}
+        ui.waitUntil(20000){!vm.chatSending && vm.turns.lastOrNull{it.friendId==original.friendId}?.attempt==2}
+        val regenerated=vm.turns.last{it.friendId==original.friendId}
+        assertEquals(TurnState.COMPLETED,regenerated.state)
+        assertEquals(original.id,regenerated.userMessageId)
+        assertEquals(1,vm.messages.count{it.mine&&it.text==original.text})
+        assertEquals(1,vm.messages.count{it.mine&&it.friendId==original.friendId})
+        assertNotEquals(replyId,regenerated.assistantMessageId)
         ui.onNodeWithTag("message-input").assertTextContains("正在写的草稿")
-        ui.onNodeWithTag("chat-composer-quote").assertExists()
-        assertNull(vm.turns.last{it.friendId==original.friendId}.replyQuote)
+        // The quoted assistant bubble was atomically replaced by regeneration, so its stale composer quote is cleared.
+        ui.onNodeWithTag("chat-composer-quote").assertDoesNotExist()
+        assertNull(vm.chatDrafts.getValue("seed-lin").quote.value)
+        assertNull(regenerated.replyQuote)
     }
     @Test fun editedLongMessageShowsResendLengthFeedback(){
         open(false)
         val old=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
+        // Add a later turn so the edited message is an earlier message ("再发一遍"), not the latest "重发".
+        runBlocking {
+            val ledger=ChatLedger(vm.processing.store)
+            val later=ledger.begin("seed-lin","后面的新消息","fixture")
+            assertTrue(ledger.finish(later.id,later.attempt,"后面的回复"))
+        }
+        runBlocking{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){vm.refreshChat()}}
+        ui.waitUntil(10000){vm.messages.any{it.mine && it.text=="后面的新消息"}}
         val edits=SourceChanges(vm.processing)
         runBlocking{edits.confirm(edits.preview(old.friendId,old.id,"user","长".repeat(2001),false))}
         runBlocking{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){vm.refreshChat()}};ui.waitUntil(10000){vm.messages.any{it.id==old.id && it.text.length==2001}}
         ui.onNodeWithTag("bubble-${old.id}-0",true).performScrollTo().performTouchInput{longClick()}
-        ui.onNodeWithTag("chat-menu-resend").performClick()
+        ui.onNodeWithTag("chat-menu-resend").assertTextEquals("再发一遍").performClick()
         ui.onNodeWithText("这条原话超过 2,000 字，请缩短后再重发。").assertIsDisplayed()
     }
     @Test fun lightMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(false)

@@ -31,6 +31,36 @@ class CatalogCapabilitiesTest {
         assertEquals(null,malformed.recommendedApi);assertEquals(setOf<String>(),malformed.efforts);assertNull(malformed.context);assertNull(malformed.output);assertEquals("",malformed.type)
     }
 
+    @Test fun chatReasoningFieldIsWhitelistedParsedAndCodecRoundTrips() {
+        fun raw(value: String) = JSONObject("""{"id":"future-reasoner","api":{"chat-completions":{"compatibility":{"reasoning_field":"$value"}}},"capabilities":{"reasoning":{"effort":["low","high"]}}}""")
+        val entry = requireNotNull(parseModelDirectoryEntry(raw("  Reasoning_Content ")))
+        assertEquals("reasoning_content", entry.reasoningField)
+        assertEquals(setOf("low", "high"), entry.efforts)
+        for (field in listOf("reasoning_details", "reasoning", "thinking_content", "thinking")) {
+            assertEquals(field, requireNotNull(parseModelDirectoryEntry(raw(field))).reasoningField)
+        }
+        for (bad in listOf("arbitrary", "reasoning_effort", "")) {
+            assertNull(requireNotNull(parseModelDirectoryEntry(raw(bad))).reasoningField)
+        }
+        assertNull(requireNotNull(parseModelDirectoryEntry(JSONObject("""{"id":"future-reasoner","api":{"chat-completions":{"compatibility":{"reasoning_field":42}}}}"""))).reasoningField)
+        assertNull(requireNotNull(parseModelDirectoryEntry(JSONObject("""{"id":"future-reasoner","api":{"chat-completions":{"compatibility":{"reasoning_field":null}}}}"""))).reasoningField)
+        assertNull(requireNotNull(parseModelDirectoryEntry(JSONObject("""{"id":"future-reasoner","api":{"messages":{"compatibility":{"reasoning_field":"reasoning_content"}}}}"""))).reasoningField)
+
+        val plain = ModelDirectoryEntry("plain-model", setOf("chat-completions"))
+        val snapshot = ModelCatalogSnapshot(4, listOf(entry, plain))
+        val encoded = ModelCatalogCodec.encode(snapshot)
+        assertTrue(encoded.contains("\"reasoning_field\":\"reasoning_content\""))
+        assertEquals(snapshot, ModelCatalogCodec.decode(encoded))
+        assertFalse(ModelCatalogCodec.encode(ModelCatalogSnapshot(1, listOf(plain))).contains("reasoning_field"))
+        // Legacy snapshots and explicit nulls decode with a null optional field.
+        val legacy = requireNotNull(ModelCatalogCodec.decode("""{"v":1,"version":2,"models":[{"id":"legacy-model","api":["chat-completions"],"efforts":["low","high"]}]}"""))
+        assertNull(legacy.entries.single().reasoningField)
+        val legacyNull = requireNotNull(ModelCatalogCodec.decode("""{"v":1,"version":2,"models":[{"id":"legacy-model","reasoning_field":null}]}"""))
+        assertNull(legacyNull.entries.single().reasoningField)
+        // Values outside the whitelist are rejected rather than persisted.
+        assertNull(ModelCatalogCodec.decode("""{"v":1,"version":2,"models":[{"id":"legacy-model","reasoning_field":"untrusted"}]}"""))
+    }
+
     @Test fun catalogEffortsControlOnlyExplicitlySupportedWireValues() {
         val chatEntry=ModelDirectoryEntry("future-1",setOf("chat-completions"),efforts=setOf("none","low","high"))
         val chat=bound("future-1",entry=chatEntry)

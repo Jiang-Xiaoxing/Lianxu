@@ -21,8 +21,9 @@ internal fun processingMessage(code:String)=when(code){
 /** Names the failed batch (rounds + short id), the reason, the attempts and that its rounds stayed in the recent window. */
 internal fun memoryFailureText(f:MemoryBatchRepository.Failure):String {
     val rounds=if(f.firstRound>0)"第 ${f.firstRound}—${f.lastRound} 轮" else "一批"
+    val named=if(f.batchId.isBlank())"最近一次" else "${rounds}这批（编号 ${f.batchId.removePrefix("batch-").take(8)}）"
     val issues=MemoryRepairFeedback.decode(f.detail).take(2).joinToString("；"){"${it.operation}：${it.detail}"}
-    return "${rounds}这批（编号 ${f.batchId.removePrefix("batch-").take(8)}）总结失败：${MemoryRepairFeedback.reason(f.code)}。已尝试 ${f.attempts} 次，本批没有保存，原话仍留在最近窗口，可在「记忆管理」手动重试。"+(if(issues.isBlank())"" else "具体：$issues")
+    return "${named}总结失败：${MemoryRepairFeedback.reason(f.code)}。已尝试 ${f.attempts} 次，本批没有保存，原话仍留在最近窗口，可在「记忆管理」手动重试。"+(if(issues.isBlank())"" else "具体：$issues")
 }
 internal fun taskDescription(s:ProcessingRepository.TaskStatus)=when(s.state){
     "ARCHIVED"->"导入的历史快照已归档，不恢复旧任务"

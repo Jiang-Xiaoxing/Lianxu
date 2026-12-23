@@ -47,16 +47,17 @@ object CompanionPrompt {
     const val TONE_LABEL="当前性格语气"
     /** Reply rounds drop the tone reference; proactive paths keep it. */
     internal fun replyReferences(values:List<PromptReference>)=values.filterNot{it.label==TONE_LABEL}
-    private const val historyHint="想核对以前聊过的事，可以顺手翻一下聊天记录。"
+    /** 仅在本轮提供翻记忆/翻聊天记录检索工具时保留的条件提示；保持纯正向引导。 */
+    internal const val RECALL_HINT="聊到具体的过往、由来或细节，而手头记忆里一时没看到时，先换不同关键词用翻记忆或翻聊天记录工具查一查，确认后再回应。"
     /** Shared memory wording without tool-specific history browsing hint (used by tool-less background calls). */
     internal const val REMEMBERING_BASE="""聊到你们之间的过去时，记得清楚的就顺着聊，记得模糊的就说个大概；一时没想起具体的事，就按你的性格顺着对方的话自然接。
 有相关回忆就融在聊天里自然带出来。
 {{user}}纠正过你的事，就按{{user}}纠正的来。"""
     /** 前台聊天用的精简记忆说明：与后台 REMEMBERING_BASE 原语义分开，避免改动后台主动联系提示词。 */
-    internal const val FOREGROUND_REMEMBERING_BASE="手头记得的旧事可以自然带进聊天里；一时没想起的事，按你自己的性子接着聊就好。"
-    internal const val REMEMBERING_GUIDANCE="$FOREGROUND_REMEMBERING_BASE\n$historyHint"
+    internal const val FOREGROUND_REMEMBERING_BASE="手头记得的旧事可以自然带进聊天里；聊到以前的事时，先确认清楚再回应。"
+    internal const val REMEMBERING_GUIDANCE="$FOREGROUND_REMEMBERING_BASE\n$RECALL_HINT"
     /** Used when nothing was recalled: never promise memories that are not in the request. */
-    internal const val REMEMBERING_EMPTY="这一轮手头没有想起具体的旧事，直接顺着聊就好。"
+    internal const val REMEMBERING_EMPTY="这一轮手头暂时没有浮现具体的旧事；聊到以前的事时，先确认清楚再回应。"
     /** 首条固定 system 之后连续的程序动态区；历史消息、当前用户与工具循环一律排在其后。 */
     internal fun dynamicInsertIndex(messages:List<WireMessage>):Int {
         var i=1
@@ -200,11 +201,11 @@ object CompanionPrompt {
             append("[记忆使用]\n")
             val memText=expand(REMEMBERING_GUIDANCE,friend,persona)
             append(memText)
-            hintStart=length-historyHint.length
+            hintStart=length-RECALL_HINT.length
             append('\n')
         }
         val head=WireMessage("system",fixed,capabilityRange=capabilityRange,
-            toolInstructions=listOf(ToolInstruction(hintStart,historyHint,setOf("agent_history_read","agent_history_search"))))
+            toolInstructions=listOf(ToolInstruction(hintStart,RECALL_HINT,setOf("agent_recall_search","agent_history_search"))))
         // Informational only (summary trigger reached); it never gates the build.
         val boundary=rounds>=recentLimit
         // Historical messages carry only absolute time anchors derived from their own timestamp:

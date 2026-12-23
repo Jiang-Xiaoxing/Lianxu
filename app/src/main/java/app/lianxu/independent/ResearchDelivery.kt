@@ -170,7 +170,7 @@ internal object ResearchDelivery {
                 Store(app,database).use { fallback ->
                     VoiceFallback.downgradeResearch(fallback,task.id,task.attempt,part.text,key)
                 }
-            }) {
+            }, batchId = "research:${task.id}:${task.attempt}") {
                 val direction = resolveVoiceDirection(account.voiceDirector(task.role), aiTone, aiGuidance)
                 account.synthesize(task.role, RequestedVoiceReply(part.text, target, direction.instructions, direction.guidanceScale), moreVoiceParts = index < last)
             }?.let { newJobs += it }

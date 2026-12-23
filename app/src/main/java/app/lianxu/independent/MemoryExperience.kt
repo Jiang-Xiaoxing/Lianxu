@@ -224,6 +224,7 @@ internal class MemoryNavigation(
     var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var sourceRows by remember(friend.id){mutableStateOf<List<SourceDialogue>?>(null)};var sourceEdit by remember(friend.id){mutableStateOf<SourceDialogue?>(null)};var demote by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var failure by remember(friend.id){mutableStateOf<MemoryBatchRepository.Failure?>(null)}
+    var pendingOpCount by remember(friend.id){mutableIntStateOf(0)}
     LaunchedEffect(friend.id,vm.processingRevision){
         memories=repo.memories(friend.id)
         loaded=true
@@ -231,8 +232,16 @@ internal class MemoryNavigation(
         val batches=MemoryBatchRepository(repo)
         reviews=batches.reviews(friend.id)
         budget=repo.coreBudget(friend.id)
-        failure=batches.failure(friend.id)
-        task=repo.memoryStatus(friend.id)
+        val status=batches.summaryStatus(friend.id)
+        failure=status.failure
+        val pending=status.pending
+        task=when{
+            pending!=null->ProcessingRepository.TaskStatus(pending.state,pending.attempt,pending.error)
+            status.paused->ProcessingRepository.TaskStatus("FAILED",0,"CANCELLED")
+            status.failure!=null->ProcessingRepository.TaskStatus("FAILED",status.failure.attempts,status.failure.code)
+            else->ProcessingRepository.TaskStatus()
+        }
+        pendingOpCount=status.pending?.appliedOpCount?:0
     }
     fun action(block:suspend()->Unit){if(busy)return;busy=true;error="";scope.launch{try{block();vm.refreshProcessing()}catch(e:CancellationException){throw e}catch(e:Exception){error=processingMessage((e as? ProcessingRejected)?.code?:"FORMAT")}finally{busy=false}}}
     fun restoreStackEntry(entry:String){
@@ -400,7 +409,7 @@ internal class MemoryNavigation(
                 onEvidence={evidence=it},
             )
         }else if(shownMode=="manage"){
-            MemoryManageScreen(vm,friend.id,task,summarizing,failure,reviews,budget,busy,error,summaryProgress[friend.id],candidates,
+            MemoryManageScreen(vm,friend.id,task,summarizing,failure,pendingOpCount,reviews,budget,busy,error,summaryProgress[friend.id],candidates,
                 vectorState=vectorState,
                 onVectors={vectorsReturn="manage";mode="vectors"},
                 onRules={vm.openMemoryRules(friend.id,navigation.directMaintenance)},
@@ -1151,7 +1160,7 @@ private fun MemoryBrowsePanel(
 
 @Composable private fun MemoryManageScreen(
     vm: AppState, role: String, task: ProcessingRepository.TaskStatus?, summarizing: Boolean,
-    failure: MemoryBatchRepository.Failure?, reviews: List<MemoryBatchRepository.Review>,
+    failure: MemoryBatchRepository.Failure?, pendingOpCount: Int, reviews: List<MemoryBatchRepository.Review>,
     budget: CoreBudgetState?, busy: Boolean, error: String, progress: MemorySummaryGuard.Progress? = null,
     candidates: List<ProcessingRepository.Candidate>,
     vectorState: VectorBackfillState?,
@@ -1202,6 +1211,7 @@ private fun MemoryBrowsePanel(
         else -> green to greenSoft
     }
     val detail = when {
+        !running && pendingOpCount > 0 && failure != null -> "已保存 $pendingOpCount 项操作，保留原批范围与回执，核对或续跑后补齐"
         !running && task?.state == "FAILED" -> taskDescription(task)
         task?.state == "WAITING" -> taskDescription(task)
         else -> ""
@@ -1236,7 +1246,7 @@ private fun MemoryBrowsePanel(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(if (running) "停止本次总结" else if (retry) "重新总结" else "立即总结记忆",
+                        Text(if (running) "停止本次总结" else if (retry) (if (task?.error == "CANCELLED") "继续总结" else "重新总结") else "立即总结记忆",
                             style = MaterialTheme.typography.bodyMedium, color = ink)
                         Text(if (running) "正在后台整理较早的对话，现在照常聊天不受影响。" else "把最近的聊天整理成长期记忆，随时可停。",
                             style = MaterialTheme.typography.labelSmall, color = muted)

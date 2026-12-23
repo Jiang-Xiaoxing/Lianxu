@@ -39,6 +39,27 @@ class QizhiContentTest {
             tools.map { toolNameOf(it) }.toSet())
     }
 
+    @Test fun promptGuidesControlledWebUseOpenToolboxFallbackAndPlainSpokenFormatting() {
+        val offline = QizhiPrompt.system(QizhiStyle.GENTLE)
+        assertTrue(offline.contains("当前没有开启公开联网工具"))
+        assertTrue(offline.contains("open_toolbox"))
+        assertTrue(offline.contains("自然口语的纯文本排版"))
+        assertFalse(offline.contains("**"))
+        val online = QizhiPrompt.system(QizhiStyle.GENTLE, QizhiWebTools("rev-search", "rev-read"))
+        assertTrue(online.contains("web_search"))
+        assertTrue(online.contains("read_public_page"))
+        assertTrue(online.contains("read_recent_turns"))
+        assertFalse(online.contains("当前没有开启公开联网工具"))
+        assertEquals(
+            setOf("read_help_topic", "read_health_report", "read_recent_diagnostics", "read_recent_turns", "web_search", "read_public_page"),
+            QizhiPrompt.toolDefinitions(webSearch = true, webRead = true, readRecentTurns = true).map { toolNameOf(it) }.toSet(),
+        )
+        assertEquals(
+            setOf("read_help_topic", "read_health_report", "read_recent_diagnostics", "web_search"),
+            QizhiPrompt.toolDefinitions(webSearch = true, webRead = false, readRecentTurns = false).map { toolNameOf(it) }.toSet(),
+        )
+    }
+
     @Test fun actionMarkersStripUnknownIdsAndJsonForms() {
         val (first, actions) = QizhiPrompt.parseActions("先用下面入口。\n[actions:open_models,evil_tool,open_guide]")
         assertEquals("先用下面入口。", first)

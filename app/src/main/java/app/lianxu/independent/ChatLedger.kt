@@ -12,12 +12,17 @@ enum class TurnState { PENDING,COMPLETED,FAILED,CANCELLED,INTERRUPTED,SUPERSEDED
 internal fun ChatTurn.canRetryUnanswered() = assistantMessageId==null &&
     state in setOf(TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED,TurnState.SUPERSEDED)
 
-internal enum class MessageResend { RETRY, SEND_TEXT }
+internal enum class MessageResend { RETRY, REGENERATE, SEND_TEXT }
 internal fun Message.resendAction(latest:ChatTurn?):MessageResend? {
-    if(!mine || deleted)return null
-    if(latest?.userMessageId==id && latest.friendId==friendId){
-        if(latest.state==TurnState.PENDING)return null
-        if(latest.canRetryUnanswered())return MessageResend.RETRY
+    if(deleted)return null
+    val turn=latest?.takeIf{it.friendId==friendId}
+    if(!mine){
+        return MessageResend.REGENERATE.takeIf{turn!=null&&turn.state==TurnState.COMPLETED&&turn.assistantMessageId==id}
+    }
+    if(turn?.userMessageId==id){
+        if(turn.state==TurnState.PENDING)return null
+        if(turn.state==TurnState.COMPLETED)return MessageResend.REGENERATE
+        if(turn.canRetryUnanswered())return MessageResend.RETRY
     }
     return MessageResend.SEND_TEXT.takeIf{text.isNotBlank()}
 }
@@ -45,7 +50,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
               AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id=m.id AND s.deleted=1)
             ORDER BY m.id
         """
-        private val processSession=UUID.randomUUID().toString()
+        internal val processSession=UUID.randomUUID().toString()
         /** The provider's own words for a failed turn (keys already masked). Local only: never backed up or archived. */
         const val ERROR_PREFIX="chat-error:"
         /** Structured failure stage/model metadata kept separate from raw HTTP provider bodies. Local only. */
@@ -61,6 +66,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         }
     }
     private fun read(c:Cursor)=ChatTurn(c.getString(0),c.getString(1),c.getLong(2),if(c.isNull(3))null else c.getLong(3),TurnState.valueOf(c.getString(4)),c.getInt(5),c.getString(6),if(c.isNull(7))null else ChatFailure.valueOf(c.getString(7)))
+    internal fun turnById(db:SQLiteDatabase,id:String)=turn(db,id)
     private fun turn(db:SQLiteDatabase,id:String)=db.rawQuery("SELECT id,friend_id,user_message_id,assistant_message_id,state,attempt,config_id,error_code FROM chat_turns WHERE id=?",arrayOf(id)).use{if(it.moveToFirst())read(it) else null}
     private fun <T> atomic(block:(SQLiteDatabase)->T):T = AppMutationGate.read {val db=store.writableDatabase;db.beginTransaction();try{val value=block(db);db.setTransactionSuccessful();value}finally{db.endTransaction()}}
     // A reload can land inside the turn's own write transaction. Retry a transient lock instead of
@@ -233,8 +239,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         CompanionRepository.bump(db,friendId,keepAppointments=true)
         ReplyAccountingQueue.enqueue(db,id)
         val batchStart=inheritedStart?:messageIds.first()
-        if(images.size>1||inheritedStart!=null)
-            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(ReplyDelay.BATCH_PREFIX+id,batchStart.toString()))
+        // The merged-send boundary is durable for regeneration and only replaced by the next new user input.
+        db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(ReplyDelay.BATCH_PREFIX+id,batchStart.toString()))
         return turn(db,id)!!.copy(replyQuote=readQuote(db,id)) to batchStart
     }
     private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?,sticker:StickerSnapshot?=null,sendOriginal:Boolean=false):ChatTurn =
@@ -309,7 +315,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(sticker!=null) Stickers.attachAssistant(db,current.friendId,message,requireNotNull(position),sticker)
         if(displayReasoning.isNotEmpty())db.insertOrThrow("message_reasoning",null,ContentValues().apply{put("message_id",message);put("display_reasoning",displayReasoning)})
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.COMPLETED.name);put("assistant_message_id",message);putNull("error_code")},"id=?",arrayOf(id))
-        db.delete("preferences","key=?",arrayOf(ReplyDelay.BATCH_PREFIX+id))
+        // Keep the latest turn's ReplyDelay.BATCH_PREFIX until the next new user input overwrites it.
         db.delete("preferences","key=?",arrayOf(PARTIAL_REASONING_PREFIX+id))
         deleteError(db,id);onCompleted(db);true
     }}

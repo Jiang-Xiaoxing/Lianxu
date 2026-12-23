@@ -266,7 +266,7 @@ class QizhiHealthAndroidTest {
         assertEquals("epoch_changed", json.getString("status"))
         assertEquals(0, json.getJSONArray("turns").length())
         assertFalse(json.toString().contains("不应残留的正文哨兵"))
-        assertTrue(moving.verifyReadSnapshots())
+        assertFalse("an epoch move must keep read snapshots invalidated", moving.verifyReadSnapshots())
     }
 
     @Test fun stylePreferenceStaysPrivateAndOutsideBackupAndSqlite(): Unit = runBlocking {

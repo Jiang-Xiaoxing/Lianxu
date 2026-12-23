@@ -471,6 +471,53 @@ class ThinkingFieldsTest {
         assertTrue(validModelMetadata(config("custom", customBase, "m", DEFAULT, """{"store":false}""")))
     }
 
+    @Test fun opencodeGoChatCatalogInheritsTextContinuationAndNewFallbackModels() {
+        fun catalog(mode:ThinkingMode,model:String,efforts:Set<String>?,reasoningField:String?=null,apis:Set<String> = setOf("chat-completions"),recommendedApi:String?=null)=
+            go(mode,model).withCatalog(ModelDirectoryEntry(model,apis,recommendedApi,efforts,reasoningField=reasoningField))
+        val reasoned=catalog(HIGH,"future-go-model",setOf("low","high","max"),"reasoning_content")
+        assertEquals(listOf(DEFAULT,LOW,HIGH,MAX),ThinkingFields.options(reasoned))
+        assertEquals("high",bodyOf(reasoned).getString("reasoning_effort"))
+        assertTrue(ThinkingFields.supportsTextContinuation(reasoned))
+        assertTrue(StructuredResponsePolicy.supportsReasoningContinuation(reasoned))
+        // reasoning_field still enables continuation when the catalog lists no adjustable efforts.
+        val noEffort=catalog(DEFAULT,"future-go-model",emptySet(),"reasoning_content")
+        assertEquals(listOf(DEFAULT),ThinkingFields.options(noEffort))
+        assertTrue(ThinkingFields.supportsTextContinuation(noEffort))
+        // Directory without reasoning_field and outside the Go fallback table keeps continuation off.
+        val plain=catalog(DEFAULT,"future-go-model",setOf("low","high"))
+        assertEquals(listOf(DEFAULT,LOW,HIGH),ThinkingFields.options(plain))
+        assertFalse(ThinkingFields.supportsTextContinuation(plain))
+        // Online Chat Completions entries inherit fallback-table continuation even when efforts are listed.
+        val step5=catalog(HIGH,"step-5",setOf("low","high","max"))
+        assertEquals(listOf(DEFAULT,LOW,HIGH,MAX),ThinkingFields.options(step5))
+        assertEquals("high",bodyOf(step5).getString("reasoning_effort"))
+        assertTrue(ThinkingFields.supportsTextContinuation(step5))
+        // No catalog keeps step-5 on the existing NONE contract.
+        assertEquals(listOf(DEFAULT),ThinkingFields.options(go(HIGH,"step-5")))
+        assertNoThinkingFields(bodyOf(go(HIGH,"step-5")),"step-5")
+        // reasoning_field belongs to Chat Completions only, not Responses/Anthropic routes.
+        val responses=catalog(DEFAULT,"future-go-model",setOf("low","high"),"reasoning_content",
+            setOf("responses","chat-completions"),"responses")
+        assertEquals(listOf(DEFAULT,LOW,HIGH),ThinkingFields.options(responses))
+        assertFalse(ThinkingFields.supportsTextContinuation(responses))
+        // Four new Go Chat models are present in the offline fallback table with the shared effort contract.
+        for(model in listOf("kimi-k3.2-flash","deepseek-v4.1-flash-fast","glm-5.3-fast","kimi-k3.1-pro-fast")){
+            val route=go(DEFAULT,model)
+            assertEquals(model,listOf(DEFAULT,LOW,HIGH,MAX),ThinkingFields.options(route))
+            assertTrue(model,ThinkingFields.supportsTextContinuation(route))
+            for(mode in listOf(LOW,HIGH,MAX)){
+                val body=bodyOf(go(mode,model))
+                assertCommonBody(body,model)
+                assertEquals(mode.key,body.getString("reasoning_effort"))
+                assertFalse(body.has("thinking"))
+            }
+            for(mode in listOf(DEFAULT,OFF,MEDIUM)){
+                assertCommonBody(bodyOf(go(mode,model)),model)
+                assertNoThinkingFields(bodyOf(go(mode,model)),"$model/$mode")
+            }
+        }
+    }
+
     @Test fun dotNestedCustomPairsApplyToChatResponsesAndAnthropicBodies() {
         val chatThinkingRaw = requireNotNull(ThinkingPair("thinking.type", "enabled").encode())
         val chatThinking = bodyOf(config("custom", customBase, "chat-model", DEFAULT, chatThinkingRaw))

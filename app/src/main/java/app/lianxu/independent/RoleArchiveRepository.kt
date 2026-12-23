@@ -9,6 +9,13 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
+/** Locates a replaced assistant snapshot, excluding assistants still owned by other turns. */
+internal fun selectHistoricalAssistantId(candidates:List<JsonObject>,deletedIds:Set<Long>,claimedAssistantIds:Set<Long>,snapshot:String):Long? {
+    val unclaimed=candidates.filter{it["id"].asLong !in claimedAssistantIds}
+    return unclaimed.filter{it["body"].asString==snapshot}.minByOrNull{it["id"].asLong}?.get("id")?.asLong
+        ?:unclaimed.filter{it["id"].asLong in deletedIds}.singleOrNull()?.get("id")?.asLong
+}
+
 /** Selected-role snapshots only. Preview is optimistic; commit rechecks inside one SQLite transaction. */
 internal class RoleArchiveRepository(private val store:Store) {
     internal fun validateForBackup(db:SQLiteDatabase,p:RoleArchive.Package,imageRows:JsonArray=JsonArray())=validate(db,p,imageRows,completeBackup=true)
@@ -197,6 +204,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         require(messages.keys.all{it>0}){"原话编号无效"}
         messages.values.forEach{require(it["mine"].asLong in 0..1&&it["created"].asLong>=0);RoleArchive.text(it,"body",64000,true)}
         val states=records.getValue("message_state").associateBy{it["message_id"].asLong}
+        val deletedIds=states.filterValues{it["deleted"].asLong==1L}.keys
         states.forEach{(m,s)->require(m in messages&&s["revision"].asLong>0&&s["deleted"].asLong in 0..1)}
         val turns=records.getValue("chat_turns").associateBy{it["user_message_id"].asLong};require(turns.size==records.getValue("chat_turns").size)
         val assistants=hashSetOf<Long>()
@@ -232,7 +240,23 @@ internal class RoleArchiveRepository(private val store:Store) {
                     return@forEach
                 }
                 require(e.image==null)
-                val mid=if(e.side=="user")e.source.turnId else t["assistant_message_id"].asLong
+                val currentAssistantId=t["assistant_message_id"].takeUnless{it.isJsonNull}?.asLong
+                val mid=if(e.side=="user")e.source.turnId else {
+                    val current=currentAssistantId?.let{messages[it]}
+                    val currentMatches=current!=null&&current["mine"].asLong==0L&&current["friend_id"].asString==id&&current["created"].asLong==e.sourceAt
+                    if(currentMatches){
+                        // Same assistant message may have been edited in place (partial bubble deletion) on an old version.
+                        if(e.source.version==t["source_revision"].asLong)require(current!!["body"].asString==e.snapshot){"当前来源快照不一致"}
+                        currentAssistantId!!
+                    }else{
+                        // Whole-turn regeneration replaced the assistant id or the turn is incomplete: locate the old assistant snapshot.
+                        // Full backups blank the body of soft-deleted messages, so a unique unclaimed deleted assistant at the
+                        // same created time still proves the old snapshot; ambiguous soft-deleted matches are rejected.
+                        val sameSlot=messages.values.filter{it["mine"].asLong==0L&&it["friend_id"].asString==id&&it["created"].asLong==e.sourceAt}
+                        selectHistoricalAssistantId(sameSlot,deletedIds,assistants,e.snapshot)
+                            ?:error("旧回复证据快照与包内消息不一致")
+                    }
+                }
                 require(e.sourceAt==messages.getValue(mid)["created"].asLong && e.zone==t["source_zone"].asString){"来源时间或时区不一致"}
                 if(e.source.version==t["source_revision"].asLong)require(messages.getValue(mid)["body"].asString==e.snapshot){"当前来源快照不一致"}
             };return m

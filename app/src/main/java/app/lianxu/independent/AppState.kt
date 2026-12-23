@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -66,6 +67,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         synchronized(starMapLock){starMapGen++;starMapDirtyRole=null;starMapJob?.cancel();starMapJob=null;starMapJobRole=null;starMapCache=null}
         val jobs=synchronized(vectorBackfillLock){vectorBackfillJobs.values.toList()}
         jobs.forEach{it.cancel()}
+        qizhiSession.cancelInFlight()
         chatBinding.detach(this);chatDrafts.values.forEach{it.images.value.forEach{it.close()}};super.onCleared()
     }
     internal var imagePickerRole:String?=null
@@ -387,6 +389,26 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val theater=TheaterRepository(processing)
     internal val theaterModel=TheaterModel(theater,modelAccess,diagnosticClient)
     private val roleAssets=RoleAssets(processing)
+    internal val qizhiSession=QizhiSessionState(
+        scope=viewModelScope,
+        store=QizhiSessionStore(application,store,vaultNamespaceKey),
+        runtimeFactory={conversationId->
+            val diagnosticsDirectory=File(application.filesDir,"diagnostics/$vaultNamespaceKey")
+            val source=QizhiReadTools(
+                store=store,
+                repo=processing,
+                diagnosticsDirectory=diagnosticsDirectory,
+                epoch={AppMutationGate.dataEpoch()},
+                health={QizhiHealthCheck.inspect(application,modelVault,store,diagnosticsDirectory)},
+            )
+            QizhiAgentRuntime(
+                client=AppServices.createTextClient(),
+                credential={modelAccess.credential(ModelPurpose.CHAT)},
+                source=source,
+                initialConversationId=conversationId,
+            )
+        },
+    )
     internal var roleAvatars by mutableStateOf(emptyMap<String,ByteArray>());private set
     internal var userAvatar by mutableStateOf<ByteArray?>(null);private set
     internal val companion=CompanionRepository(store){AppServices.companionClock()}
@@ -454,6 +476,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         catch(e:CancellationException){throw e}catch(_:Exception){error="保存视频方式失败，请重试。";done(false)}
     }}
     internal fun companionRead(role:String,id:Long,stillVisible:()->Boolean){viewModelScope.launch{companion.markRead(role,id){page=="chat"&&activeId==role&&stillVisible()};companionReceipts=companion.receipts();companionNotifications.reconcile()}}
+    @android.annotation.SuppressLint("StaticFieldLeak")
     internal var chatHostLifecycle: androidx.lifecycle.Lifecycle? = null
     internal fun isReadingChat(role: String) = page == "chat" && activeId == role &&
         chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) == true
@@ -494,23 +517,25 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             diagnosticChoice++;selectDetailedExport(detailed);savedDiagnosticDetailed=detailed
             restored
         }else backup.commit(plan,confirmed,lease,password=password)
+        if(plan.mode=="REPLACE"&&plan.pack.all)qizhiSession.clearForRestore()
         if(plan.mode=="REPLACE"){
             invalidateAllStarMaps()
             val replaced=if(plan.pack.all)friends.map{it.id}else listOf(requireNotNull(plan.target))
-            replaced.forEach{clearChatDraft(it);runner.cancel(it,"backup_replacement");memory.cancel(it)}
+            replaced.forEach{clearChatDraft(it);runner.cancel(it,"backup_replacement");memory.cancel(it,paused=false)}
         }
         avatarCache.reset();messagePrints=emptyMap();reload();markFailureGuidesSeen(turns);persona=store.persona();refreshUserAvatar();ids
     }}
     internal val memory:MemoryEngine get()=chatBinding.memory
     private val manualMemoryJobs=mutableStateMapOf<String,Job>()
     private data class SummarySnapshot(val rules: MemoryRules, val rounds: Int,
-                                       val failure: MemoryBatchRepository.Failure?, val review: Boolean)
+                                       val failure: MemoryBatchRepository.Failure?, val review: Boolean,
+                                       val paused: Boolean = false, val needsSummary: Boolean = true)
     private var summarySnapshots by mutableStateOf(emptyMap<String, SummarySnapshot>())
 
     internal fun summaryGuard(role: String, summarizing: Boolean, showRunning: Boolean = false): ChatSummaryGuard {
         val snapshot = summarySnapshots[role] ?: return ChatSummaryGuard()
         return ChatSummaryGuard.evaluate(snapshot.rules, snapshot.rounds, snapshot.failure, summarizing,
-            snapshot.review, showRunning || role in manualMemoryJobs)
+            snapshot.review, showRunning || role in manualMemoryJobs, snapshot.paused, snapshot.needsSummary)
     }
 
     internal var maintenanceTarget by mutableStateOf<String?>(null)
@@ -530,7 +555,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun chatNotice(message:String){error=message}
     var processingRevision by mutableIntStateOf(0);private set
     var turns by mutableStateOf(emptyList<ChatTurn>());private set
-    internal fun isReplying(role: String) = role in runner.sending
+    internal fun isReplying(role: String) = runner.isBusy(role)
     internal val chatReplyStarted get()=activeId in runner.replying
     internal fun composerChanged(role:String, paused:Boolean)=runner.composerChanged(role,paused)
     internal fun leaveChat(role:String)=runner.leaveChat(role)
@@ -699,17 +724,33 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val rules = processing.memoryRules().first
         val batches = MemoryBatchRepository(processing)
         val turnCounts = t.groupingBy { it.friendId }.eachCount()
+        val historyBudget: Int? = if (rules.adaptiveContext) try {
+            modelAccess.credential(ModelPurpose.CHAT)?.let { AdaptiveContext.inputLimit(it.config.contextTokens, it.config.outputTokens) }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null } else null
         val summaries = buildMap {
             for (friend in f) {
                 val role = friend.id
-                val failure = batches.failure(role)
+                val status = batches.summaryStatus(role)
+                val failure = status.failure
+                val paused = status.paused
+                val pending = status.pending
                 val review = batches.reviews(role).any { !it.acknowledged }
                 // A role with fewer total turns than its allowance cannot have an overflow.
                 // Avoid materializing the full dialogue and its media on every ordinary reload.
                 val couldOverflow = !rules.adaptiveContext && turnCounts.getOrDefault(role, 0) >
                     rules.recentRounds.toLong() + rules.summaryRounds
-                if (couldOverflow || failure != null || review || role in manualMemoryJobs || role in store.memorySummary.roles.value || memory.catchUpRoles.value[role] == true) {
-                    put(role, SummarySnapshot(rules, processing.recentSourceCount(role), failure, review))
+                val active = role in manualMemoryJobs || role in store.memorySummary.roles.value || memory.catchUpRoles.value[role] == true
+                if (couldOverflow || failure != null || paused || review || pending != null || active) {
+                    val recent = if (rules.adaptiveContext) processing.recentSources(role) else emptyList()
+                    val rounds = if (rules.adaptiveContext) recent.size else processing.recentSourceCount(role)
+                    val needs = if (rules.adaptiveContext) {
+                        AdaptiveContext.needsSummary(
+                            recent.sumOf { it.tokens },
+                            historyBudget ?: AdaptiveContext.CHAT_HISTORY_CAP_TOKENS,
+                            rounds,
+                        )
+                    } else true
+                    put(role, SummarySnapshot(rules, rounds, failure, review, paused, needs))
                 }
             }
         }
@@ -1064,12 +1105,35 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(ChatPhotoDrawerRules.batchProblem(images, sendOriginal)!=null)return false
         return runner.sendImages(activeId,text,images,quote,sendOriginal,onFailed,onPersisted)
     }
+    internal var voiceStopToken by mutableIntStateOf(0);private set
+    internal suspend fun previewRegeneration(message:Message):RegenerationPreview {
+        val role=message.friendId
+        if(role!=activeId||saving||friends.none{it.id==role})throw ProcessingRejected("SOURCE_CHANGED","这轮对话已变化，请重新打开菜单")
+        if(isReplying(role))throw ProcessingRejected("MESSAGE_REPLY_PENDING","正在回复中，请稍后再试")
+        if(role in store.memorySummary.roles.value||memory.catchUpRoles.value[role]==true)throw ProcessingRejected("MEMORY_SUMMARIZING","正在整理记忆，请稍后再重新生成")
+        if(summaryGuard(role,false).sendBlocked)throw ProcessingRejected("SUMMARY_BLOCKED","请先处理上方整理记忆提示")
+        return SourceChanges(processing).previewRegeneration(message)
+    }
+    internal suspend fun confirmRegeneration(preview:RegenerationPreview,retractMemories:Boolean):Boolean {
+        val role=preview.role
+        if(role!=activeId)throw ProcessingRejected("SOURCE_CHANGED","这轮对话已变化，请重新打开菜单")
+        if(isReplying(role)||role in store.memorySummary.roles.value||memory.catchUpRoles.value[role]==true)throw ProcessingRejected("MESSAGE_REPLY_PENDING","正在回复或整理记忆，请稍后再试")
+        if(summaryGuard(role,false).sendBlocked)throw ProcessingRejected("SUMMARY_BLOCKED","请先处理上方整理记忆提示")
+        val accepted=runner.regenerate(preview,retractMemories){ _ ->
+            runCatching{companionNotifications.reconcile()}
+            voiceStopToken++
+        }
+        if(!accepted)throw ProcessingRejected("MESSAGE_REPLY_PENDING","正在回复或整理记忆，请稍后再试")
+        reload()
+        return true
+    }
     fun resendMessage(message:Message):Boolean {
         if(saving || message.friendId!=activeId ||
-            friends.none{it.id==activeId} || activeId in runner.sending || summaryGuard(activeId,false).sendBlocked)return false
+            friends.none{it.id==activeId} || isReplying(activeId) || summaryGuard(activeId,false).sendBlocked)return false
         val latest=turns.lastOrNull{it.friendId==activeId}
         return when(message.resendAction(latest)){
             MessageResend.RETRY -> runner.retry(requireNotNull(latest),allowEmptySuperseded=true)
+            MessageResend.REGENERATE -> false
             MessageResend.SEND_TEXT -> if(message.text.length>2000){error="这条原话超过 2,000 字，请缩短后再重发。";false}else send(message.text)
             null -> false
         }
@@ -1113,7 +1177,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             invalidateStarMap(id)
             backup.deleteRole(plan,true)
             clearChatDraft(id)
-            runner.cancel(id,"role_deleted");memory.cancel(id);manualMemoryJobs[id]?.cancel()
+            runner.cancel(id,"role_deleted");memory.cancel(id,paused=false);manualMemoryJobs[id]?.cancel()
             synchronized(vectorBackfillLock){_vectorBackfillStates.value=_vectorBackfillStates.value-id}
             if(activeId==id){activeId="";page="home"}
             reload()

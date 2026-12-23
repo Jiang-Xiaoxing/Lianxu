@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.app.UiModeManager
 import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.SystemClock
@@ -9,11 +10,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.FixMethodOrder
 import org.junit.Rule
@@ -27,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class QizhiStewardUiTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
-    private val shots get() = File(context.getExternalFilesDir(null), "research-217-shots").apply { mkdirs() }
+    private val shots get() = File(context.getExternalFilesDir(null), "research-218-shots").apply { mkdirs() }
     private val responder = AtomicReference<suspend (TextChatRequest) -> TextChatResult> { TextChatResult.Success("收到") }
     private val requests = CopyOnWriteArrayList<TextChatRequest>()
 
@@ -253,53 +258,76 @@ class QizhiStewardUiTest {
         }
     }
 
-    @Test fun d_stopAndLeaveCancelRequestsAndLateReplyIsDiscarded() {
+    @Test fun d_stopAndNewChatDiscardLateReplyAndNewChatClearsStorage() {
         app()
         openQizhiFromSettings()
         waitTag("qizhi-home-ready")
-        val late = CompletableDeferred<Unit>()
-        responder.set {
-            try {
-                late.await()
-                TextChatResult.Success("LATE_REPLY_SENTINEL")
-            } catch (_: CancellationException) {
-                TextChatResult.Success("LATE_REPLY_SENTINEL")
-            }
-        }
-        ui.onNodeWithTag("qizhi-input").performTextInput("停止测试")
+        val sessionStore = QizhiSessionStore(context, vm.processing.store, fixture.namespace)
+        responder.set { TextChatResult.Success("第一轮已经完成。") }
+        ui.onNodeWithTag("qizhi-input").performTextInput("先记住这一轮")
         ui.onNodeWithTag("qizhi-send").performClick()
-        waitTag("qizhi-stop")
-        ui.onNodeWithTag("qizhi-stop").performClick()
-        late.complete(Unit)
-        SystemClock.sleep(500)
-        ui.waitForIdle()
-        assertTrue(ui.onAllNodesWithText("LATE_REPLY_SENTINEL", substring = true).fetchSemanticsNodes().isEmpty())
-        waitTag("qizhi-send")
-        assertTrue(ui.onAllNodesWithTag("qizhi-replying").fetchSemanticsNodes().isEmpty())
-        assertTrue(ui.onAllNodesWithTag("qizhi-live-capsule").fetchSemanticsNodes().isEmpty())
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithText("第一轮已经完成。", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitUntil(10000) { runBlocking { sessionStore.load()?.messages?.size == 2 } }
 
-        val gate = CompletableDeferred<Unit>()
+        val late = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()
         responder.set {
             try {
-                gate.await()
+                late.await()
                 TextChatResult.Success("LATE_REPLY_SENTINEL")
             } catch (_: CancellationException) {
                 cancelled.complete(Unit)
                 TextChatResult.Success("LATE_REPLY_SENTINEL")
             }
         }
-        ui.onNodeWithTag("qizhi-input").performTextInput("离开页面测试")
+        ui.onNodeWithTag("qizhi-input").performTextInput("停止测试")
         ui.onNodeWithTag("qizhi-send").performClick()
         waitTag("qizhi-stop")
-        ui.runOnIdle { vm.back() }
-        ui.waitUntil(10000) { vm.page != "qizhi-steward" }
+        waitTag("qizhi-typing-bubble")
+        ui.onNodeWithTag("qizhi-stop").performClick()
+        late.complete(Unit)
         ui.waitUntil(5000) { cancelled.isCompleted }
-        gate.complete(Unit)
-        SystemClock.sleep(300)
-        ui.runOnIdle { vm.open("qizhi-steward") }
-        waitTag("qizhi-home-ready")
+        SystemClock.sleep(500)
+        ui.waitForIdle()
         assertTrue(ui.onAllNodesWithText("LATE_REPLY_SENTINEL", substring = true).fetchSemanticsNodes().isEmpty())
+        waitTag("qizhi-send")
+        assertTrue(ui.onAllNodesWithTag("qizhi-typing-bubble").fetchSemanticsNodes().isEmpty())
+        assertTrue(ui.onAllNodesWithTag("qizhi-live-capsule").fetchSemanticsNodes().isEmpty())
+        val afterStop = runBlocking { sessionStore.load() }
+        assertNotNull(afterStop)
+        assertEquals(2, afterStop!!.messages.size)
+        val sessionFile = QizhiSessionStore.fileIn(
+            context.noBackupFilesDir, vm.processing.store.databaseFileName, fixture.namespace,
+        )
+        assertFalse(sessionFile.readText(Charsets.UTF_8).contains("LATE_REPLY_SENTINEL"))
+
+        val gate = CompletableDeferred<Unit>()
+        val newChatCancelled = CompletableDeferred<Unit>()
+        responder.set {
+            try {
+                gate.await()
+                TextChatResult.Success("LATE_REPLY_SENTINEL")
+            } catch (_: CancellationException) {
+                newChatCancelled.complete(Unit)
+                TextChatResult.Success("LATE_REPLY_SENTINEL")
+            }
+        }
+        ui.onNodeWithTag("qizhi-input").performTextInput("新对话测试")
+        ui.onNodeWithTag("qizhi-send").performClick()
+        waitTag("qizhi-stop")
+        ui.onNodeWithTag("qizhi-new-chat").performClick()
+        waitTag("qizhi-home-ready")
+        gate.complete(Unit)
+        ui.waitUntil(5000) { newChatCancelled.isCompleted }
+        SystemClock.sleep(400)
+        ui.waitForIdle()
+        assertTrue(ui.onAllNodesWithText("LATE_REPLY_SENTINEL", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(vm.qizhiSession.messages.isEmpty())
+        assertFalse(vm.qizhiSession.busy)
+        ui.waitUntil(10000) { !sessionFile.exists() }
+        assertNull(runBlocking { sessionStore.load() })
     }
 
     @Test fun e_collapsedLiveCapsuleFadesShortlyAfterCompletion() {
@@ -322,5 +350,142 @@ class QizhiStewardUiTest {
         gate.complete(Unit)
         waitTag("qizhi-receipt-2")
         waitGone("qizhi-live-capsule", 6000)
+    }
+
+    @Test fun f_typingBubbleImmediateFeedbackPageSwitchKeepAlivePersistenceAndNewChat() {
+        app()
+        openQizhiFromSettings()
+        waitTag("qizhi-home-ready")
+        val sessionStore = QizhiSessionStore(context, vm.processing.store, fixture.namespace)
+        val firstGate = CompletableDeferred<Unit>()
+        val finalGate = CompletableDeferred<Unit>()
+        responder.set {
+            if (requests.size == 1) {
+                firstGate.await()
+                TextChatResult.Success("先查一下。", listOf(ChatToolCall("health-f", "read_health_report", "{}")))
+            } else {
+                finalGate.await()
+                TextChatResult.Success("切页回来也能看到完整回复。\n[actions:open_guide]", emptyList())
+            }
+        }
+        ui.onNodeWithTag("qizhi-input").performTextInput("帮我看看本机状态")
+        ui.onNodeWithTag("qizhi-send").performClick()
+        waitTag("qizhi-typing-bubble")
+        ui.onNodeWithTag("qizhi-typing-label", useUnmergedTree = true).assertTextEquals("正在查看…")
+        ui.onNodeWithTag("qizhi-user-bubble-1").assertIsDisplayed()
+        assertTrue(ui.onAllNodesWithTag("qizhi-live-capsule").fetchSemanticsNodes().isEmpty())
+
+        firstGate.complete(Unit)
+        ui.waitUntil(10000) { requests.size >= 2 }
+        ui.waitUntil(5000) {
+            runCatching {
+                ui.onNodeWithTag("qizhi-typing-label", useUnmergedTree = true).assertTextEquals("正在整理回复…")
+                true
+            }.getOrDefault(false)
+        }
+
+        ui.onNodeWithTag("qizhi-back").performClick()
+        ui.waitUntil(10000) { vm.page != "qizhi-steward" }
+        waitTag("settings-home", 10000)
+        SystemClock.sleep(300)
+        assertTrue("in-app page switch must not cancel the in-flight ask", vm.qizhiSession.busy)
+        finalGate.complete(Unit)
+        ui.waitUntil(10000) { !vm.qizhiSession.busy && vm.qizhiSession.messages.size == 2 }
+        ui.waitUntil(10000) { runBlocking { sessionStore.load()?.messages?.size == 2 } }
+
+        ui.onNodeWithTag("settings-qizhi-steward").performScrollTo().assertIsDisplayed().performClick()
+        ui.waitUntil(10000) { vm.page == "qizhi-steward" }
+        waitTag("qizhi-receipt-2")
+        ui.onNodeWithText("切页回来也能看到完整回复。", substring = true).assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-action-open_guide").assertExists()
+        ui.onNodeWithTag("qizhi-receipt-2").performClick()
+        waitTag("qizhi-evidence-sheet")
+        ui.onNodeWithTag("qizhi-evidence-0").assertExists()
+        ui.onNodeWithContentDescription("关闭核对记录").performClick()
+        waitGone("qizhi-evidence-sheet", 8000)
+
+        val persisted = runBlocking { sessionStore.load() }
+        assertNotNull(persisted)
+        assertEquals(2, persisted!!.messages.size)
+        val persistedAssistant = persisted.messages[1] as QizhiChatMessage.Assistant
+        assertTrue(persistedAssistant.evidence.isEmpty())
+        assertEquals(listOf(QizhiAction.OPEN_GUIDE), persistedAssistant.actions)
+
+        ui.activityRule.scenario.recreate()
+        ui.waitUntil(15000) { vm.ready }
+        waitTag("qizhi-receipt-2", 15000)
+        ui.onNodeWithText("切页回来也能看到完整回复。", substring = true).assertIsDisplayed()
+
+        val coldScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val cold = QizhiSessionState(
+                scope = coldScope,
+                store = QizhiSessionStore(context, vm.processing.store, fixture.namespace),
+                runtimeFactory = { error("cold load only") },
+            )
+            cold.ensureLoaded()
+            ui.waitUntil(10000) { cold.messages.size == 2 }
+            val coldAssistant = cold.messages[1] as QizhiChatMessage.Assistant
+            assertEquals("切页回来也能看到完整回复。", coldAssistant.text)
+            assertTrue(coldAssistant.evidence.isEmpty())
+            assertEquals(listOf(QizhiAction.OPEN_GUIDE), coldAssistant.actions)
+        } finally {
+            coldScope.cancel()
+        }
+
+        ui.onNodeWithTag("qizhi-new-chat").performClick()
+        waitTag("qizhi-home-ready")
+        ui.waitUntil(10000) { vm.qizhiSession.messages.isEmpty() && !vm.qizhiSession.busy }
+        val sessionFile = QizhiSessionStore.fileIn(
+            context.noBackupFilesDir, vm.processing.store.databaseFileName, fixture.namespace,
+        )
+        ui.waitUntil(10000) { !sessionFile.exists() }
+        ui.waitUntil(10000) { runBlocking { sessionStore.load() == null } }
+    }
+
+    @Test fun g_typingBubbleLightAndDarkScreenshotsSurviveThemeReconfiguration() {
+        val manager = context.getSystemService(UiModeManager::class.java)
+        val initialNight = context.resources.configuration.isNightModeActive
+        var gate: CompletableDeferred<Unit>? = null
+        var appStarted = false
+        try {
+            manager.setApplicationNightMode(UiModeManager.MODE_NIGHT_NO)
+            app()
+            appStarted = true
+            ui.waitUntil(20000) { !context.resources.configuration.isNightModeActive }
+            openQizhiFromSettings()
+            waitTag("qizhi-home-ready")
+            val finishGate = CompletableDeferred<Unit>()
+            gate = finishGate
+            responder.set {
+                finishGate.await()
+                TextChatResult.Success("截图用回复")
+            }
+            ui.onNodeWithTag("qizhi-input").performTextInput("栖枝即时反馈")
+            ui.onNodeWithTag("qizhi-send").performClick()
+            waitTag("qizhi-typing-bubble")
+            ui.onNodeWithTag("qizhi-typing-label", useUnmergedTree = true).assertTextEquals("正在查看…")
+            shot("qizhi-typing-light")
+
+            manager.setApplicationNightMode(UiModeManager.MODE_NIGHT_YES)
+            ui.waitUntil(20000) { context.resources.configuration.isNightModeActive }
+            ui.waitUntil(15000) { vm.ready && vm.page == "qizhi-steward" }
+            waitTag("qizhi-typing-bubble", 15000)
+            ui.onNodeWithTag("qizhi-typing-label", useUnmergedTree = true).assertTextEquals("正在查看…")
+            shot("qizhi-typing-dark")
+
+            finishGate.complete(Unit)
+            ui.waitUntil(15000) { !vm.qizhiSession.busy && vm.qizhiSession.messages.size == 2 }
+            ui.onNodeWithText("截图用回复", substring = true).assertExists()
+        } finally {
+            runCatching { gate?.complete(Unit) }
+            if (appStarted) runCatching { ui.waitUntil(10000) { !vm.qizhiSession.busy } }
+            manager.setApplicationNightMode(
+                if (initialNight) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO,
+            )
+            if (appStarted) runCatching {
+                ui.waitUntil(20000) { context.resources.configuration.isNightModeActive == initialNight }
+            }
+        }
     }
 }

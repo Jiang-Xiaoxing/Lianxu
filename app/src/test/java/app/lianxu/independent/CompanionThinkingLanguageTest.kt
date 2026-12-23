@@ -88,7 +88,7 @@ class CompanionThinkingLanguageTest {
             assertFalse(language.contains('【'));assertFalse(language.contains('】'))
             val memory=CompanionPrompt.REMEMBERING_GUIDANCE
             assertEquals(!remembered,request.messages.drop(1).any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
-            assertTrue(memory.contains("想核对以前聊过的事，可以顺手翻一下聊天记录。"))
+            assertTrue(memory.contains(CompanionPrompt.RECALL_HINT))
             assertTrue(memory.contains("手头记得的旧事可以自然带进聊天里"));assertFalse(memory.contains("agent_"))
             assertTrue(header.contains(memory.replace("{{user}}","旅人")))
             val tool=mapOf<String,Any>("type" to "function","function" to mapOf("name" to "agent_memory_update"))
@@ -96,6 +96,10 @@ class CompanionThinkingLanguageTest {
             val expected=header.replace(CompanionPrompt.NO_MEMORY_TOOLS,"本次仅提供记忆写入工具，不能调用记忆回查工具；记下之前仍要核对来源和版本，并遵守保护要求。")
                 .removeSuffix("\n").removeSuffix(request.messages.first().toolInstructions.single().text)+"\n"
             assertEquals(expected,sent.messages.first().content)
+            assertFalse(sent.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+            val recallTool=mapOf<String,Any>("type" to "function","function" to mapOf("name" to "agent_recall_search"))
+            val recallSent=CompanionPrompt.forSend(request,listOf(recallTool))
+            assertTrue(recallSent.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
             assertEquals(CompanionPrompt.DEFAULT_THINKING_BODY.replace("{{user}}","旅人"),thinkingBody(sent))
         }
     }

@@ -827,7 +827,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 val quiet=QuietHours.read(db);val zone=java.time.ZoneId.systemDefault()
                 val due=if(quiet.contains(d.nextAt,zone))quiet.nextMorning(d.nextAt,zone) else d.nextAt
                 db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE role=? AND kind='followup' AND state IN ('queued','running')",arrayOf(o.role))
-                ContactSchedule.add(db,o.role,"followup",due,"接着上次的话聊聊")
+                ContactSchedule.add(db,o.role,"followup",due,"接着上次的话聊聊",sourceId=o.source.takeIf{it>0},sourceRevision=o.revision)
             }
         }
         message
