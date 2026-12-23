@@ -22,6 +22,7 @@ class Store(context: Context, name: String = AppServices.databaseName) :
         }
     }
     init {ImageDisk.cacheDirectory=context.applicationContext.cacheDir}
+    internal val databaseFileName=name
     internal val applicationContext=context.applicationContext
     internal val memorySummary=MemorySummaryGuard.forDatabase(context.getDatabasePath(name).canonicalPath)
     /**

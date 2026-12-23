@@ -434,7 +434,7 @@ internal object QizhiRedaction {
         return out.toString()
     }
 
-    fun excerpt(raw: String, limit: Int = 400): String {
+    fun sanitize(raw: String): String {
         var text = raw.replace("\r\n", "\n").replace('\r', '\n')
         text = redactKeyValues(text, headerKey, header = true)
         text = redactKeyValues(text, assignedKey, header = false)
@@ -442,6 +442,11 @@ internal object QizhiRedaction {
         text = bearer.replace(text) { "${it.groupValues[1]} [已脱敏]" }
         text = token.replace(text, "[已脱敏]")
         text = path.replace(text, "[路径已省略]")
+        return text
+    }
+
+    fun excerpt(raw: String, limit: Int = 400): String {
+        val text = sanitize(raw)
         return if (text.length > limit) text.take(limit - 1) + "…" else text
     }
 }

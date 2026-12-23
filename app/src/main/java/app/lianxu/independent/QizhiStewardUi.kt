@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -374,10 +375,13 @@ internal fun QizhiChatList(
     onEvidence: (QizhiChatMessage.Assistant) -> Unit,
     topClearance: Dp = 0.dp,
     modifier: Modifier = Modifier,
+    liveStage: QizhiLiveStage = QizhiLiveStage.THINKING,
+    reducedMotion: Boolean = false,
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, busy) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(messages.lastOrNull()?.key, busy, liveStage) {
+        val lastIndex = messages.lastIndex + if (busy) 1 else 0
+        if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
     }
     LazyColumn(
         modifier.fillMaxSize().testTag("qizhi-chat-active"),
@@ -390,6 +394,67 @@ internal fun QizhiChatList(
                 is QizhiChatMessage.User -> QizhiUserBubble(message)
                 is QizhiChatMessage.Assistant -> QizhiAssistantBubble(message, onAction, onEvidence)
             }
+        }
+        if (busy) {
+            item(key = "qizhi-typing-indicator") {
+                QizhiTypingBubble(stageText = liveStage.label, reduced = reducedMotion)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun QizhiTypingBubble(stageText: String, reduced: Boolean = false) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
+        QizhiAvatar(34.dp)
+        Spacer(Modifier.width(8.dp))
+        Row(
+            Modifier.widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
+                .background(Paper)
+                .testTag("qizhi-typing-bubble")
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            QizhiTypingDots(reduced)
+            Spacer(Modifier.width(9.dp))
+            Text(
+                stageText,
+                Modifier.testTag("qizhi-typing-label"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Ink,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QizhiTypingDots(reduced: Boolean) {
+    val alphas = if (reduced) {
+        listOf(.52f, .52f, .52f)
+    } else {
+        val transition = rememberInfiniteTransition(label = "栖枝输入呼吸")
+        listOf(0, 180, 360).mapIndexed { index, delayMillis ->
+            transition.animateFloat(
+                initialValue = .3f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(760, easing = CubicBezierEasing(.4f, 0f, .2f, 1f)),
+                    repeatMode = RepeatMode.Reverse,
+                    initialStartOffset = StartOffset(delayMillis),
+                ),
+                label = "圆点${index + 1}",
+            ).value
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        alphas.forEachIndexed { index, alpha ->
+            Box(
+                Modifier.size(6.dp).clip(CircleShape)
+                    .background(ResearchPine.copy(alpha = alpha))
+                    .testTag("qizhi-typing-dot-$index"),
+            )
         }
     }
 }

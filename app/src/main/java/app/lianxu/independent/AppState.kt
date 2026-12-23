@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -66,6 +67,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         synchronized(starMapLock){starMapGen++;starMapDirtyRole=null;starMapJob?.cancel();starMapJob=null;starMapJobRole=null;starMapCache=null}
         val jobs=synchronized(vectorBackfillLock){vectorBackfillJobs.values.toList()}
         jobs.forEach{it.cancel()}
+        qizhiSession.cancelInFlight()
         chatBinding.detach(this);chatDrafts.values.forEach{it.images.value.forEach{it.close()}};super.onCleared()
     }
     internal var imagePickerRole:String?=null
@@ -387,6 +389,26 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val theater=TheaterRepository(processing)
     internal val theaterModel=TheaterModel(theater,modelAccess,diagnosticClient)
     private val roleAssets=RoleAssets(processing)
+    internal val qizhiSession=QizhiSessionState(
+        scope=viewModelScope,
+        store=QizhiSessionStore(application,store,vaultNamespaceKey),
+        runtimeFactory={conversationId->
+            val diagnosticsDirectory=File(application.filesDir,"diagnostics/$vaultNamespaceKey")
+            val source=QizhiReadTools(
+                store=store,
+                repo=processing,
+                diagnosticsDirectory=diagnosticsDirectory,
+                epoch={AppMutationGate.dataEpoch()},
+                health={QizhiHealthCheck.inspect(application,modelVault,store,diagnosticsDirectory)},
+            )
+            QizhiAgentRuntime(
+                client=AppServices.createTextClient(),
+                credential={modelAccess.credential(ModelPurpose.CHAT)},
+                source=source,
+                initialConversationId=conversationId,
+            )
+        },
+    )
     internal var roleAvatars by mutableStateOf(emptyMap<String,ByteArray>());private set
     internal var userAvatar by mutableStateOf<ByteArray?>(null);private set
     internal val companion=CompanionRepository(store){AppServices.companionClock()}
@@ -494,6 +516,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             diagnosticChoice++;selectDetailedExport(detailed);savedDiagnosticDetailed=detailed
             restored
         }else backup.commit(plan,confirmed,lease,password=password)
+        if(plan.mode=="REPLACE"&&plan.pack.all)qizhiSession.clearForRestore()
         if(plan.mode=="REPLACE"){
             invalidateAllStarMaps()
             val replaced=if(plan.pack.all)friends.map{it.id}else listOf(requireNotNull(plan.target))

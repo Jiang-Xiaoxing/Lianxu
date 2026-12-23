@@ -343,6 +343,26 @@ class QizhiAgentRuntimeTest {
         assertTrue(results.none { "工具结果已截断" in it.content })
     }
 
+    @Test fun stageCallbackReportsThinkingCheckingWritingAroundToolBatch() = runBlocking {
+        val client = ScriptedClient(mutableListOf(
+            TextChatResult.Success("先查状态。", listOf(call("read_health_report"))),
+            TextChatResult.Success("查好了。", emptyList()),
+        ))
+        val stages = mutableListOf<QizhiLiveStage>()
+        val runtime = QizhiAgentRuntime(client, { credential }, FakeSource())
+        val reply = runtime.ask(emptyList(), "状态", QizhiStyle.GENTLE, onStage = { stages += it })
+        assertEquals("查好了。", reply.text)
+        assertEquals(listOf(QizhiLiveStage.THINKING, QizhiLiveStage.CHECKING, QizhiLiveStage.WRITING), stages)
+        assertEquals(listOf("正在查看…", "正在核对记录…", "正在整理回复…"), stages.map { it.label })
+
+        val plainClient = ScriptedClient(mutableListOf(TextChatResult.Success("直接回答。", emptyList())))
+        val plainStages = mutableListOf<QizhiLiveStage>()
+        val plainRuntime = QizhiAgentRuntime(plainClient, { credential }, FakeSource())
+        assertEquals("直接回答。", plainRuntime.ask(emptyList(), "你好", QizhiStyle.CRISP, onStage = { plainStages += it }).text)
+        assertEquals(listOf(QizhiLiveStage.THINKING), plainStages)
+        assertTrue(plainClient.requests.single().omitPayloadLogs)
+    }
+
     @Test fun progressCallbackReportsRunningThenDoneForEachReadOnlyTool() = runBlocking {
         val client = ScriptedClient(mutableListOf(
             TextChatResult.Success("先查一下。", listOf(

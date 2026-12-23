@@ -6,6 +6,13 @@ import java.util.UUID
 
 internal data class QizhiLiveStep(val label: String, val done: Boolean = false)
 
+/** Coarse live stages shown by the composer bubble while a single ask is in flight. */
+internal enum class QizhiLiveStage(val label: String) {
+    THINKING("正在查看…"),
+    CHECKING("正在核对记录…"),
+    WRITING("正在整理回复…"),
+}
+
 /** Conservative token estimate for tool JSON: 4 ASCII characters or 1 non-ASCII character per token. */
 internal fun estimateToolTokens(text: String): Int {
     if (text.isEmpty()) return 0
@@ -33,8 +40,9 @@ internal class QizhiAgentRuntime(
     private val maxRequests: Int = 3,
     private val maxToolCalls: Int = 4,
     private val toolTokenBudget: Int = 3000,
+    initialConversationId: String = UUID.randomUUID().toString(),
 ) {
-    var conversationId: String = UUID.randomUUID().toString()
+    var conversationId: String = initialConversationId
         private set
 
     fun newConversation() {
@@ -45,6 +53,7 @@ internal class QizhiAgentRuntime(
         history: List<QizhiChatMessage>,
         question: String,
         style: QizhiStyle,
+        onStage: (QizhiLiveStage) -> Unit = {},
         onProgress: (List<QizhiLiveStep>) -> Unit = {},
     ): QizhiReply {
         val trace = mutableListOf<QizhiEvidenceEntry>()
@@ -116,6 +125,7 @@ internal class QizhiAgentRuntime(
                 allowUnknownToolResults = true,
             )
             requests++
+            onStage(if (requests == 1) QizhiLiveStage.THINKING else QizhiLiveStage.WRITING)
             val result = try {
                 client.complete(cred.config, cred.key, request)
             } catch (e: CancellationException) {
@@ -162,6 +172,7 @@ internal class QizhiAgentRuntime(
                 continuation = success.continuation,
             )
             val batch = success.toolCalls
+            onStage(QizhiLiveStage.CHECKING)
             var executed = 0
             var halted = false
             batch.forEachIndexed { index, call ->

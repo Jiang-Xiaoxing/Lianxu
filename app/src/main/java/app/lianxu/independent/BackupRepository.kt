@@ -376,6 +376,9 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             if (plan.mode=="REPLACE" && pack.all) OnDemandBrowser.closeAll()
             else replaced.forEach(OnDemandBrowser::closeRole)
             finishRestoreStep { Stickers.collect(store) }
+            if (plan.mode=="REPLACE" && pack.all) finishRestoreStep {
+                QizhiSessionStore.clearForNamespace(store.applicationContext, store.databaseFileName, vault.statusNamespace)
+            }
             replaced.forEach{id->
                 finishRestoreStep { ChatReplyNotifications.cancelForRole(store.applicationContext,id) }
                 finishRestoreStep { BreezeVoiceAccount(store.applicationContext).clearRole(id) }

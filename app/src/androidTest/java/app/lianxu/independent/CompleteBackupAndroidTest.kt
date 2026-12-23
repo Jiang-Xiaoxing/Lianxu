@@ -19,7 +19,7 @@ class CompleteBackupAndroidTest {
         return Fixture(s,p,v,BackupRepository(s,v),name).also{fixtures+=it}
     }
     @Before fun setup()=runBlocking{f=fixture();f.store.add(listOf(Friend("a","合成甲","成年角色甲","原人设"),Friend("b","合成乙","另一角色")),false);seed()}
-    @After fun cleanup(){fixtures.forEach{x->x.vault.list().forEach{x.vault.delete(it.id)};x.store.close();context.deleteDatabase("${x.name}.db");java.io.File(context.noBackupFilesDir,x.name).deleteRecursively()}}
+    @After fun cleanup(){fixtures.forEach{x->x.vault.list().forEach{x.vault.delete(it.id)};x.store.close();context.deleteDatabase("${x.name}.db");java.io.File(context.noBackupFilesDir,x.name).deleteRecursively();QizhiSessionStore.clearForNamespace(context,"${x.name}.db",x.name)}}
     @Test fun theaterSwitchAndMemoryRoundTripWithoutOpenScenes():Unit=runBlocking{
         val theater=TheaterRepository(f.repo)
         theater.finish(theater.save("a",TheaterSettings()),"我们合写了灯塔番外")
@@ -606,6 +606,41 @@ class CompleteBackupAndroidTest {
         val lease=ChatAttemptLease();lease.cancel();assertTrue(runCatching{f.backup.commit(plan,true,lease,password=pw())}.isFailure)
         assertTrue(runCatching{f.backup.commit(plan,true,checkpoint={error("synthetic transaction interruption")},password=pw())}.isFailure)
         assertEquals(friends,f.store.friends());assertEquals(before,f.vault.stamp());assertEquals("synthetic-key-original",f.vault.secret("service"))
+    }
+    @Test fun fullReplaceClearsOnlyQizhiSessionAndKeepsBackupExportClean()=runBlocking{
+        val target=fixture()
+        val seed=QizhiStoredSession("conv-old",3,listOf(
+            QizhiChatMessage.User(1,"合成旧栖枝问题"),
+            QizhiChatMessage.Assistant(2,"合成旧栖枝回答",actions=listOf(QizhiAction.OPEN_GUIDE)),
+        ))
+        val targetSession=QizhiSessionStore(context,target.store,target.name)
+        targetSession.save(seed)
+        assertNotNull(targetSession.load())
+        val sourceSession=QizhiSessionStore(context,f.store,f.name)
+        sourceSession.save(seed)
+        val exported=f.backup.export(null,false).use{export->
+            assertFalse(export.root.toString().contains("合成旧栖枝问题"))
+            assertTrue(export.files.keys.none{"qizhi-session" in it})
+            pack(export)
+        }
+        val roleAPackage=pack(f.backup.export("a"))
+        val addedId=target.backup.commit(target.backup.preview(roleAPackage,"ADD")).single()
+        assertNotNull("add import must keep the steward session",targetSession.load())
+        val singlePlan=target.backup.preview(roleAPackage,"REPLACE",addedId)
+        target.backup.commit(singlePlan,true)
+        assertNotNull("single role replacement must keep the steward session",targetSession.load())
+        val cancelledLease=ChatAttemptLease();cancelledLease.cancel()
+        assertTrue(runCatching{target.backup.commit(target.backup.preview(exported,"REPLACE"),true,cancelledLease)}.isFailure)
+        assertNotNull("failed full restore must keep the steward session",targetSession.load())
+        val generationBefore=target.store.preference(target.vault.generationKey,"")
+        target.backup.commit(target.backup.preview(exported,"REPLACE"),true)
+        assertTrue(target.store.preference(target.vault.generationKey,"")!=generationBefore)
+        assertFalse(QizhiSessionStore.fileIn(context.noBackupFilesDir,target.store.databaseFileName,target.name).exists())
+        assertNull(targetSession.load())
+        target.backup.export(null,false).use{export->
+            assertFalse(export.root.toString().contains("合成旧栖枝问题"))
+            assertTrue(export.files.keys.none{"qizhi-session" in it})
+        }
     }
     @Test fun fullReplaceKeepsEpochWhenSqliteRejectsPublication()=runBlocking {
         val plan=f.backup.preview(pack(f.backup.export(null,false)),"REPLACE")

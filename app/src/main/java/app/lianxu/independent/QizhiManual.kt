@@ -111,6 +111,7 @@ internal object QizhiManual {
                 QizhiManualSection("覆盖安装", "保持原应用直接覆盖安装，不要先卸载；当前数据库为 SQLite v28，直接升级无须重装。"),
                 QizhiManualSection("诊断", "基础导出只含受限白名单字段；详细诊断包含原文，请只在需要排查且确认隐私后再开启或导出。"),
                 QizhiManualSection("栖枝摘要", "「复制排查摘要」只含配置数量、开关、计数与错误码，不含 API 密钥、SESSDATA、聊天正文或记忆原文。"),
+                QizhiManualSection("栖枝记录", "栖枝的答疑记录会单独保存在本机私有区域，不进角色列表与备份，点右上角「新对话」随时清空。"),
             ),
         ),
         QizhiManualTopic(
