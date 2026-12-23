@@ -29,6 +29,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,9 +66,18 @@ class MainActivity:ComponentActivity(){
     override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);notificationIntent=consumeNotification(intent)}
 }
 @Composable fun Lianxu(vm:AppState=viewModel()){
-    var encounter by rememberSaveable(stateSaver=FirstEncounterSaver){mutableStateOf(FirstEncounterState())}
+    val context=LocalContext.current
+    val qizhiPrefs=remember(context){QizhiPreferences(context)}
     var creationDraft by rememberSaveable(stateSaver=RoleCreationDraftSaver){mutableStateOf(RoleCreationDraft())}
     var creationConfigOpen by rememberSaveable{mutableStateOf(false)}
+    var guideCreated by rememberSaveable{mutableStateOf(false)}
+    var updateOverlay by remember{mutableStateOf(false)}
+    var updateChecked by remember{mutableStateOf(false)}
+    var spotlightSeen by remember{mutableStateOf(qizhiPrefs.spotlightSeen())}
+    var spotlightStep by rememberSaveable{mutableIntStateOf(0)}
+    var tab2Rect by remember{mutableStateOf<Rect?>(null)}
+    var qizhiRowRect by remember{mutableStateOf<Rect?>(null)}
+    var spotlightRevealTick by remember{mutableIntStateOf(0)}
     fun updateCreation(value:RoleCreationDraft){
         val changed=value.creationId!=creationDraft.creationId||value.text!=creationDraft.text
         if(changed)vm.creationPolisher.cancel()
@@ -75,9 +88,8 @@ class MainActivity:ComponentActivity(){
             1 -> "contacts"; 2 -> "settings"; 3 -> "profile"; else -> "home"
         })
     }
-    val encounterHome=encounter.shouldShow(vm.ready,vm.friends.isNotEmpty(),vm.page)
-    val guidedCreate=vm.page=="create"&&encounter.destination==FirstEncounterDestination.CREATE
-    val warmPage=encounterHome||guidedCreate
+    val guidedCreate=vm.page=="create-guide"
+    val warmPage=guidedCreate
     val activity=LocalActivity.current as? ComponentActivity
     if(warmPage && activity!=null){
         DisposableEffect(activity.window){
@@ -87,11 +99,29 @@ class MainActivity:ComponentActivity(){
             onDispose { activity.enableEdgeToEdge() }
         }
     }
-    LaunchedEffect(vm.page){if(vm.page=="home"){encounter=encounter.returned();creationConfigOpen=false}}
-    LaunchedEffect(vm.page,vm.friends.isNotEmpty()){
-        if(vm.page=="chat"&&vm.friends.isNotEmpty()&&encounter.destination==FirstEncounterDestination.CREATE){creationDraft=RoleCreationDraft();encounter=encounter.returned()}
+    LaunchedEffect(vm.page){if(vm.page=="home"){creationConfigOpen=false}}
+    LaunchedEffect(vm.page,vm.friends.size){
+        if(vm.page=="chat"&&guideCreated){creationDraft=RoleCreationDraft();guideCreated=false;creationConfigOpen=false}
     }
-    if(vm.ready) LocalUpdateNotice(vm)
+    fun markSpotlightSeen(){
+        qizhiPrefs.saveSpotlightSeen(true)
+        if(!spotlightSeen)spotlightSeen=true
+        if(spotlightStep!=0)spotlightStep=0
+        if(spotlightRevealTick!=0)spotlightRevealTick=0
+    }
+    LaunchedEffect(vm.ready,vm.startupFailed,vm.page,updateOverlay,updateChecked,spotlightSeen){
+        if(vm.ready&&!vm.startupFailed&&vm.page=="home"&&!spotlightSeen&&updateChecked&&!updateOverlay&&spotlightStep==0){
+            spotlightStep=1
+        }
+    }
+    LaunchedEffect(vm.page){
+        if(vm.page=="qizhi-steward"&&!spotlightSeen){
+            qizhiPrefs.saveSpotlightSeen(true)
+            spotlightSeen=true
+            spotlightStep=0
+            spotlightRevealTick=0
+        }
+    }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val chatState=rememberSaveableStateHolder()
     var rememberedChatIds by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
@@ -121,65 +151,80 @@ class MainActivity:ComponentActivity(){
         onDispose{lifecycle.removeObserver(observer);record(false)}
     }
     BackHandler(vm.page!="home"&&!guidedCreate){vm.back()}
+    BackHandler(enabled = spotlightStep != 0 && vm.page=="home" && !updateOverlay){markSpotlightSeen()}
     val notice:@Composable ()->Unit={
         if(vm.startupFailed)Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
             Text(vm.error,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
             SoftTextButton(onClick=vm::retryStartup){Text("重试")}
         }else if(vm.error.isNotEmpty())Text(vm.error,Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
     }
-    CompositionLocalProvider(LocalRoleAvatars provides vm.roleAvatars){Surface(Modifier.fillMaxSize(),color=if(warmPage)FirstEncounterPaper else Chrome){Column(if(warmPage) Modifier else Modifier.safeDrawingPadding().imePadding()){
-        if(!warmPage)notice()
-        if(!vm.ready){if(!vm.startupFailed)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}}
-        else if(encounterHome)FirstEncounterDoor(encounter,{encounter=it},notice=notice,onChoose={target->
-            val choice=encounter.choose(target);encounter=choice.state
-            choice.navigateTo?.let{vm.open(it.page)}
-        })
-        else SoftPage(vm.page to vm.activeId,{from,to->if(vm.goingBack || to.first=="home")-1 else if(from.first==to.first)0 else 1}){route->
-            if(route.second!=vm.activeId && route.first!="home")return@SoftPage
-            when(route.first){
-            "home"->Home(vm)
-            "chat"->chatState.SaveableStateProvider("chat-${vm.chatSlot(vm.activeId)}"){Chat(vm)}
-            "theater"->if(vm.page=="theater")key(route.second){TheaterScreen(vm)}
-            "keepsake"->KeepsakeBookScreen(vm)
-            "role-keepsake"->key(route.second){KeepsakeBookScreen(vm, route.second)}
-            "detail"->Detail(vm)
-            "role-card"->key(route.second){RoleCardScreen(vm)}
-            "role-prompts"->RolePromptsScreen(vm)
-            "role-learning","role-relationship"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
-            "processing-role"->key(route.second){MemoryHubScreen(vm, route.second)}
-            "role-companion"->CompanionSettingsScreen(vm)
-            "toolbox"->ToolboxScreen(vm)
-            "role-voice"->BreezeRoleSettings(vm)
-            "toolbox-stickers"->StickerLibrary(vm)
-            "toolbox-network"->NetworkPage(vm)
-            "toolbox-plugin"->ExternalToolPage(vm,route.second)
-            "toolbox-image"->ToolboxImageScreen(vm)
-            "toolbox-video"->ToolboxVideoScreen(vm)
-            "toolbox-theater"->ToolboxTheaterScreen(vm)
-            "toolbox-memory"->ToolboxMemoryScreen(vm)
-            "toolbox-contact"->ToolboxContactScreen(vm)
-            "create"->if(guidedCreate)RoleCreationGuide(creationDraft,{updateCreation(it)},vm.busy,saved=vm.savedCreationId==creationDraft.creationId,
-                notice=notice,polisher=vm.creationPolisher,onConfigure={vm.creationPolisher.cancel();creationConfigOpen=true;vm.open("models")},
-                onExit={vm.back()},onCreate={draft->vm.createCompanion(draft.name,draft.definition,draft.expression,draft.opening,draft.extra,draft.relationship,draft.creationId)})else Create(vm)
-            "role-archive"->RoleArchiveScreen(vm)
-            "search"->RoleSearch(vm)
-            "search-detail"->GeneratedRoleDetail(vm)
-            "models"->ModelConfigScreen(initialTab=if(vm.modelsVectorReturnPending) 1 else if(vm.voiceGuideNotice!=null) 2 else 0,voiceGuideNotice=vm.voiceGuideNotice,
-                onBack={if(creationConfigOpen){creationConfigOpen=false;vm.open("create")}else vm.back()},
-                saveForPurpose=if(creationConfigOpen)ModelPurpose.CHAT else null,
-                initialEditConfigId=if(creationConfigOpen)null else vm.modelsTargetConfigId,
-                initialPurpose=if(creationConfigOpen)null else vm.modelsTargetPurpose,
-                returnToChatOnDone=!creationConfigOpen && !vm.modelsReturnChatId.isNullOrBlank(),
-                onInitialHandled={vm.clearModelsTarget()},
-            )
-            "models-purposes"->ModelConfigScreen(onBack={vm.back()},startAtPurposes=true)
-            "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
-            "settings-memory"->MemoryRulesScreen(vm)
-            "settings-info"->DataAndVersion({vm.back()})
-            "settings-updates"->UpdatesScreen({vm.back()})
+    CompositionLocalProvider(LocalRoleAvatars provides vm.roleAvatars){
+        Box(Modifier.fillMaxSize()){
+            Surface(Modifier.fillMaxSize(),color=if(warmPage)FirstEncounterPaper else Chrome){Column(if(warmPage) Modifier else Modifier.safeDrawingPadding().imePadding()){
+                if(!warmPage)notice()
+                if(!vm.ready){if(!vm.startupFailed)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}}
+                else SoftPage(vm.page to vm.activeId,{from,to->if(vm.goingBack || to.first=="home")-1 else if(from.first==to.first)0 else 1}){route->
+                    if(route.second!=vm.activeId && route.first!="home")return@SoftPage
+                    when(route.first){
+                    "home"->Home(vm,onTabRect={index,rect->if(index==2)tab2Rect=rect},onQizhiRowRect={qizhiRowRect=it},revealQizhiRowKey=spotlightRevealTick)
+                    "chat"->chatState.SaveableStateProvider("chat-${vm.chatSlot(vm.activeId)}"){Chat(vm)}
+                    "theater"->if(vm.page=="theater")key(route.second){TheaterScreen(vm)}
+                    "keepsake"->KeepsakeBookScreen(vm)
+                    "role-keepsake"->key(route.second){KeepsakeBookScreen(vm, route.second)}
+                    "detail"->Detail(vm)
+                    "role-card"->key(route.second){RoleCardScreen(vm)}
+                    "role-prompts"->RolePromptsScreen(vm)
+                    "role-learning","role-relationship"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
+                    "processing-role"->key(route.second){MemoryHubScreen(vm, route.second)}
+                    "role-companion"->CompanionSettingsScreen(vm)
+                    "toolbox"->ToolboxScreen(vm)
+                    "role-voice"->BreezeRoleSettings(vm)
+                    "toolbox-stickers"->StickerLibrary(vm)
+                    "toolbox-network"->NetworkPage(vm)
+                    "toolbox-plugin"->ExternalToolPage(vm,route.second)
+                    "toolbox-image"->ToolboxImageScreen(vm)
+                    "toolbox-video"->ToolboxVideoScreen(vm)
+                    "toolbox-theater"->ToolboxTheaterScreen(vm)
+                    "toolbox-memory"->ToolboxMemoryScreen(vm)
+                    "toolbox-contact"->ToolboxContactScreen(vm)
+                    "create-guide"->RoleCreationGuide(creationDraft,{updateCreation(it)},vm.busy,saved=vm.savedCreationId==creationDraft.creationId,
+                        notice=notice,polisher=vm.creationPolisher,onConfigure={vm.creationPolisher.cancel();creationConfigOpen=true;vm.open("models")},
+                        onExit={vm.back()},onCreate={draft->guideCreated=true;vm.createCompanion(draft.name,draft.definition,draft.expression,draft.opening,draft.extra,draft.relationship,draft.creationId)})
+                    "create"->Create(vm)
+                    "role-archive"->RoleArchiveScreen(vm)
+                    "search"->RoleSearch(vm)
+                    "search-detail"->GeneratedRoleDetail(vm)
+                    "models"->ModelConfigScreen(initialTab=if(vm.modelsVectorReturnPending) 1 else if(vm.voiceGuideNotice!=null) 2 else 0,voiceGuideNotice=vm.voiceGuideNotice,
+                        onBack={if(creationConfigOpen){creationConfigOpen=false;vm.open("create-guide")}else vm.back()},
+                        saveForPurpose=if(creationConfigOpen)ModelPurpose.CHAT else null,
+                        initialEditConfigId=if(creationConfigOpen)null else vm.modelsTargetConfigId,
+                        initialPurpose=if(creationConfigOpen)null else vm.modelsTargetPurpose,
+                        returnToChatOnDone=!creationConfigOpen && !vm.modelsReturnChatId.isNullOrBlank(),
+                        onInitialHandled={vm.clearModelsTarget()},
+                    )
+                    "models-purposes"->ModelConfigScreen(onBack={vm.back()},startAtPurposes=true)
+                    "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
+                    "settings-memory"->MemoryRulesScreen(vm)
+                    "settings-info"->DataAndVersion({vm.back()})
+                    "settings-updates"->UpdatesScreen({vm.back()})
+                    "qizhi-steward"->QizhiStewardScreen(vm)
+                    }
+                }
+            }}
+            if(vm.ready) LocalUpdateNotice(vm,onOverlayChange={updateOverlay=it},onChecked={updateChecked=true})
+            if(spotlightStep!=0 && vm.ready && !vm.startupFailed && vm.page=="home" && !updateOverlay){
+                QizhiSpotlightOverlay(
+                    step=spotlightStep,
+                    tabRect=tab2Rect,
+                    rowRect=qizhiRowRect,
+                    onGoStep2={spotlightStep=2;spotlightRevealTick++;vm.tab=2},
+                    onOpenQizhi={markSpotlightSeen();vm.open("qizhi-steward")},
+                    onDone={markSpotlightSeen()},
+                    onSkip={markSpotlightSeen()},
+                )
             }
         }
-    }}}
+    }
 }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun AddRoleSheet(close:()->Unit,search:()->Unit,create:()->Unit) {
@@ -207,7 +252,7 @@ class MainActivity:ComponentActivity(){
     }
 }
 
-@Composable private fun Home(vm:AppState){
+@Composable private fun Home(vm:AppState,onTabRect:(Int,Rect)->Unit={_,_->},onQizhiRowRect:(Rect)->Unit={},revealQizhiRowKey:Int=0){
     var menu by remember{mutableStateOf(false)}
     var removal by remember{mutableStateOf<BackupRepository.RoleDeletion?>(null)}
     var removing by remember{mutableStateOf(false)}
@@ -259,7 +304,7 @@ class MainActivity:ComponentActivity(){
         Box(Modifier.weight(1f).background(Paper)){SoftPage(vm.tab){tab->when(tab){
             0->LazyColumn(Modifier.fillMaxSize().testTag("chat-list")){
                 item{SectionLabel("最近对话",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp))}
-                if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-chat"){vm.open("create")}}
+                if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-chat"){vm.open("create-guide")}}
                 items(vm.friends,key={it.id}){friend->val message=vm.messages.lastOrNull{it.friendId==friend.id&&!it.deleted};FriendRow(friend,message?.searchText?:"开始聊天",message?.let{time.format(Date(it.created))}.orEmpty(),!removing,{askDelete(friend)},unread=vm.unreadCounts[friend.id] ?: 0,typing=vm.isReplying(friend.id)){vm.open("chat",friend.id)}}
             }
             1->LazyColumn(Modifier.fillMaxSize().background(Chrome).testTag("contacts-list"),
@@ -273,9 +318,9 @@ class MainActivity:ComponentActivity(){
                         FriendRow(friend,friend.bio,"",!removing,{askDelete(friend)}){vm.open("detail",friend.id)}
                     }
                 }
-                if(vm.friends.isEmpty()) item { EmptyRoles("roles-empty-contacts"){ vm.open("create") } }
+                if(vm.friends.isEmpty()) item { EmptyRoles("roles-empty-contacts"){ vm.open("create-guide") } }
             }
-            2->SettingsDirectory(vm)
+            2->SettingsDirectory(vm,onQizhiRowBounds=onQizhiRowRect,revealQizhiRowKey=revealQizhiRowKey)
             3->Profile(vm)
         }}}
         HorizontalDivider(color=Line,thickness=.5.dp)
@@ -285,7 +330,7 @@ class MainActivity:ComponentActivity(){
                     NavigationIcon(index,index==vm.tab)
                     if (index == 0) UnreadBadge(vm.totalUnreadCount,true,Modifier.align(Alignment.TopEnd).offset(8.dp,(-4).dp).testTag("tab-unread-0"))
                 }
-            },label={Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)},modifier=Modifier.testTag("tab-$index"),colors=NavigationBarItemDefaults.colors(selectedIconColor=GreenText,selectedTextColor=GreenText,indicatorColor=SelectedBackground,unselectedIconColor=Muted,unselectedTextColor=Muted))
+            },label={Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)},modifier=Modifier.testTag("tab-$index").then(if(index==2)Modifier.onGloballyPositioned{coords->onTabRect(index,coords.boundsInRoot())}else Modifier),colors=NavigationBarItemDefaults.colors(selectedIconColor=GreenText,selectedTextColor=GreenText,indicatorColor=SelectedBackground,unselectedIconColor=Muted,unselectedTextColor=Muted))
         }}
     }
 }

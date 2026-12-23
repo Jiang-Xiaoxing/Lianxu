@@ -72,7 +72,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val store = Store(application,AppServices.databaseName)
     internal val releaseCheck by lazy { ReleaseCheck.forApp(application, store, viewModelScope) }
     private val ledger=ChatLedger(store)
-    private val modelVault=ModelVault(application,vaultNamespaceKey,store)
+    internal val modelVault=ModelVault(application,vaultNamespaceKey,store)
     internal var vectorEmbeddingClient:MemoryEmbeddingClient?=null
     private val vectorBackfillLock=Any()
     private val vectorBackfillJobs=mutableMapOf<String,Job>()
@@ -92,8 +92,11 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private var starMapDirtyRole:String?=null
     private val _starMapState=MutableStateFlow(StarMapUiState())
     internal val starMapState:StateFlow<StarMapUiState> = _starMapState.asStateFlow()
-    private val vectorWriteListener:(String)->Unit = { role -> invalidateStarMap(role) }
-    private val vectorVaultListener:()->Unit = { cancelAllVectorBackfills("向量模型配置已变更，补建已停止");invalidateAllStarMaps() }
+    /** Session-only Top-5 similar-memory score LRU shared by detail, similar page and star-map companions. */
+    internal val similarMemoryCache=SimilarMemoryCache(SimilarMemoryCache.CAPACITY)
+    var vectorWriteGeneration by mutableIntStateOf(0);private set
+    private val vectorWriteListener:(String)->Unit = { role -> vectorWriteGeneration++;similarMemoryCache.clear();invalidateStarMap(role) }
+    private val vectorVaultListener:()->Unit = { cancelAllVectorBackfills("向量模型配置已变更，补建已停止");vectorWriteGeneration++;similarMemoryCache.clear();invalidateAllStarMaps() }
     init {
         ModelVaultCache.addListener(vaultNamespaceKey,vectorVaultListener)
         MemoryVectorIndex.addVectorWriteListener(vectorWriteListener)
@@ -885,6 +888,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         voiceGuideNotice = if (needsService) "连好语音服务并准备好音色，返回聊天就能让 ${friend.name} 把消息念给你听。"
             else "语音服务已连好，先给 ${friend.name} 选一个音色，返回聊天就能听她念出来。"
     }
+    private var modelsReturnQizhi=false
     internal fun clearModelsTarget(){
         modelsTargetConfigId=null
         modelsTargetPurpose=null
@@ -905,6 +909,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         } else invalidateVisionTokens()
         val previous = this.page
         if (this.page == "chat" && (page != "chat" || activeId != id)) leaveChat(activeId)
+        if (previous == "qizhi-steward" && page in setOf("models", "models-purposes")) modelsReturnQizhi = true
+        else if (page !in setOf("models", "models-purposes")) modelsReturnQizhi = false
         if (this.page == "role-card" && page != "role-card") roleCardSummarizer.cancel()
         goingBack = false
         ProcessDiagnostics.action(if (page == "models") ProcessAction.OPEN_MODELS else ProcessAction.OPEN)
@@ -955,6 +961,10 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             page = if (detailReturn == "chat" && activeId.isNotBlank()) "chat" else "home"
             error = ""
             return
+        }
+        if ((page == "models" || page == "models-purposes") && modelsReturnQizhi) {
+            modelsReturnQizhi = false
+            open("qizhi-steward"); goingBack = true; return
         }
         if (page == "models" && !modelsReturnChatId.isNullOrBlank()) {
             val returnChat = modelsReturnChatId!!

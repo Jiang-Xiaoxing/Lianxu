@@ -16,10 +16,11 @@ class MoonLayoutUiTest {
     private val name="moon-layout-${System.nanoTime()}.db"
     private lateinit var previous:String
     private lateinit var vm:AppState
+    private var spotlightSnapshot:SpotlightPrefsSnapshot?=null
     @get:Rule val method=org.junit.rules.TestName()
     @get:Rule(order=0)val fixture=object:ExternalResource(){
-        override fun before(){previous=AppServices.databaseName;AppServices.databaseName=name}
-        override fun after(){if(::vm.isInitialized)vm.processing.store.close();context.deleteDatabase(name);AppServices.databaseName=previous}
+        override fun before(){previous=AppServices.databaseName;AppServices.databaseName=name;spotlightSnapshot=suppressSpotlightForTest(context)}
+        override fun after(){spotlightSnapshot?.let{restoreSpotlightForTest(context,it)};if(::vm.isInitialized)vm.processing.store.close();context.deleteDatabase(name);AppServices.databaseName=previous}
     }
     @get:Rule(order=1)val ui=createAndroidComposeRule<ComponentActivity>()
     @Before fun show(){
@@ -31,10 +32,7 @@ class MoonLayoutUiTest {
         ui.waitUntil(15000){vm.ready}
         runBlocking{val code=InstalledBuild.read(context).versionCode;if(method.methodName!="updateNoticeAcknowledgesAndHistoryRemainsAvailable"&&LocalReleaseNotes.forVersion(code)!=null)LocalUpdateRepository(vm.processing.store).acknowledge(code)}
         ui.setContent{LianxuTheme{Lianxu(vm)}}
-        if (vm.friends.isEmpty()) {
-            ui.onNodeWithTag("first-encounter").performClick()
-            ui.onNodeWithTag("first-encounter-enter-home").performClick()
-        }
+        ui.waitForIdle()
     }
     @Test fun userPersonaFieldsPersistTogether(){
         ui.onNodeWithTag("tab-3").performClick()

@@ -33,6 +33,7 @@ class RoleCreationGuideTest {
     private lateinit var oldVault:String
     private lateinit var oldClient:()->TextChatClient
     private lateinit var app:AppState
+    private var spotlightSnapshot:SpotlightPrefsSnapshot?=null
     private val calls=AtomicInteger()
     private var scale by mutableFloatStateOf(1f)
     @get:Rule(order=0)val fixture=object:TestWatcher(){
@@ -49,8 +50,10 @@ class RoleCreationGuideTest {
                 if(description.methodName in setOf("existingUsersKeepTheirOriginalFormAndData","aNewOrdinaryFormNeverReusesAnEarlierSavedCreation"))store.add(listOf(Friend("keep-existing","已有合成角色","不修改")),false)
                 LocalUpdateRepository(store).acknowledge(InstalledBuild.read(context).versionCode)
             }}
+            spotlightSnapshot=suppressSpotlightForTest(context)
         }
         override fun finished(description:Description){
+            spotlightSnapshot?.let{restoreSpotlightForTest(context,it)}
             try{if(::app.isInitialized)app.processing.store.close();context.deleteDatabase("$namespace.db");File(context.noBackupFilesDir,namespace).deleteRecursively()}
             finally{AppServices.databaseName=oldDb;AppServices.vaultNamespace=oldVault;AppServices.createTextClient=oldClient}
             assertEquals(0,calls.get())
@@ -59,7 +62,8 @@ class RoleCreationGuideTest {
     @get:Rule(order=1)val ui=createAndroidComposeRule<MainActivity>(effectContext=object:MotionDurationScale{override val scaleFactor get()=scale})
     @Before fun ready(){ui.runOnIdle{app=ViewModelProvider(ui.activity)[AppState::class.java]};ui.waitUntil(15000){app.ready};ui.waitForIdle()}
     private fun editable(){ui.waitUntil(10000){ui.onAllNodes(hasTestTag("create-card") and hasStateDescription("可填写")).fetchSemanticsNodes().isNotEmpty()}}
-    private fun enter(){ui.onNodeWithTag("first-encounter").performClick();ui.onNodeWithTag("first-encounter-create").performClick();editable();ui.onNodeWithTag("friend-name").assertIsDisplayed()}
+    private fun enter(){ui.runOnIdle{app.open("create-guide")};editable();ui.onNodeWithTag("friend-name").assertIsDisplayed()}
+    private fun reenterFromEmptyHome(){ui.onNode(hasText("创建角色") and hasAnyAncestor(hasTestTag("roles-empty-chat"))).performClick();editable()}
     private fun next(){editable();ui.onNodeWithTag("create-next").performScrollTo().assertIsEnabled().performClick();ui.waitForIdle();editable()}
     private fun original(){ui.onNodeWithTag("create-use-original").performScrollTo().performClick();ui.waitForIdle()}
     private fun base(){enter();ui.onNodeWithTag("friend-name").performTextInput("合成·小树");next();ui.onNodeWithTag("friend-bio").performTextInput("喜欢分享日常的虚构角色。");next()}
@@ -112,7 +116,8 @@ class RoleCreationGuideTest {
         base();ui.onNodeWithTag("friend-relationship").performTextInput("旧识")
         ui.onNodeWithTag("create-back").performClick();ui.onNodeWithTag("friend-bio").assertTextContains("喜欢分享日常的虚构角色。")
         ui.onNodeWithTag("create-cancel").performClick();ui.onNodeWithTag("create-keep-exit").performClick()
-        ui.onNodeWithTag("first-encounter-create").assertIsDisplayed().performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("roles-empty-chat").fetchSemanticsNodes().isNotEmpty()}
+        reenterFromEmptyHome()
         ui.onNodeWithTag("friend-bio").assertTextContains("喜欢分享日常的虚构角色。")
         next();ui.onNodeWithTag("friend-relationship").assertTextContains("旧识")
         ui.activityRule.scenario.recreate();ui.onNodeWithTag("friend-relationship").assertTextContains("旧识")
@@ -120,7 +125,8 @@ class RoleCreationGuideTest {
     }
     @Test fun explicitDiscardReturnsToAnEmptyNameStep(){
         base();ui.onNodeWithTag("create-cancel").performClick();ui.onNodeWithTag("create-discard").performClick()
-        ui.onNodeWithTag("first-encounter-create").performClick();ui.onNodeWithTag("friend-name").assertTextContains("")
+        ui.waitUntil(10000){ui.onAllNodesWithTag("roles-empty-chat").fetchSemanticsNodes().isNotEmpty()}
+        reenterFromEmptyHome();ui.onNodeWithTag("friend-name").assertTextContains("")
         assertEquals("",ui.onNodeWithTag("friend-name").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         assertTrue(app.friends.isEmpty())
     }

@@ -1,14 +1,9 @@
 package app.lianxu.independent
 
-import android.graphics.BitmapFactory
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.RectF
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -22,11 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -40,14 +33,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.first
 
-/** Same light sample, source bounds and stretch as the settled approved door. */
+/** Pure Compose warm paper light; no bitmap layers or bundled images. */
 @Composable private fun EncounterWarmLight(modifier:Modifier){
-    val resources=LocalContext.current.resources
-    val painting=remember(resources){BitmapFactory.decodeResource(resources,R.drawable.first_encounter_approved,BitmapFactory.Options().apply{inScaled=false})}
-    val paint=remember{Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)}
-    val source=remember{Rect(540,40,1010,630)}
-    val target=remember{RectF()}
-    Canvas(modifier){drawIntoCanvas{target.set(0f,0f,size.width,size.height);it.nativeCanvas.drawBitmap(painting,source,target,paint)}}
+    Box(modifier.background(Brush.verticalGradient(listOf(Color(0xFFFFF6E6),Color(0xFFFFEED6),Color(0xFFF5E1C7)))))
 }
 
 @Composable internal fun RoleCreationGuide(

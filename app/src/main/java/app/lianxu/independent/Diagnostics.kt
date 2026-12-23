@@ -168,6 +168,15 @@ internal object Diagnostics {
 internal class LoggedTextChatClient(private val delegate:TextChatClient):TextChatClient {
     private fun request(config:ModelConfig,key:String,value:TextChatRequest,id:String,stream:Boolean){
         Diagnostics.registerSecret(key)
+        if(value.omitPayloadLogs){
+            Diagnostics.event("network.request",mapOf(
+                "request_id" to id,"stream" to stream,"model" to config.modelId,"provider" to config.providerId,
+                "endpoint" to config.baseUrl,"context_limit" to config.contextTokens,"output_limit" to value.outputLimit,
+                "timeout_ms" to value.timeoutMillis,"messages_count" to value.messages.size,"tools_count" to value.tools.size,
+                "payload_omitted" to true
+            ),secrets=listOf(key))
+            return
+        }
         Diagnostics.event("network.request",mapOf(
             "request_id" to id, "stream" to stream, "model" to config.modelId, "provider" to config.providerId,
             "endpoint" to config.baseUrl, "context_limit" to config.contextTokens, "output_limit" to value.outputLimit,
@@ -184,13 +193,14 @@ internal class LoggedTextChatClient(private val delegate:TextChatClient):TextCha
             }, "tools" to value.tools
         ),secrets=listOf(key))
     }
-    private fun response(id:String,result:TextChatResult,start:Long,key:String,extra:Map<String,Any?> = emptyMap(),reasoning:Map<String,Any?>?=null){
+    private fun response(id:String,result:TextChatResult,start:Long,key:String,extra:Map<String,Any?> = emptyMap(),reasoning:Map<String,Any?>?=null,omitPayloadLogs:Boolean=false){
         if(Diagnostics.requestState()?.finish(if(result is TextChatResult.Success)"SUCCESS"else(result as TextChatResult.Failure).reason.name)==false)return
         val value=when(result){
-            is TextChatResult.Success->mapOf("status" to "success","text" to Diagnostics.raw(result.text),"tool_calls" to result.toolCalls.map{mapOf("id" to it.id,"name" to it.name,"arguments" to Diagnostics.raw(it.arguments))})
+            is TextChatResult.Success->mapOf("status" to "success","text" to if(omitPayloadLogs)"[已省略]" else Diagnostics.raw(result.text),"tool_calls" to if(omitPayloadLogs)emptyList<Any>() else result.toolCalls.map{mapOf("id" to it.id,"name" to it.name,"arguments" to Diagnostics.raw(it.arguments))})
             is TextChatResult.Failure->mapOf("status" to "failure","reason" to result.reason.name,"http_status" to result.httpStatus)
         }
-        Diagnostics.event("network.response",value+extra+(reasoning?:Diagnostics.reasoning((result as? TextChatResult.Success)?.displayReasoning.orEmpty()))+mapOf("request_id" to id),elapsed=(System.nanoTime()-start)/1_000_000,secrets=listOf(key))
+        val safeReasoning=if(omitPayloadLogs)emptyMap() else reasoning?:Diagnostics.reasoning((result as? TextChatResult.Success)?.displayReasoning.orEmpty())
+        Diagnostics.event("network.response",value+extra+safeReasoning+mapOf("request_id" to id),elapsed=(System.nanoTime()-start)/1_000_000,secrets=listOf(key))
     }
     private fun cancelled(error:CancellationException,id:String,data:Map<String,Any?> = emptyMap()){
         val state=Diagnostics.requestState();state?.cancel(error)
@@ -203,22 +213,24 @@ internal class LoggedTextChatClient(private val delegate:TextChatClient):TextCha
     }
     override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=withContext(Diagnostics.networkContext(Diagnostics.traceState.get()?.purpose?:"network")){
         val id=requireNotNull(Diagnostics.requestState()).id;val start=System.nanoTime();request(config,key,request,id,false)
-        return@withContext try{delegate.complete(config,key,request).also{response(id,it,start,key)}}
+        return@withContext try{delegate.complete(config,key,request).also{response(id,it,start,key,omitPayloadLogs=request.omitPayloadLogs)}}
         catch(e:CancellationException){cancelled(e,id);throw e}
         catch(e:Exception){failed(e,id);throw e}
     }
     override suspend fun stream(config:ModelConfig,key:String,request:TextChatRequest,onChunk:suspend(String)->Unit):TextChatResult=withContext(Diagnostics.networkContext(Diagnostics.traceState.get()?.purpose?:"network")){
         val id=requireNotNull(Diagnostics.requestState()).id;val start=System.nanoTime();request(config,key,request,id,true)
         var chunks=0;var chars=0;var omitted=false;val text=StringBuilder()
+        val omit=request.omitPayloadLogs
         return@withContext try{
-            delegate.stream(config,key,request){chunk->chunks++;chars+=chunk.length;if(Diagnostics.collectText&&!omitted){if(text.length+chunk.length<=32768)text.append(chunk)else{omitted=true;text.clear()}};onChunk(chunk)}
-                .also{result->response(id,result,start,key,mapOf("chunks" to chunks,"stream_chars" to chars,"stream_text" to if(result is TextChatResult.Success&&!omitted)Diagnostics.raw(text.toString()) else "[流式正文已省略]","stream_text_omitted" to (omitted||result !is TextChatResult.Success),"stream_omitted_reason" to if(omitted)"超过正文限额" else if(result !is TextChatResult.Success)"响应未完整成功" else ""))}
+            delegate.stream(config,key,request){chunk->chunks++;chars+=chunk.length;if(!omit&&Diagnostics.collectText&&!omitted){if(text.length+chunk.length<=32768)text.append(chunk)else{omitted=true;text.clear()}};onChunk(chunk)}
+                .also{result->response(id,result,start,key,extra=if(omit)mapOf("chunks" to chunks,"stream_chars" to chars) else mapOf("chunks" to chunks,"stream_chars" to chars,"stream_text" to if(result is TextChatResult.Success&&!omitted)Diagnostics.raw(text.toString()) else "[流式正文已省略]","stream_text_omitted" to (omitted||result !is TextChatResult.Success),"stream_omitted_reason" to if(omitted)"超过正文限额" else if(result !is TextChatResult.Success)"响应未完整成功" else ""),omitPayloadLogs=omit)}
         }catch(e:CancellationException){cancelled(e,id,mapOf("chunks" to chunks,"stream_chars" to chars));throw e}
         catch(e:Exception){failed(e,id,mapOf("chunks" to chunks,"stream_chars" to chars));throw e}
     }
     override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult=withContext(Diagnostics.networkContext(Diagnostics.traceState.get()?.purpose?:"network")){
         val id=requireNotNull(Diagnostics.requestState()).id;val start=System.nanoTime();request(config,key,request,id,true)
         var chunks=0;var chars=0;var reasoningChunks=0;var reasoningChars=0;var omitted=false;val text=StringBuilder()
+        val omit=request.omitPayloadLogs
         // Thinking that already streamed in is a fact even when the request later fails or is cancelled.
         val streamedReasoning=StringBuilder();var reasoningOmitted=false
         fun reasoningMap()=Diagnostics.reasoning(streamedReasoning.toString(),incomplete=true,hitLimit=reasoningOmitted,receivedChars=reasoningChars)
@@ -226,22 +238,25 @@ internal class LoggedTextChatClient(private val delegate:TextChatClient):TextCha
         return@withContext try{
             delegate.streamEvents(config,key,request){event->
                 when(event){
-                    is TextStreamEvent.Content->{chunks++;chars+=event.text.length;if(Diagnostics.collectText&&!omitted){if(text.length+event.text.length<=32768)text.append(event.text)else{omitted=true;text.clear()}}}
+                    is TextStreamEvent.Content->{chunks++;chars+=event.text.length;if(!omit&&Diagnostics.collectText&&!omitted){if(text.length+event.text.length<=32768)text.append(event.text)else{omitted=true;text.clear()}}}
                     is TextStreamEvent.Reasoning->{reasoningChunks++;reasoningChars+=event.text.length
                         // Keep a bounded prefix that fills the remaining budget instead of dropping a
                         // whole oversized chunk (which would make a long thought look "absent").
-                        if(Diagnostics.collectText&&!reasoningOmitted){
+                        if(!omit&&Diagnostics.collectText&&!reasoningOmitted){
                             val room=Diagnostics.REASONING_LIMIT-streamedReasoning.length
                             if(event.text.length<=room)streamedReasoning.append(event.text)
                             else{streamedReasoning.append(event.text,0,room);reasoningOmitted=true}
                         }}
                 }
                 onEvent(event)
-            }.also{result->response(id,result,start,key,counts()+mapOf("stream_text" to if(result is TextChatResult.Success&&!omitted)Diagnostics.raw(text.toString()) else "[流式正文已省略]","stream_text_omitted" to (omitted||result !is TextChatResult.Success)),
-                reasoning=if(result is TextChatResult.Success)Diagnostics.reasoning(result.displayReasoning) else reasoningMap())}
-        }catch(e:CancellationException){cancelled(e,id,counts()+reasoningMap());throw e}
+            }.also{result->response(id,result,start,key,
+                extra=if(omit)mapOf("chunks" to chunks,"stream_chars" to chars,"reasoning_chunks" to reasoningChunks,"reasoning_chars" to reasoningChars)
+                    else mapOf("chunks" to chunks,"stream_chars" to chars,"reasoning_chunks" to reasoningChunks,"reasoning_chars" to reasoningChars,"stream_text" to if(result is TextChatResult.Success&&!omitted)Diagnostics.raw(text.toString()) else "[流式正文已省略]","stream_text_omitted" to (omitted||result !is TextChatResult.Success)),
+                reasoning=if(omit)emptyMap() else if(result is TextChatResult.Success)Diagnostics.reasoning(result.displayReasoning) else reasoningMap(),
+                omitPayloadLogs=omit)}
+        }catch(e:CancellationException){cancelled(e,id,counts()+(if(omit)emptyMap() else reasoningMap()));throw e}
         // An observer exception may echo the supplied reasoning; retain type/counts, never its message.
-        catch(e:Exception){failed(e,id,counts()+reasoningMap());throw e}
+        catch(e:Exception){failed(e,id,counts()+(if(omit)emptyMap() else reasoningMap()));throw e}
     }
 }
 

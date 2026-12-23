@@ -25,6 +25,7 @@ class InteriorPagesUiTest {
     private lateinit var oldClient:()->TextChatClient
     private lateinit var vm:AppState
     private lateinit var models:ModelConfigState
+    private var spotlightSnapshot:SpotlightPrefsSnapshot?=null
     private val calls=AtomicInteger()
     private var memoryId=""
     private val first=Friend("interior-xia","许知夏","喜欢散步、看电影，也愿意认真听你聊生活里的小事。")
@@ -47,8 +48,10 @@ class InteriorPagesUiTest {
                 store.exchange(third,"刚听到一首很喜欢的歌。","那就先收藏起来，等你想聊的时候，再说说它让你想起了什么。")
             }}
             ModelVault(context,namespace).save(ModelConfig("interior-service","合成测试服务","deepseek","https://example.invalid/v1","synthetic-chat-model"),"synthetic-key-only")
+            spotlightSnapshot=suppressSpotlightForTest(context)
         }
         override fun after(){
+            spotlightSnapshot?.let{restoreSpotlightForTest(context,it)}
             ModelVault(context,namespace).let{vault->vault.list().forEach{vault.delete(it.id)}}
             if(::vm.isInitialized)vm.processing.store.close()
             context.deleteDatabase(database)
@@ -174,12 +177,12 @@ class InteriorPagesUiTest {
     @Test fun emptyStatesStayEmptyAfterReopening(){
         runBlocking{vm.friends.toList().forEach{friend->vm.deleteRole(vm.previewRoleDeletion(friend.id),true)}}
         ui.waitUntil(10000){vm.friends.isEmpty()}
-        // The approved first-encounter flow replaces empty home tabs when no role remains.
-        ui.runOnIdle{vm.home();vm.tab=0};ui.onNodeWithTag("first-encounter").assertIsDisplayed();shot("34-empty-encounter")
-        ui.onNodeWithTag("tab-1").assertDoesNotExist()
+        // With no first-encounter door, an empty home shows the empty role states on both tabs.
+        ui.runOnIdle{vm.home();vm.tab=0};ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed();shot("34-empty-home")
+        ui.onNodeWithTag("tab-1").assertIsDisplayed()
         ui.activityRule.scenario.recreate()
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
-        ui.waitUntil(10000){vm.ready};ui.onNodeWithTag("first-encounter").assertIsDisplayed();shot("35-empty-encounter-reopened")
+        ui.waitUntil(10000){vm.ready};ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed();shot("35-empty-home-reopened")
         assertTrue(vm.friends.isEmpty())
         assertEquals(0,calls.get())
     }

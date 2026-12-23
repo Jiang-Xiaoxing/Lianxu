@@ -16,9 +16,10 @@ class RoleDeletionUiTest {
     private val name="role-delete-ui-${System.nanoTime()}.db"
     private lateinit var oldName:String
     private lateinit var vm:AppState
+    private var spotlightSnapshot:SpotlightPrefsSnapshot?=null
     @get:Rule(order=0)val fixture=object:ExternalResource(){
-        override fun before(){oldName=AppServices.databaseName;AppServices.databaseName=name}
-        override fun after(){if(::vm.isInitialized)vm.processing.store.close();context.deleteDatabase(name);AppServices.databaseName=oldName}
+        override fun before(){oldName=AppServices.databaseName;AppServices.databaseName=name;spotlightSnapshot=suppressSpotlightForTest(context)}
+        override fun after(){spotlightSnapshot?.let{restoreSpotlightForTest(context,it)};if(::vm.isInitialized)vm.processing.store.close();context.deleteDatabase(name);AppServices.databaseName=oldName}
     }
     @get:Rule(order=1)val ui=createAndroidComposeRule<ComponentActivity>()
     @Before fun show(){
@@ -29,8 +30,8 @@ class RoleDeletionUiTest {
         ui.waitUntil(15000){vm.ready}
         runBlocking{LocalUpdateRepository(vm.processing.store).acknowledge(InstalledBuild.read(context).versionCode)}
         ui.setContent{LianxuTheme{Lianxu(vm)}}
-        ui.onNodeWithTag("first-encounter").performClick()
-        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed()
         ui.onNodeWithTag("tab-1").assertIsDisplayed()
     }
     private fun add(vararg friends:Friend)=runBlocking{vm.processing.store.add(friends.toList(),false);vm.refreshProcessing()}
