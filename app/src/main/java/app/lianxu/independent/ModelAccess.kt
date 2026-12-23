@@ -45,6 +45,7 @@ class ModelAccess(private val vault:ModelVault){
         selected.isNotEmpty() && stamp==reviewStamp(purpose,selected)
     }
     fun current(purpose:ModelPurpose,stamp:String)=stamp.isNotEmpty()&&vault.selectionStamp(purpose)==stamp
+    internal fun embeddingSelectionStamp():String=vault.selectionStamp(ModelPurpose.EMBEDDING)
 }
 internal fun reviewPurposeFor(reviewId:String?,memoryId:String?)=when{
     !reviewId.isNullOrBlank()->ModelPurpose.REVIEW

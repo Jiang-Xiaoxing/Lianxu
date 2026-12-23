@@ -101,7 +101,7 @@ internal data class SimilarMemoryHit(val memory:StoredMemory,val score:Double) {
 /** Port of our CompanionHybridSearch cache policy; target storage/client/cosine are independently adapted. */
 internal class MemoryVectorIndex(private val repo:ProcessingRepository,private val access:ModelAccess,private val client:MemoryEmbeddingClient=HttpsMemoryEmbeddingClient(),
     private val afterIndexBatch:suspend ()->Unit={},private val afterCachePage:suspend (String)->Unit={}) {
-    internal fun fingerprint(m:StoredMemory)=stableDigest(m.id+"@"+m.version+":"+m.text+":"+m.tags.joinToString(" ")+":"+m.eventDate.orEmpty())
+    internal fun fingerprint(m:StoredMemory)=SimilarMemoryCache.anchorFingerprint(m)
     private fun text(m:StoredMemory)=(m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty()).take(8000)
     internal fun semanticText(m:StoredMemory)=text(m)
     internal fun embeddingBatches(config:ModelConfig,limits:MemoryEmbeddingLimits,texts:List<String>):List<List<String>> {
@@ -428,6 +428,8 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             }
             if(sourceRaw==null||usableById.size<=1)return emptyList()
             val source=MemoryVectorStore.decodeVector(sourceRaw)?:return emptyList()
+            if(!valid(source))return emptyList()
+            val sourceNorm=sqrt(source.sumOf{it*it})
             val expected=usableById.filterKeys{it!=target.id}.mapValues{(_,m)->fingerprint(m)}
             val hits=mutableListOf<SimilarMemoryHit>()
             var after:String?=null
@@ -441,7 +443,11 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                     if(id==target.id)continue
                     val memory=usableById[id]?:continue
                     val vector=MemoryVectorStore.decodeVector(raw)?:continue
-                    val score=safeScore(source,vector)?:continue
+                    if(!valid(vector)||vector.size!=source.size)continue
+                    val vectorNorm=sqrt(vector.sumOf{it*it})
+                    if(!vectorNorm.isFinite()||vectorNorm<=0.0)continue
+                    val dot=source.indices.sumOf{source[it]*vector[it]}
+                    val score=(dot/(sourceNorm*vectorNorm)).coerceIn(0.0,1.0)
                     if(score>=minScore)hits+=SimilarMemoryHit(memory,score)
                 }
                 if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return emptyList()
