@@ -44,7 +44,7 @@ class V138VoiceHistoryNoteTest {
         assertEquals("system",after.role)
         assertTrue(after.historyNote)
         assertTrue(after.sourceMessageId.isEmpty())
-        assertEquals("上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包（标签：捂脸猫）\n$voiceNote",after.content)
+        assertEquals("[历史记录] 上条回复附发了表情包（标签：捂脸猫）\n$voiceNote",after.content)
         assertEquals(1,merged.count{it.role=="system"&&"上条回复" in it.content})
         assertTrue(after.historyNote)
 
@@ -55,15 +55,17 @@ class V138VoiceHistoryNoteTest {
 
         val stickerOnly=Message(2,"a","",false,1,sticker=snap)
         val onlySticker=build(stickerOnly,mapOf(2L to voiceNote)).request.messages
-        val onlyNote=onlySticker.single{it.historyNote&&it.content.contains(SendSticker.NAME)}
-        assertEquals("此时你通过 ${SendSticker.NAME} 工具发了一张表情包（标签：捂脸猫）",onlyNote.content)
+        val onlyNote=onlySticker.single{it.historyNote&&"表情包" in it.content}
+        assertEquals("[历史记录] 此时发送了表情包（标签：捂脸猫）",onlyNote.content)
+        assertFalse(SendSticker.NAME in onlyNote.content)
         assertTrue(onlyNote.sourceMessageId.isEmpty())
         assertEquals(onlySticker,build(stickerOnly,emptyMap()).request.messages)
 
         val textAndSticker=Message(2,"a","有字也有图。",false,1,sticker=snap)
         val legacy=build(textAndSticker,emptyMap()).request.messages
-        val legacyNote=legacy.single{it.historyNote&&it.content.contains(SendSticker.NAME)}
-        assertEquals("上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包（标签：捂脸猫）",legacyNote.content)
+        val legacyNote=legacy.single{it.historyNote&&"表情包" in it.content}
+        assertEquals("[历史记录] 上条回复附发了表情包（标签：捂脸猫）",legacyNote.content)
+        assertFalse(SendSticker.NAME in legacyNote.content)
         assertEquals(legacy,build(textAndSticker,mapOf(99L to voiceNote)).request.messages)
     }
 

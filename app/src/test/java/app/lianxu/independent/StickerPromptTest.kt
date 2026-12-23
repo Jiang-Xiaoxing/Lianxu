@@ -35,7 +35,8 @@ class StickerPromptTest {
         assertEquals(WireMessage("user",material+user.text,sourceMessageId="1",sourcePrefix=material.length),messages[3])
         assertEquals(WireMessage("assistant",reply.text,sourceMessageId="2"),messages[4])
         assertEquals("system",messages[5].role)
-        assertEquals("上条回复里你通过 send_sticker 工具附发了一张表情包（标签：捂脸猫）",messages[5].content)
+        assertEquals("[历史记录] 上条回复附发了表情包（标签：捂脸猫）",messages[5].content)
+        assertTrue(messages[5].content.startsWith("[历史记录] "));assertFalse(SendSticker.NAME in messages[5].content)
         assertTrue(messages.filter{it.role=="assistant"}.none{"表情资料" in it.content || it.content.startsWith("[")})
         assertTrue(messages[5].sourceMessageId.isEmpty())
         assertTrue(messages.single{it.role=="user"&&it.sourceMessageId.isEmpty()}.content.endsWith("\n继续聊"))
@@ -59,8 +60,8 @@ class StickerPromptTest {
         assertTrue(rows.none{it.getString("role")=="assistant"})
         assertTrue(rows[2].getString("content").startsWith("[1970年1月1日"))
         assertEquals(listOf("user","system","user","system"),rows.subList(3,7).map{it.getString("role")})
-        assertEquals("此时你通过 send_sticker 工具发了一张表情包（标签：捂脸猫）",rows[4].getString("content"))
-        assertEquals("此时你通过 send_sticker 工具发了一张表情包（标签：未标注）",rows[6].getString("content"))
+        assertEquals("[历史记录] 此时发送了表情包（标签：捂脸猫）",rows[4].getString("content"))
+        assertEquals("[历史记录] 此时发送了表情包（标签：未标注）",rows[6].getString("content"))
     }
 
     @Test fun pinnedNetworkCardKeepsLegacyBackupReadableAndCustomOrderIntact(){

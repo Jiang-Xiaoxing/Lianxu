@@ -35,7 +35,7 @@ object ConservativeTokens:TokenCounter {
 object CompanionPrompt {
     /** Legacy suffix only. Current sends never append it to user text; evidence matching still tolerates old requests. */
     const val THINKING_REMINDER="（这句只给你看：用中文、用你自己的声音在心里想，想的是对方和这件事；要翻要记，直接做就好。不用回应这句。）"
-    const val DEFAULT_THINKING_BODY = "心里想事情全程用简体中文，直接站在你自己的性格、情绪和当下心境里顺着想，想到{{user}}就按平时习惯的方式叫；想清楚直接开口说给{{user}}听。"
+    const val DEFAULT_THINKING_BODY = "心里想事情全程用简体中文，始终以「我」的第一人称直接从此刻的念头起笔，带着你自己的性格、情绪和当下心境，像意识流一样顺着思绪整段自然涌动；心里念到{{user}}时，直接用平时习惯的称呼或名字。念头落定后自然收住思绪，紧接着一定把真正想说的话开口说给{{user}}听。"
     private fun thinkingSection(body:String) = "[思考语言]\n$body"
     fun thinkingLanguage(roleName:String,addressee:String="对方") = thinkingSection(DEFAULT_THINKING_BODY.replace("{{user}}",addressee))
     /** One section in the final turn context; custom text replaces the default, never appends. */
@@ -232,7 +232,7 @@ object CompanionPrompt {
                     val spoken=m.text.isNotBlank()
                     if(spoken)add(WireMessage("assistant",m.text,sourceMessageId=m.id.toString()))
                     val stickerNote=m.sticker?.let { sticker ->
-                        val action=if(spoken)"上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包" else "此时你通过 ${SendSticker.NAME} 工具发了一张表情包"
+                        val action=if(spoken)"[历史记录] 上条回复附发了表情包" else "[历史记录] 此时发送了表情包"
                         "$action（标签：${sticker.label.ifBlank{"未标注"}}）"
                     }
                     val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}else null

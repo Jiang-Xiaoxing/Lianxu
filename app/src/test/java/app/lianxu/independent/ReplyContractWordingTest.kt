@@ -38,7 +38,7 @@ class ReplyContractWordingTest {
             assertTrue(text.contains("直接说给${who}听"))
             assertTrue(text.contains("尊重${who}自己的选择、朋友和生活"))
             assertTrue("思考段在开头固定系统区展开称呼",text.contains("心里想事情全程用简体中文"))
-            assertTrue(text.contains("想清楚直接开口说给${who}听"))
+            assertTrue(text.contains("紧接着一定把真正想说的话开口说给${who}听"))
             assertTrue(text.contains("[思考语言]"))
             val user=base.request.messages.last{it.role=="user"}
             assertEquals("你好",user.content.substring(user.sourcePrefix))
