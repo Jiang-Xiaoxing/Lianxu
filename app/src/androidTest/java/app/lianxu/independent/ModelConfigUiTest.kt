@@ -260,7 +260,7 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-edit-${b.id}").assertHasClickAction().assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithTag("config-editor").assertIsDisplayed()
         ui.onNodeWithText("纯文字模型 · 表情只传标签").assertDoesNotExist()
-        ui.onNodeWithText("图片与表情识图由「工具包 · 图片理解」统一开关接管。").assertDoesNotExist()
+        ui.onNodeWithText("图片与表情识图由「扩展包 · 图片理解」统一开关接管。").assertDoesNotExist()
         assertTrue(vault.list().single{it.id==b.id}.stickerTextOnly)
         ui.onNodeWithTag("config-save").performClick()
         ui.waitUntil(10000){!state.busy && ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isNotEmpty()}

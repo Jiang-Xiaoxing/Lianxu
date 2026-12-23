@@ -34,7 +34,7 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
         private const val excerptLimit = 1200
         /** 字幕正文在内存里留到这么多字，卡片摘录仍只用 [excerptLimit]。 */
         private const val captionLimit = 12_000
-        private const val EXPIRED_MESSAGE = "B 站小号登录已过期，本次仅读到标题与简介，请到工具包 → 哔哩哔哩重新扫码登录。"
+        private const val EXPIRED_MESSAGE = "B 站小号登录已过期，本次仅读到标题与简介，请到扩展包 → 哔哩哔哩重新扫码登录。"
         private const val RISK_MESSAGE = "B 站暂时限制了本次字幕读取（风控），本次仅读到标题与简介，请稍后再试。"
         private const val EMPTY_MESSAGE = "已登录，但这条视频没有可用字幕，本次仅读到标题与简介。"
         private const val SUBTITLE_FAILED = "字幕文件暂时无法读取，本次仅读到标题与简介，请稍后再试。"

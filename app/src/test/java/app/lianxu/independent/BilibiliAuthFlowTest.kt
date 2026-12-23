@@ -158,7 +158,7 @@ class BilibiliAuthFlowTest {
         assertEquals(1, expired)
         assertEquals("仅标题与简介（本次未读到字幕）", row.layer)
         assertTrue(row.excerpt.contains("B 站小号登录已过期"))
-        assertTrue(row.excerpt.contains("工具包 → 哔哩哔哩重新扫码登录"))
+        assertTrue(row.excerpt.contains("扩展包 → 哔哩哔哩重新扫码登录"))
         assertTrue(row.excerpt.contains("公开简介讲年轮"))
         assertTrue(row.excerpt.contains("UP 主 植物观察员"))
         assertEquals(2, hits.size)

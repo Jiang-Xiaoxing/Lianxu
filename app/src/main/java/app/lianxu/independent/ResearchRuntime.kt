@@ -290,7 +290,7 @@ internal object ResearchRuntime {
         if(!old.failed) return if(old.state=="cancelled") "这次查询已取消，可以重新提问。" else "这次查询的状态已更新，请查看最新回执。"
         if(old.steps>=ResearchTasks.budgetOf(old)) return "这次查询的步骤已用完，可以重新提问。"
         val target=targets(store).firstOrNull{it.id==old.backend}
-            ?: return "原来的资料来源已不可用，请到工具包确认后再查。"
+            ?: return "原来的资料来源已不可用，请到扩展包确认后再查。"
         val next=tasks.retry(id,admissionStamp(store,ModelAccess(vault).researchCredential()?.stamp.orEmpty(),target))
             ?: return "这次查询已重试或原提问已变更，请查看最新对话。"
         start(store,vault,next)
