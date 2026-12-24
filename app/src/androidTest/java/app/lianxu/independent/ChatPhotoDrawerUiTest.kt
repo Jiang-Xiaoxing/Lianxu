@@ -45,9 +45,18 @@ class ChatPhotoDrawerUiTest {
     private lateinit var vm: AppState
     private var permissionLaunches = 0
     private var pickerLaunches = 0
+    private var cameraLaunches = 0
     private var permissionResult: Map<String, Boolean> = emptyMap()
     private var pickerUri: Uri? = null
     private var captureId = 90_000
+    private var holdCamera = false
+    private var cameraLaunchThrows = false
+    private var cameraFile: File? = null
+    private var pendingCameraDispatch: (() -> Unit)? = null
+    private var cameraBehavior: (File) -> Boolean = { file ->
+        file.writeBytes(OriginalImageFixtures.paddedJpeg(120_000, 160, 120))
+        true
+    }
 
     @get:Rule(order = 0)
     val fixture = MockChatFixture({
@@ -125,6 +134,20 @@ class ChatPhotoDrawerUiTest {
                                     Intent().setData(chosen),
                                 )
                             }
+                        }
+                        is ActivityResultContracts.TakePicture -> {
+                            cameraLaunches++
+                            if (cameraLaunchThrows) throw android.content.ActivityNotFoundException("synthetic no camera app")
+                            val uri = input as Uri
+                            val file = File(File(context.cacheDir, "camera"), requireNotNull(uri.lastPathSegment))
+                            cameraFile = file
+                            val run: () -> Unit = {
+                                val ok = runCatching { cameraBehavior(file) }.getOrDefault(false)
+                                dispatchResult(requestCode, if (ok) Activity.RESULT_OK else Activity.RESULT_CANCELED, null)
+                                Unit
+                            }
+                            pendingCameraDispatch = run
+                            if (!holdCamera) Handler(Looper.getMainLooper()).post(run)
                         }
                         else -> throw AssertionError("unexpected contract $contract")
                     }
@@ -318,6 +341,10 @@ class ChatPhotoDrawerUiTest {
         permissionResult = emptyMap()
         show()
         ui.onNodeWithTag("chat-attach").performClick()
+        ui.waitUntil(10000) { permissionLaunches == 1 }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-drawer").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-camera-cell").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("photo-empty-system-pick").assertIsDisplayed().performClick()
         ui.waitUntil(10000) { pickerLaunches == 1 }
         ui.waitUntil(15000) {
             vm.chatDrafts.getValue("seed-lin").images.value.size == 1 && !vm.chatDrafts.getValue("seed-lin").importing.value
@@ -370,6 +397,10 @@ class ChatPhotoDrawerUiTest {
         pickerUri = Uri.parse(fixtureUri(OriginalImageFixtures.paddedJpeg(120_000, 120, 100)))
         permissionResult = emptyMap()
         ui.onNodeWithTag("chat-attach").performClick()
+        ui.waitUntil(10000) { permissionLaunches >= 1 }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-drawer").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-empty-system-pick").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("photo-empty-system-pick").performClick()
         ui.waitUntil(10000) { pickerLaunches == 1 }
         ui.waitUntil(15000) {
             vm.chatDrafts.getValue("seed-lin").images.value.size == 1 && !vm.chatDrafts.getValue("seed-lin").importing.value
@@ -559,6 +590,150 @@ class ChatPhotoDrawerUiTest {
         }
         base.copyInto(out, at, iendAt, base.size)
         return out
+    }
+
+    private fun shot219(name: String) {
+        ui.waitForIdle()
+        SystemClock.sleep(400)
+        val bitmap = instrument.uiAutomation.takeScreenshot()
+        try {
+            val dir = File(context.getExternalFilesDir(null), "research-219/screens").apply { mkdirs() }
+            File(dir, name).outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun rotatedJpeg(): ByteArray {
+        val temp = File.createTempFile("capture-exif-", ".jpg", context.cacheDir)
+        try {
+            temp.writeBytes(OriginalImageFixtures.picture(220, 120, Bitmap.CompressFormat.JPEG))
+            val exif = android.media.ExifInterface(temp.absolutePath)
+            exif.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_ROTATE_90.toString())
+            exif.saveAttributes()
+            return temp.readBytes()
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun cameraDirEmpty(): Boolean = File(context.cacheDir, "camera").listFiles().orEmpty().isEmpty()
+
+    @Test fun cameraTileIsFirstAndCapturesRotatedJpegWithSelectedPhotoAndOriginalToggle() {
+        val img = imageItem(701, 180_000)
+        fake.items = listOf(img)
+        fake.buckets = listOf(DeviceMediaBucket("camera", "相机", 1, 1_700_000_701L))
+        val capturedBytes = rotatedJpeg()
+        cameraBehavior = { file -> file.writeBytes(capturedBytes); true }
+        show()
+        openDrawer()
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-cell-701").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("photo-camera-cell").assertIsDisplayed()
+        val cameraBounds = ui.onNodeWithTag("photo-camera-cell").getUnclippedBoundsInRoot()
+        val photoBounds = ui.onNodeWithTag("photo-cell-701").getUnclippedBoundsInRoot()
+        assertTrue("camera tile must be the first grid cell", cameraBounds.left <= photoBounds.left && cameraBounds.top <= photoBounds.top)
+        shot219("photo-drawer-camera-tile.png")
+
+        ui.onNodeWithTag("photo-select-701").performClick()
+        ui.onNodeWithTag("photo-order-701").assertTextEquals("1")
+        ui.onNodeWithTag("photo-original").performClick()
+        ui.onNodeWithTag("photo-camera-cell").performClick()
+        ui.waitUntil(10000) { cameraLaunches == 1 }
+        ui.waitUntil(15000) {
+            vm.chatDrafts.getValue("seed-lin").images.value.size == 2 && !vm.chatDrafts.getValue("seed-lin").importing.value
+        }
+        val draft = vm.chatDrafts.getValue("seed-lin")
+        assertTrue(draft.sendOriginal.value)
+        val selectedBytes = requireNotNull(context.contentResolver.openInputStream(img.uri)).use { it.readBytes() }
+        assertEquals(ImageSource(selectedBytes).hash(), draft.images.value[0].hash)
+        val captured = draft.images.value[1]
+        assertEquals(ImageSource(capturedBytes).hash(), captured.hash)
+        val exif = android.media.ExifInterface(captured.source.file!!.absolutePath)
+        assertEquals(android.media.ExifInterface.ORIENTATION_ROTATE_90,
+            exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1))
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-drawer").fetchSemanticsNodes().isEmpty() }
+        ui.waitUntil(10000) { cameraDirEmpty() }
+        assertTrue(cameraDirEmpty())
+    }
+
+    @Test fun partialAuthorizationKeepsSelectionAcrossCameraAndFrameTilesDecrementLoadedIndex() {
+        fake.items = listOf(imageItem(711, 190_000), imageItem(712, 210_000))
+        fake.buckets = listOf(DeviceMediaBucket("camera", "相机", 2, 1_700_000_712L))
+        fake.accessState = DeviceMediaAccess(images = true, videos = true, partial = true)
+        holdCamera = true
+        cameraBehavior = { false }
+        show()
+        openDrawer()
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-cell-711").fetchSemanticsNodes().isNotEmpty() }
+        val cameraBounds = ui.onNodeWithTag("photo-camera-cell").getUnclippedBoundsInRoot()
+        val moreBounds = ui.onNodeWithTag("photo-partial-more").getUnclippedBoundsInRoot()
+        assertTrue("camera tile must precede partial more tile", cameraBounds.left <= moreBounds.left && cameraBounds.top <= moreBounds.top)
+        ui.onNodeWithTag("photo-select-711").performClick()
+        ui.onNodeWithTag("photo-order-711").assertTextEquals("1")
+        ui.onNodeWithTag("photo-camera-cell").performClick()
+        ui.waitUntil(10000) { cameraLaunches == 1 && holdCamera }
+        // Returning from camera in partial permission must not refresh and wipe the staged selection.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.waitForIdle()
+        ui.onNodeWithTag("photo-order-711").assertTextEquals("1")
+        ui.runOnUiThread { pendingCameraDispatch?.invoke() }
+        ui.waitUntil(10000) { cameraDirEmpty() }
+        ui.onNodeWithTag("photo-order-711").assertTextEquals("1")
+        ui.onNodeWithTag("photo-drawer").assertExists()
+    }
+
+    @Test fun cameraZeroBytesNoCameraAppGenerationMismatchAndLimitRejectWithoutLeavingTempFiles() {
+        fake.items = listOf(imageItem(721, 150_000))
+        fake.buckets = listOf(DeviceMediaBucket("camera", "相机", 1, 1_700_000_721L))
+        show()
+        openDrawer()
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-cell-721").fetchSemanticsNodes().isNotEmpty() }
+
+        // zero bytes from a broken camera app
+        cameraBehavior = { file -> file.writeBytes(ByteArray(0)); true }
+        ui.onNodeWithTag("photo-camera-cell").performClick()
+        ui.waitUntil(10000) { cameraLaunches == 1 }
+        ui.waitUntil(10000) { cameraDirEmpty() }
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("photo-drawer-error").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("photo-drawer-error").assertTextContains("拍摄没有生成有效照片", substring = true)
+        assertTrue(vm.chatDrafts.getValue("seed-lin").images.value.isEmpty())
+
+        // no system camera app
+        cameraLaunchThrows = true
+        ui.onNodeWithTag("photo-camera-cell").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("没有可用的系统相机应用", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(cameraDirEmpty())
+        cameraLaunchThrows = false
+
+        // role/draft generation changed while camera was open: consume once and discard without touching draft
+        holdCamera = true
+        cameraBehavior = { file -> file.writeBytes(rotatedJpeg()); true }
+        ui.onNodeWithTag("photo-camera-cell").performClick()
+        ui.waitUntil(10000) { cameraLaunches == 3 }
+        ui.runOnIdle { vm.chatDrafts.getValue("seed-lin").version.longValue++ }
+        ui.runOnUiThread { pendingCameraDispatch?.invoke() }
+        ui.waitUntil(10000) { cameraDirEmpty() }
+        assertTrue(vm.chatDrafts.getValue("seed-lin").images.value.isEmpty())
+        ui.waitUntil(5000) { ui.onAllNodesWithText("角色或草稿已切换", substring = true).fetchSemanticsNodes().isNotEmpty() }
+
+        // 9 draft images already block the camera tile with a clear notice and no launch.
+        ui.runOnIdle {
+            val draft = vm.chatDrafts.getValue("seed-lin")
+            draft.images.value = (1..9).map { index ->
+                val f = File(ImageDisk.root(), "camera-limit-$index.jpg").apply { java.io.RandomAccessFile(this, "rw").use { it.setLength(100) } }
+                PendingChatImage("image/jpeg", f, 10, 10)
+            }
+        }
+        val launchesBefore = cameraLaunches
+        ui.onNodeWithTag("photo-camera-cell").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("最多选择 9 张图片或 1 个视频", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(launchesBefore, cameraLaunches)
+        ui.runOnIdle {
+            val draft = vm.chatDrafts.getValue("seed-lin")
+            draft.images.value.forEach { it.close() }
+            draft.images.value = emptyList()
+        }
     }
 
     private class FakeMediaSource : DeviceMediaSource {
