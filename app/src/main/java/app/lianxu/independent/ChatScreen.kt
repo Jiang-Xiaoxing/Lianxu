@@ -793,7 +793,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             onOpenRole={vm.open("detail",friend.id)},
             onTools={ toggleTools() },
             speaking=cd.aSpeaking,
-        ){ modifier-> if(vm.page=="chat") TheaterEntry(vm,friend,modifier){Text("剧场",style=MaterialTheme.typography.labelLarge,color=Ink)} }
+        ){ modifier-> if(vm.page=="chat") TheaterEntry(vm,friend,modifier){Text("剧场",style=MaterialTheme.typography.labelLarge,color=chatHeaderQuietInk())} }
         val liveRows=remember(vm.researchRows,cd.aDeletedIds){vm.researchRows.filterNot{it.message in cd.aDeletedIds}}
         val recentTask=visibleResearch(liveRows,friend.id)
         var visibleReceipt by remember(recentTask?.id,recentTask?.message){mutableStateOf(false)}

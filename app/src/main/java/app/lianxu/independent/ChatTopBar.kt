@@ -2,28 +2,19 @@ package app.lianxu.independent
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -32,13 +23,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * 日常聊天顶栏：名字连同小右箭头一起打开角色资料，右侧一个圆角组里「剧场」「工具」各自点击。
- * 输入中名字仍然可点，状态挪到名字下方；长名最多两行，触控目标不小于 48dp。
+ * 日常聊天顶栏（风格 1）：左侧干净只留返回与角色名（不画尖括号），
+ * 右侧为无框轻字「剧场」（仅开启小剧场时）、「工具」与最右微信风无框三小点「•••」进角色资料页。
  */
 @Composable
 internal fun ChatTopBar(
@@ -58,101 +50,112 @@ internal fun ChatTopBar(
         else -> null
     }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 68.dp).background(ChatBarBackground)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).background(ChatBarBackground)
+            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SoftIconButton(
             onClick = onBack,
             modifier = Modifier.size(UiSpace.action).testTag("back").semantics { contentDescription = "返回" },
         ) { ControlIcon("back", Ink) }
-        val rolePress = remember { MutableInteractionSource() }
-        val openRole = rememberUpdatedState(onOpenRole)
-        Box(Modifier.weight(1f)) {
-            Row(
-                Modifier.align(Alignment.CenterStart).heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .indication(rolePress, LocalIndication.current)
-                    .pointerInput(name) {
-                        detectTapGestures(onPress = { offset ->
-                            val press = PressInteraction.Press(offset)
-                            rolePress.emit(press)
-                            val released = tryAwaitRelease()
-                            rolePress.emit(if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press))
-                        }, onTap = { openRole.value() })
-                    }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "$name，角色资料"
-                        onClick(label = "打开角色资料") { onOpenRole(); true }
-                    }
-                    .testTag("chat-role-detail")
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f, fill = false)) {
-                    Text(
-                        name,
-                        Modifier.testTag("chat-title"),
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (statusText != null) {
-                        TypingLabel(
-                            Modifier.testTag("chat-status"),
-                            MaterialTheme.typography.bodySmall,
-                            statusText,
-                            maxLines = 2,
-                        )
-                    }
-                }
-                ControlIcon("chevron", Muted, 16.dp)
+        Column(Modifier.weight(1f).padding(start = 2.dp, end = 6.dp)) {
+            Text(
+                name,
+                Modifier.testTag("chat-title"),
+                style = MaterialTheme.typography.titleLarge,
+                color = Ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (statusText != null) {
+                TypingLabel(
+                    Modifier.testTag("chat-status"),
+                    MaterialTheme.typography.bodySmall,
+                    statusText,
+                    maxLines = 2,
+                )
             }
         }
-        ChatHeaderActionGroup(theaterEnabled, toolsOpen, onTools) { theater(it) }
+        ChatHeaderActionGroup(name, theaterEnabled, toolsOpen, onTools, onOpenRole) { theater(it) }
     }
 }
 
-/** 右侧圆角组：小剧场开着才有「剧场」，两半各自点击，中间一条细分隔。 */
+/** 右侧无框轻排版：剧场（可选）、工具、以及统一进资料页的三小点「•••」。 */
 @Composable
 private fun ChatHeaderActionGroup(
+    name: String,
     theaterEnabled: Boolean,
     toolsOpen: Boolean,
     onTools: () -> Unit,
+    onOpenRole: () -> Unit,
     theater: @Composable (Modifier) -> Unit,
 ) {
-    val shape = RoundedCornerShape(50)
-    val dark = Paper.luminance() < .5f
-    val fill = MaterialTheme.colorScheme.surfaceContainerHigh
-    val edge = if (dark) Color.White.copy(alpha = .10f) else Color.White.copy(alpha = .7f)
+    val quietInk = chatHeaderQuietInk()
     Row(
-        Modifier.heightIn(min = 48.dp).clip(shape).background(fill).border(.5.dp, edge, shape)
-            .testTag("chat-header-actions"),
+        Modifier.heightIn(min = 48.dp).testTag("chat-header-actions"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (theaterEnabled) {
             theater(Modifier.testTag("chat-theater-entry"))
-            Box(Modifier.width(.5.dp).height(18.dp).background(Line))
         }
         ChatHeaderButton(
             onClick = onTools,
             modifier = Modifier.testTag("chat-tools")
-                .semantics { contentDescription = if (toolsOpen) "收起工具" else "展开工具" }
-                .then(if (toolsOpen) Modifier.background(SelectedBackground) else Modifier),
+                .semantics { contentDescription = if (toolsOpen) "收起工具" else "展开工具" },
         ) {
-            SlidersIcon(if (toolsOpen) MaterialTheme.colorScheme.onSecondaryContainer else Ink, 16.dp)
-            Spacer(Modifier.width(6.dp))
             Text(
                 "工具",
                 style = MaterialTheme.typography.labelLarge,
-                color = if (toolsOpen) MaterialTheme.colorScheme.onSecondaryContainer else Ink,
+                fontWeight = if (toolsOpen) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (toolsOpen) MaterialTheme.colorScheme.primary else quietInk,
+                maxLines = 1,
             )
+        }
+        BareDotsButton(
+            onClick = onOpenRole,
+            description = "$name，角色资料",
+            modifier = Modifier.testTag("chat-role-detail"),
+        )
+    }
+}
+
+/** 右侧无框按钮共用柔和墨色，确保「剧场」与「工具」视觉同色。 */
+@Composable
+internal fun chatHeaderQuietInk(): Color = if (Paper.luminance() < .5f) Ink.copy(alpha = .86f) else Color(0xFF544A41)
+
+/** 微信风无框水平三小点，全 App 统一用于进入当前会话的资料或设置页。 */
+@Composable
+internal fun BareDotsButton(
+    onClick: () -> Unit,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    val source = remember { MutableInteractionSource() }
+    val depth = pressDepth(source)
+    val ink = Ink
+    Box(
+        modifier.size(48.dp).clip(CircleShape)
+            .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            Modifier.width(19.dp).height(6.dp).graphicsLayer {
+                scaleX = 1f - .08f * depth.value
+                scaleY = scaleX
+            },
+        ) {
+            val r = 1.8.dp.toPx()
+            val gap = 3.8.dp.toPx()
+            val cy = size.height / 2f
+            val step = r * 2f + gap
+            val startX = (size.width - step * 2f) / 2f
+            for (i in 0..2) drawCircle(ink, r, Offset(startX + i * step, cy))
         }
     }
 }
 
-/** 单独绘制被按下的一侧，触摸范围不变。点击立即生效，短触也能看到回弹。 */
+/** 单独绘制轻触反馈，触摸范围不小于 48dp。 */
 @Composable
 internal fun ChatHeaderButton(
     onClick: () -> Unit,
@@ -162,14 +165,15 @@ internal fun ChatHeaderButton(
 ) {
     val source = remember { MutableInteractionSource() }
     val depth = pressDepth(source)
-    val wash = if (Paper.luminance() < .5f) Color.White.copy(alpha = .16f) else Color(0x41755334)
+    val wash = if (Paper.luminance() < .5f) Color.White.copy(alpha = .12f) else Color(0x2E755334)
     Box(
         modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CircleShape)
             .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .drawBehind { drawRect(wash.copy(alpha = wash.alpha * depth.value.coerceIn(0f, 1f))) },
         contentAlignment = Alignment.Center,
     ) {
-        Row(Modifier.padding(horizontal = 12.dp).graphicsLayer {
+        Row(Modifier.padding(horizontal = 10.dp).graphicsLayer {
             scaleX = 1f - .071f * depth.value
             scaleY = scaleX
         }, verticalAlignment = Alignment.CenterVertically, content = content)
