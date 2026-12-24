@@ -1,11 +1,11 @@
 {
-  "versionCode": 219,
-  "versionName": "2.2.2",
+  "versionCode": 220,
+  "versionName": "2.2.3",
   "highlights": [
-    "修复连续查记录时多条过渡气泡粘连缺头像及「让我查一下聊天记录」绿胶囊漏回正文劈断思考的问题，「思考内容 ›」始终置顶且全部回查统一归入顶部胶囊与底部回执。",
-    "栖枝新增发截图与粘贴图片（最多 3 张，支持纯图发送、辅助看图兜底与带图联网查公开方案），并精简回复气泡下方杂乱按钮，界面更纯净。",
-    "聊天相册抽屉第一格新增「拍摄」入口，免相机权限直接调用手机原厂相机即拍即发。"
+    "聊天「工具」面板新增「下次联系」卡片：开启主动联系后一眼看清下次预约或自动唤醒时间与缘由，点卡片直达管理。",
+    "角色资料页新增「主动联系」入口行：直接展示开启状态与最近联系时间，点按直达节奏与预约管理。",
+    "主动联系页面支持原路返回：从聊天、角色资料页或扩展包进入，返回均准确回原位。"
   ],
   "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
-  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.2.2.apk"
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.2.3.apk"
 }
