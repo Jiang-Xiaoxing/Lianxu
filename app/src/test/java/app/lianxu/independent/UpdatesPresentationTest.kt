@@ -4,6 +4,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release220(){
+        val latest=InstalledBuild("app.lianxu.independent","2.2.3",220)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.2.3"))
+        assertEquals(220L,note.code)
+        assertEquals("2.2.3",note.version)
+        assertEquals("恋叙 2.2.3",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(3,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(3,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(3,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"「下次联系」卡片" in it&&"待发预约、短时追问或沉默自动唤醒" in it&&"多条预约同步显示待发总数" in it&&"上方蓝色开关继续专管开/关，防误触" in it})
+        assertTrue(note.changes.any{"紧接「聊天设置」新增「主动联系」入口行" in it&&"当前开启状态、预约类型与下次联系时间" in it&&"管理待发预约、陪伴节律与沉默唤醒开关" in it})
+        assertTrue(note.changes.any{"原路返回体验" in it&&"聊天「工具」面板、角色资料页还是扩展包列表" in it&&"保留原来的聊天或首页返回路径" in it})
+        assertTrue(highlights.any{"「下次联系」卡片" in it&&"点卡片直达管理" in it})
+        assertTrue(highlights.any{"角色资料页新增「主动联系」入口行" in it&&"点按直达节奏与预约管理" in it})
+        assertTrue(highlights.any{"主动联系页面支持原路返回" in it&&"返回均准确回原位" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级无须重装" in it&&"覆盖安装前仍建议先做一次应用内完整备份" in it})
+        assertTrue(note.limits.any{"「下次联系」仅展示本机已安排的预约与沉默自动唤醒时间" in it&&"不改动原有主动联系触发规则或后台权限" in it})
+        assertEquals(219L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.2.2",LocalReleaseNotes.forVersion(219)?.version)
+        assertEquals(219L,LocalReleaseNotes.forRelease("2.2.2")?.code)
+    }
+
     @Test fun release219(){
         val latest=InstalledBuild("app.lianxu.independent","2.2.2",219)
         val note=requireNotNull(UpdatesPresentation.current(latest))

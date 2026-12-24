@@ -7,6 +7,14 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(220,"2.2.3","恋叙 2.2.3",listOf(
+            "聊天「工具」面板新增「下次联系」卡片：开启当前角色主动联系后，可直接看到最近一次待发预约、短时追问或沉默自动唤醒的时间与缘由（多条预约同步显示待发总数），点击卡片直达该角色的主动联系页；上方蓝色开关继续专管开/关，防误触。",
+            "角色资料页紧接「聊天设置」新增「主动联系」入口行：一眼看清当前开启状态、预约类型与下次联系时间，点进去可随时管理待发预约、陪伴节律与沉默唤醒开关。",
+            "完善主动联系页面原路返回体验：无论从聊天「工具」面板、角色资料页还是扩展包列表进入，点返回都会准确回到原页面，从角色资料页返回后仍保留原来的聊天或首页返回路径。"
+        ),listOf(
+            "沿用既有 SQLite v28 结构，直接覆盖升级无须重装；覆盖安装前仍建议先做一次应用内完整备份。",
+            "「下次联系」仅展示本机已安排的预约与沉默自动唤醒时间，不改动原有主动联系触发规则或后台权限。"
+        )),
         LocalReleaseNote(219,"2.2.2","恋叙 2.2.2",listOf(
             "修复多条工具过渡话粘连且缺头像的问题：连续翻查记录或调用工具前说出的过渡话现统一以独立气泡展示，补齐角色头像与 12dp 标准间距，并确保「思考内容 ›」始终稳居顶部。",
             "修复「让我查一下聊天记录」绿点胶囊漏回正文劈断思考的问题：将翻前后文（agent_history_read）纳入回想统一白名单并打通图文/纯表情消息的回执可见文本校验，同时将关系回查（relation_event_search）收进底部回执条。",

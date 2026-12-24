@@ -20,6 +20,11 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        220L->listOf(
+            "聊天「工具」面板新增「下次联系」卡片：开启主动联系后一眼看清下次预约或自动唤醒时间与缘由，点卡片直达管理。",
+            "角色资料页新增「主动联系」入口行：直接展示开启状态与最近联系时间，点按直达节奏与预约管理。",
+            "主动联系页面支持原路返回：从聊天、角色资料页或扩展包进入，返回均准确回原位。"
+        )
         219L->listOf(
             "修复连续查记录时多条过渡气泡粘连缺头像及「让我查一下聊天记录」绿胶囊漏回正文劈断思考的问题，「思考内容 ›」始终置顶且全部回查统一归入顶部胶囊与底部回执。",
             "栖枝新增发截图与粘贴图片（最多 3 张，支持纯图发送、辅助看图兜底与带图联网查公开方案），并精简回复气泡下方杂乱按钮，界面更纯净。",
@@ -174,6 +179,11 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        220L->listOf(
+            "聊天「工具」面板新增「下次联系」卡片：开启当前角色主动联系后，可直接看到最近一次待发预约、短时追问或沉默自动唤醒的时间与缘由（多条预约同步显示待发总数），点击卡片直达该角色的主动联系页；上方蓝色开关继续专管开/关，防误触。",
+            "角色资料页紧接「聊天设置」新增「主动联系」入口行：一眼看清当前开启状态、预约类型与下次联系时间，点进去可随时管理待发预约、陪伴节律与沉默唤醒开关。",
+            "完善主动联系页面原路返回体验：无论从聊天「工具」面板、角色资料页还是扩展包列表进入，点返回都会准确回到原页面，从角色资料页返回后仍保留原来的聊天或首页返回路径。"
+        )
         219L->listOf(
             "修复多条工具过渡话粘连且缺头像的问题：连续翻查记录或调用工具前说出的过渡话现统一以独立气泡展示，补齐角色头像与 12dp 标准间距，并确保「思考内容 ›」始终稳居顶部。",
             "修复「让我查一下聊天记录」绿点胶囊漏回正文劈断思考的问题：将翻前后文（agent_history_read）纳入回想统一白名单并打通图文/纯表情消息的回执可见文本校验，同时将关系回查（relation_event_search）收进底部回执条。",
