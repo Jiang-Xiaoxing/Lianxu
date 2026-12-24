@@ -50,15 +50,17 @@ import kotlinx.coroutines.launch
 private enum class CountField(val key:String,val title:String,val unit:String,val quick:List<Int>) {
     Recent("recent","近期保留原话","轮",listOf(20,40,60,80)),
     Summary("summary","每批总结记忆","轮",listOf(10,20,30,40)),
+    Core("core","核心记忆上限","Token",listOf(1500,3000,5000,8000)),
     Related("related","相关记忆上限","条",listOf(10,15,20,30)),
     Review("review","心情与关系回顾","分钟",listOf(0,10,15,30,60));
 
-    fun value(r:MemoryRules)=when(this){
-        Recent->r.recentRounds;Summary->r.summaryRounds;Related->r.relatedCount;Review->r.reviewIdleMinutes
+    fun value(r:MemoryRules,effectiveCoreGoal:Int=ProcessingPolicy().coreGoal)=when(this){
+        Recent->r.recentRounds;Summary->r.summaryRounds;Core->effectiveCoreGoal;Related->r.relatedCount;Review->r.reviewIdleMinutes
     }
     fun apply(r:MemoryRules,n:Int)=when(this){
         Recent->r.copy(recentRounds=n,summaryRounds=minOf(r.summaryRounds,n))
         Summary->r.copy(summaryRounds=n)
+        Core->r.copy(coreGoal=n)
         Related->r.copy(relatedCount=n)
         Review->r.copy(reviewIdleMinutes=n)
     }
@@ -77,19 +79,29 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
         primaryContainer=Color(0xFFE5F0E7),outline=Color(0xFFB9D4BE),surfaceVariant=Color(0xFFE8DFD0)
     )
     var saved by remember { mutableStateOf<MemoryRules?>(null) }
+    var effectiveCoreGoal by remember { mutableIntStateOf(ProcessingPolicy().coreGoal) }
     var editor by rememberSaveable { mutableStateOf<CountField?>(null) }
     var help by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
     val scope=rememberCoroutineScope()
-    LaunchedEffect(vm){saved=vm.processing.memoryRules().first}
+    LaunchedEffect(vm,vm.processingRevision){
+        saved=vm.processing.memoryRules().first
+        effectiveCoreGoal=vm.processing.effectiveGlobalCoreGoal()
+    }
     fun save(next:MemoryRules){
         if(busy)return
         busy=true;failure=""
         scope.launch{
             try {
-                val result=vm.processing.saveMemoryCounts(next)
-                saved=result
+                if(editor==CountField.Core){
+                    val goal=vm.processing.saveGlobalCoreGoal(next.coreGoal)
+                    effectiveCoreGoal=goal
+                    saved=vm.processing.memoryRules().first
+                }else{
+                    val result=vm.processing.saveMemoryCounts(next)
+                    saved=result
+                }
                 editor=null
                 vm.refreshProcessing()
             } catch(e:CancellationException){throw e} catch(_:Exception){failure="保存未完成，请重试。"}
@@ -130,23 +142,25 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                             }
                         }
                         RuleDivider()
-                        CountRow(CountField.Recent,r,!busy){failure="";editor=it}
+                        CountRow(CountField.Recent,r,effectiveCoreGoal,!busy){failure="";editor=it}
                         RuleDivider()
-                        CountRow(CountField.Summary,r,!busy){failure="";editor=it}
+                        CountRow(CountField.Summary,r,effectiveCoreGoal,!busy){failure="";editor=it}
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 RuleHeading("回想与回顾")
                 RulePaper{
+                    CountRow(CountField.Core,r,effectiveCoreGoal,!busy){failure="";editor=it}
+                    RuleDivider()
                     if (r.adaptiveContext) {
                         Row(Modifier.fillMaxWidth().heightIn(min=52.dp).padding(horizontal=15.dp),
                             verticalAlignment=Alignment.CenterVertically) {
                             Text(CountField.Related.title, Modifier.weight(1f), color=colors.onSurface, fontSize=15.sp)
                             Text("最多自动带入 15 条相关记忆", color=colors.onSurfaceVariant, fontSize=13.sp)
                         }
-                    } else CountRow(CountField.Related,r,!busy){failure="";editor=it}
+                    } else CountRow(CountField.Related,r,effectiveCoreGoal,!busy){failure="";editor=it}
                     RuleDivider()
-                    CountRow(CountField.Review,r,!busy){failure="";editor=it}
+                    CountRow(CountField.Review,r,effectiveCoreGoal,!busy){failure="";editor=it}
                 }
                 if(failure.isNotEmpty()&&editor==null)Text(failure,color=colors.error)
             }
@@ -174,7 +188,7 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                         Text("切换为「自适应容量」后，短消息能保留更多轮。自适应最多自动带入 15 条相关记忆；近期对话达到约 64 轮或活跃上限 80% 时，后台会自动整理回约 48 轮、60%，模型其余空间留给长文与查资料。",color=colors.onSurfaceVariant)
                         Text("心情与关系回顾按停聊时间和对话份量自动整理，也可以设为仅手动，在心情页点「现在整理」。",color=colors.onSurfaceVariant)
                         RuleButton("知道了",true,Modifier.testTag("rules-info-done")){close()}
-                    } else if(field!=null && rules!=null) CountEditor(field,rules,busy,failure,::save)
+                    } else if(field!=null && rules!=null) CountEditor(field,rules,effectiveCoreGoal,busy,failure,::save)
                 }
             }
         }
@@ -305,10 +319,11 @@ private fun ramp(t: Float, start: Float, end: Float) = rulesEasing.transform(((t
     Surface(shape=RoundedCornerShape(16.dp),color=Paper,border=BorderStroke(1.dp,Line)){Column(modifier.fillMaxWidth(),content=content)}
 }
 @Composable private fun RuleDivider(){HorizontalDivider(Modifier.padding(horizontal=15.dp),thickness=0.5.dp,color=Line)}
-@Composable private fun CountRow(field:CountField,r:MemoryRules,enabled:Boolean,open:(CountField)->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clickable(enabled=enabled){open(field)}.testTag("rules-${field.key}-open").padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
+@Composable private fun CountRow(field:CountField,r:MemoryRules,effectiveCoreGoal:Int,enabled:Boolean,open:(CountField)->Unit){
+    val tag=if(field==CountField.Core)"rules-core-goal" else "rules-${field.key}-open"
+    Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clickable(enabled=enabled){open(field)}.testTag(tag).padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
         Text(field.title,Modifier.weight(1f),color=Ink,fontSize=15.sp)
-        val value=if(field==CountField.Review){if(r.reviewIdleMinutes==0)"仅手动" else "停聊 ${r.reviewIdleMinutes} 分钟"} else "${field.value(r)} ${field.unit}"
+        val value=if(field==CountField.Review){if(r.reviewIdleMinutes==0)"仅手动" else "停聊 ${r.reviewIdleMinutes} 分钟"} else "${field.value(r,effectiveCoreGoal)} ${field.unit}"
         Text("$value  ›",color=MaterialTheme.colorScheme.primary,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
     }
 }
@@ -324,7 +339,7 @@ private fun ramp(t: Float, start: Float, end: Float) = rulesEasing.transform(((t
     SoftButton(onClick,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(14.dp),
         colors=ButtonDefaults.buttonColors(containerColor=green,contentColor=Color(0xFFFFFDF9))){Text(label)}
 }
-@Composable private fun CountEditor(field:CountField,r:MemoryRules,busy:Boolean,failure:String,save:(MemoryRules)->Unit){
+@Composable private fun CountEditor(field:CountField,r:MemoryRules,effectiveCoreGoal:Int,busy:Boolean,failure:String,save:(MemoryRules)->Unit){
     if(field==CountField.Review){
         val c=MaterialTheme.colorScheme
         var minutes by rememberSaveable(r.reviewIdleMinutes){mutableIntStateOf(r.reviewIdleMinutes)}
@@ -339,30 +354,35 @@ private fun ramp(t: Float, start: Float, end: Float) = rulesEasing.transform(((t
         RuleButton("保存",!busy,Modifier.testTag("rules-save")){save(field.apply(r,minutes))}
         return
     }
-    var raw by rememberSaveable(field){mutableStateOf(field.value(r).toString())}
+    var raw by rememberSaveable(field){mutableStateOf(field.value(r,effectiveCoreGoal).toString())}
     var direction by remember { mutableIntStateOf(0) }
     var focused by remember { mutableStateOf(false) }
     val n=raw.toIntOrNull()
+    val isCore=field==CountField.Core
+    val minValue=if(isCore)100 else 1
+    val stepDelta=if(isCore)100 else 1
     val limit=when(field){
         CountField.Summary -> r.recentRounds
+        CountField.Core -> 10000
         CountField.Related, CountField.Review -> MemoryRules.EDITABLE_COUNT.last
         CountField.Recent -> Int.MAX_VALUE
     }
     val error=when{
         n==null || n<=0 || raw.any{it !in '0'..'9'}->"请输入可保存的正整数"
-        n>limit && field!=CountField.Summary && n!=field.value(r)->"请输入 1 到 $limit 之间的正整数"
+        isCore && n !in 100..10000->"请输入 100 到 10000 之间的整数"
+        !isCore && n>limit && field!=CountField.Summary && n!=field.value(r,effectiveCoreGoal)->"请输入 1 到 $limit 之间的正整数"
         field==CountField.Summary && n>limit->"不能超过近期保留的 ${r.recentRounds} 轮"
         else->""
     }
     val c=MaterialTheme.colorScheme
-    val base=n?:field.value(r)
+    val base=n?:field.value(r,effectiveCoreGoal)
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
         @Composable fun step(label:String,tag:String,enabled:Boolean,click:()->Unit){
             Surface(onClick=click,enabled=enabled,modifier=Modifier.size(48.dp).testTag(tag),shape=RoundedCornerShape(14.dp),color=c.background,border=BorderStroke(1.dp,c.outlineVariant)){
                 Box(contentAlignment=Alignment.Center){Text(label,color=Ink,fontSize=20.sp)}
             }
         }
-        step("−","rules-minus",!busy && base>1){direction=-1;raw=(base-1).coerceIn(1,limit).toString()}
+        step("−","rules-minus",!busy && base>minValue){direction=-1;raw=(base-stepDelta).coerceIn(minValue,limit).toString()}
         BasicTextField(raw,{direction=0;raw=it},Modifier.onFocusChanged{focused=it.isFocused}.weight(1f).testTag("rules-value").semantics{contentDescription=field.title},enabled=!busy,singleLine=true,
             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
             textStyle=MaterialTheme.typography.titleLarge.copy(color=Ink,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold),
@@ -374,7 +394,7 @@ private fun ramp(t: Float, start: Float, end: Float) = rulesEasing.transform(((t
                     Text(field.unit,color=Muted,fontSize=13.sp)
                 }
             })
-        step("+","rules-plus",!busy && base<limit){direction=1;raw=(base.toLong()+1).coerceIn(1,limit.toLong()).toString()}
+        step("+","rules-plus",!busy && base<limit){direction=1;raw=(base.toLong()+stepDelta).coerceIn(minValue.toLong(),limit.toLong()).toString()}
     }
     val hint=when{error.isNotEmpty()->error;failure.isNotEmpty()->failure;field==CountField.Recent && n!=null && n<r.summaryRounds->"保存后，每批总结也会调为 $n 轮";else->""}
     if(hint.isNotEmpty())Text(hint,Modifier.testTag("rules-hint"),color=if(error.isNotEmpty()||failure.isNotEmpty())c.error else Muted,fontSize=13.sp)

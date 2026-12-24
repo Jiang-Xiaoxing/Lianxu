@@ -87,10 +87,10 @@ class V209MemoryPolishAndroidTest {
     }
 
     private fun openStarMapFromVector(rows: Int) {
-        ui.runOnIdle { vm.openMaintenance(role) }
-        waitTag("memory-manage")
+        ui.runOnIdle { vm.open("processing-role", role) }
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(10_000) { vm.vectorBackfillStates.value[role]?.let { it.configured && it.indexed == rows } == true }
-        ui.onNodeWithTag("memory-vector-entry").performClick()
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("memory-vector-page")
         ui.onNodeWithTag("memory-starmap-entry").performScrollTo().assertIsDisplayed().performClick()
         waitTag("memory-starmap")

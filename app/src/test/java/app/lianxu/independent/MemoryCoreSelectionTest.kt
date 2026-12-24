@@ -14,11 +14,13 @@ class MemoryCoreSelectionTest {
     @Test fun aFreshMemoryBecomesACoreRowWhenThereIsRoom(){
         assertEquals(listOf("fresh"),select(listOf(memory("fresh","旅人明天上班还得加班"))))
     }
-    @Test fun theByteBudgetOnlySkipsRowsThatDoNotFit(){
-        val big="一".repeat(1400)          // one row is under the 6KB cap, two are not
+    @Test fun theTokenBudgetAllowsRowsOverOldSixKbCapAndSkipsRowsThatDoNotFit(){
+        val big="一".repeat(1400)
         val rows=listOf(memory("first",big,99.0),memory("second",big,98.0),memory("fresh","旅人明天上班还得加班",97.0))
-        // The loop keeps trying later candidates, so a small fresh row still squeezes in.
-        assertEquals(listOf("first","fresh"),select(rows))
+        // Two 1400-char rows (~8.4KB UTF-8) exceed the retired 6KB byte cap, yet both fit under a 5000-token goal.
+        assertEquals(listOf("first","second","fresh"),select(rows,goal=5000))
+        // With a tighter token goal, the loop skips the second big row so the small fresh row still fits.
+        assertEquals(listOf("first","fresh"),select(rows,goal=2500))
     }
     @Test fun theTokenGoalAlsoCapsTheCoreSet(){
         assertEquals(emptyList<String>(),select(listOf(memory("fresh","旅人明天上班还得加班")),goal=1))

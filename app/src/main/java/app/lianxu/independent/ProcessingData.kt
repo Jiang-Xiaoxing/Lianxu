@@ -23,10 +23,10 @@ data class SourceDialogue(val requestId:String,val source:SourceRef,val user:Mes
     }}
 }
 // Live history/batch/recall counts belong to MemoryRules. Old serialized no-op budgets are ignored on read.
-data class ProcessingPolicy(val coreGoal:Int=1000) {
+data class ProcessingPolicy(val coreGoal:Int=1500) {
     fun valid()=coreGoal in 100..10000
     fun json()=JSONObject().put("core",coreGoal)
-    companion object {fun from(j:JSONObject)=ProcessingPolicy(j.optInt("core",1000))}
+    companion object {fun from(j:JSONObject)=ProcessingPolicy(j.optInt("core",1500))}
 }
 enum class MemoryCategory(val label:String,val modern:Boolean=false) {
     STATE_FACT("现状与事实",true),PREFERENCE_BOUNDARY("偏好与边界",true),EXPERIENCE_MEMORY("经历与回忆",true),COMMITMENT_OPEN("约定与未竟事项",true),

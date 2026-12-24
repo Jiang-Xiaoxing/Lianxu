@@ -274,16 +274,14 @@ class SettingsHierarchyTest {
         ui.waitUntil(10000){app.page=="settings-memory-hub"&&app.activeId==""}
         ui.waitUntil(10000){ui.onAllNodesWithTag("settings-memory-hub-page").fetchSemanticsNodes().isNotEmpty()}
 
-        // 管理 -> 总结规则 -> 返回管理 -> 返回根页 -> 返回角色选择页
+        // 管理页已瘦身，不再内置全局总结规则入口；直接返回根页再返回角色选择页
         ui.onNodeWithTag("settings-memory-role-seed-lin").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-hub-header").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-maintenance").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("memory-rules-open").performScrollTo().performClick()
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-rules-page").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
+        ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
+        ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
+        ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
         ui.onNodeWithTag("back").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-hub-tab-list").assertIsSelected()

@@ -34,7 +34,6 @@ internal object MemoryForgetting:MemoryRecallSink {
         else->MemoryImportance.NORMAL
     }
     fun create(db:SQLiteDatabase){db.execSQL("CREATE TABLE IF NOT EXISTS memory_recall_state(memory_id TEXT PRIMARY KEY,friend_id TEXT NOT NULL REFERENCES friends(id) ON DELETE CASCADE,last_recalled_at INTEGER NOT NULL,recall_count INTEGER NOT NULL DEFAULT 0,half_life_days REAL NOT NULL,anchor_clarity REAL NOT NULL,last_reinforce_day TEXT,memory_created_at INTEGER NOT NULL)")}
-    const val CORE_BYTES=6*1024 // UTF-8，包含核心标题和结尾空行。
     const val GIST_BATCH=20 // 同轮缺失标记与补写上限。
     const val MAX_HALF_LIFE=36500.0 // 加固后的半衰期上限（天）。
     fun put(db:SQLiteDatabase,m:StoredMemory,s:MemoryRecallState,conflict:Int=SQLiteDatabase.CONFLICT_REPLACE){db.insertWithOnConflict("memory_recall_state",null,ContentValues().apply{
@@ -118,12 +117,11 @@ internal object MemoryForgetting:MemoryRecallSink {
     fun selectCore(values:List<StoredMemory>,clarity:Map<String,Double>,ids:Set<String>,goal:Int,describe:(StoredMemory)->String):List<StoredMemory>{
         val pinned=values.filter{it.manual&&it.core&&text(it,clarity.getValue(it.id)){describe(it)}.isNotBlank()};val chosen=pinned.toMutableList()
         fun body(m:StoredMemory)=text(m,clarity.getValue(m.id)){describe(m)}
-        fun bytes(m:StoredMemory)=("核心记忆 ${m.id}@${m.version}:\n"+body(m)+"\n\n").toByteArray().size
-        var usedBytes=pinned.sumOf{bytes(it)};var tokens=pinned.sumOf{ConservativeTokens.tokens(body(it))+ConservativeTokens.tokens("核心记忆 ${it.id}@${it.version}")+16}
+        var tokens=pinned.sumOf{ConservativeTokens.tokens(body(it))+ConservativeTokens.tokens("核心记忆 ${it.id}@${it.version}")+16}
         values.filter{it !in pinned&&body(it).isNotBlank()&&(clarity.getValue(it.id)>=60||it.id in ids&&clarity.getValue(it.id)>=50)}
             .sortedWith(compareByDescending<StoredMemory>{clarity.getValue(it.id)*importance(it).weight}.thenBy{it.id}).forEach{m->
-                val b=bytes(m);val t=ConservativeTokens.tokens(body(m))+ConservativeTokens.tokens("核心记忆 ${m.id}@${m.version}")+16
-                if(usedBytes+b<=CORE_BYTES&&tokens+t<=goal){chosen.add(m);usedBytes+=b;tokens+=t}
+                val t=ConservativeTokens.tokens(body(m))+ConservativeTokens.tokens("核心记忆 ${m.id}@${m.version}")+16
+                if(tokens+t<=goal){chosen.add(m);tokens+=t}
             }
         return chosen
     }

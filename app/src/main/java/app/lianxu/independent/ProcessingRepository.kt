@@ -41,8 +41,26 @@ class ProcessingRepository(val store:Store) {
     internal suspend fun saveMemoryCounts(value:MemoryRules)=saveMemorySetting { db ->
         memoryRules(db).first.copy(recentRounds=value.recentRounds,summaryRounds=value.summaryRounds,relatedCount=value.relatedCount,
             reviewRounds=value.reviewRounds,adaptiveContext=value.adaptiveContext,
-            reviewIdleMinutes=value.reviewIdleMinutes)
+            reviewIdleMinutes=value.reviewIdleMinutes,
+            coreGoal=if(value.coreGoal>0)value.coreGoal else memoryRules(db).first.coreGoal)
     }.also{ReplyAccountingScheduler.recover(store)}
+    internal suspend fun saveGlobalCoreGoal(goal:Int):Int{
+        require(goal in 100..10000)
+        return txData { db ->
+            val current=memoryRules(db).first
+            saveRules(db,current.copy(coreGoal=goal))
+            val roleIds=db.rawQuery("SELECT id FROM friends",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
+            roleIds.forEach{id->
+                val existing=db.rawQuery("SELECT json,version FROM processing_policies WHERE friend_id=?",arrayOf(id)).use{if(it.moveToFirst())ProcessingPolicy.from(JSONObject(it.getString(0))) to it.getInt(1) else null}
+                if(existing==null || existing.first.coreGoal!=goal){
+                    db.insertWithOnConflict("processing_policies",null,ContentValues().apply{
+                        put("friend_id",id);put("json",ProcessingPolicy(coreGoal=goal).json().toString());put("version",(existing?.second?:0)+1)
+                    },SQLiteDatabase.CONFLICT_REPLACE)
+                }
+            }
+            goal
+        }.also{ReplyAccountingScheduler.recover(store)}
+    }
     internal suspend fun saveMemoryTools(recall:Boolean,write:Boolean)=saveMemorySetting { db ->
         memoryRules(db).first.copy(proactiveRecall=recall,immediateWrite=write)
     }
@@ -68,7 +86,27 @@ class ProcessingRepository(val store:Store) {
         }
         if(dataMutation)AppMutationGate.writeData(action) else AppMutationGate.read(action)
     }}
-    internal fun policy(db:SQLiteDatabase,friendId:String):Pair<ProcessingPolicy,Int> = db.rawQuery("SELECT json,version FROM processing_policies WHERE friend_id=?",arrayOf(friendId)).use{if(it.moveToFirst())ProcessingPolicy.from(JSONObject(it.getString(0))) to it.getInt(1) else ProcessingPolicy() to 0}
+    internal fun hasExplicitCoreGoal(db:SQLiteDatabase,friendId:String):Boolean {
+        if(memoryRules(db).first.coreGoal>0)return true
+        return db.rawQuery("SELECT 1 FROM processing_policies WHERE friend_id=?",arrayOf(friendId)).use{it.moveToFirst()}
+    }
+    internal fun effectiveGlobalCoreGoal(db:SQLiteDatabase):Int {
+        val globalGoal=memoryRules(db).first.coreGoal
+        if(globalGoal>0)return globalGoal
+        var maxGoal=0
+        db.rawQuery("SELECT json FROM processing_policies",null).use{c->while(c.moveToNext()){
+            val g=runCatching{ProcessingPolicy.from(JSONObject(c.getString(0))).coreGoal}.getOrDefault(0)
+            if(g>maxGoal)maxGoal=g
+        }}
+        return if(maxGoal in 100..10000)maxGoal else ProcessingPolicy().coreGoal
+    }
+    suspend fun effectiveGlobalCoreGoal()=read{effectiveGlobalCoreGoal(it)}
+    internal fun policy(db:SQLiteDatabase,friendId:String):Pair<ProcessingPolicy,Int> {
+        val row=db.rawQuery("SELECT json,version FROM processing_policies WHERE friend_id=?",arrayOf(friendId)).use{if(it.moveToFirst())ProcessingPolicy.from(JSONObject(it.getString(0))) to it.getInt(1) else null}
+        val globalGoal=memoryRules(db).first.coreGoal
+        return if(globalGoal>0) ProcessingPolicy(coreGoal=globalGoal) to (row?.second?:0)
+        else row ?: (ProcessingPolicy() to 0)
+    }
     suspend fun policy(friendId:String)=read{policy(it,friendId)}
     internal fun savePolicy(db:SQLiteDatabase,friendId:String,p:ProcessingPolicy){
         require(p.valid());val old=policy(db,friendId)
@@ -303,7 +341,11 @@ class ProcessingRepository(val store:Store) {
         val (clarity,lastRecalledAt)=MemoryForgetting.recallMeta(db,friendId,values,at,ensure=true)
         fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describe(m)}
         fun available(m:StoredMemory)=clarity.getValue(m.id)>=20 && body(m).isNotBlank()
-        val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{PromptReference("核心记忆 ${it.id}@${it.version}",body(it),true,it.id,sources=it.evidence.map{e->e.source}.toSet())}
+        val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{
+            val pinned=it.manual&&it.core
+            PromptReference("核心记忆 ${it.id}@${it.version}",body(it),mandatory=pinned,memoryId=it.id,related=false,
+                sources=it.evidence.map{e->e.source}.toSet(),priority=if(pinned)3.0 else 2.0)
+        }
         val rules=memoryRules(db).first
         val limit=if(rules.adaptiveContext)minOf(rules.relatedCount,AdaptiveContext.MAX_AUTO_REFERENCES)else rules.relatedCount
         val graph=MemoryAssociations(this)

@@ -7,6 +7,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import android.os.Bundle
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
@@ -493,17 +502,46 @@ class MainActivity:ComponentActivity(){
                 var bioOverflow by remember(friend.id,bioText) { mutableStateOf(false) }
                 @Composable fun bioBody(){
                     if(bioText.isBlank())return
-                    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
-                        if(bioExpanded||bioOverflow)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Spacer(Modifier.weight(1f))
-                            SoftTextButton({bioExpanded=!bioExpanded},
-                                Modifier.testTag("role-bio-expand")){Text(if(bioExpanded)"收起 ︿"else"展开 ﹀")}
-                        }
-                        Text(bioText,Modifier.fillMaxWidth().testTag("role-bio").animateContentSize(),
+                    val toggleable=bioExpanded||bioOverflow
+                    val bioInteraction=remember{MutableInteractionSource()}
+                    val chevronAngle by animateFloatAsState(
+                        targetValue=if(bioExpanded)180f else 0f,
+                        animationSpec=tween(220,easing=CubicBezierEasing(.23f,1f,.32f,1f)),
+                        label="简介展开箭头",
+                    )
+                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Text(
+                            bioText,
+                            Modifier.fillMaxWidth()
+                                .then(if(toggleable)Modifier.clickable(bioInteraction,indication=null,role=Role.Button){bioExpanded=!bioExpanded} else Modifier)
+                                .testTag("role-bio").animateContentSize(),
                             style=MaterialTheme.typography.bodyLarge,
                             maxLines=if(bioExpanded)Int.MAX_VALUE else 3,
                             overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            onTextLayout={if(!bioExpanded)bioOverflow=it.hasVisualOverflow})
+                            onTextLayout={if(!bioExpanded)bioOverflow=it.hasVisualOverflow},
+                        )
+                        if(toggleable){
+                            Row(
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(role=Role.Button){bioExpanded=!bioExpanded}
+                                    .testTag("role-bio-expand")
+                                    .padding(horizontal=2.dp,vertical=2.dp),
+                                verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(4.dp),
+                            ){
+                                val chevronColor=Muted
+                                Text(if(bioExpanded)"收起" else "展开全文",fontSize=13.sp,color=chevronColor,maxLines=1)
+                                Canvas(Modifier.size(13.dp).graphicsLayer{rotationZ=chevronAngle}){
+                                    val stroke=1.35.dp.toPx()
+                                    val path=Path().apply{
+                                        moveTo(size.width*.22f,size.height*.36f)
+                                        lineTo(size.width*.50f,size.height*.66f)
+                                        lineTo(size.width*.78f,size.height*.36f)
+                                    }
+                                    drawPath(path,chevronColor,style=Stroke(stroke,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                                }
+                            }
+                        }
                     }
                 }
                 if(card.isEmpty){

@@ -226,4 +226,29 @@ class RoleCardAndroidTest {
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("role-card-edit").assertExists()
     }
+
+    @Test fun bioSchemeAExpandsAndCollapsesCleanly() {
+        val longBio = "她是栖居在旧书阁窗边的观察者，习惯在黄昏把散落的笔记按日期理成薄薄几册。" +
+            "遇上下雨的傍晚会煮一壶淡桂花乌龙，留一盏暖灯给晚归的人。" +
+            "平时说话轻缓克制，记住很多容易被忽略的小习惯，偶尔也会用一句轻描淡写的话逗人发笑。" +
+            "她偏爱安静而有烟火气的地方，比如刚打烊前的小书店与清晨微凉的石阶。"
+        lateinit var vm: AppState
+        ui.activityRule.scenario.onActivity { vm = ViewModelProvider(it)[AppState::class.java] }
+        ui.waitUntil(15000) { vm.ready }
+        runBlocking {
+            vm.processing.store.add(listOf(Friend("bio-a", "晚星", longBio)), false)
+        }
+        ui.runOnIdle { vm.foreground() }
+        ui.waitUntil(15000) { vm.friends.any { it.id == "bio-a" } }
+        ui.runOnIdle { vm.open("detail", "bio-a") }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("role-bio-expand").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("role-bio-expand").assertTextContains("展开全文").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("收起").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("role-bio-expand").assertTextContains("收起")
+        ui.waitForIdle()
+        android.os.SystemClock.sleep(500)
+        shot("role-detail-bio-a")
+        ui.onNodeWithTag("role-bio-expand").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("展开全文").fetchSemanticsNodes().isNotEmpty() }
+    }
 }

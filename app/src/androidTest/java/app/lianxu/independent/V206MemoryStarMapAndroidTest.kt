@@ -89,10 +89,10 @@ class V206MemoryStarMapAndroidTest {
     }
 
     private fun openVectorPage() {
-        ui.runOnIdle { vm.openMaintenance(role) }
-        waitTag("memory-manage")
+        ui.runOnIdle { vm.open("processing-role", role) }
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(10_000) { vm.vectorBackfillStates.value[role]?.let { it.configured && it.indexed > 0 } == true }
-        ui.onNodeWithTag("memory-vector-entry").performClick()
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("memory-vector-page")
         ui.onNodeWithTag("memory-starmap-entry").performScrollTo().assertIsDisplayed()
     }
@@ -814,22 +814,12 @@ class V206MemoryStarMapAndroidTest {
         waitTag("memory-vector-page")
         ui.onNodeWithTag("memory-hub-tab-vectors").assertIsSelected()
 
-        // 管理 -> 向量 -> 返回管理
+        // 管理页已瘦身（无重复向量/规则行），返回根页
         ui.onNodeWithTag("memory-maintenance").performClick()
         waitTag("memory-manage")
-        ui.onNodeWithTag("memory-vector-entry").performClick()
-        waitTag("memory-vector-page")
-        ui.onNodeWithTag("back").performClick()
-        waitTag("memory-manage")
-        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
-
-        // 管理 -> 总结规则 -> 返回管理（不再被踢回列表）
-        ui.onNodeWithTag("memory-rules-open").performScrollTo().performClick()
-        waitTag("memory-rules-page")
-        ui.onNodeWithTag("back").performClick()
-        waitTag("memory-manage")
-        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
-        assertTrue(ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
+        ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
+        ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
         ui.onNodeWithTag("back").performClick()
         waitTag("memory-hub-header")
         waitTag("memory-timeline")

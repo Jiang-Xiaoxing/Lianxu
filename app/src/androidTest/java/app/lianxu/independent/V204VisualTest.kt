@@ -89,21 +89,16 @@ class V204VisualTest {
         val oversized=StoredMemory("shot-long",role,MemoryCategory.STATE_FACT,"长".repeat(1100),manual=true,about=MemoryAbout.USER)
         seedAndCache(normal+oversized,normal.associate{it.id to doubleArrayOf(1.0,0.0)},normal.take(2).map{it.id}.toSet())
         ui.runOnIdle{vm.vectorEmbeddingClient=Immediate();vm.vectorNetworkMetered={false}}
-        ui.runOnIdle{vm.openMaintenance(role)}
-        waitTag("memory-manage")
+        ui.runOnIdle{vm.open("processing-role",role)}
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(8000){vm.vectorBackfillStates.value[role]?.let{it.configured&&it.indexed==2&&it.indexable==4&&it.oversized==1}==true}
-        ui.onNodeWithText("2 / 4 ›").assertExists()
-        shot("memory_manage_vector_entry_light.png")
-        ui.onNodeWithTag("memory-vector-entry").performClick();waitTag("memory-vector-page")
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick();waitTag("memory-vector-page")
         ui.onNodeWithText("2 / 4 条").assertExists()
         shot("vector_backfill_light.png")
         render(true)
-        if(ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isNotEmpty()||ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()){
-            waitTag("memory-maintenance");ui.onNodeWithTag("memory-maintenance").performClick()
-        }
-        waitTag("memory-manage")
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(8000){vm.vectorBackfillStates.value[role]?.let{it.configured&&it.indexed==2&&it.indexable==4}==true}
-        ui.onNodeWithTag("memory-vector-entry").performClick();waitTag("memory-vector-page")
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick();waitTag("memory-vector-page")
         shot("vector_backfill_dark.png")
     }
 

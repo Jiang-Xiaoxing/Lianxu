@@ -75,10 +75,10 @@ class V204VectorBackfillAndroidTest {
 
     @Test fun unconfiguredVectorEntryJumpsToEmbeddingTabAndReturnsThroughManageToSource(){
         app();seedMemories(listOf(StoredMemory("v204-u1",role,MemoryCategory.STATE_FACT,"未配置向量时的一条记忆",manual=true,about=MemoryAbout.USER)))
-        openMaintenance()
-        waitTag("memory-vector-entry")
+        ui.runOnIdle{vm.open("processing-role",role)}
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(5000){state!=null&&!state!!.configured}
-        ui.onNodeWithTag("memory-vector-entry").assert(hasText("未配置 ›",substring=true)).performClick()
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("memory-vector-page")
         ui.onNodeWithTag("vector-goto-config").assertIsDisplayed().performClick()
         ui.waitUntil(5000){vm.page=="models"}
@@ -89,12 +89,10 @@ class V204VectorBackfillAndroidTest {
         ui.waitForIdle()
         ui.waitUntil(5000){vm.page=="processing-role"&&vm.activeId==role}
         waitTag("memory-vector-page")
-        ui.onNodeWithText("向量建档",substring=true).assertExists()
+        ui.onNodeWithTag("memory-hub-tab-vectors").assertIsSelected()
+        ui.onNodeWithTag("vector-goto-config").assertExists()
         ui.onNodeWithTag("back").performClick()
-        waitTag("memory-manage")
-        ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(8000){vm.page=="chat"&&vm.activeId==role}
-        waitTag("message-input")
+        ui.waitUntil(5000){vm.page=="home"}
     }
 
     @Test fun configuredEntryShowsOversizedDenominatorAndBackfillCompletesToGreenState(){
@@ -104,9 +102,10 @@ class V204VectorBackfillAndroidTest {
         seedMemories(normal+oversized)
         cacheVectors(normal.take(2))
         val fake=ImmediateEmbeddings();ui.runOnIdle{vm.vectorEmbeddingClient=fake;vm.vectorNetworkMetered={false}}
-        openMaintenance()
+        ui.runOnIdle{vm.open("processing-role",role)}
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(5000){state?.let{it.configured&&it.indexed==2&&it.indexable==4&&it.oversized==1}==true}
-        ui.onNodeWithTag("memory-vector-entry").assert(hasText("2 / 4 ›",substring=true)).performClick()
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("memory-vector-page")
         ui.onNodeWithText("2 / 4 条").assertIsDisplayed()
         ui.onNodeWithText("合成向量").assertIsDisplayed()
@@ -122,9 +121,9 @@ class V204VectorBackfillAndroidTest {
         app();configure()
         seedMemories((0 until 3).map{i->StoredMemory("v204-m$i",role,MemoryCategory.STATE_FACT,"移动网络补建 $i",manual=true,about=MemoryAbout.USER)})
         val fake=BlockingEmbeddings();ui.runOnIdle{vm.vectorEmbeddingClient=fake;vm.vectorNetworkMetered={true}}
-        openMaintenance()
-        waitTag("memory-vector-entry")
-        ui.onNodeWithTag("memory-vector-entry").performClick()
+        ui.runOnIdle{vm.open("processing-role",role)}
+        waitTag("memory-hub-tab-vectors")
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("vector-backfill-start")
         ui.onNodeWithTag("vector-backfill-start").performClick()
         waitTag("vector-metered-confirm")

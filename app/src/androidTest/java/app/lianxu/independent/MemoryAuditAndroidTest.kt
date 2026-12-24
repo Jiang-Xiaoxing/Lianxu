@@ -82,8 +82,10 @@ class MemoryAuditAndroidTest {
         val core=ready.selectedReferences.filter{it.mandatory}.joinToString("\n\n"){"${it.label}:\n${it.text}"}
         val delivered=ready.request.messages.filter{it.memoryIds.isNotEmpty()}.joinToString("\n"){it.content}
         val guidance="[记忆使用]\n"+CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","阿星")+"\n"
-        println("final_prompt_fixture memories=500 selected=${ready.selectedReferences.size} core_bytes=${core.toByteArray().size} memory_reference_bytes=${delivered.toByteArray().size} memory_section_with_guidance_bytes=${delivered.toByteArray().size+guidance.toByteArray().size}")
-        assertTrue(core.toByteArray().size<=MemoryForgetting.CORE_BYTES)
+        val coreRefs=ready.selectedReferences.filter{it.mandatory}
+        val coreTokens=coreRefs.sumOf{ConservativeTokens.tokens(it.text)+ConservativeTokens.tokens(it.label)+16}
+        println("final_prompt_fixture memories=500 selected=${ready.selectedReferences.size} core_bytes=${core.toByteArray().size} core_tokens=$coreTokens memory_reference_bytes=${delivered.toByteArray().size} memory_section_with_guidance_bytes=${delivered.toByteArray().size+guidance.toByteArray().size}")
+        assertTrue(coreTokens<=ProcessingPolicy().coreGoal)
         assertTrue(ready.selectedReferences.isNotEmpty());assertTrue(ready.selectedReferences.all{it.text.isNotBlank()})
     }
 }

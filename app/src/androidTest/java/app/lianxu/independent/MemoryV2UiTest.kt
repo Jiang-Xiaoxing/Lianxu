@@ -99,35 +99,13 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-task-status").assertExists()
         ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
         ui.onNodeWithTag("core-budget-warning").assertDoesNotExist()
-        val rules=runBlocking{repo.memoryRules().first}
-        ui.onNodeWithTag("memory-rules-open").assertTextContains("${rules.recentRounds} / ${rules.summaryRounds} ›")
-        shot("maintenance-collapsed")
-        ui.onNodeWithTag("core-budget-status").performClick()
-        val field=ui.onNodeWithTag("memory-core-goal").assertIsDisplayed()
+        ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
+        ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
+        ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
         ui.onNodeWithTag("processing-sources").assertIsDisplayed()
-        shot("maintenance-expanded")
-        field.performTextReplacement("99")
-        ui.onNodeWithText("保存").assertIsNotEnabled()
-        field.performTextReplacement("1500")
-        ui.onNodeWithText("保存").performClick()
-        ui.waitUntil(10_000){runBlocking{repo.policy(role).first.coreGoal==1500}}
-        ui.onNodeWithTag("processing-sources").assertExists()
-        hideIme()
-        ui.waitUntil(5000) {
-            androidx.core.view.ViewCompat.getRootWindowInsets(ui.activity.window.decorView)
-                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) != true
-        }
+        shot("maintenance-collapsed")
         ui.dismissMemoryMaintenance()
         ui.onNodeWithTag("memory-timeline").assertExists()
-        ui.onNodeWithTag("memory-maintenance").performClick()
-        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
-        ui.onNodeWithTag("memory-rules-open").performClick()
-        ui.onNodeWithTag("memory-rules-page").assertExists()
-        ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("memory-manage").assertExists()
-        ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("back").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("role-inner-world-open").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("role-inner-world-open").assertExists()

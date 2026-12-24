@@ -86,11 +86,26 @@ internal object AdaptiveContext {
         val mandatory=unique.filter{it.mandatory}
         val seen=mutableSetOf<Pair<Set<SourceRef>,String>>()
         mandatory.filter{it.sources.isNotEmpty()}.forEach{seen+=it.sources to it.text.trim()}
-        // 自适应瘦身：非必需项最多 15 条、合计不超过 min(4K, 剩余预算)；弱相关不补齐。
-        var tokenRoom=minOf(budget-mandatory.sumOf(::cost),MAX_AUTO_REFERENCE_TOKENS)
+        var physicalRoom=(budget-mandatory.sumOf(::cost)).coerceAtLeast(0)
+        // 自动晋升核心（priority >= 2.0 且非 related）已受 coreGoal 约束，不占动态召回的 15 条 / 4K 配额，仅受剩余物理预算约束。
+        fun isAutoCore(ref:PromptReference)=!ref.mandatory && !ref.related && ref.memoryId.isNotBlank() && ref.priority>=2.0
+        val autoCore=unique.filter(::isAutoCore).sortedByDescending{it.priority}
+        val selectedAutoCore=mutableListOf<PromptReference>()
+        for(ref in autoCore){
+            val key=ref.sources to ref.text.trim()
+            val size=cost(ref)
+            if(size<=physicalRoom && (ref.sources.isEmpty() || key !in seen)){
+                physicalRoom-=size
+                selectedAutoCore+=ref
+                if(ref.sources.isNotEmpty())seen+=key
+            }
+        }
+        // 自适应瘦身：动态召回等非必需项独立最多 15 条、合计不超过 min(4K, 剩余物理预算)；弱相关不补齐。
+        val optional=unique.filter{!it.mandatory && !isAutoCore(it)}
+        var tokenRoom=minOf(physicalRoom,MAX_AUTO_REFERENCE_TOKENS)
         var picked=0
-        val latestWritten=unique.firstOrNull{it.recentWritten&&!it.mandatory}?.let(::keyOf)
-        val ranked=unique.filterNot{it.mandatory}.map{it to maxOf(it.priority,MemoryRecall.relevance(query,it.text))}
+        val latestWritten=optional.firstOrNull{it.recentWritten}?.let(::keyOf)
+        val ranked=optional.map{it to maxOf(it.priority,MemoryRecall.relevance(query,it.text))}
             .filter{it.first.associated || it.first.recentWritten || it.second>=MIN_RELEVANCE}.sortedWith(compareByDescending<Pair<PromptReference,Double>>{it.second}.thenBy{it.first.memoryId.ifBlank{it.first.label}})
         val direct=ranked.filterNot{it.first.associated}
         val associated=ranked.filter{it.first.associated}.take(MemoryRecall.ASSOCIATION_SLOTS)
@@ -106,7 +121,7 @@ internal object AdaptiveContext {
                 order=remaining.take(insertAt)+rescued+remaining.drop(insertAt)
             }
         }
-        return mandatory+order.mapNotNull{(ref,_)->
+        return mandatory+selectedAutoCore+order.mapNotNull{(ref,_)->
             val key=ref.sources to ref.text.trim()
             val size=cost(ref)
             if(picked>=MAX_AUTO_REFERENCES||size>tokenRoom||ref.sources.isNotEmpty()&&key in seen)null else {tokenRoom-=size;picked++;if(ref.sources.isNotEmpty())seen+=key;ref}

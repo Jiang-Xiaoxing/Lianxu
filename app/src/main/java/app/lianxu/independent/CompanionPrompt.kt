@@ -324,6 +324,16 @@ object CompanionPrompt {
         }
         var base=inputCost(selected)
         if(base>inputLimit){
+            // 预算吃紧时先按低优先级裁剪自动晋升的核心记忆，死保手动钉选核心、必带证据与近期对话。
+            val droppableAutoCore=selected.filter{!it.mandatory&&!it.related&&it.memoryId.isNotBlank()}
+                .asReversed().sortedBy{it.priority}
+            for(drop in droppableAutoCore){
+                if(base<=inputLimit)break
+                selected=selected.filterNot{it===drop}
+                base=inputCost(selected)
+            }
+        }
+        if(base>inputLimit){
             if(!adaptive&&!summaryCanShrink){
                 while(base>inputLimit&&trimEarliestOrphan())base=inputCost(selected)
             }
