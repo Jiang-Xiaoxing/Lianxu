@@ -4,6 +4,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release219(){
+        val latest=InstalledBuild("app.lianxu.independent","2.2.2",219)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.2.2"))
+        assertEquals(219L,note.code)
+        assertEquals("2.2.2",note.version)
+        assertEquals("恋叙 2.2.2",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(3,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(4,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(4,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"多条工具过渡话粘连且缺头像" in it&&"独立气泡展示" in it&&"角色头像与 12dp 标准间距" in it&&"「思考内容 ›」始终稳居顶部" in it})
+        assertTrue(note.changes.any{"「让我查一下聊天记录」绿点胶囊漏回正文劈断思考" in it&&"agent_history_read" in it&&"图文/纯表情消息的回执可见文本校验" in it&&"relation_event_search" in it&&"底部回执条" in it})
+        assertTrue(note.changes.any{"最多 3 张截图与剪贴板贴图" in it&&"纯图发送" in it&&"缩略图条与点击全屏查看" in it&&"单次降级辅助看图" in it&&"带截图照常允许扩展包只读联网查公开方案" in it&&"「使用指南 / 复制排查摘要」药丸" in it})
+        assertTrue(note.changes.any{"聊天相册抽屉第一格新增「拍摄」入口" in it&&"无需申请相机权限、不污染公共相册" in it&&"拒绝相册权限时依然保留拍摄与系统选图入口" in it&&"9 张与视频互斥" in it&&"保留已勾照片与原图开关" in it})
+        assertTrue(highlights.any{"多条过渡气泡粘连缺头像" in it&&"「思考内容 ›」始终置顶" in it&&"顶部胶囊与底部回执" in it})
+        assertTrue(highlights.any{"发截图与粘贴图片（最多 3 张" in it&&"辅助看图兜底" in it&&"带图联网查公开方案" in it&&"精简回复气泡下方杂乱按钮" in it})
+        assertTrue(highlights.any{"相册抽屉第一格新增「拍摄」入口" in it&&"免相机权限" in it&&"原厂相机即拍即发" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级无须重装" in it&&"覆盖安装前仍建议先做一次应用内完整备份" in it})
+        assertTrue(note.limits.any{"栖枝发图仅用于当轮只读视觉问答" in it&&"不写入诊断日志、角色记录或备份" in it&&"应用私有缓存临时中转" in it&&"导入或取消后自动清理" in it})
+        assertEquals(218L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.2.1",LocalReleaseNotes.forVersion(218)?.version)
+        assertEquals(218L,LocalReleaseNotes.forRelease("2.2.1")?.code)
+    }
+
     @Test fun release218(){
         val latest=InstalledBuild("app.lianxu.independent","2.2.1",218)
         val note=requireNotNull(UpdatesPresentation.current(latest))
