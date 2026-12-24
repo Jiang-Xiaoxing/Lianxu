@@ -25,6 +25,44 @@ class RecallRecoveryAndroidTest {
  private fun usage(t:ChatTurn)=store.readableDatabase.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf("memory-recall-usage:${t.id}")).use{if(it.moveToFirst())it.getString(0) else ""}
  private fun reads(r:TextChatRequest)=r.tools.any{toolNameOf(it) in CompanionRecallBudget.readNames}
 
+ @Test fun historyReadReceiptCapturesStickerAugmentedAndStickerOnlyVisibleText()=runBlocking{
+  val hash="a".repeat(64)
+  repo.tx{db->
+   db.execSQL("INSERT OR IGNORE INTO sticker_assets(hash,mime,bytes,width,height,frames) VALUES(?,?,?,?,?,?)",arrayOf<Any>(hash,"image/png",1,1,1,1))
+   db.execSQL("INSERT OR IGNORE INTO sticker_library(id,hash,rank,label,origin,version,created) VALUES(?,?,?,?,?,?,?)",arrayOf<Any>("synthetic-sticker",hash,0,"捂脸","manual",1,System.currentTimeMillis()))
+  }
+  val sticker=StickerSnapshot(hash,"捂脸","manual")
+  val rich=source("带表情的原话")
+  repo.tx{db->Stickers.attachAssistant(db,"a",requireNotNull(rich.assistant).id,0,sticker)}
+  val ledger=ChatLedger(store)
+  val pureTurn=ledger.begin("a","",config.id,sticker=sticker)
+  assertTrue(ledger.finish(pureTurn.id,pureTurn.attempt,"收到纯表情"))
+  val pure=repo.sources("a").last()
+  assertEquals("[表情：捂脸]",pure.user.searchText)
+  val t=begin();val captured=mutableListOf<ChatToolActivity>()
+  val richId=requireNotNull(rich.assistant).id.toString();val pureId=pure.user.id.toString()
+  val result=runtime(t).run(config,"synthetic-only",request(),client{r->
+   val outputs=outputs(r)
+   when(outputs.size){
+    0->ask(call("read-rich","agent_history_read",JSONObject().put("message_id",richId).put("before",0).put("after",0).toString()))
+    1->ask(call("read-pure","agent_history_read",JSONObject().put("message_id",pureId).put("before",0).put("after",0).toString()))
+    else->TextChatResult.Success("final")
+   }
+  },onToolActivity={captured+=it})
+  assertTrue(result is TextChatResult.Success)
+  val reads=captured.filter{it.tool=="agent_history_read"&&it.state=="success"}.distinctBy{it.id}
+  assertEquals(2,reads.size)
+  for(row in reads){
+   val refs=requireNotNull(row.recallRefs);assertTrue(refs.isNotEmpty());assertNotNull(refs[0]);assertTrue(requireNotNull(refs[0]).valid())
+  }
+  val richParts=repo.recallContents("a",listOf(reads[0]))
+  assertFalse(richParts.any{it is RecallContentPart.Unavailable})
+  val richText=richParts.filterIsInstance<RecallContentPart.Text>().joinToString("\n"){it.value}
+  assertTrue(richText.contains("Synthetic source reply"));assertTrue(richText.contains("[表情：捂脸]"))
+  val pureParts=repo.recallContents("a",listOf(reads[1]))
+  assertFalse(pureParts.any{it is RecallContentPart.Unavailable})
+  assertEquals("[表情：捂脸]",pureParts.filterIsInstance<RecallContentPart.Text>().joinToString("\n"){it.value})
+ }
  @Test fun historyReadReceiptCapturesVerifiableContentRefsForRecallSheet()=runBlocking{
   val original="garden 原话窗口需要被回想弹层打开";val s=source(original);val t=begin();var capture:ChatToolActivity?=null
   val result=runtime(t).run(config,"synthetic-only",request(),client{r->

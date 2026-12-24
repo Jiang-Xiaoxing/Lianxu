@@ -56,7 +56,9 @@ internal object RecallContentSources {
         check(current.first>=revision)
         val source=db.rawQuery("SELECT t.user_message_id FROM chat_turns t LEFT JOIN message_state u ON u.message_id=t.user_message_id LEFT JOIN message_state a ON a.message_id=t.assistant_message_id WHERE t.friend_id=? AND (t.user_message_id=? OR t.assistant_message_id=?) AND t.state IN ('COMPLETED','SUPERSEDED') AND COALESCE(u.deleted,0)=0 AND COALESCE(a.deleted,0)=0",arrayOf(role,id,id)).use{check(it.moveToFirst());it.getLong(0)}
         check(CompanionRepository.aiAllowed(db,role,source))
-        return CurrentMessage(current.third,current.first)
+        val sticker=id.toLongOrNull()?.let{Stickers.snapshot(db,it)}
+        val visible=listOfNotNull(current.third.takeIf{it.isNotBlank()},sticker?.summary).joinToString("\n")
+        return CurrentMessage(visible,current.first)
     }
 }
 

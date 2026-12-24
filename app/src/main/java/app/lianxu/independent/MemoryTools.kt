@@ -202,14 +202,16 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 .filter{m->terms.any{it in m.searchText.lowercase()}}.sortedWith(compareByDescending<Message>{m->terms.sumOf{if(it in m.searchText.lowercase())it.length.coerceAtMost(8) else 0}}.thenByDescending{it.created})
                 .take(limit).map{m->history(m).copy(displayVersion=versions[m.id])}
         }}
-        override suspend fun readHistory(sessionId:String,anchorMessageId:String,before:Int,after:Int):List<AgentHistoryMessage>{
-            val rows=repo.sources(sessionId).flatMap{it.messages}
-            val index=rows.indexOfFirst{it.id.toString()==anchorMessageId}
-            if(index<0)return emptyList()
-            val window=rows.subList((index-before).coerceAtLeast(0),(index+after+1).coerceAtMost(rows.size))
-            val marks=window.joinToString(","){"?"}
-            val versions=repo.read{db->db.rawQuery("SELECT m.id,COALESCE(s.revision,1) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.id IN ($marks)",window.map{it.id.toString()}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getInt(1))}}}
-            return window.map{m->history(m).copy(displayVersion=versions[m.id])}
+        override suspend fun readHistory(sessionId:String,anchorMessageId:String,before:Int,after:Int):List<AgentHistoryMessage> {
+            return repo.read{db->recallReadSnapshot(db){
+                val rows=repo.sources(db,sessionId).flatMap{it.messages}
+                val index=rows.indexOfFirst{it.id.toString()==anchorMessageId}
+                if(index<0)return@recallReadSnapshot emptyList()
+                val window=rows.subList((index-before).coerceAtLeast(0),(index+after+1).coerceAtMost(rows.size))
+                val marks=window.joinToString(","){"?"}
+                val versions=db.rawQuery("SELECT m.id,COALESCE(s.revision,1) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.id IN ($marks)",window.map{it.id.toString()}.toTypedArray()).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getInt(1))}}
+                window.map{m->history(m).copy(displayVersion=versions[m.id])}
+            }}
         }
     }
     private fun history(m:Message)=AgentHistoryMessage(m.id.toString(),if(m.mine)"user" else "assistant",m.searchText,Instant.ofEpochMilli(m.created).toString())
