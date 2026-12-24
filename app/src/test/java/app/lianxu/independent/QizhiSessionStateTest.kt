@@ -501,4 +501,29 @@ class QizhiSessionStateTest {
             cacheRoot.deleteRecursively()
         }
     }
+
+    @Test fun sendAndSendStickerWaitWhileImportingImagesToPreservePendingScreenshots() = runBlocking {
+        val cacheRoot = Files.createTempDirectory("qizhi-state-importing").toFile()
+        val env = env(imageCacheRoot = cacheRoot)
+        try {
+            val file = File(cacheRoot, "pending.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            env.state.pendingImages = listOf(QizhiDraftImage(file, "image/jpeg", 100, 100))
+            val sticker = StickerEntry("s1", "hash-1", StickerInfo("image/png", 10, 10, 1), "摸鱼", "user", 1L)
+            env.state.importingImages = true
+            assertFalse(env.state.send("帮我看截图", QizhiStyle.GENTLE))
+            assertFalse(env.state.sendSticker(sticker, QizhiStyle.GENTLE))
+            assertTrue(env.state.messages.isEmpty())
+            assertTrue(env.client.requests.isEmpty())
+            assertEquals(1, env.state.pendingImages.size)
+            assertTrue(file.exists())
+
+            env.state.importingImages = false
+            assertTrue(env.state.send("帮我看截图", QizhiStyle.GENTLE))
+            awaitUntil { !env.state.busy && env.state.messages.size == 2 }
+            assertEquals(1, env.client.requests.single().messages.last { it.role == "user" }.images.size)
+        } finally {
+            env.close()
+            cacheRoot.deleteRecursively()
+        }
+    }
 }

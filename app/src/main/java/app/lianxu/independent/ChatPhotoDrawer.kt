@@ -113,12 +113,27 @@ internal data class PendingCameraCapture(
     val original:Boolean,
 )
 
+internal data class ChatPhotoMode(
+    val imagesOnly: Boolean = false,
+    val maxImages: Int = ChatPhotoDrawerRules.MAX_IMAGES,
+    val showOriginalToggle: Boolean = true,
+    val existingImageCount: () -> Int = { 0 },
+    val isBusy: () -> Boolean = { false },
+    val onPickUris: ((List<Uri>) -> Unit)? = null,
+    val onCameraCaptured: ((File, List<Uri>, () -> Unit) -> Unit)? = null,
+    val onErrorMessage: ((String) -> Unit)? = null,
+)
+
 internal class ChatPhotoController(
-    private val vm: AppState,
+    private val vm: AppState?,
     val role: String,
-    val draft: ChatDraftState,
+    val draft: ChatDraftState?,
     private val context: Context,
+    val mode: ChatPhotoMode = ChatPhotoMode(),
 ) {
+    val imagesOnly: Boolean get() = mode.imagesOnly
+    val showOriginalToggle: Boolean get() = mode.showOriginalToggle
+    private val maxImages: Int get() = mode.maxImages
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     var open by mutableStateOf(false)
     var access by mutableStateOf(DeviceMediaAccess(false, false, false))
@@ -181,10 +196,12 @@ internal class ChatPhotoController(
     }
 
     private fun cameraCaptureProblem(): String? {
-        if (draftHasVideo()) return "视频与图片不能同时发送，且一次只能选择 1 个视频"
-        if (selected.any { items[it]?.kind == MediaKind.VIDEO }) return "视频与图片不能同时发送，且一次只能选择 1 个视频"
+        if (!imagesOnly && draftHasVideo()) return "视频与图片不能同时发送，且一次只能选择 1 个视频"
+        if (!imagesOnly && selected.any { items[it]?.kind == MediaKind.VIDEO }) return "视频与图片不能同时发送，且一次只能选择 1 个视频"
         val selectedImages = selected.count { items[it]?.kind != MediaKind.VIDEO }
-        if (draftImageCount() + selectedImages >= ChatPhotoDrawerRules.MAX_IMAGES) return "最多选择 ${ChatPhotoDrawerRules.MAX_IMAGES} 张图片或 1 个视频"
+        if (draftImageCount() + selectedImages >= maxImages) {
+            return if (imagesOnly) "最多添加 $maxImages 张截图" else "最多选择 $maxImages 张图片或 1 个视频"
+        }
         return null
     }
 
@@ -201,7 +218,7 @@ internal class ChatPhotoController(
             error = "系统相机暂不可用，请稍后再试"; return
         }
         val pending = PendingCameraCapture(
-            file, uri, role, draft.version.longValue,
+            file, uri, role, draft?.version?.longValue ?: 0L,
             selected.mapNotNull { items[it]?.uriString }, original,
         )
         setPendingCamera(pending)
@@ -221,8 +238,12 @@ internal class ChatPhotoController(
         setPendingCamera(null)
         skipNextResumeRefresh = true
         if (!success) { cleanupCameraPending(pending); return }
-        val sameDraft = pending.role == role && vm.activeId == role && vm.chatDrafts[role] === draft &&
-            pending.draftGeneration == draft.version.longValue
+        val hostDraft = draft
+        val hostVm = vm
+        val sameDraft = if (hostDraft != null && hostVm != null) {
+            pending.role == role && hostVm.activeId == role && hostVm.chatDrafts[role] === hostDraft &&
+                pending.draftGeneration == hostDraft.version.longValue
+        } else pending.role == role
         if (!sameDraft) {
             cleanupCameraPending(pending)
             error = "角色或草稿已切换，本次拍摄已取消"
@@ -237,16 +258,23 @@ internal class ChatPhotoController(
         preview = null
         selected = emptyList()
         original = false
+        val externalCamera = mode.onCameraCaptured
+        if (externalCamera != null) {
+            externalCamera(pending.file, pending.selectedUris.map(Uri::parse)) { cleanupCameraPending(pending) }
+            return
+        }
         importCameraCapture(pending)
     }
 
     private fun importCameraCapture(pending: PendingCameraCapture) {
-        if (draft.importing.value) { cleanupCameraPending(pending); return }
-        if (vm.chatDrafts[role] !== draft || vm.activeId != role) { cleanupCameraPending(pending); return }
+        val hostDraft = draft ?: run { cleanupCameraPending(pending); return }
+        val hostVm = vm ?: run { cleanupCameraPending(pending); return }
+        if (hostDraft.importing.value) { cleanupCameraPending(pending); return }
+        if (hostVm.chatDrafts[role] !== hostDraft || hostVm.activeId != role) { cleanupCameraPending(pending); return }
         error = ""
         val generation = importLifecycle.next()
         val applyOriginal = pending.original
-        draft.importing.value = true
+        hostDraft.importing.value = true
         importJob = scope.launch {
             val prepared = mutableListOf<PendingChatImage>()
             try {
@@ -275,20 +303,20 @@ internal class ChatPhotoController(
                     prepared += cameraPrepared
                 }
                 ensureActive()
-                if (!importLifecycle.isCurrent(generation) || vm.chatDrafts[role] !== draft || vm.activeId != role) {
+                if (!importLifecycle.isCurrent(generation) || hostVm.chatDrafts[role] !== hostDraft || hostVm.activeId != role) {
                     prepared.forEach { runCatching { it.close() } }
                     return@launch
                 }
-                val existing = draft.images.value
+                val existing = hostDraft.images.value
                 val problem = ChatPhotoDrawerRules.mergeProblem(existing, prepared, applyOriginal)
                 if (problem != null) {
                     error = problem
                     prepared.forEach { runCatching { it.close() } }
                 } else {
                     val merged = existing + prepared
-                    draft.images.value = merged
-                    draft.sendOriginal.value = applyOriginal
-                    draft.version.longValue++
+                    hostDraft.images.value = merged
+                    hostDraft.sendOriginal.value = applyOriginal
+                    hostDraft.version.longValue++
                     prepared.clear()
                     ChatPhotoDrawerRules.originalFallbackNotice(merged, applyOriginal)?.let { error = it }
                 }
@@ -300,8 +328,8 @@ internal class ChatPhotoController(
                 error = e.message?.takeIf { it.isNotBlank() } ?: "无法读取拍摄照片，请重新拍摄"
             } finally {
                 cleanupCameraPending(pending)
-                if (importLifecycle.isCurrent(generation) && vm.chatDrafts[role] === draft) {
-                    draft.importing.value = false
+                if (importLifecycle.isCurrent(generation) && hostVm.chatDrafts[role] === hostDraft) {
+                    hostDraft.importing.value = false
                     importJob = null
                 }
             }
@@ -322,7 +350,7 @@ internal class ChatPhotoController(
     }
 
     private fun refreshAccess() {
-        access = runCatching { DeviceMediaStore.access(context) }
+        access = runCatching { DeviceMediaStore.access(context, imagesOnly) }
             .getOrDefault(DeviceMediaAccess(false, false, false))
     }
 
@@ -330,21 +358,21 @@ internal class ChatPhotoController(
     fun openFromPlus() {
         error = ""
         refreshAccess()
-        original = draft.sendOriginal.value
+        original = if (showOriginalToggle) (draft?.sendOriginal?.value ?: false) else false
         if (access.any) showDrawer() else requestPermissions()
     }
 
     private fun requestPermissions() {
         val launcher = permissionLauncher
         if (launcher == null) launchSystemPicker()
-        else launcher(DeviceMediaStore.requiredPermissions(Build.VERSION.SDK_INT))
+        else launcher(DeviceMediaStore.requiredPermissions(Build.VERSION.SDK_INT, imagesOnly))
     }
 
     fun onPermissionResult(result: Map<String, Boolean> = emptyMap()) {
         val now = if (result.isNotEmpty()) {
-            DeviceMediaStore.accessFor(Build.VERSION.SDK_INT) { result[it] == true }
+            DeviceMediaStore.accessFor(Build.VERSION.SDK_INT, imagesOnly) { result[it] == true }
         } else {
-            runCatching { DeviceMediaStore.access(context) }
+            runCatching { DeviceMediaStore.access(context, imagesOnly) }
                 .getOrDefault(DeviceMediaAccess(false, false, false))
         }
         access = now
@@ -421,15 +449,15 @@ internal class ChatPhotoController(
             loading = true
             try {
                 val page = withContext(Dispatchers.IO) {
-                    DeviceMediaStore.queryPage(context, accessNow, bucketNow, startOffset, ChatPhotoDrawerRules.PAGE_SIZE)
+                    DeviceMediaStore.queryPage(context, accessNow, bucketNow, startOffset, ChatPhotoDrawerRules.PAGE_SIZE, imagesOnly)
                 }
-                val fresh = page.items
+                val fresh = if (imagesOnly) page.items.filter { it.kind == MediaKind.IMAGE } else page.items
                 items = items + fresh.associateBy { it.key }
                 loaded = if (reset) fresh else (loaded + fresh).distinctBy { it.key }
                 pageOffset = if (reset) fresh.size else pageOffset + fresh.size
                 hasMore = page.hasMore && fresh.isNotEmpty()
                 if (reset) {
-                    buckets = withContext(Dispatchers.IO) { DeviceMediaStore.buckets(context, accessNow) }
+                    buckets = withContext(Dispatchers.IO) { DeviceMediaStore.buckets(context, accessNow, imagesOnly) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -447,15 +475,16 @@ internal class ChatPhotoController(
         load(false)
     }
 
-    private fun draftImages() = draft.images.value
-    private fun draftHasVideo() = draftImages().any { VideoPolicy.isVideo(it.mime) }
-    private fun draftImageCount() = draftImages().count { !VideoPolicy.isVideo(it.mime) }
+    private fun draftImages() = draft?.images?.value.orEmpty()
+    private fun draftHasVideo() = !imagesOnly && draftImages().any { VideoPolicy.isVideo(it.mime) }
+    private fun draftImageCount() = if (draft != null) draftImages().count { !VideoPolicy.isVideo(it.mime) } else mode.existingImageCount()
     private fun selectionLimit(): Int =
-        if (draftHasVideo()) 0 else (ChatPhotoDrawerRules.MAX_IMAGES - draftImageCount()).coerceAtLeast(0)
+        if (draftHasVideo()) 0 else (maxImages - draftImageCount()).coerceAtLeast(0)
 
     /** Mirrors the drawer exclusivity rules while accounting for media already attached to the composer. */
     fun selectable(item: DeviceMediaItem): Boolean {
         if (item.key in selected) return true
+        if (imagesOnly && item.kind == MediaKind.VIDEO) return false
         if (draftHasVideo()) return false
         if (item.kind == MediaKind.VIDEO && draftImages().isNotEmpty()) return false
         return ChatPhotoDrawerRules.selectable(selected, items, item.key, selectionLimit())
@@ -503,15 +532,23 @@ internal class ChatPhotoController(
     }
 
     fun importUris(uris: List<Uri>, drawerOriginal: Boolean? = null) {
-        if (uris.isEmpty() || draft.importing.value) return
-        if (vm.chatDrafts[role] !== draft || vm.activeId != role) return
+        if (uris.isEmpty()) return
+        val externalPick = mode.onPickUris
+        if (externalPick != null) {
+            if (!mode.isBusy()) externalPick(uris)
+            return
+        }
+        val hostDraft = draft ?: return
+        val hostVm = vm ?: return
+        if (hostDraft.importing.value) return
+        if (hostVm.chatDrafts[role] !== hostDraft || hostVm.activeId != role) return
         error = ""
         val generation = importLifecycle.next()
         val applyOriginal = if (drawerOriginal != null) drawerOriginal else false
-        draft.importing.value = true
+        hostDraft.importing.value = true
         importJob = scope.launch {
             val extractVideo = runCatching {
-                ToolboxPreferences.videoMode(vm.processing.store) == ToolboxPreferences.VideoMode.FRAMES
+                ToolboxPreferences.videoMode(hostVm.processing.store) == ToolboxPreferences.VideoMode.FRAMES
             }.getOrDefault(false)
             val prepared = mutableListOf<PendingChatImage>()
             try {
@@ -540,20 +577,20 @@ internal class ChatPhotoController(
                     }
                 }
                 ensureActive()
-                if (!importLifecycle.isCurrent(generation) || vm.chatDrafts[role] !== draft || vm.activeId != role) {
+                if (!importLifecycle.isCurrent(generation) || hostVm.chatDrafts[role] !== hostDraft || hostVm.activeId != role) {
                     prepared.forEach { runCatching { it.close() } }
                     return@launch
                 }
-                val existing = draft.images.value
+                val existing = hostDraft.images.value
                 val problem = ChatPhotoDrawerRules.mergeProblem(existing, prepared, applyOriginal)
                 if (problem != null) {
                     error = problem
                     prepared.forEach { runCatching { it.close() } }
                 } else {
                     val merged = existing + prepared
-                    draft.images.value = merged
-                    draft.sendOriginal.value = applyOriginal
-                    draft.version.longValue++
+                    hostDraft.images.value = merged
+                    hostDraft.sendOriginal.value = applyOriginal
+                    hostDraft.version.longValue++
                     prepared.clear()
                     ChatPhotoDrawerRules.originalFallbackNotice(merged, applyOriginal)
                         ?.let { error = it }
@@ -565,8 +602,8 @@ internal class ChatPhotoController(
                 prepared.forEach { runCatching { it.close() } }
                 error = e.message?.takeIf { it.isNotBlank() } ?: "无法读取图片或视频，请重新选择"
             } finally {
-                if (importLifecycle.isCurrent(generation) && vm.chatDrafts[role] === draft) {
-                    draft.importing.value = false
+                if (importLifecycle.isCurrent(generation) && hostVm.chatDrafts[role] === hostDraft) {
+                    hostDraft.importing.value = false
                     importJob = null
                 }
             }
@@ -577,7 +614,9 @@ internal class ChatPhotoController(
         importLifecycle.cancel()
         importJob?.cancel()
         importJob = null
-        if (vm.chatDrafts[role] === draft) draft.importing.value = false
+        val hostDraft = draft
+        val hostVm = vm
+        if (hostDraft != null && hostVm != null && hostVm.chatDrafts[role] === hostDraft) hostDraft.importing.value = false
     }
 
     fun onStop() {
@@ -654,12 +693,78 @@ internal fun rememberChatPhotoController(vm: AppState, role: String, draft: Chat
 }
 
 @Composable
-internal fun ChatPhotoDrawerHost(controller: ChatPhotoController, draft: ChatDraftState) {
+internal fun rememberQizhiPhotoController(session: QizhiSessionState): ChatPhotoController {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val mode = remember(session, appContext) {
+        ChatPhotoMode(
+            imagesOnly = true,
+            maxImages = MAX_QIZHI_IMAGES,
+            showOriginalToggle = false,
+            existingImageCount = { session.pendingImages.size },
+            isBusy = { session.busy || session.importingImages },
+            onPickUris = { uris -> session.addImageUris(appContext, uris) },
+            onCameraCaptured = { file, uris, done -> session.addCameraAndImageUris(appContext, file, uris, done) },
+        )
+    }
+    val controller = remember(session) { ChatPhotoController(null, "qizhi-steward", null, appContext, mode) }
+    val savedCameraToken = rememberSaveable("qizhi-camera") { mutableStateOf<String?>(null) }
+    controller.onCameraPendingChanged = { token -> savedCameraToken.value = token }
+    controller.restorePendingCamera(savedCameraToken.value)
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result -> controller.onPermissionResult(result) }
+    val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) session.addImageUris(appContext, listOf(uri))
+    }
+    val pickTwo = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(2)) { uris ->
+        if (uris.isNotEmpty()) session.addImageUris(appContext, uris)
+    }
+    val pickThree = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris ->
+        if (uris.isNotEmpty()) session.addImageUris(appContext, uris)
+    }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        controller.onCameraResult(ok)
+    }
+    SideEffect {
+        controller.permissionLauncher = { permissions -> permissionLauncher.launch(permissions) }
+        controller.pickerLauncher = {
+            val remaining = MAX_QIZHI_IMAGES - session.pendingImages.size
+            val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            when {
+                remaining <= 0 -> Unit
+                remaining == 1 -> pickOne.launch(request)
+                remaining == 2 -> pickTwo.launch(request)
+                else -> pickThree.launch(request)
+            }
+        }
+        controller.cameraLauncher = { uri -> takePicture.launch(uri) }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> controller.onResume()
+                Lifecycle.Event.ON_STOP -> controller.onStop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            controller.dispose()
+        }
+    }
+    return controller
+}
+
+@Composable
+internal fun ChatPhotoDrawerHost(controller: ChatPhotoController, draft: ChatDraftState? = null) {
     if (controller.open || controller.preview != null) ChatPhotoDrawerDialog(controller, draft)
 }
 
 @Composable
-private fun ChatPhotoDrawerDialog(controller: ChatPhotoController, draft: ChatDraftState) {
+private fun ChatPhotoDrawerDialog(controller: ChatPhotoController, draft: ChatDraftState?) {
     val preview = controller.preview
     Dialog(
         onDismissRequest = { if (controller.preview != null) controller.closePreview() else controller.close() },
@@ -689,7 +794,7 @@ private fun ChatPhotoDrawerDialog(controller: ChatPhotoController, draft: ChatDr
 }
 
 @Composable
-private fun ChatPhotoDrawerPanel(controller: ChatPhotoController, draft: ChatDraftState, modifier: Modifier) {
+private fun ChatPhotoDrawerPanel(controller: ChatPhotoController, draft: ChatDraftState?, modifier: Modifier) {
     val density = LocalDensity.current
     val screenPx = LocalWindowInfo.current.containerSize.height.toFloat().coerceAtLeast(1f)
     val screenHeight = with(density) { screenPx.toDp() }
@@ -733,7 +838,11 @@ private fun ChatPhotoDrawerPanel(controller: ChatPhotoController, draft: ChatDra
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            if (controller.access.any) "相册里还没有可发送的照片或视频" else "未开启相册读取权限，可直接拍摄或从系统相册选择",
+                            when {
+                                !controller.access.any -> "未开启相册读取权限，可直接拍摄或从系统相册选择"
+                                controller.imagesOnly -> "相册里还没有可发送的照片"
+                                else -> "相册里还没有可发送的照片或视频"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Muted,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -1004,7 +1113,7 @@ internal fun DeviceThumbnail(item: DeviceMediaItem, modifier: Modifier) {
 }
 
 @Composable
-private fun ChatPhotoBottomBar(controller: ChatPhotoController, draft: ChatDraftState) {
+private fun ChatPhotoBottomBar(controller: ChatPhotoController, draft: ChatDraftState?) {
     val selected = controller.selected
     val green = weChatGreen()
     val originalOn = controller.original
@@ -1027,24 +1136,28 @@ private fun ChatPhotoBottomBar(controller: ChatPhotoController, draft: ChatDraft
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        Row(
-            Modifier.weight(1.25f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = originalEnabled, role = Role.Checkbox) {
-                    controller.original = !controller.original
-                }
-                .testTag("photo-original"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            OriginalRing(originalOn && originalEnabled, originalEnabled, green)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                ChatPhotoDrawerRules.originalLabel(selected, controller.items, originalOn),
-                color = if (originalEnabled) Ink else Muted.copy(alpha = .55f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        if (controller.showOriginalToggle) {
+            Row(
+                Modifier.weight(1.25f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = originalEnabled, role = Role.Checkbox) {
+                        controller.original = !controller.original
+                    }
+                    .testTag("photo-original"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                OriginalRing(originalOn && originalEnabled, originalEnabled, green)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    ChatPhotoDrawerRules.originalLabel(selected, controller.items, originalOn),
+                    color = if (originalEnabled) Ink else Muted.copy(alpha = .55f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Spacer(Modifier.weight(1.25f))
         }
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
             Box(
@@ -1077,7 +1190,7 @@ private fun OriginalRing(checked: Boolean, enabled: Boolean, green: Color) {
 @Composable
 private fun ChatPhotoPreviewOverlay(
     controller: ChatPhotoController,
-    draft: ChatDraftState,
+    draft: ChatDraftState?,
     pages: List<DeviceMediaItem>,
     startIndex: Int,
 ) {
@@ -1154,7 +1267,7 @@ private fun PreviewTopBar(
 @Composable
 private fun PreviewBottomBar(
     controller: ChatPhotoController,
-    draft: ChatDraftState,
+    draft: ChatDraftState?,
     pages: List<DeviceMediaItem>,
     page: Int,
     modifier: Modifier,
@@ -1170,20 +1283,24 @@ private fun PreviewBottomBar(
         modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 14.dp).height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.weight(1f).fillMaxHeight().clickable(enabled = originalEnabled, role = Role.Checkbox) {
-                controller.original = !controller.original
-            }.testTag("photo-preview-original"),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OriginalRing(originalOn && originalEnabled, originalEnabled, green)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                ChatPhotoDrawerRules.previewOriginalLabel(selected, controller.items, originalOn, current?.key),
-                color = if (originalEnabled) Color.White else Color.White.copy(alpha = .45f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-            )
+        if (controller.showOriginalToggle) {
+            Row(
+                Modifier.weight(1f).fillMaxHeight().clickable(enabled = originalEnabled, role = Role.Checkbox) {
+                    controller.original = !controller.original
+                }.testTag("photo-preview-original"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OriginalRing(originalOn && originalEnabled, originalEnabled, green)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    ChatPhotoDrawerRules.previewOriginalLabel(selected, controller.items, originalOn, current?.key),
+                    color = if (originalEnabled) Color.White else Color.White.copy(alpha = .45f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
         }
         Box(
             Modifier.height(38.dp).clip(RoundedCornerShape(19.dp))

@@ -20,6 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -41,11 +44,16 @@ import androidx.compose.ui.unit.dp
     onVisionChoiceStarted: ((String) -> VisionChoice?)? = null,
     onVisionChoiceSaved: ((VisionChoice?, String) -> Unit)? = null,
     onVisionChoiceFailed: ((VisionChoice?) -> Unit)? = null,
-    onAuxVisionDisabled: (() -> Unit)? = null) {
+    onAuxVisionDisabled: (() -> Unit)? = null,
+    onChatPurposeBounds: ((Rect) -> Unit)? = null,
+    openChatPurposeTick: Int = 0) {
     var selecting by remember { mutableStateOf<ModelPurpose?>(null) }
+    LaunchedEffect(openChatPurposeTick) {
+        if (openChatPurposeTick > 0) selecting = ModelPurpose.CHAT
+    }
     val groups = if (only != null) listOf(listOf(only)) else listOf(
         listOf(ModelPurpose.CHAT, ModelPurpose.MEMORY, ModelPurpose.REVIEW, ModelPurpose.RESEARCH),
-        listOf(ModelPurpose.EMBEDDING)
+        listOf(ModelPurpose.QIZHI, ModelPurpose.EMBEDDING)
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (only == null) Text("所有角色共用下方分工；未单独指定的项会自动顺着上级沿用。",
@@ -70,10 +78,10 @@ import androidx.compose.ui.unit.dp
         if (only == null) {
             listOf("聊天与陪伴", "更多能力").forEachIndexed { index, label ->
                 ModelSectionHeader(label)
-                PurposeGroupCard(state, groups[index], selecting = { selecting = it })
+                PurposeGroupCard(state, groups[index], selecting = { selecting = it }, onChatPurposeBounds = onChatPurposeBounds)
             }
         } else {
-            PurposeGroupCard(state, groups.first(), selecting = { selecting = it })
+            PurposeGroupCard(state, groups.first(), selecting = { selecting = it }, onChatPurposeBounds = onChatPurposeBounds)
         }
         if(only==ModelPurpose.AUX_VISION)ToolNotes("聊天模型看不了图时，可以指定辅助视觉模型。","此页即时保存，视频理解也沿用这里的配置。")
     }
@@ -114,7 +122,7 @@ import androidx.compose.ui.unit.dp
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(bottom = 16.dp).selectableGroup()) {
                     val defaultLabel = when (purpose) {
-                        ModelPurpose.RESEARCH, ModelPurpose.MEMORY -> "默认沿用聊天模型"
+                        ModelPurpose.RESEARCH, ModelPurpose.MEMORY, ModelPurpose.QIZHI -> "默认沿用聊天模型"
                         ModelPurpose.REVIEW -> "默认沿用记忆模型（未配时沿用聊天）"
                         else -> "不选择"
                     }
@@ -143,21 +151,24 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable private fun PurposeGroupCard(
-    state: ModelConfigState, purposes: List<ModelPurpose>, selecting: (ModelPurpose) -> Unit
+    state: ModelConfigState, purposes: List<ModelPurpose>, selecting: (ModelPurpose) -> Unit,
+    onChatPurposeBounds: ((Rect) -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(UiSpace.radius)
     Column(Modifier.fillMaxWidth().clip(shape).background(Paper).border(.5.dp, Line, shape)) {
         purposes.forEachIndexed { index, purpose ->
             if (index > 0) ModelCardDivider(start = 16)
-            PurposeRow(state, purpose) { selecting(purpose) }
+            PurposeRow(state, purpose, if (purpose == ModelPurpose.CHAT) onChatPurposeBounds else null) { selecting(purpose) }
         }
     }
 }
 
-@Composable private fun PurposeRow(state: ModelConfigState, purpose: ModelPurpose, onOpen: () -> Unit) {
+@Composable private fun PurposeRow(
+    state: ModelConfigState, purpose: ModelPurpose, onBounds: ((Rect) -> Unit)? = null, onOpen: () -> Unit,
+) {
     val chosen = state.configs.firstOrNull { it.id == state.purposes[purpose] }
     val inheritedFrom = when (purpose) {
-        ModelPurpose.RESEARCH, ModelPurpose.MEMORY -> ModelPurpose.CHAT
+        ModelPurpose.RESEARCH, ModelPurpose.MEMORY, ModelPurpose.QIZHI -> ModelPurpose.CHAT
         ModelPurpose.REVIEW -> reviewPurposeFor(null, state.purposes[ModelPurpose.MEMORY])
         else -> null
     }
@@ -176,9 +187,11 @@ import androidx.compose.ui.unit.dp
         ModelPurpose.MEMORY -> "把长对话整理成长期记忆存档"
         ModelPurpose.REVIEW -> "停聊后后台回味心境与默契"
         ModelPurpose.EMBEDDING -> "帮助更准确地翻找旧记忆，不配也能正常用"
+        ModelPurpose.QIZHI -> "独立用于栖枝答疑与看图排查"
         ModelPurpose.AUX_VISION -> if (state.auxiliaryVision) "用辅助模型看图，再交聊天模型" else "直接把图片发给聊天模型"
     }
     Row(Modifier.fillMaxWidth()
+        .then(if (onBounds == null) Modifier else Modifier.onGloballyPositioned { onBounds(it.boundsInRoot()) })
         .clickable(enabled = !state.busy, role = Role.Button, onClick = onOpen)
         .testTag("purpose-select-${purpose.key}").padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
@@ -210,12 +223,14 @@ private fun ModelPurpose.badge()=when(this){
     ModelPurpose.REVIEW->"review"
     ModelPurpose.RESEARCH->"research"
     ModelPurpose.EMBEDDING->"embedding"
+    ModelPurpose.QIZHI->"qizhi"
     ModelPurpose.AUX_VISION->"purposes"
 }
 
 internal fun ModelPurpose.rowTitle()=when(this){
     ModelPurpose.RESEARCH->"查资料"
     ModelPurpose.REVIEW->"回顾"
+    ModelPurpose.QIZHI->"栖枝"
     ModelPurpose.AUX_VISION->"看图模型"
     ModelPurpose.EMBEDDING->"向量模型"
     else->title.substringBefore("（")

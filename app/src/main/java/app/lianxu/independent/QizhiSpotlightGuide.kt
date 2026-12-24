@@ -61,16 +61,19 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /**
- * Two-step first-run spotlight for Qizhi: step 1 lights Settings in the bottom bar,
- * step 2 lights the Qizhi row on the Settings page. Shown once, stored only in private prefs.
+ * 4-step first-run black-shadow spotlight guide:
+ * Step 1: Settings tab on home.
+ * Step 2: Qizhi row on Settings.
+ * Step 3: Qizhi primary Add-API button (new user, 3 / 4) or bare three-dots settings button (ready user, 3 / 3).
+ * Step 4: Add chat provider button on ModelConfigScreen (or chat purpose row on Purposes screen).
  */
 @Composable
 internal fun QizhiSpotlightOverlay(
     step: Int,
-    tabRect: Rect?,
-    rowRect: Rect?,
-    onGoStep2: () -> Unit,
-    onOpenQizhi: () -> Unit,
+    targetRect: Rect?,
+    totalSteps: Int = 4,
+    readyAtStep3: Boolean = false,
+    onPrimary: () -> Unit,
     onDone: () -> Unit,
     onSkip: () -> Unit,
 ) {
@@ -79,45 +82,72 @@ internal fun QizhiSpotlightOverlay(
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val rawTarget = if (step == 1) tabRect else rowRect
-        val target = rawTarget?.takeIf {
+        val target = targetRect?.takeIf {
             it.width > 1f && it.height > 1f && it.bottom > 0f && it.top < heightPx && it.right > 0f && it.left < widthPx
         }
-        val stepText = if (step == 1) "1 / 2" else "2 / 2"
-        val title = if (step == 1) "嗨，我是栖枝" else "我平时就住在这儿"
-        val body = if (step == 1) {
-            "怎么配 API、怎么用恋叙，什么都可以问我。点下面亮起来的「设置」就能找到我～"
-        } else {
-            "新朋友还是老玩家，遇上拿不准的或出了小状况，随时点进来找我聊。这条指引只看一次哦～"
+        val stepText = "$step / $totalSteps"
+        val (title, body, primaryLabel, holeRadius, holeTag) = when {
+            step == 1 -> SpotlightCopy(
+                "嗨，我是栖枝",
+                "先点右下角「设置」，我带你一步步配好模型就能开始聊啦。",
+                "去设置 ›",
+                22.dp,
+                "qizhi-spotlight-hole-step1",
+            )
+            step == 2 -> SpotlightCopy(
+                "我平时住在这儿",
+                "遇上不会配或报错随时点进来找我，先点进去看看配置进度。",
+                "打开栖枝 ›",
+                20.dp,
+                "qizhi-spotlight-hole-step2",
+            )
+            step == 3 && readyAtStep3 -> SpotlightCopy(
+                "栖枝也有自己的设置页",
+                "点这里可以给我单独选模型、改语气，也能打开长期记忆。",
+                "知道了",
+                24.dp,
+                "qizhi-spotlight-hole-step3",
+            )
+            step == 3 -> SpotlightCopy(
+                "先添第一个 API",
+                "聊之前先配好大模型；点下面按钮，直接去大模型配置页。",
+                "去配 API ›",
+                24.dp,
+                "qizhi-spotlight-hole-step3",
+            )
+            else -> SpotlightCopy(
+                "最后一步：填 API",
+                "点亮起来的按钮选服务商、填好密钥并保存，就能和角色、栖枝聊天啦！",
+                "现在添加 ›",
+                16.dp,
+                "qizhi-spotlight-hole-step4",
+            )
         }
-        val display = if (step == 1) "亮起来的「设置」入口：去设置页找栖枝管家" else "亮起来的「栖枝」设置行：打开栖枝只读管家"
-        val holeRadius = if (step == 1) 22.dp else 20.dp
         val warmGold = if (Paper.luminance() < .5f) Color(0xFFE6C68C) else Color(0xFFC9A86A)
 
-        // Deep warm scrim with a real cleared hole and a faint jade-gold halo.
+        // Deep warm black-shadow scrim with a real cleared hole and faint gold halo.
         Canvas(
             Modifier.fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .pointerInput(Unit) { detectTapGestures { } }
                 .testTag("qizhi-spotlight-scrim")
         ) {
-            drawRect(Color(0xB8100E0C))
+            drawRect(Color(0xBC100E0C))
             val t = target ?: return@Canvas
             val inset = 3.dp.toPx()
             val topLeft = Offset(t.left - inset, t.top - inset)
             val holeSize = Size(t.width + inset * 2, t.height + inset * 2)
             val radius = CornerRadius(holeRadius.toPx())
             drawRoundRect(Color.Transparent, topLeft, holeSize, radius, blendMode = BlendMode.Clear)
-            // Soft scrim feather ring that stays outside the cleared opening.
             drawRoundRect(
-                color = warmGold.copy(alpha = .14f),
+                color = warmGold.copy(alpha = .18f),
                 topLeft = Offset(topLeft.x - 4.dp.toPx(), topLeft.y - 4.dp.toPx()),
                 size = Size(holeSize.width + 8.dp.toPx(), holeSize.height + 8.dp.toPx()),
                 cornerRadius = CornerRadius(holeRadius.toPx() + 4.dp.toPx()),
                 style = Stroke(width = 7.dp.toPx()),
             )
             drawRoundRect(
-                color = Color(0xFFFFF6E2).copy(alpha = .82f),
+                color = Color(0xFFFFF6E2).copy(alpha = .86f),
                 topLeft = topLeft,
                 size = holeSize,
                 cornerRadius = radius,
@@ -125,29 +155,28 @@ internal fun QizhiSpotlightOverlay(
             )
         }
 
-        var bubbleRect by remember(step) { mutableStateOf<Rect?>(null) }
-        var bubbleHeight by remember(step) { mutableIntStateOf(0) }
+        var bubbleRect by remember(step, readyAtStep3) { mutableStateOf<Rect?>(null) }
+        var bubbleHeight by remember(step, readyAtStep3) { mutableIntStateOf(0) }
         val gap = with(density) { 30.dp.toPx() }
-        val estimateHeight = with(density) { 222.dp.toPx() }
-        val topPad = (statusTop + 54.dp).let { with(density) { it.toPx() } }
+        val estimateHeight = with(density) { 212.dp.toPx() }
+        val topPad = (statusTop + 56.dp).let { with(density) { it.toPx() } }
         val bottomPad = with(density) { 28.dp.toPx() }
-        val placeBelow = target != null && target.top < heightPx * .40f
+        val placeBelow = target != null && target.center.y < heightPx * .45f
         val resolvedHeight = if (bubbleHeight > 0) bubbleHeight.toFloat() else estimateHeight
         val rawY = when {
             target == null -> heightPx * .30f
-            placeBelow -> target.bottom + gap + with(density) { 22.dp.toPx() }
+            placeBelow -> target.bottom + gap + with(density) { 20.dp.toPx() }
             else -> target.top - resolvedHeight - gap
         }
         val bubbleY = rawY.coerceIn(topPad, (heightPx - resolvedHeight - bottomPad).coerceAtLeast(topPad))
         val bubbleWidth = minOf(maxWidth - 28.dp, 340.dp)
 
-        // Hand-drawn warm white curved arrow from the bubble to the lit target.
         val currentBubble = bubbleRect
         if (target != null && currentBubble != null) {
             Canvas(Modifier.fillMaxSize().testTag("qizhi-spotlight-arrow")) {
                 val fromX = currentBubble.center.x +
-                    ((target.center.x - currentBubble.center.x) * .16f)
-                        .coerceIn(-currentBubble.width * .24f, currentBubble.width * .24f)
+                    ((target.center.x - currentBubble.center.x) * .20f)
+                        .coerceIn(-currentBubble.width * .28f, currentBubble.width * .28f)
                 val start: Offset
                 val end: Offset
                 if (placeBelow) {
@@ -186,7 +215,6 @@ internal fun QizhiSpotlightOverlay(
             }
         }
 
-        // Invisible click target exactly over the lit control.
         if (target != null) {
             val shape = RoundedCornerShape(holeRadius)
             Box(
@@ -201,9 +229,9 @@ internal fun QizhiSpotlightOverlay(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
-                        onClick = if (step == 1) onGoStep2 else onOpenQizhi,
+                        onClick = if (step == 3 && readyAtStep3) onDone else onPrimary,
                     )
-                    .testTag(if (step == 1) "qizhi-spotlight-hole-step1" else "qizhi-spotlight-hole-step2")
+                    .testTag(holeTag)
             )
         }
 
@@ -251,71 +279,47 @@ internal fun QizhiSpotlightOverlay(
                         )
                     }
                     Text(body, style = MaterialTheme.typography.bodyMedium, color = Ink.copy(alpha = .88f))
-                    if (step == 1) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(23.dp))
-                                .background(MaterialTheme.colorScheme.primary)
-                                .clickable(role = Role.Button, onClick = onGoStep2)
-                                .testTag("qizhi-spotlight-next"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "带我去看 ›",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
-                    } else {
+                    if (step == 2) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
-                                Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .clip(RoundedCornerShape(23.dp))
-                                    .background(SelectedBackground)
-                                    .border(.5.dp, Line, RoundedCornerShape(23.dp))
+                                Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(23.dp))
+                                    .background(SelectedBackground).border(.5.dp, Line, RoundedCornerShape(23.dp))
                                     .clickable(role = Role.Button, onClick = onDone)
                                     .testTag("qizhi-spotlight-done"),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    "知道了",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
+                                Text("知道了", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
                             }
                             Box(
-                                Modifier
-                                    .weight(1.25f)
-                                    .height(46.dp)
-                                    .clip(RoundedCornerShape(23.dp))
+                                Modifier.weight(1.25f).height(46.dp).clip(RoundedCornerShape(23.dp))
                                     .background(MaterialTheme.colorScheme.primary)
-                                    .clickable(role = Role.Button, onClick = onOpenQizhi)
+                                    .clickable(role = Role.Button, onClick = onPrimary)
                                     .testTag("qizhi-spotlight-ask"),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    "现在问栖枝",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                )
+                                Text(primaryLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary)
                             }
+                        }
+                    } else {
+                        Box(
+                            Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(23.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .clickable(role = Role.Button, onClick = if (step == 3 && readyAtStep3) onDone else onPrimary)
+                                .testTag(if (step == 3 && readyAtStep3) "qizhi-spotlight-done" else "qizhi-spotlight-next"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(primaryLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary)
                         }
                     }
                 }
             }
         }
 
-        // Top-right skip pill stays available on both steps.
+        val skipTop = if (step == 3 && readyAtStep3) statusTop + 12.dp else statusTop + 12.dp
         Box(
             Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = statusTop + 12.dp, end = 16.dp)
+                .align(if (step == 3 && readyAtStep3) Alignment.TopStart else Alignment.TopEnd)
+                .padding(top = skipTop, start = 16.dp, end = 16.dp)
                 .shadow(2.dp, RoundedCornerShape(50))
                 .clip(RoundedCornerShape(50))
                 .background(Paper)
@@ -330,3 +334,11 @@ internal fun QizhiSpotlightOverlay(
         }
     }
 }
+
+private data class SpotlightCopy(
+    val title: String,
+    val body: String,
+    val primaryLabel: String,
+    val holeRadius: androidx.compose.ui.unit.Dp,
+    val holeTag: String,
+)

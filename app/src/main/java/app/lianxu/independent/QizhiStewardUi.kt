@@ -80,7 +80,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -215,59 +221,46 @@ internal fun QizhiArchPortrait() {
 
 @Composable
 internal fun QizhiTopBar(
-    style: QizhiStyle,
-    hasMessages: Boolean,
     onBack: () -> Unit,
-    onStyle: (QizhiStyle) -> Unit,
-    onNewChat: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onSettingsBounds: (Rect) -> Unit = {},
 ) {
-    var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 6.dp, end = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 6.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onBack)
-                .testTag("qizhi-back").semantics { contentDescription = "返回" },
-            contentAlignment = Alignment.Center,
-        ) { Text("‹", color = Ink, fontSize = 30.sp, lineHeight = 30.sp) }
-        Text("栖枝", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Ink)
-        Spacer(Modifier.weight(1f))
-        Box {
-            Row(
-                Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(50)).background(Paper)
-                    .border(0.6.dp, Line, RoundedCornerShape(50)).clickable(role = Role.Button) { menu = true }
-                    .testTag("qizhi-style-pill").padding(horizontal = 11.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("${style.label} ▾", style = MaterialTheme.typography.labelMedium, color = Ink, maxLines = 1)
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Paper) {
-                QizhiStyle.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.label, color = Ink) }, onClick = { menu = false; onStyle(option) },
-                        modifier = Modifier.testTag("qizhi-style-${option.key}"),
-                    )
-                }
-            }
-        }
-        if (hasMessages) {
-            Spacer(Modifier.width(2.dp))
-            Box(
-                Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(50)).clickable(role = Role.Button, onClick = onNewChat)
-                    .testTag("qizhi-new-chat").padding(horizontal = 9.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text("新对话", style = MaterialTheme.typography.labelMedium, color = Muted, maxLines = 1) }
-        }
+        SoftIconButton(
+            onClick = onBack,
+            modifier = Modifier.size(UiSpace.action).testTag("qizhi-back").semantics { contentDescription = "返回" },
+        ) { ControlIcon("back", Ink) }
+        Text(
+            "栖枝",
+            Modifier.weight(1f).padding(start = 2.dp),
+            style = MaterialTheme.typography.titleLarge,
+            color = Ink,
+        )
+        BareDotsButton(
+            onClick = onOpenSettings,
+            description = "栖枝设置",
+            modifier = Modifier.onGloballyPositioned { onSettingsBounds(it.boundsInRoot()) }
+                .testTag("qizhi-settings-open"),
+        )
     }
 }
 
 @Composable
-private fun QizhiPrimaryButton(text: String, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun QizhiPrimaryButton(
+    text: String,
+    tag: String,
+    enabled: Boolean = true,
+    onBounds: (Rect) -> Unit = {},
+    onClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Box(
         Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp))
             .background(if (enabled) colors.primary else colors.primary.copy(alpha = .38f))
+            .onGloballyPositioned { onBounds(it.boundsInRoot()) }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center,
@@ -317,6 +310,7 @@ internal fun QizhiReadinessPanel(
     readiness: QizhiReadiness,
     onAction: (QizhiAction) -> Unit,
     onGuide: () -> Unit,
+    onPrimaryBounds: (Rect) -> Unit = {},
 ) {
     val needsApi = readiness == QizhiReadiness.NEEDS_API
     Column(
@@ -336,7 +330,9 @@ internal fun QizhiReadinessPanel(
         QizhiStepProgress(needsApi)
         Spacer(Modifier.height(20.dp))
         QizhiPrimaryButton(
-            if (needsApi) "去添加 API 配置 ›" else "去选择「聊天」用途 ›", "qizhi-primary-action",
+            if (needsApi) "去添加 API 配置 ›" else "去选择「聊天」用途 ›",
+            "qizhi-primary-action",
+            onBounds = onPrimaryBounds,
         ) { onAction(if (needsApi) QizhiAction.OPEN_MODELS else QizhiAction.OPEN_PURPOSES) }
         Spacer(Modifier.weight(.16f))
         QizhiTextLink(if (needsApi) "第一次配？看看使用指南 ›" else "用途怎么分？看看使用指南 ›", "qizhi-guide-link", onGuide)
@@ -388,6 +384,8 @@ internal fun QizhiChatList(
     reducedMotion: Boolean = false,
     imagePreviews: Map<Long, List<File>> = emptyMap(),
     onPreviewImage: (File) -> Unit = {},
+    store: Store? = null,
+    onOpenMemory: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(messages.lastOrNull()?.key, busy, liveStage) {
@@ -402,8 +400,8 @@ internal fun QizhiChatList(
     ) {
         itemsIndexed(messages, key = { _, item -> item.key }) { _, message ->
             when (message) {
-                is QizhiChatMessage.User -> QizhiUserBubble(message, imagePreviews[message.key].orEmpty(), onPreviewImage)
-                is QizhiChatMessage.Assistant -> QizhiAssistantBubble(message, onAction, onEvidence)
+                is QizhiChatMessage.User -> QizhiUserBubble(message, imagePreviews[message.key].orEmpty(), onPreviewImage, store)
+                is QizhiChatMessage.Assistant -> QizhiAssistantBubble(message, onAction, onEvidence, onOpenMemory)
             }
         }
         if (busy) {
@@ -471,9 +469,44 @@ private fun QizhiTypingDots(reduced: Boolean) {
 }
 
 @Composable
-private fun QizhiUserBubble(message: QizhiChatMessage.User, previews: List<File> = emptyList(), onPreviewImage: (File) -> Unit = {}) {
+private fun QizhiUserBubble(
+    message: QizhiChatMessage.User,
+    previews: List<File> = emptyList(),
+    onPreviewImage: (File) -> Unit = {},
+    store: Store? = null,
+) {
     val dark = Paper.luminance() < .5f
     val beige = if (dark) Color(0xFF3B3128) else Color(0xFFF1E4D4)
+    if (message.stickerHash.isNotBlank()) {
+        val stickerAvailable by produceState(false, store, message.stickerHash) {
+            value = store != null && withContext(Dispatchers.IO) {
+                runCatching { Stickers.file(store, message.stickerHash).isFile }.getOrDefault(false)
+            }
+        }
+        val label = message.stickerLabel.ifBlank { "表情" }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (stickerAvailable && store != null) {
+                Box(
+                    Modifier.size(92.dp).clip(RoundedCornerShape(14.dp))
+                        .background(Paper).border(.6.dp, Line, RoundedCornerShape(14.dp))
+                        .testTag("qizhi-user-sticker-${message.key}")
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    StickerArt(store, message.stickerHash, label, Modifier.fillMaxSize())
+                }
+            } else {
+                Box(
+                    Modifier.clip(RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
+                        .background(beige).testTag("qizhi-user-sticker-fallback-${message.key}")
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                ) {
+                    Text(if (message.stickerLabel.isNotBlank()) "[表情：${message.stickerLabel}]" else "[表情]", style = MaterialTheme.typography.bodyMedium, color = Ink)
+                }
+            }
+        }
+        return
+    }
     val hasImages = message.imageCount > 0
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(
@@ -526,6 +559,7 @@ private fun QizhiAssistantBubble(
     message: QizhiChatMessage.Assistant,
     onAction: (QizhiAction) -> Unit,
     onEvidence: (QizhiChatMessage.Assistant) -> Unit,
+    onOpenMemory: () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
         QizhiAvatar(34.dp)
@@ -535,6 +569,9 @@ private fun QizhiAssistantBubble(
                 Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
                     .background(Paper).testTag("qizhi-assistant-bubble-${message.key}").padding(horizontal = 13.dp, vertical = 10.dp),
             ) { Text(message.text, style = MaterialTheme.typography.bodyMedium, color = Ink) }
+            if (message.memoryUpdated) {
+                QizhiMemoryReceiptChip(onOpenMemory)
+            }
             if (message.evidence.isNotEmpty()) {
                 QizhiReceiptChip(message) { onEvidence(message) }
             }
@@ -550,6 +587,24 @@ private fun QizhiAssistantBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QizhiMemoryReceiptChip(onClick: () -> Unit) {
+    val dark = Paper.luminance() < .5f
+    val fill = if (dark) Color(0xFF362E27) else Color(0xFFEFE7DA)
+    val ink = if (dark) Color(0xFFD9C3A8) else Color(0xFF6B5847)
+    Row(
+        Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50)).background(fill)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag("qizhi-memory-updated")
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text("✦ 已更新长期记忆", style = MaterialTheme.typography.labelMedium, color = ink, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text("›", style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = .82f), maxLines = 1)
     }
 }
 
@@ -857,6 +912,10 @@ internal fun QizhiComposer(
     onPasteImages: ((List<Uri>) -> Unit)? = null,
     imageNotice: String = "",
     onDismissImageNotice: () -> Unit = {},
+    trayOpen: Boolean = false,
+    onToggleTray: (() -> Unit)? = null,
+    onFocused: (Boolean) -> Unit = {},
+    importingImages: Boolean = false,
 ) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
@@ -958,27 +1017,45 @@ internal fun QizhiComposer(
                     2.dp, shape,
                     ambientColor = Ink.copy(alpha = if (dark) .22f else .06f),
                     spotColor = Ink.copy(alpha = if (dark) .28f else .10f),
-                ).background(Paper, shape).border(1.dp, if (focused) Outline.copy(alpha = .55f) else Line, shape),
+                ).background(Paper, shape).border(1.dp, if (focused) Outline.copy(alpha = .55f) else Line, shape)
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                // Main-chat matching plus button.
+                val plusMuted = Muted
                 Box(
-                    Modifier.align(Alignment.CenterVertically).size(40.dp).clip(CircleShape)
-                        .background(if (canAdd) SelectedBackground else Color.Transparent)
+                    Modifier.size(48.dp).clip(CircleShape)
                         .clickable(enabled = canAdd, role = Role.Button) { onPickImage?.invoke() }
                         .testTag("qizhi-pick-image").semantics { contentDescription = "添加截图" },
                     contentAlignment = Alignment.Center,
-                ) { QizhiImageIcon(if (canAdd) Ink.copy(alpha = .78f) else Muted.copy(alpha = .38f)) }
+                ) {
+                    Box(
+                        Modifier.size(36.dp).clip(CircleShape)
+                            .background(plusMuted.copy(alpha = if (canAdd) .07f else .03f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(Modifier.size(18.dp)) {
+                            val stroke = 1.8.dp.toPx()
+                            val c = if (canAdd) plusMuted else plusMuted.copy(alpha = .36f)
+                            drawLine(c, Offset(size.width / 2f, 1.5.dp.toPx()), Offset(size.width / 2f, size.height - 1.5.dp.toPx()), stroke, StrokeCap.Round)
+                            drawLine(c, Offset(1.5.dp.toPx(), size.height / 2f), Offset(size.width - 1.5.dp.toPx(), size.height / 2f), stroke, StrokeCap.Round)
+                        }
+                    }
+                }
                 BasicTextField(
                     draft, onDraftChange,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus)
-                        .onFocusChanged { focused = it.hasFocus }.testTag("qizhi-input")
+                        .onFocusChanged {
+                            focused = it.hasFocus
+                            onFocused(it.hasFocus)
+                        }.testTag("qizhi-input")
                         .then(receiveModifier)
                         .semantics { contentDescription = "向栖枝提问" },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     maxLines = 4, singleLine = false, interactionSource = interaction,
                     cursorBrush = SolidColor(GreenText),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (!busy && (draft.text.isNotBlank() || images.isNotEmpty())) onSend() }),
+                    keyboardActions = KeyboardActions(onSend = { if (!busy && !importingImages && (draft.text.isNotBlank() || images.isNotEmpty())) onSend() }),
                     decorationBox = { inner ->
                         Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 4.dp, end = 4.dp, top = 11.dp, bottom = 11.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.text.isEmpty()) Text(if (images.isEmpty()) "问问栖枝…" else "说说想问截图的什么…", style = MaterialTheme.typography.bodyLarge, color = Muted.copy(alpha = .58f), maxLines = 1)
@@ -986,19 +1063,49 @@ internal fun QizhiComposer(
                         }
                     },
                 )
-                QizhiSendFace(draft.text.isNotBlank() || images.isNotEmpty(), busy, dark, onSend, onStop)
+                if (onToggleTray != null) {
+                    val trayInk = if (trayOpen) Ink else Muted
+                    Box(
+                        Modifier.size(48.dp).clip(CircleShape)
+                            .clickable(enabled = !busy, role = Role.Button, onClick = onToggleTray)
+                            .testTag("qizhi-stickers").semantics { contentDescription = "表情包" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape)
+                                .background(if (trayOpen) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(Modifier.size(22.dp)) {
+                                val sx = size.width / 24f
+                                val sy = size.height / 24f
+                                val pen = 1.75f * sx
+                                drawCircle(trayInk, 9.2f * sx, Offset(12f * sx, 12f * sy), style = Stroke(pen))
+                                drawCircle(trayInk, 1.05f * sx, Offset(8.8f * sx, 10.2f * sy))
+                                drawCircle(trayInk, 1.05f * sx, Offset(15.2f * sx, 10.2f * sy))
+                                val smile = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(8.6f * sx, 14.3f * sy)
+                                    cubicTo(9.5f * sx, 15.8f * sy, 10.7f * sx, 16.4f * sy, 12f * sx, 16.4f * sy)
+                                    cubicTo(13.3f * sx, 16.4f * sy, 14.5f * sx, 15.8f * sy, 15.4f * sx, 14.3f * sy)
+                                }
+                                drawPath(smile, trayInk, style = Stroke(pen, cap = StrokeCap.Round))
+                            }
+                        }
+                    }
+                }
+                QizhiSendFace(draft.text.isNotBlank() || images.isNotEmpty(), busy, importingImages, dark, onSend, onStop)
             }
         }
     }
 }
 
 @Composable
-private fun QizhiSendFace(hasContent: Boolean, busy: Boolean, dark: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+private fun QizhiSendFace(hasContent: Boolean, busy: Boolean, importingImages: Boolean, dark: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
     val reduced = (rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f) == 0f
     val weChat = if (dark) Color(0xFF19B865) else Color(0xFF07C160)
     val stopFace = if (dark) Color(0xFF573A38) else Color(0xFFF1D6D2)
     val stopIcon = if (dark) Color(0xFFE9B6B1) else Color(0xFF915753)
-    val enabled = if (busy) true else hasContent
+    val enabled = if (busy) true else hasContent && !importingImages
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val faceScale by animateFloatAsState(

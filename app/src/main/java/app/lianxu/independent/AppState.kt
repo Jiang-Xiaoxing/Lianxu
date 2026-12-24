@@ -390,6 +390,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val theater=TheaterRepository(processing)
     internal val theaterModel=TheaterModel(theater,modelAccess,diagnosticClient)
     private val roleAssets=RoleAssets(processing)
+    private val qizhiMemoryStore=QizhiMemoryStore(application,store,vaultNamespaceKey)
     internal val qizhiSession=QizhiSessionState(
         scope=viewModelScope,
         store=QizhiSessionStore(application,store,vaultNamespaceKey),
@@ -404,14 +405,17 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             )
             QizhiAgentRuntime(
                 client=AppServices.createTextClient(),
-                credential={modelAccess.credential(ModelPurpose.CHAT)},
+                credential={modelAccess.qizhiCredential()},
                 source=source,
                 initialConversationId=conversationId,
                 auxiliaryVisionEnabled={processing.read{db->ChatImages.enabled(db)}},
                 auxiliaryCredential={modelAccess.credential(ModelPurpose.AUX_VISION)},
+                memoryAccess=qizhiMemoryStore,
+                credentialCurrent={stamp->modelAccess.qizhiCurrent(stamp)},
             )
         },
         imageCacheRoot=File(application.noBackupFilesDir,"qizhi-images"),
+        memoryStore=qizhiMemoryStore,
     )
     internal var roleAvatars by mutableStateOf(emptyMap<String,ByteArray>());private set
     internal var userAvatar by mutableStateOf<ByteArray?>(null);private set
@@ -935,6 +939,17 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             else "语音服务已连好，先给 ${friend.name} 选一个音色，返回聊天就能听她念出来。"
     }
     private var modelsReturnQizhi=false
+    private var modelsReturnQizhiSettings=false
+    private var qizhiMemoryReturn="qizhi-settings"
+    private var stickersReturnQizhi=false
+    internal fun openModelsFromQizhiSettings(){
+        open("models")
+        modelsReturnQizhiSettings=true
+    }
+    internal fun openStickersFromQizhi(){
+        open("toolbox-stickers","")
+        stickersReturnQizhi=true
+    }
     internal fun clearModelsTarget(){
         modelsTargetConfigId=null
         modelsTargetPurpose=null
@@ -944,7 +959,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         // Re-opening the page that owns a return target must not overwrite that target
         // with itself (which turns back navigation into a loop).
         if (this.page == page && activeId == id &&
-            page in setOf("detail", "role-voice", "role-companion", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
+            page in setOf("detail", "role-voice", "role-companion", "qizhi-settings", "qizhi-memory", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
         if (page == "toolbox-image") {
             val pending = visionAuto?.takeIf { it.session == 0L && it.role == id && !it.invalidated }
             visionAuto?.takeIf { it !== pending }?.cancel()
@@ -956,7 +971,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val previous = this.page
         if (this.page == "chat" && (page != "chat" || activeId != id)) leaveChat(activeId)
         if (previous == "qizhi-steward" && page in setOf("models", "models-purposes")) modelsReturnQizhi = true
-        else if (page !in setOf("models", "models-purposes")) modelsReturnQizhi = false
+        else if (page !in setOf("models", "models-purposes")) { modelsReturnQizhi = false; modelsReturnQizhiSettings = false }
+        if (page != "toolbox-stickers") stickersReturnQizhi = false
+        if (page == "qizhi-memory" && previous != "qizhi-memory") qizhiMemoryReturn = if (previous == "qizhi-steward") "qizhi-steward" else "qizhi-settings"
         if (this.page == "role-card" && page != "role-card") roleCardSummarizer.cancel()
         goingBack = false
         ProcessDiagnostics.action(if (page == "models") ProcessAction.OPEN_MODELS else ProcessAction.OPEN)
@@ -1014,6 +1031,20 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             error = ""
             return
         }
+        if (page == "qizhi-memory") {
+            page = qizhiMemoryReturn
+            error = ""
+            return
+        }
+        if (page == "qizhi-settings") {
+            page = "qizhi-steward"
+            error = ""
+            return
+        }
+        if ((page == "models" || page == "models-purposes") && modelsReturnQizhiSettings) {
+            modelsReturnQizhiSettings = false
+            open("qizhi-settings"); goingBack = true; return
+        }
         if ((page == "models" || page == "models-purposes") && modelsReturnQizhi) {
             modelsReturnQizhi = false
             open("qizhi-steward"); goingBack = true; return
@@ -1045,6 +1076,10 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             pendingMemoryEntryMode = "manage"
             goingBack = true
             return
+        }
+        if (page == "toolbox-stickers" && stickersReturnQizhi) {
+            stickersReturnQizhi = false
+            open("qizhi-steward"); goingBack = true; return
         }
         if (page == "toolbox-stickers" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
         if (page == "toolbox-image" && activeId.isNotBlank()) { returnFromVisionSetup(activeId); return }

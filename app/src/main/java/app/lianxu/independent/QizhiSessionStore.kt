@@ -62,9 +62,11 @@ internal class QizhiSessionStore(
                 if (key <= 0L) continue
                 val text = limitChars(item.optString("text", ""), MAX_TEXT_CHARS)
                 val imageCount = item.optInt("imageCount", 0).coerceIn(0, 3)
-                if (text.isBlank() && imageCount == 0) continue
+                val stickerHash = item.optString("stickerHash", "").trim().take(128)
+                val stickerLabel = limitChars(item.optString("stickerLabel", "").trim(), 120)
+                if (text.isBlank() && imageCount == 0 && stickerHash.isEmpty()) continue
                 when (item.optString("role", "")) {
-                    "user" -> messages += QizhiChatMessage.User(key, text, imageCount)
+                    "user" -> messages += QizhiChatMessage.User(key, text, imageCount, stickerHash, stickerLabel)
                     "assistant" -> {
                         if (text.isBlank()) continue
                         val actions = ArrayList<QizhiAction>()
@@ -74,7 +76,12 @@ internal class QizhiSessionStore(
                                 if (action !in actions) actions += action
                             }
                         }
-                        messages += QizhiChatMessage.Assistant(key, text, actions = actions, usedPrivateTurns = item.optBoolean("privateTurns", false))
+                        messages += QizhiChatMessage.Assistant(
+                            key, text, actions = actions,
+                            usedPrivateTurns = item.optBoolean("privateTurns", false),
+                            memoryUpdated = item.optBoolean("memoryUpdated", false),
+                            usedLongTermMemory = item.optBoolean("usedLongTermMemory", false),
+                        )
                     }
                 }
             }
@@ -117,6 +124,8 @@ internal class QizhiSessionStore(
                             text = limitChars(QizhiRedaction.sanitize(message.text), MAX_TEXT_CHARS),
                             actions = emptyList(),
                             imageCount = message.imageCount.coerceIn(0, 3),
+                            stickerHash = message.stickerHash.trim().take(128),
+                            stickerLabel = limitChars(QizhiRedaction.sanitize(message.stickerLabel.trim()), 120),
                         )
                         is QizhiChatMessage.Assistant -> StoredEntry(
                             key = message.key,
@@ -127,10 +136,12 @@ internal class QizhiSessionStore(
                                 .distinct()
                                 .take(3),
                             privateTurns = message.usedPrivateTurns,
+                            memoryUpdated = message.memoryUpdated,
+                            usedLongTermMemory = message.usedLongTermMemory,
                         )
                     }
                 }
-                .filterNot { it.role == "user" && it.text.isBlank() && it.imageCount == 0 }
+                .filterNot { it.role == "user" && it.text.isBlank() && it.imageCount == 0 && it.stickerHash.isEmpty() }
             var bytes = encode(currentGeneration, session, entries)
             while (bytes.size > MAX_BYTES && entries.isNotEmpty()) {
                 // Drop oldest whole turns first so the surviving transcript stays paired.
@@ -151,6 +162,10 @@ internal class QizhiSessionStore(
         val actions: List<String>,
         val privateTurns: Boolean = false,
         val imageCount: Int = 0,
+        val stickerHash: String = "",
+        val stickerLabel: String = "",
+        val memoryUpdated: Boolean = false,
+        val usedLongTermMemory: Boolean = false,
     )
 
     private fun encode(generation: String, session: QizhiStoredSession, entries: List<StoredEntry>): ByteArray {
@@ -168,8 +183,14 @@ internal class QizhiSessionStore(
             if (entry.role == "assistant") {
                 item.put("actions", JSONArray(entry.actions))
                 if (entry.privateTurns) item.put("privateTurns", true)
-            } else if (entry.imageCount > 0) {
-                item.put("imageCount", entry.imageCount)
+                if (entry.memoryUpdated) item.put("memoryUpdated", true)
+                if (entry.usedLongTermMemory) item.put("usedLongTermMemory", true)
+            } else {
+                if (entry.imageCount > 0) item.put("imageCount", entry.imageCount)
+                if (entry.stickerHash.isNotEmpty()) {
+                    item.put("stickerHash", entry.stickerHash)
+                    if (entry.stickerLabel.isNotEmpty()) item.put("stickerLabel", entry.stickerLabel)
+                }
             }
             array.put(item)
         }

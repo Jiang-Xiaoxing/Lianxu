@@ -165,8 +165,21 @@ import kotlinx.coroutines.*
 @Composable internal fun ChatExpressionTray(
     vm:AppState,role:String,items:List<StickerEntry>,height:androidx.compose.ui.unit.Dp,
     draftEmpty:Boolean,onInsertEmoji:(String)->Unit,onBackspace:()->Unit,tap:(StickerEntry)->Unit,
+) = ChatExpressionTray(
+    store = vm.processing.store,
+    items = items,
+    height = height,
+    draftEmpty = draftEmpty,
+    onInsertEmoji = onInsertEmoji,
+    onBackspace = onBackspace,
+    onOpenManager = { vm.open("toolbox-stickers", role) },
+    tap = tap,
+)
+
+@Composable internal fun ChatExpressionTray(
+    store:Store,items:List<StickerEntry>,height:androidx.compose.ui.unit.Dp,
+    draftEmpty:Boolean,onInsertEmoji:(String)->Unit,onBackspace:()->Unit,onOpenManager:()->Unit,tap:(StickerEntry)->Unit,
 ) {
-    val store=vm.processing.store
     val context=LocalContext.current
     val prefs=remember(context){context.getSharedPreferences("chat-emoji-tray",android.content.Context.MODE_PRIVATE)}
     val initialTab=remember(prefs){prefs.getString("tab","stickers").takeIf{it=="emoji"||it=="stickers"}?:"stickers"}
@@ -220,7 +233,7 @@ import kotlinx.coroutines.*
                 }
             }else{
                 StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().fillMaxSize().background(Paper),
-                    {vm.open("toolbox-stickers",role)},tap,{preview=it})
+                    onOpenManager,tap,{preview=it})
             }
         }
         HorizontalDivider(color=Line,thickness=.5.dp)

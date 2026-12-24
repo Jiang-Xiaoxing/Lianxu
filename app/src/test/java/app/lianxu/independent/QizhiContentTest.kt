@@ -177,7 +177,8 @@ class QizhiContentTest {
 
     @Test fun readinessRoutesSelectedChatWithoutKeyBackToModels() {
         assertEquals(QizhiReadiness.NEEDS_API, qizhiReadiness(readError = false, chatCapableCount = 0, chatSelected = false, keyPresent = false))
-        assertEquals(QizhiReadiness.NEEDS_API, qizhiReadiness(readError = true, chatCapableCount = 1, chatSelected = true, keyPresent = true))
+        assertEquals(QizhiReadiness.READY, qizhiReadiness(readError = true, chatCapableCount = 1, chatSelected = true, keyPresent = true))
+        assertEquals(QizhiReadiness.NEEDS_API, qizhiReadiness(readError = true, chatCapableCount = 1, chatSelected = false, keyPresent = false))
         assertEquals(QizhiReadiness.NEEDS_API, qizhiReadiness(readError = false, chatCapableCount = 1, chatSelected = true, keyPresent = false))
         assertEquals(QizhiReadiness.NEEDS_PURPOSE, qizhiReadiness(readError = false, chatCapableCount = 1, chatSelected = false, keyPresent = false))
         assertEquals(QizhiReadiness.NEEDS_PURPOSE, qizhiReadiness(readError = false, chatCapableCount = 2, chatSelected = false, keyPresent = false))

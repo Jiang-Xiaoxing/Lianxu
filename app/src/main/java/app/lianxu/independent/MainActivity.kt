@@ -78,6 +78,11 @@ class MainActivity:ComponentActivity(){
     var spotlightStep by rememberSaveable{mutableIntStateOf(0)}
     var tab2Rect by remember{mutableStateOf<Rect?>(null)}
     var qizhiRowRect by remember{mutableStateOf<Rect?>(null)}
+    var qizhiSettingsRect by remember{mutableStateOf<Rect?>(null)}
+    var qizhiPrimaryRect by remember{mutableStateOf<Rect?>(null)}
+    var qizhiReadiness by remember{mutableStateOf<QizhiReadiness?>(null)}
+    var modelAddRect by remember{mutableStateOf<Rect?>(null)}
+    var modelSpotlightTriggerTick by remember{mutableIntStateOf(0)}
     var spotlightRevealTick by remember{mutableIntStateOf(0)}
     fun updateCreation(value:RoleCreationDraft){
         val changed=value.creationId!=creationDraft.creationId||value.text!=creationDraft.text
@@ -116,11 +121,19 @@ class MainActivity:ComponentActivity(){
         }
     }
     LaunchedEffect(vm.page){
-        if(vm.page=="qizhi-steward"&&!spotlightSeen){
-            qizhiPrefs.saveSpotlightSeen(true)
-            spotlightSeen=true
-            spotlightStep=0
-            spotlightRevealTick=0
+        when {
+            vm.page=="qizhi-steward" && !spotlightSeen && spotlightStep in 1..2 -> {
+                spotlightStep=3
+            }
+            vm.page=="qizhi-steward" && !spotlightSeen && spotlightStep==0 -> {
+                markSpotlightSeen()
+            }
+            spotlightStep==3 && vm.page !in setOf("qizhi-steward","models","models-purposes") -> {
+                markSpotlightSeen()
+            }
+            spotlightStep==4 && vm.page !in setOf("models","models-purposes") -> {
+                markSpotlightSeen()
+            }
         }
     }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -157,7 +170,7 @@ class MainActivity:ComponentActivity(){
         onDispose{lifecycle.removeObserver(observer);record(false)}
     }
     BackHandler(vm.page!="home"&&!guidedCreate){vm.back()}
-    BackHandler(enabled = spotlightStep != 0 && vm.page=="home" && !updateOverlay){markSpotlightSeen()}
+    BackHandler(enabled = spotlightStep != 0 && !updateOverlay){markSpotlightSeen()}
     val notice:@Composable ()->Unit={
         if(vm.startupFailed)Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
             Text(vm.error,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
@@ -207,26 +220,71 @@ class MainActivity:ComponentActivity(){
                         initialPurpose=if(creationConfigOpen)null else vm.modelsTargetPurpose,
                         returnToChatOnDone=!creationConfigOpen && !vm.modelsReturnChatId.isNullOrBlank(),
                         onInitialHandled={vm.clearModelsTarget()},
+                        onSpotlightTargetBounds={modelAddRect=it},
+                        spotlightTriggerTick=modelSpotlightTriggerTick,
                     )
-                    "models-purposes"->ModelConfigScreen(onBack={vm.back()},startAtPurposes=true)
+                    "models-purposes"->ModelConfigScreen(
+                        onBack={vm.back()},
+                        startAtPurposes=true,
+                        onSpotlightTargetBounds={modelAddRect=it},
+                        spotlightTriggerTick=modelSpotlightTriggerTick,
+                    )
                     "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
                     "settings-memory"->MemoryRulesScreen(vm)
                     "settings-info"->DataAndVersion({vm.back()})
                     "settings-updates"->UpdatesScreen({vm.back()})
-                    "qizhi-steward"->QizhiStewardScreen(vm)
+                    "qizhi-steward"->QizhiStewardScreen(
+                        vm,
+                        onSettingsBounds={qizhiSettingsRect=it},
+                        onPrimaryBounds={qizhiPrimaryRect=it},
+                        onReadinessChanged={qizhiReadiness=it},
+                        onPrimaryActionInvoked={if(spotlightStep==3&&!spotlightSeen)spotlightStep=4},
+                    )
+                    "qizhi-settings"->QizhiSettingsScreen(vm)
+                    "qizhi-memory"->QizhiMemoryScreen(vm)
                     }
                 }
             }}
             if(vm.ready) LocalUpdateNotice(vm,onOverlayChange={updateOverlay=it},onChecked={updateChecked=true})
-            if(spotlightStep!=0 && vm.ready && !vm.startupFailed && vm.page=="home" && !updateOverlay){
+            val spotlightVisible = spotlightStep != 0 && vm.ready && !vm.startupFailed && !updateOverlay && when (spotlightStep) {
+                1, 2 -> vm.page == "home"
+                3 -> vm.page == "qizhi-steward" && qizhiReadiness != null
+                4 -> vm.page in setOf("models", "models-purposes")
+                else -> false
+            }
+            if (spotlightVisible) {
+                val readyAtStep3 = spotlightStep == 3 && qizhiReadiness == QizhiReadiness.READY
+                val totalSteps = if (readyAtStep3) 3 else 4
+                val targetRect = when (spotlightStep) {
+                    1 -> tab2Rect
+                    2 -> qizhiRowRect
+                    3 -> if (readyAtStep3) qizhiSettingsRect else qizhiPrimaryRect
+                    else -> modelAddRect
+                }
                 QizhiSpotlightOverlay(
-                    step=spotlightStep,
-                    tabRect=tab2Rect,
-                    rowRect=qizhiRowRect,
-                    onGoStep2={spotlightStep=2;spotlightRevealTick++;vm.tab=2},
-                    onOpenQizhi={markSpotlightSeen();vm.open("qizhi-steward")},
-                    onDone={markSpotlightSeen()},
-                    onSkip={markSpotlightSeen()},
+                    step = spotlightStep,
+                    targetRect = targetRect,
+                    totalSteps = totalSteps,
+                    readyAtStep3 = readyAtStep3,
+                    onPrimary = {
+                        when (spotlightStep) {
+                            1 -> { spotlightStep = 2; spotlightRevealTick++; vm.tab = 2 }
+                            2 -> { spotlightStep = 3; qizhiReadiness = null; vm.open("qizhi-steward") }
+                            3 -> if (readyAtStep3) {
+                                markSpotlightSeen()
+                            } else {
+                                spotlightStep = 4
+                                modelAddRect = null
+                                vm.open(if (qizhiReadiness == QizhiReadiness.NEEDS_PURPOSE) "models-purposes" else "models")
+                            }
+                            else -> {
+                                modelSpotlightTriggerTick++
+                                markSpotlightSeen()
+                            }
+                        }
+                    },
+                    onDone = { markSpotlightSeen() },
+                    onSkip = { markSpotlightSeen() },
                 )
             }
         }

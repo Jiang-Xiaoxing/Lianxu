@@ -52,15 +52,28 @@ internal data class QizhiHealthReport(
     val processExits: Map<String, Int>,
     val items: List<QizhiHealthItem>,
     val warningCount: Int,
+    val qizhiPurposeSelected: Boolean = false,
+    val qizhiKeyPresent: Boolean = false,
 ) {
     fun summaryText(versionLabel: String? = null): String = QizhiHealthSummary.render(this, versionLabel)
 }
 
-/** Shared readiness routing: a selected chat config without a usable key must return to Models to fill the key. */
-internal fun qizhiReadiness(readError: Boolean, chatCapableCount: Int, chatSelected: Boolean, keyPresent: Boolean): QizhiReadiness = when {
-    readError || chatCapableCount == 0 || (chatSelected && !keyPresent) -> QizhiReadiness.NEEDS_API
-    !chatSelected -> QizhiReadiness.NEEDS_PURPOSE
-    else -> QizhiReadiness.READY
+/** Shared readiness routing: prioritize the active target model so unrelated corrupt configs never lock Qizhi out. */
+internal fun qizhiReadiness(
+    readError: Boolean,
+    chatCapableCount: Int,
+    chatSelected: Boolean,
+    keyPresent: Boolean,
+    qizhiSelected: Boolean = false,
+    qizhiKeyPresent: Boolean = false,
+): QizhiReadiness = when {
+    qizhiSelected && qizhiKeyPresent -> QizhiReadiness.READY
+    !qizhiSelected && chatSelected && keyPresent -> QizhiReadiness.READY
+    chatCapableCount == 0 -> QizhiReadiness.NEEDS_API
+    qizhiSelected -> QizhiReadiness.NEEDS_API
+    chatSelected -> QizhiReadiness.NEEDS_API
+    readError -> QizhiReadiness.NEEDS_API
+    else -> QizhiReadiness.NEEDS_PURPOSE
 }
 
 /** Offline, read-only local status aggregation; it never returns secrets, chat text or memory text. */
@@ -80,8 +93,11 @@ internal object QizhiHealthCheck {
             .getOrDefault(emptyMap())
         val chatId = purposeSelections[ModelPurpose.CHAT].orEmpty()
         val chat = chatCapable.firstOrNull { it.id == chatId }
-        val keyPresent = chat != null && runCatching { vault.hasKey(chat.id) }.getOrDefault(false)
-        val readiness = qizhiReadiness(readError, chatCapable.size, chat != null, keyPresent)
+        val keyPresent = chat != null && runCatching { vault.hasNonEmptyKey(chat.id) }.getOrDefault(false)
+        val qizhiId = purposeSelections[ModelPurpose.QIZHI].orEmpty()
+        val qizhi = qizhiId.takeIf { it.isNotEmpty() }?.let { id -> chatCapable.firstOrNull { it.id == id } }
+        val qizhiKeyPresent = qizhi != null && runCatching { vault.hasNonEmptyKey(qizhi.id) }.getOrDefault(false)
+        val readiness = qizhiReadiness(readError, chatCapable.size, chat != null, keyPresent, qizhiId.isNotEmpty(), qizhiKeyPresent)
         val protocols = chatCapable.map { ChatWireProtocol.of(it).name }.distinct().sorted()
         val thinking = chatCapable.map { ThinkingFields.effectiveMode(it).label }.distinct().sorted()
         val background = DiagnosticEnvironment.backgroundState(context)
@@ -123,6 +139,8 @@ internal object QizhiHealthCheck {
             processExits = processExits,
             items = emptyList(),
             warningCount = 0,
+            qizhiPurposeSelected = qizhiId.isNotEmpty(),
+            qizhiKeyPresent = qizhiKeyPresent,
         )
         val items = buildItems(base)
         base.copy(items = items, warningCount = items.count { it.tone == QizhiHealthTone.WARN })
@@ -172,8 +190,16 @@ internal object QizhiHealthCheck {
                 QizhiHealthTone.WARN, QizhiAction.OPEN_PURPOSES, "选用途 ›",
             )
             QizhiReadiness.READY -> QizhiHealthItem(
-                "model", "聊天模型", "已就绪 · 配置 ${r.configCount} 个（聊天 ${r.chatCapableCount} · 向量 ${r.embeddingCount}）",
+                "model", if (r.qizhiPurposeSelected) "模型（含栖枝专属）" else "聊天模型",
+                "已就绪 · 配置 ${r.configCount} 个（聊天 ${r.chatCapableCount} · 向量 ${r.embeddingCount}）" +
+                    if (r.qizhiPurposeSelected) " · 栖枝专属已选" else "",
                 QizhiHealthTone.OK,
+            )
+        }
+        if (r.readiness == QizhiReadiness.READY && r.vaultReadError) {
+            items += QizhiHealthItem(
+                "vault-warning", "密钥库", "部分其他模型配置读取异常",
+                QizhiHealthTone.WARN, QizhiAction.OPEN_MODELS, "去检查 ›",
             )
         }
         val batteryTone = if (r.background.needsBackgroundSettings) QizhiHealthTone.WARN else if (r.background.ignoringBatteryOptimizations == null) QizhiHealthTone.INFO else QizhiHealthTone.OK
@@ -229,7 +255,7 @@ internal object QizhiHealthSummary {
         appendLine("恋叙 · 栖枝排查摘要")
         appendLine("版本：${versionLabel?.takeIf { it.isNotBlank() } ?: "未知"}")
         appendLine("就绪：${r.readiness.label}")
-        appendLine("模型：配置 ${r.configCount} 个（可聊天 ${r.chatCapableCount}，向量 ${r.embeddingCount}）；聊天用途${if (r.chatPurposeSelected) "已选" else "未选"}；聊天密钥${if (r.chatKeyPresent) "可用" else "不可用"}；密钥库${if (r.vaultReadError) "有不可读记录" else "正常"}")
+        appendLine("模型：配置 ${r.configCount} 个（可聊天 ${r.chatCapableCount}，向量 ${r.embeddingCount}）；聊天用途${if (r.chatPurposeSelected) "已选" else "未选"}；聊天密钥${if (r.chatKeyPresent) "可用" else "不可用"}；栖枝专属${if (r.qizhiPurposeSelected) "已选（密钥${if (r.qizhiKeyPresent) "可用" else "不可用"}）" else "沿用聊天"}；密钥库${if (r.vaultReadError) "有不可读记录" else "正常"}")
         appendLine("协议：${r.protocols.joinToString("、").ifBlank { "无" }}；思考：${r.thinkingModes.joinToString("、").ifBlank { "无" }}")
         appendLine("通知：总通知${tri(r.background.notificationsEnabled)}；聊天进行中频道${if (r.background.chatChannelBlocked == true) "已关闭" else if (r.background.chatChannelBlocked == false) "正常" else "未知"}；角色消息频道${if (r.messageChannelBlocked == true) "已关闭" else if (r.messageChannelBlocked == false) "正常" else "未创建或未知"}")
         appendLine("后台：电池优化${when (r.background.ignoringBatteryOptimizations) { true -> "已豁免"; false -> "未豁免"; null -> "未知" }}；后台受限${tri(r.background.backgroundRestricted)}；省电模式${tri(r.background.powerSaveMode)}")

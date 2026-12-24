@@ -29,6 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontFamily
@@ -66,6 +69,7 @@ private val chatPurposeLabels = listOf(
     ModelPurpose.MEMORY to "记忆",
     ModelPurpose.REVIEW to "回顾",
     ModelPurpose.RESEARCH to "查资料",
+    ModelPurpose.QIZHI to "栖枝",
     ModelPurpose.AUX_VISION to "看图"
 )
 
@@ -80,6 +84,8 @@ private val chatPurposeLabels = listOf(
     returnToChatOnDone:Boolean=false,
     startAtPurposes:Boolean=false,
     onInitialHandled:()->Unit={},
+    onSpotlightTargetBounds:((Rect)->Unit)?=null,
+    spotlightTriggerTick:Int=0,
 ) {
     LaunchedEffect(state.vaultVersion){state.refresh()}
     val catalogRevision=state.catalogVersion
@@ -204,6 +210,11 @@ private val chatPurposeLabels = listOf(
         onDispose{keyDraft.invalidate();lifecycle.removeObserver(observer);state.clearResult();activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     }
     LaunchedEffect(screen) { if (screen != "edit") duplicateToastId = null }
+    LaunchedEffect(spotlightTriggerTick) {
+        if (spotlightTriggerTick > 0 && screen == "overview" && saveForPurpose == null) {
+            add(false)
+        }
+    }
     SideEffect{if(reveal)activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     SoftPage(screen,{from,to->if(to=="overview" || from=="edit" && to=="providers")-1 else 1}){panel->
     if (panel == "voice-studio") {
@@ -240,39 +251,42 @@ private val chatPurposeLabels = listOf(
                 onEdit = { edit(it) },
                 onVoiceStudio = { screen = "voice-studio" },
                 onImageNotice = { imageNotice = true },
+                onAddBounds = onSpotlightTargetBounds,
             )
         }else if(panel=="purposes"){
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                 if(state.status.isNotBlank())Notice(state.status,state.statusError)
-                PurposeSelection(state, only = if (directPurposes) ModelPurpose.MEMORY else null)
+                PurposeSelection(
+                    state,
+                    only = if (directPurposes) ModelPurpose.MEMORY else null,
+                    onChatPurposeBounds = onSpotlightTargetBounds,
+                    openChatPurposeTick = spotlightTriggerTick,
+                )
             }
         }else if(panel=="providers"){
-            OutlinedTextField(query,{query=it.take(80)},placeholder={Text("搜索服务商")},singleLine=true,leadingIcon={ControlIcon("search")},modifier=Modifier.fillMaxWidth().padding(horizontal=UiSpace.page,vertical=12.dp).testTag("provider-search"),shape=RoundedCornerShape(16.dp),colors=OutlinedTextFieldDefaults.colors(unfocusedContainerColor=Paper,focusedContainerColor=Paper,unfocusedBorderColor=Color.Transparent))
-            val groups=ProviderCatalog.groups(embeddingEditor,query,allProviders)
-            fun choose(p:ProviderPreset){
-                if(providerReturn=="edit"&&provider==p.id){screen="edit";return}
-                if(provider!=p.id){loadThinking("");keyRetainAllowed=false}
-                val old=ProviderPresets.get(provider)
-                if(original==null||name.isBlank()||name==providerName(old))name=providerName(p)+(if(embeddingEditor)" · 向量" else "")
-                prefilledKey="";keyDraft.invalidate();provider=p.id;base=p.base;model="";budgets=budgets.forModel(provider,base,model,state.catalogEntry(provider,base,model)).withShortContext();key="";reveal=false;advanced=false;showUnknownModels=false;resetThinking();changed();screen="edit"
-            }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=UiSpace.page),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).testTag("provider-list").padding(vertical=4.dp)){
-                    if(groups.isEmpty()){
-                        Text("没有找到，可选择自定义兼容服务。",Modifier.padding(20.dp),style=MaterialTheme.typography.bodyMedium,color=ConfigMuted)
-                        SoftTextButton({choose(ProviderPresets.get("custom"))},modifier=Modifier.heightIn(min=UiSpace.action)){Text("手动填写")}
-                    }
-                    groups.forEachIndexed{index,group->val p=group.regions.first()
-                        Row(Modifier.fillMaxWidth().clickable{if(group.regions.size==1)choose(p) else regionGroup=group}.testTag("provider-${p.id}").padding(horizontal=18.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
-                            ProviderMark(p);Spacer(Modifier.width(14.dp));Column(Modifier.weight(1f)){Text(group.name,style=MaterialTheme.typography.titleSmall);val detail=if(ProviderCatalog.isManual(p))"手填地址与模型 ID" else group.regions.map{regionName(it)}.filter{it.isNotBlank()}.joinToString(" / ");if(detail.isNotBlank())Text(detail,style=MaterialTheme.typography.labelSmall,color=ConfigMuted,modifier=Modifier.padding(top=3.dp))}
+            ModelProvidersPanel(
+                query = query,
+                onQuery = { query = it },
+                embeddingEditor = embeddingEditor,
+                allProviders = allProviders,
+                onShowAll = { allProviders = true },
+                regionGroup = regionGroup,
+                onRegionGroup = { regionGroup = it },
+                onChoose = { p ->
+                    if (providerReturn == "edit" && provider == p.id) {
+                        screen = "edit"
+                    } else {
+                        if (provider != p.id) { loadThinking(""); keyRetainAllowed = false }
+                        val old = ProviderPresets.get(provider)
+                        if (original == null || name.isBlank() || name == providerName(old)) {
+                            name = providerName(p) + (if (embeddingEditor) " · 向量" else "")
                         }
-                        if(index<groups.lastIndex)HorizontalDivider(Modifier.padding(start=72.dp,end=18.dp),color=ConfigLine)
+                        prefilledKey = ""; keyDraft.invalidate(); provider = p.id; base = p.base; model = ""
+                        budgets = budgets.forModel(provider, base, model, state.catalogEntry(provider, base, model)).withShortContext()
+                        key = ""; reveal = false; advanced = false; showUnknownModels = false; resetThinking(); changed(); screen = "edit"
                     }
-                }
-                if(!embeddingEditor&&!allProviders&&query.isBlank())Row(Modifier.fillMaxWidth().heightIn(min=UiSpace.action).clickable{allProviders=true}.testTag("providers-all"),verticalAlignment=Alignment.CenterVertically){Text("全部服务",style=MaterialTheme.typography.bodyMedium,color=ConfigGreen)}
-                if(!embeddingEditor)Text("预设不代表已连接；请选择对应地域的密钥。",Modifier.padding(bottom=20.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
-            }
-            regionGroup?.let{group->AlertDialog(onDismissRequest={regionGroup=null},title={Text("${group.name} · 选择地域")},text={Column{group.regions.forEach{p->SoftTextButton({regionGroup=null;choose(p)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("provider-region-${p.id}")){Text(regionName(p))}}}},confirmButton={SoftTextButton({regionGroup=null}){Text("取消")}})}
+                },
+            )
         }else{
             ModelEditorForm(toastId = duplicateToastId.takeIf { screen == "edit" && it == original?.id },
                 onToastFinished = { duplicateToastId = null }) {
@@ -615,6 +629,75 @@ private val chatPurposeLabels = listOf(
 
 
 @Composable
+private fun ColumnScope.ModelProvidersPanel(
+    query: String,
+    onQuery: (String) -> Unit,
+    embeddingEditor: Boolean,
+    allProviders: Boolean,
+    onShowAll: () -> Unit,
+    regionGroup: ProviderGroup?,
+    onRegionGroup: (ProviderGroup?) -> Unit,
+    onChoose: (ProviderPreset) -> Unit,
+) {
+    OutlinedTextField(
+        query, { onQuery(it.take(80)) },
+        placeholder = { Text("搜索服务商") }, singleLine = true, leadingIcon = { ControlIcon("search") },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpace.page, vertical = 12.dp).testTag("provider-search"),
+        shape = RoundedCornerShape(16.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = Paper, focusedContainerColor = Paper, unfocusedBorderColor = Color.Transparent,
+        ),
+    )
+    val groups = ProviderCatalog.groups(embeddingEditor, query, allProviders)
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = UiSpace.page), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).testTag("provider-list").padding(vertical = 4.dp)) {
+            if (groups.isEmpty()) {
+                Text("没有找到，可选择自定义兼容服务。", Modifier.padding(20.dp), style = MaterialTheme.typography.bodyMedium, color = ConfigMuted)
+                SoftTextButton({ onChoose(ProviderPresets.get("custom")) }, modifier = Modifier.heightIn(min = UiSpace.action)) { Text("手动填写") }
+            }
+            groups.forEachIndexed { index, group ->
+                val p = group.regions.first()
+                Row(
+                    Modifier.fillMaxWidth().clickable { if (group.regions.size == 1) onChoose(p) else onRegionGroup(group) }
+                        .testTag("provider-${p.id}").padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProviderMark(p); Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(group.name, style = MaterialTheme.typography.titleSmall)
+                        val detail = if (ProviderCatalog.isManual(p)) "手填地址与模型 ID" else group.regions.map { regionName(it) }.filter { it.isNotBlank() }.joinToString(" / ")
+                        if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.labelSmall, color = ConfigMuted, modifier = Modifier.padding(top = 3.dp))
+                    }
+                }
+                if (index < groups.lastIndex) HorizontalDivider(Modifier.padding(start = 72.dp, end = 18.dp), color = ConfigLine)
+            }
+        }
+        if (!embeddingEditor && !allProviders && query.isBlank()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = UiSpace.action).clickable(onClick = onShowAll).testTag("providers-all"), verticalAlignment = Alignment.CenterVertically) {
+                Text("全部服务", style = MaterialTheme.typography.bodyMedium, color = ConfigGreen)
+            }
+        }
+        if (!embeddingEditor) Text("预设不代表已连接；请选择对应地域的密钥。", Modifier.padding(bottom = 20.dp), style = MaterialTheme.typography.bodySmall, color = ConfigMuted)
+    }
+    regionGroup?.let { group ->
+        AlertDialog(
+            onDismissRequest = { onRegionGroup(null) },
+            title = { Text("${group.name} · 选择地域") },
+            text = {
+                Column {
+                    group.regions.forEach { p ->
+                        SoftTextButton({ onRegionGroup(null); onChoose(p) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("provider-region-${p.id}")) {
+                            Text(regionName(p))
+                        }
+                    }
+                }
+            },
+            confirmButton = { SoftTextButton({ onRegionGroup(null) }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
 private fun ModelOverviewPanel(
     saveForPurpose: ModelPurpose?,
     tabs: PageTabs,
@@ -629,6 +712,7 @@ private fun ModelOverviewPanel(
     onEdit: (ModelConfig) -> Unit,
     onVoiceStudio: () -> Unit,
     onImageNotice: () -> Unit,
+    onAddBounds: ((Rect) -> Unit)? = null,
 ) {
     if (saveForPurpose == null) SlidingPageTabs(tabs, listOf("聊天", "向量", "语音", "画图"),
         listOf("config-tab-chat", "config-tab-embedding", "config-tab-voice", "config-tab-image"),
@@ -669,7 +753,11 @@ private fun ModelOverviewPanel(
                                     if (index < rows.lastIndex) ModelCardDivider()
                                 }
                                 if (rows.isNotEmpty()) ModelCardDivider()
-                                ModelAddRow("添加聊天服务商", "config-add-chat") { onAdd(false) }
+                                ModelAddRow(
+                                    "添加聊天服务商",
+                                    "config-add-chat",
+                                    modifier = if (onAddBounds == null) Modifier else Modifier.onGloballyPositioned { onAddBounds(it.boundsInRoot()) },
+                                ) { onAdd(false) }
                             }
                         }
                     }

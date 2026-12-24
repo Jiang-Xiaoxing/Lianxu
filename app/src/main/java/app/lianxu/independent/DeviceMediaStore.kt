@@ -217,6 +217,12 @@ internal interface DeviceMediaSource {
     fun requiredPermissions(api: Int): Array<String>
     fun queryPage(context: Context, access: DeviceMediaAccess, bucketId: String?, offset: Int, limit: Int): DeviceMediaPage
     fun buckets(context: Context, access: DeviceMediaAccess): List<DeviceMediaBucket>
+    fun access(context: Context, imagesOnly: Boolean): DeviceMediaAccess = access(context)
+    fun requiredPermissions(api: Int, imagesOnly: Boolean): Array<String> = requiredPermissions(api)
+    fun queryPage(context: Context, access: DeviceMediaAccess, bucketId: String?, offset: Int, limit: Int, imagesOnly: Boolean): DeviceMediaPage =
+        queryPage(context, access, bucketId, offset, limit)
+    fun buckets(context: Context, access: DeviceMediaAccess, imagesOnly: Boolean): List<DeviceMediaBucket> =
+        buckets(context, access)
     suspend fun thumbnail(context: Context, item: DeviceMediaItem): Bitmap?
     suspend fun preview(context: Context, item: DeviceMediaItem): Bitmap?
     fun clearThumbnails()
@@ -230,36 +236,39 @@ internal object DeviceMediaStore {
 
     @Volatile internal var source: DeviceMediaSource = AndroidDeviceMediaSource()
 
-    fun access(context: Context): DeviceMediaAccess = source.access(context)
-    fun requiredPermissions(api: Int): Array<String> = source.requiredPermissions(api)
-    fun queryPage(context: Context, access: DeviceMediaAccess, bucketId: String?, offset: Int, limit: Int = ChatPhotoDrawerRules.PAGE_SIZE) =
-        source.queryPage(context, access, bucketId, offset, limit)
-    fun buckets(context: Context, access: DeviceMediaAccess) = source.buckets(context, access)
+    fun access(context: Context, imagesOnly: Boolean = false): DeviceMediaAccess = source.access(context, imagesOnly)
+    fun requiredPermissions(api: Int, imagesOnly: Boolean = false): Array<String> = source.requiredPermissions(api, imagesOnly)
+    fun queryPage(context: Context, access: DeviceMediaAccess, bucketId: String?, offset: Int, limit: Int = ChatPhotoDrawerRules.PAGE_SIZE, imagesOnly: Boolean = false) =
+        source.queryPage(context, access, bucketId, offset, limit, imagesOnly)
+    fun buckets(context: Context, access: DeviceMediaAccess, imagesOnly: Boolean = false) = source.buckets(context, access, imagesOnly)
     suspend fun thumbnail(context: Context, item: DeviceMediaItem) = source.thumbnail(context, item)
     suspend fun preview(context: Context, item: DeviceMediaItem) = source.preview(context, item)
     fun clearThumbnails() = source.clearThumbnails()
 
-    fun defaultPermissions(api: Int): Array<String> = when {
-        api >= 34 -> arrayOf(READ_IMAGES, READ_VIDEO, READ_VISUAL_SELECTED)
-        api >= 33 -> arrayOf(READ_IMAGES, READ_VIDEO)
+    fun defaultPermissions(api: Int, imagesOnly: Boolean = false): Array<String> = when {
+        api >= 34 -> if (imagesOnly) arrayOf(READ_IMAGES, READ_VISUAL_SELECTED) else arrayOf(READ_IMAGES, READ_VIDEO, READ_VISUAL_SELECTED)
+        api >= 33 -> if (imagesOnly) arrayOf(READ_IMAGES) else arrayOf(READ_IMAGES, READ_VIDEO)
         else -> arrayOf(READ_EXTERNAL)
     }
 
-    fun accessFor(api: Int, granted: (String) -> Boolean): DeviceMediaAccess = when {
+    fun accessFor(api: Int, granted: (String) -> Boolean): DeviceMediaAccess = accessFor(api, false, granted)
+
+    fun accessFor(api: Int, imagesOnly: Boolean, granted: (String) -> Boolean): DeviceMediaAccess = when {
         api >= 34 -> {
             val images = granted(READ_IMAGES)
-            val videos = granted(READ_VIDEO)
-            val partial = granted(READ_VISUAL_SELECTED) && !(images && videos)
-            DeviceMediaAccess(images || partial, videos || partial, partial)
+            val videos = if (imagesOnly) false else granted(READ_VIDEO)
+            val full = if (imagesOnly) images else images && videos
+            val partial = granted(READ_VISUAL_SELECTED) && !full
+            DeviceMediaAccess(images || partial, if (imagesOnly) false else videos || partial, partial)
         }
         api >= 33 -> DeviceMediaAccess(
             granted(READ_IMAGES),
-            granted(READ_VIDEO),
+            if (imagesOnly) false else granted(READ_VIDEO),
             false,
         )
         else -> {
             val ok = granted(READ_EXTERNAL)
-            DeviceMediaAccess(ok, ok, false)
+            DeviceMediaAccess(ok, if (imagesOnly) false else ok, false)
         }
     }
 }
@@ -277,10 +286,15 @@ private class AndroidDeviceMediaSource : DeviceMediaSource {
     private fun granted(context: Context, permission: String): Boolean =
         context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    override fun access(context: Context): DeviceMediaAccess =
-        DeviceMediaStore.accessFor(Build.VERSION.SDK_INT) { granted(context, it) }
+    override fun access(context: Context): DeviceMediaAccess = access(context, false)
 
-    override fun requiredPermissions(api: Int): Array<String> = DeviceMediaStore.defaultPermissions(api)
+    override fun access(context: Context, imagesOnly: Boolean): DeviceMediaAccess =
+        DeviceMediaStore.accessFor(Build.VERSION.SDK_INT, imagesOnly) { granted(context, it) }
+
+    override fun requiredPermissions(api: Int): Array<String> = DeviceMediaStore.defaultPermissions(api, false)
+
+    override fun requiredPermissions(api: Int, imagesOnly: Boolean): Array<String> =
+        DeviceMediaStore.defaultPermissions(api, imagesOnly)
 
     private fun pendingFilter(api: Int): String? = when {
         api >= 30 -> "${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.IS_TRASHED} = 0"
@@ -383,6 +397,15 @@ private class AndroidDeviceMediaSource : DeviceMediaSource {
         bucketId: String?,
         offset: Int,
         limit: Int,
+    ): DeviceMediaPage = queryPage(context, access, bucketId, offset, limit, false)
+
+    override fun queryPage(
+        context: Context,
+        access: DeviceMediaAccess,
+        bucketId: String?,
+        offset: Int,
+        limit: Int,
+        imagesOnly: Boolean,
     ): DeviceMediaPage {
         // Ask each kind for offset+limit+1 rows before merging so a single-kind album with
         // exactly 81 photos (offset 0, limit 80) still reports hasMore and exposes item 81.
@@ -396,7 +419,7 @@ private class AndroidDeviceMediaSource : DeviceMediaSource {
             offset,
             limit + 1,
         )
-        val videos = query(
+        val videos = if (imagesOnly) emptyList() else query(
             context,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             MediaKind.VIDEO,
@@ -409,7 +432,10 @@ private class AndroidDeviceMediaSource : DeviceMediaSource {
         return mergeDeviceMediaPage(images, videos, offset, limit)
     }
 
-    override fun buckets(context: Context, access: DeviceMediaAccess): List<DeviceMediaBucket> {
+    override fun buckets(context: Context, access: DeviceMediaAccess): List<DeviceMediaBucket> =
+        buckets(context, access, false)
+
+    override fun buckets(context: Context, access: DeviceMediaAccess, imagesOnly: Boolean): List<DeviceMediaBucket> {
         data class BucketAcc(val name: String, var count: Int, var latest: Long)
         val grouped = linkedMapOf<String, BucketAcc>()
         fun add(kind: DeviceMediaKindMarker, cursor: android.database.Cursor) {
@@ -440,7 +466,7 @@ private class AndroidDeviceMediaSource : DeviceMediaSource {
             }.getOrNull()?.let { add(kind, it) }
         }
         if (access.images) queryBuckets(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, supportedImages, DeviceMediaKindMarker.IMAGE)
-        if (access.videos) queryBuckets(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, supportedVideos, DeviceMediaKindMarker.VIDEO)
+        if (!imagesOnly && access.videos) queryBuckets(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, supportedVideos, DeviceMediaKindMarker.VIDEO)
         return grouped.entries.map { (id, acc) -> DeviceMediaBucket(id, acc.name, acc.count, acc.latest) }
             .sortedWith(compareByDescending<DeviceMediaBucket> { it.latest }.thenByDescending { it.count }.thenBy { it.name })
     }

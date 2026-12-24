@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicReference
 class QizhiImageUiTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val launches = CopyOnWriteArrayList<String>()
+    private val permissionRequests = CopyOnWriteArrayList<List<String>>()
     private val queuedResults = mutableListOf<List<Uri>>()
     private val requests = CopyOnWriteArrayList<TextChatRequest>()
     private val responder = AtomicReference<suspend (TextChatRequest) -> TextChatResult> { TextChatResult.Success("看到截图里的报错了。") }
@@ -71,6 +72,13 @@ class QizhiImageUiTest {
                     options: ActivityOptionsCompat?,
                 ) {
                     when (contract) {
+                        is ActivityResultContracts.RequestMultiplePermissions -> {
+                            val requested = (input as? Array<*>)?.mapNotNull { it as? String }.orEmpty()
+                            permissionRequests += requested
+                            Handler(Looper.getMainLooper()).post {
+                                dispatchResult(requestCode, Activity.RESULT_OK, null)
+                            }
+                        }
                         is ActivityResultContracts.PickVisualMedia -> {
                             launches += "single"
                             val chosen = queuedResults.removeFirstOrNull()?.firstOrNull()
@@ -135,9 +143,20 @@ class QizhiImageUiTest {
         val session = vm.qizhiSession
         val cacheRoot = File(context.noBackupFilesDir, "qizhi-images")
 
+        // Opening Qizhi photo drawer requests image-only permissions (never video), and falls back cleanly on denial.
+        fun openSystemPickerViaDrawer() {
+            ui.onNodeWithTag("qizhi-pick-image").performClick()
+            ui.waitUntil(10000) { ui.onAllNodesWithTag("photo-drawer").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("photo-original").assertDoesNotExist()
+            ui.onNodeWithTag("photo-empty-camera").assertExists()
+            ui.onNodeWithTag("photo-empty-system-pick").performClick()
+        }
+
         // 0 pending -> remaining 3 -> PickMultipleVisualMedia(3)
         queuedResults += listOf(imageUri(1))
-        ui.onNodeWithTag("qizhi-pick-image").performClick()
+        openSystemPickerViaDrawer()
+        assertTrue(permissionRequests.isNotEmpty())
+        assertTrue(permissionRequests.last().none { it.contains("VIDEO", ignoreCase = true) })
         ui.waitUntil(15000) { session.pendingImages.size == 1 }
         assertEquals("multiple:3", launches.last())
         ui.waitUntil(10000) { ui.onAllNodesWithTag("qizhi-pending-image-0").fetchSemanticsNodes().isNotEmpty() }
@@ -145,13 +164,13 @@ class QizhiImageUiTest {
 
         // 1 pending -> remaining 2 -> PickMultipleVisualMedia(2)
         queuedResults += listOf(imageUri(2))
-        ui.onNodeWithTag("qizhi-pick-image").performClick()
+        openSystemPickerViaDrawer()
         ui.waitUntil(15000) { session.pendingImages.size == 2 }
         assertEquals("multiple:2", launches.last())
 
         // 2 pending -> remaining 1 -> PickVisualMedia (never PickMultipleVisualMedia(1), which throws)
         queuedResults += listOf(imageUri(3))
-        ui.onNodeWithTag("qizhi-pick-image").performClick()
+        openSystemPickerViaDrawer()
         ui.waitUntil(15000) { session.pendingImages.size == 3 }
         assertEquals("single", launches.last())
         assertTrue(launches.none { it == "multiple:1" })
@@ -182,15 +201,17 @@ class QizhiImageUiTest {
 
         // Keep one pending thumbnail in the composer while the sent screenshots remain in chat for the screen check.
         queuedResults += listOf(imageUri(4))
-        ui.onNodeWithTag("qizhi-pick-image").performClick()
+        openSystemPickerViaDrawer()
         ui.waitUntil(15000) { session.pendingImages.size == 1 }
         shot219("qizhi-image-composer-and-chat.png")
 
         // New conversation reliably deletes pending and cached preview files.
         val previewFiles = session.messageImages.values.flatten() + session.pendingImages.map { it.file }
         assertTrue(previewFiles.any { it.isFile })
-        ui.onNodeWithTag("qizhi-new-chat").performClick()
-        ui.waitUntil(15000) { session.messages.isEmpty() && !session.busy }
+        ui.onNodeWithTag("qizhi-settings-open").performClick()
+        ui.waitUntil(10000) { vm.page == "qizhi-settings" }
+        ui.onNodeWithTag("qizhi-new-chat").performScrollTo().performClick()
+        ui.waitUntil(15000) { vm.page == "qizhi-steward" && session.messages.isEmpty() && !session.busy }
         assertTrue(previewFiles.none { it.exists() })
         assertTrue(cacheRoot.listFiles().orEmpty().isEmpty())
     }

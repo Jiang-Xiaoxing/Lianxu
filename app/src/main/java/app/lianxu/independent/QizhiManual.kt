@@ -35,7 +35,7 @@ internal object QizhiManual {
                 QizhiManualSection("聊天", "「聊天」用途必须指定给一个非向量配置。指定后返回栖枝即可对话。"),
                 QizhiManualSection("记忆", "「总结记忆」未单独指定时沿用聊天模型；需要更强记忆模型时可单独选择。"),
                 QizhiManualSection("向量", "「记忆向量」用于按意思搜索、星图和相似回忆，需要选择一个支持文本向量的配置；不配不影响普通聊天。"),
-                QizhiManualSection("其他", "辅助看图、查资料与联网、心情与学习回顾都是可选用途；未指定时部分功能沿用聊天模型或不启用。"),
+                QizhiManualSection("其他", "栖枝模型可单独指定（默认沿用聊天模型，主聊天配错时仍可进栖枝排查）；辅助看图、查资料与联网、心情与学习回顾也都是可选用途。"),
             ),
         ),
         QizhiManualTopic(
@@ -111,7 +111,7 @@ internal object QizhiManual {
                 QizhiManualSection("覆盖安装", "保持原应用直接覆盖安装，不要先卸载；当前数据库为 SQLite v28，直接升级无须重装。"),
                 QizhiManualSection("诊断", "基础导出只含受限白名单字段；详细诊断包含原文，请只在需要排查且确认隐私后再开启或导出。"),
                 QizhiManualSection("栖枝摘要", "「复制排查摘要」只含配置数量、开关、计数与错误码，不含 API 密钥、SESSDATA、聊天正文或记忆原文。"),
-                QizhiManualSection("栖枝记录", "栖枝的答疑记录会单独保存在本机私有区域，不进角色列表与备份，点右上角「新对话」随时清空。"),
+                QizhiManualSection("栖枝记录", "栖枝的答疑记录与纯文本长期记忆均单独保存在本机私有区域，不进角色列表与备份；在栖枝右上角「•••」设置页可随时切模型、改语气、编辑长期记忆或开启新对话（新对话保留长期记忆与栖枝模型，全库覆盖恢复时会一并清理）。"),
             ),
         ),
         QizhiManualTopic(

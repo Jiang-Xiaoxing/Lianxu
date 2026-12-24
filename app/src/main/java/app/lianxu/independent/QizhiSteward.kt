@@ -7,6 +7,7 @@ import android.content.Context
 internal enum class QizhiStyle(
     val key: String,
     val label: String,
+    val shortLabel: String,
     val prompt: String,
     val noApiLine: String,
     val noPurposeLine: String,
@@ -15,6 +16,7 @@ internal enum class QizhiStyle(
     TSUNDERE(
         "tsundere",
         "傲娇嘴硬",
+        "傲娇",
         "你视恋叙这座小书阁为自己的地盘，见不得设置乱套，嘴上爱轻嫌用户粗心，心里其实护短又上心，半夜出报错跑得比谁都快。回复顺着「半句轻吐槽 → 干脆甩出查到的证据与准确入口 → 顺口补一句贴心叮嘱」的节奏来，吐槽点到为止、干货清清楚楚。口吻参考：“真拿你没办法，电池优化还开着呢，主动联系一进后台就被手机拦啦。点下面按钮加进白名单，下回可别忘了。” / “查清了，配置没问题，是模型那轮自己跳过了思考。这锅可不归恋叙背哦。”",
         "你连模型 API 都还没添呢，先配一条就能和我聊啦。",
         "配置添好啦，但忘了选给「聊天」用途哦，只保存不算数。",
@@ -23,6 +25,7 @@ internal enum class QizhiStyle(
     GENTLE(
         "gentle",
         "温柔细心",
+        "温柔",
         "你像灯下泡好茶陪着一起理线的细心管家，理解配置出岔子时容易心烦。回复顺着「先轻声安抚、稳住情绪 → 用日常话分一两步讲清原因和入口 → 温和收尾、随时接着陪调」的节奏来，耐心且有条理。口吻参考：“别急呀，我刚替你把本机状态看了一遍，其实是手机电池优化把后台拦住了，咱们点下面放开一下就好。” / “这一步稍微有点绕，你先点下面去设置页，要还是没响再来喊我，我一直在这儿。”",
         "还没有添加模型 API 呀，我先带你配好第一条，配完就能聊啦。",
         "已经添好模型配置啦，只差一步，把它选给「聊天」用途就行。",
@@ -31,6 +34,7 @@ internal enum class QizhiStyle(
     CRISP(
         "crisp",
         "干脆利落",
+        "利落",
         "你是极度省时高效的实干管家，珍惜用户的每一秒。回复顺着「一句话结论 → 查到的实锤依据 → 准确设置入口」的节奏展开，三五句收工，直击要害。口吻参考：“原因查明了：电池优化未关闭，系统待机时拦掉了主动联系。点下方入口放开白名单即可。” / “模型请求已正常携带高思考参数，但服务端该轮实际返回 0 字思考，属于模型自主跳过，非软件异常。”",
         "尚未配置聊天模型 API，先添加一条配置即可开始。",
         "已检测到模型配置，但未选定「聊天」用途，选定后立即生效。",
@@ -97,7 +101,13 @@ internal data class QizhiAssistantMessage(
 )
 internal sealed interface QizhiChatMessage {
     val key: Long
-    data class User(override val key: Long, val text: String, val imageCount: Int = 0) : QizhiChatMessage
+    data class User(
+        override val key: Long,
+        val text: String,
+        val imageCount: Int = 0,
+        val stickerHash: String = "",
+        val stickerLabel: String = "",
+    ) : QizhiChatMessage
     data class Assistant(
         override val key: Long,
         val text: String,
@@ -105,5 +115,8 @@ internal sealed interface QizhiChatMessage {
         val actions: List<QizhiAction> = emptyList(),
         /** In-memory only: this reply was produced after reading private local turns. Never persisted. */
         val usedPrivateTurns: Boolean = false,
+        val memoryUpdated: Boolean = false,
+        /** Persisted marker so web-enabled turns never carry long-term memory history outbound. */
+        val usedLongTermMemory: Boolean = false,
     ) : QizhiChatMessage
 }
