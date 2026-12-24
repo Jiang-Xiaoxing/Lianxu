@@ -4,6 +4,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release221(){
+        val latest=InstalledBuild("app.lianxu.independent","2.2.4",221)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.2.4"))
+        assertEquals(221L,note.code)
+        assertEquals("2.2.4",note.version)
+        assertEquals("恋叙 2.2.4",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(4,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(5,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(5,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"顶栏无框清爽焕新" in it&&"去掉左上角名字旁尖括号与右侧米色胶囊" in it&&"无框三小点「•••」" in it&&"全应用顶栏语义彻底统一" in it})
+        assertTrue(note.changes.any{"「栖枝设置」内部页" in it&&"纯大文本「长期记忆」" in it&&"最多 2000 字" in it&&"联网查公开资料绝不外发" in it})
+        assertTrue(note.changes.any{"「栖枝」专属可选模型配置" in it&&"双向同步切换" in it&&"修复无密钥备份恢复后空密钥误报就绪的问题" in it})
+        assertTrue(note.changes.any{"微信风相册抽屉与完整表情面板" in it&&"最多 3 张静态图" in it&&"571 枚 Emoji" in it&&"按脱敏备注理解不额外耗看图额度" in it})
+        assertTrue(note.changes.any{"黑色阴影聚光灯引导由 2 步补齐为 4 步" in it&&"「添加聊天服务商」按钮" in it})
+        assertTrue(highlights.any{"无框焕新" in it&&"最右无框「•••」" in it})
+        assertTrue(highlights.any{"「栖枝设置」内部页" in it&&"最多 2000 字偏好" in it})
+        assertTrue(highlights.any{"「栖枝」专属可选模型" in it&&"排错" in it})
+        assertTrue(highlights.any{"相册抽屉（含拍摄）" in it&&"4 步直达添加 API" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级无须重装" in it&&"覆盖安装前仍建议先做一次应用内完整备份" in it})
+        assertTrue(note.limits.any{"本机私有目录" in it&&"不进角色列表、记忆星图与整库备份" in it&&"全库覆盖恢复成功时会自动清理旧空间私有文件" in it})
+        assertEquals(220L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.2.3",LocalReleaseNotes.forVersion(220)?.version)
+        assertEquals(220L,LocalReleaseNotes.forRelease("2.2.3")?.code)
+    }
+
     @Test fun release220(){
         val latest=InstalledBuild("app.lianxu.independent","2.2.3",220)
         val note=requireNotNull(UpdatesPresentation.current(latest))
