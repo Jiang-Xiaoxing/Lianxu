@@ -603,6 +603,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private var memorySettingsReturnDirect = false
     private var memorySettingsReturnProcessingReturn = "home"
     private var roleVoiceReturn = "detail"
+    private var companionReturn = "toolbox-contact"
     private var vectorModelReturnRole:String?=null
     private var vectorModelReturnDirect=false
     private var vectorModelReturnProcessingReturn="home"
@@ -943,7 +944,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         // Re-opening the page that owns a return target must not overwrite that target
         // with itself (which turns back navigation into a loop).
         if (this.page == page && activeId == id &&
-            page in setOf("detail", "role-voice", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
+            page in setOf("detail", "role-voice", "role-companion", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
         if (page == "toolbox-image") {
             val pending = visionAuto?.takeIf { it.session == 0L && it.role == id && !it.invalidated }
             visionAuto?.takeIf { it !== pending }?.cancel()
@@ -970,6 +971,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }
         if (page in setOf("role-learning", "role-relationship")) processingReturn = "detail"
         if (page == "role-voice" && previous != "role-voice") roleVoiceReturn = if (previous == "chat") "chat" else "detail"
+        if (page == "role-companion" && previous != "role-companion") companionReturn = companionReturnFor(previous)
         maintenanceTarget = null
         voiceGuideNotice = null
         modelsReturnChatId = null
@@ -1001,6 +1003,11 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
                 open("chat", activeId); goingBack = true; return
             }
             page = "detail"; error = ""; return
+        }
+        if (page == "role-companion") {
+            page = companionBackPage(companionReturn, activeId)
+            error = ""
+            return
         }
         if (page == "detail") {
             page = if (detailReturn == "chat" && activeId.isNotBlank()) "chat" else "home"
@@ -1061,7 +1068,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             error = ""
             return
         }
-        if (page == "search-detail") page = "search" else if (page == "settings-memory") page = memorySettingsReturn else if (page == "role-companion") page = "toolbox-contact" else if (page.startsWith("toolbox-")) page = "toolbox" else if (page == "role-prompts" || page == "role-learning" || page == "role-relationship") page = "detail" else if (page == "processing-role") page = processingReturn else { cancelSearch(); page = "home" }; error = ""
+        if (page == "search-detail") page = "search" else if (page == "settings-memory") page = memorySettingsReturn else if (page.startsWith("toolbox-")) page = "toolbox" else if (page == "role-prompts" || page == "role-learning" || page == "role-relationship") page = "detail" else if (page == "processing-role") page = processingReturn else { cancelSearch(); page = "home" }; error = ""
     }
     fun home() {if(page=="chat")leaveChat(activeId);cancelSearch(); page="home"; error="" }
     fun startSearch(){cancelSearch();page="search";error=""}
@@ -1252,5 +1259,17 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         refreshUserAvatar()
     }
     private fun save(block: suspend () -> Unit) { saving=true; error=""; viewModelScope.launch { try { block() } catch(e: Exception) {error="保存未完成，请重试。"} finally {saving=false} } }
+}
+
+internal fun companionReturnFor(previous: String): String = when (previous) {
+    "chat" -> "chat"
+    "detail" -> "detail"
+    else -> "toolbox-contact"
+}
+
+internal fun companionBackPage(returnTarget: String, activeId: String): String = when {
+    returnTarget == "chat" && activeId.isNotBlank() -> "chat"
+    returnTarget == "detail" && activeId.isNotBlank() -> "detail"
+    else -> "toolbox-contact"
 }
 

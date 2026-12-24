@@ -37,8 +37,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.time.ZoneId
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -66,6 +69,7 @@ internal data class ChatToolsState(
     val delay: Int = ReplyDelay.DEFAULT,
     val layout: List<String> = ChatQuickSwitches.defaultLayout,
     val running: Map<String, Int> = emptyMap(),
+    val nextContact: NextContactSummary = NextContactSummary.disabled(),
 ) {
     fun value(id: String): Boolean = when (id) {
         ChatQuickSwitches.VOICE -> voice
@@ -277,7 +281,7 @@ internal fun ChatToolsPanelHost(
                     Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(horizontal = 12.dp).padding(top = 6.dp)
                         .testTag("chat-tools-panel"),
                 ) {
-                    Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Column(Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
                         val first = surface?.layout?.firstOrNull()?.let(ChatQuickSwitches::switch)
                         val title = when (first?.scope) {
                             ChatQuickScope.ROLE -> "当前角色"
@@ -306,6 +310,7 @@ internal fun ChatToolsPanelHost(
                                 savingDelay = savingDelay,
                                 onDelayChange = ::commitDelay,
                                 onSetup = ::setup,
+                                onOpenCompanion = { setup("role-companion") },
                             )
                         }
                         if (error.isNotBlank()) Text(
@@ -352,6 +357,10 @@ private fun runningByBackend(db: SQLiteDatabase): Map<String, Int> =
 private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoiceAccount): ChatToolsState {
     val store = vm.processing.store
     val policy = vm.companion.contactPolicies()[role] ?: "disabled"
+    val contactEnabled = policy == "enabled"
+    val queued = if (contactEnabled) vm.queuedContacts(role) else emptyList()
+    val wakeDue = if (contactEnabled) vm.wakeDue(role) else 0L
+    val nextContact = NextContactSummary.from(contactEnabled, queued, wakeDue, AppServices.companionClock(), ZoneId.systemDefault())
     return withContext(Dispatchers.IO) {
         val tools = ToolRegistry(store).snapshot()
         val rules = vm.processing.memoryRules().first
@@ -376,6 +385,7 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
             delay = ReplyDelay.seconds(store),
             layout = ChatQuickSwitches.load(store),
             running = runningByBackend(store.readableDatabase),
+            nextContact = nextContact,
         )
     }
 }
@@ -427,6 +437,7 @@ private fun PanelBody(
     savingDelay: Boolean,
     onDelayChange: (Int) -> Unit,
     onSetup: (String) -> Unit,
+    onOpenCompanion: () -> Unit,
 ) {
     val sections = ChatQuickSwitches.sections(state.layout)
     if (sections.isEmpty()) {
@@ -448,6 +459,7 @@ private fun PanelBody(
                     RoleQuickButton(item, state.value(item.id), busy) { next -> onToggle(item, next) }
                 }
             }
+            if (state.contact == "enabled") NextContactCard(state.nextContact, onOpenCompanion)
         } else {
             QuickGrid(items) { item ->
                 SwitchTile(item, state.value(item.id), state.running[item.id] ?: 0, busy) { next -> onToggle(item, next) }
@@ -481,6 +493,55 @@ private fun PanelBody(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NextContactCard(summary: NextContactSummary, onClick: () -> Unit) {
+    val dark = Paper.luminance() < .5f
+    val shape = RoundedCornerShape(20.dp)
+    val fill = Paper.copy(alpha = if (dark) .85f else .92f)
+    Column(
+        Modifier.fillMaxWidth().padding(top = 10.dp)
+            .clip(shape).background(fill).border(.5.dp, Line, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag("chat-tools-next-contact")
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ControlIcon("clock", Muted, 14.dp)
+            Text("下次联系", style = MaterialTheme.typography.labelMedium, color = Muted)
+            val badge = summary.badgeLabel
+            if (badge != null) ContactBadge(badge, summary.tone)
+            Spacer(Modifier.weight(1f))
+            if (summary.queuedCount > 1) {
+                Text("共 ${summary.queuedCount} 条", style = MaterialTheme.typography.labelSmall, color = Muted)
+            }
+            ControlIcon("chevron", Muted, 14.dp)
+        }
+        Text(
+            summary.cardTime,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            summary.cardHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
