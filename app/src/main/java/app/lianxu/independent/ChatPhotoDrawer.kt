@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -41,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -62,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -76,6 +80,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
 internal val WeChatGreenLight = Color(0xFF07C160)
 internal val WeChatGreenDark = Color(0xFF19B865)
@@ -96,6 +104,15 @@ internal class ChatPhotoImportGeneration {
  * Composable launchers are wired in by [rememberChatPhotoController] so this class stays
  * independent from the ActivityResult registry and easy to reason about.
  */
+internal data class PendingCameraCapture(
+    val file:File,
+    val uri:Uri,
+    val role:String,
+    val draftGeneration:Long,
+    val selectedUris:List<String>,
+    val original:Boolean,
+)
+
 internal class ChatPhotoController(
     private val vm: AppState,
     val role: String,
@@ -122,6 +139,174 @@ internal class ChatPhotoController(
     private val importLifecycle = ChatPhotoImportGeneration()
     var permissionLauncher: ((Array<String>) -> Unit)? = null
     var pickerLauncher: (() -> Unit)? = null
+    var cameraLauncher: ((Uri) -> Unit)? = null
+    var cameraPending by mutableStateOf<PendingCameraCapture?>(null)
+        private set
+    var onCameraPendingChanged: ((String?) -> Unit)? = null
+    private var skipNextResumeRefresh = false
+
+    private fun cameraDir(): File = File(context.cacheDir, "camera").apply { mkdirs() }
+
+    private fun encodePendingCamera(p: PendingCameraCapture): String = JSONObject()
+        .put("file", p.file.name).put("role", p.role).put("gen", p.draftGeneration)
+        .put("original", p.original).put("uris", JSONArray(p.selectedUris)).toString()
+
+    private fun setPendingCamera(p: PendingCameraCapture?) {
+        cameraPending = p
+        onCameraPendingChanged?.invoke(p?.let(::encodePendingCamera))
+    }
+
+    /** Restores the pending-camera marker saved across Activity recreation; never grants new access. */
+    fun restorePendingCamera(token: String?) {
+        if (cameraPending != null || token.isNullOrBlank()) return
+        val parsed = runCatching {
+            val j = JSONObject(token)
+            val name = j.getString("file")
+            val dir = cameraDir().canonicalFile
+            val file = File(dir, name)
+            require(file.canonicalFile.parentFile == dir)
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            val uris = j.optJSONArray("uris") ?: JSONArray()
+            PendingCameraCapture(file, uri, j.getString("role"), j.getLong("gen"),
+                (0 until uris.length()).map { uris.optString(it) }, j.optBoolean("original", false))
+        }.getOrNull() ?: return
+        cameraPending = parsed
+    }
+
+    private fun cleanupCameraPending(pending: PendingCameraCapture) {
+        runCatching {
+            context.revokeUriPermission(pending.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        runCatching { pending.file.delete() }
+    }
+
+    private fun cameraCaptureProblem(): String? {
+        if (draftHasVideo()) return "视频与图片不能同时发送，且一次只能选择 1 个视频"
+        if (selected.any { items[it]?.kind == MediaKind.VIDEO }) return "视频与图片不能同时发送，且一次只能选择 1 个视频"
+        val selectedImages = selected.count { items[it]?.kind != MediaKind.VIDEO }
+        if (draftImageCount() + selectedImages >= ChatPhotoDrawerRules.MAX_IMAGES) return "最多选择 ${ChatPhotoDrawerRules.MAX_IMAGES} 张图片或 1 个视频"
+        return null
+    }
+
+    fun canCapture(): Boolean = cameraCaptureProblem() == null
+
+    fun startCamera() {
+        error = ""
+        val blocked = cameraCaptureProblem()
+        if (blocked != null) { error = blocked; return }
+        val launcher = cameraLauncher
+        if (launcher == null) { error = "系统相机暂不可用，请稍后再试"; return }
+        val file = File(cameraDir(), "camera-${UUID.randomUUID()}.jpg")
+        val uri = runCatching { FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file) }.getOrElse {
+            error = "系统相机暂不可用，请稍后再试"; return
+        }
+        val pending = PendingCameraCapture(
+            file, uri, role, draft.version.longValue,
+            selected.mapNotNull { items[it]?.uriString }, original,
+        )
+        setPendingCamera(pending)
+        try {
+            launcher(uri)
+        } catch (_: android.content.ActivityNotFoundException) {
+            setPendingCamera(null); cleanupCameraPending(pending)
+            error = "没有可用的系统相机应用，请先在系统安装相机后再试"
+        } catch (_: Exception) {
+            setPendingCamera(null); cleanupCameraPending(pending)
+            error = "无法启动系统相机，请稍后再试"
+        }
+    }
+
+    fun onCameraResult(success: Boolean) {
+        val pending = cameraPending ?: return
+        setPendingCamera(null)
+        skipNextResumeRefresh = true
+        if (!success) { cleanupCameraPending(pending); return }
+        val sameDraft = pending.role == role && vm.activeId == role && vm.chatDrafts[role] === draft &&
+            pending.draftGeneration == draft.version.longValue
+        if (!sameDraft) {
+            cleanupCameraPending(pending)
+            error = "角色或草稿已切换，本次拍摄已取消"
+            return
+        }
+        if (!pending.file.isFile || pending.file.length() <= 0L) {
+            cleanupCameraPending(pending)
+            error = "拍摄没有生成有效照片，请重新拍摄"
+            return
+        }
+        open = false
+        preview = null
+        selected = emptyList()
+        original = false
+        importCameraCapture(pending)
+    }
+
+    private fun importCameraCapture(pending: PendingCameraCapture) {
+        if (draft.importing.value) { cleanupCameraPending(pending); return }
+        if (vm.chatDrafts[role] !== draft || vm.activeId != role) { cleanupCameraPending(pending); return }
+        error = ""
+        val generation = importLifecycle.next()
+        val applyOriginal = pending.original
+        draft.importing.value = true
+        importJob = scope.launch {
+            val prepared = mutableListOf<PendingChatImage>()
+            try {
+                withContext(Dispatchers.IO) {
+                    val ioContext = currentCoroutineContext()
+                    ioContext.ensureActive()
+                    val cameraPrepared = pending.file.inputStream().use { stream ->
+                        ioContext.ensureActive()
+                        ChatImages.prepare(stream, context.cacheDir)
+                    }
+                    prepared += cameraPrepared
+                    for (uriString in pending.selectedUris) {
+                        ioContext.ensureActive()
+                        if (!importLifecycle.isCurrent(generation)) throw CancellationException("import superseded")
+                        val uri = Uri.parse(uriString)
+                        val mime = context.contentResolver.getType(uri).orEmpty()
+                        if (VideoPolicy.isVideo(mime)) throw IllegalArgumentException("视频与图片不能同时发送，且一次只能选择 1 个视频")
+                        val input = context.contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("无法读取已选图片")
+                        input.use { stream ->
+                            ioContext.ensureActive()
+                            prepared += ChatImages.prepare(stream, context.cacheDir)
+                        }
+                    }
+                    // Keep the drawer's selected order, then append the freshly captured photo.
+                    prepared.remove(cameraPrepared)
+                    prepared += cameraPrepared
+                }
+                ensureActive()
+                if (!importLifecycle.isCurrent(generation) || vm.chatDrafts[role] !== draft || vm.activeId != role) {
+                    prepared.forEach { runCatching { it.close() } }
+                    return@launch
+                }
+                val existing = draft.images.value
+                val problem = ChatPhotoDrawerRules.mergeProblem(existing, prepared, applyOriginal)
+                if (problem != null) {
+                    error = problem
+                    prepared.forEach { runCatching { it.close() } }
+                } else {
+                    val merged = existing + prepared
+                    draft.images.value = merged
+                    draft.sendOriginal.value = applyOriginal
+                    draft.version.longValue++
+                    prepared.clear()
+                    ChatPhotoDrawerRules.originalFallbackNotice(merged, applyOriginal)?.let { error = it }
+                }
+            } catch (e: CancellationException) {
+                prepared.forEach { runCatching { it.close() } }
+                throw e
+            } catch (e: Exception) {
+                prepared.forEach { runCatching { it.close() } }
+                error = e.message?.takeIf { it.isNotBlank() } ?: "无法读取拍摄照片，请重新拍摄"
+            } finally {
+                cleanupCameraPending(pending)
+                if (importLifecycle.isCurrent(generation) && vm.chatDrafts[role] === draft) {
+                    draft.importing.value = false
+                    importJob = null
+                }
+            }
+        }
+    }
 
     private fun clearMediaState() {
         loadJob?.cancel()
@@ -170,7 +355,16 @@ internal class ChatPhotoController(
             open = true
             load(reset = true)
         } else {
-            launchSystemPicker()
+            // Denied album permission must not trap the user: keep the drawer's camera and system-picker entries.
+            loaded = emptyList()
+            buckets = emptyList()
+            items = emptyMap()
+            selected = emptyList()
+            preview = null
+            pageOffset = 0
+            hasMore = false
+            loading = false
+            open = true
         }
     }
 
@@ -387,10 +581,12 @@ internal class ChatPhotoController(
     }
 
     fun onStop() {
-        cancelImport()
+        if (cameraPending == null) cancelImport()
     }
 
     fun onResume() {
+        if (cameraPending != null) return
+        if (skipNextResumeRefresh) { skipNextResumeRefresh = false; return }
         val before = access
         refreshAccess()
         val lost = (before.images && !access.images) || (before.videos && !access.videos) ||
@@ -420,17 +616,24 @@ internal class ChatPhotoController(
 internal fun rememberChatPhotoController(vm: AppState, role: String, draft: ChatDraftState): ChatPhotoController {
     val context = LocalContext.current
     val controller = remember(vm, role, draft) { ChatPhotoController(vm, role, draft, context.applicationContext) }
+    val savedCameraToken = rememberSaveable(role) { mutableStateOf<String?>(null) }
+    controller.onCameraPendingChanged = { token -> savedCameraToken.value = token }
+    controller.restorePendingCamera(savedCameraToken.value)
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result -> controller.onPermissionResult(result) }
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> controller.onSystemPick(uri) }
+    val takePicture = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok -> controller.onCameraResult(ok) }
     SideEffect {
         controller.permissionLauncher = { permissions -> permissionLauncher.launch(permissions) }
         controller.pickerLauncher = {
             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
         }
+        controller.cameraLauncher = { uri -> takePicture.launch(uri) }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, controller) {
@@ -523,14 +726,42 @@ private fun ChatPhotoDrawerPanel(controller: ChatPhotoController, draft: ChatDra
                         style = MaterialTheme.typography.bodySmall,
                         color = Muted,
                     )
-                } else if (!controller.loading && controller.loaded.isEmpty() && controller.access.any) {
-                    Text(
-                        "相册里还没有可发送的照片或视频",
+                } else if (!controller.loading && controller.loaded.isEmpty()) {
+                    Column(
                         Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
-                    )
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            if (controller.access.any) "相册里还没有可发送的照片或视频" else "未开启相册读取权限，可直接拍摄或从系统相册选择",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        if (!controller.access.any) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(50)).background(SelectedBackground).border(.6.dp, Line, RoundedCornerShape(50))
+                                        .clickable(role = Role.Button) { controller.startCamera() }
+                                        .testTag("photo-empty-camera").padding(horizontal = 12.dp, vertical = 7.dp),
+                                ) { Text("拍摄", style = MaterialTheme.typography.labelMedium, color = Ink) }
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(50)).background(SelectedBackground).border(.6.dp, Line, RoundedCornerShape(50))
+                                        .clickable(role = Role.Button) { controller.launchSystemPicker() }
+                                        .testTag("photo-empty-system-pick").padding(horizontal = 12.dp, vertical = 7.dp),
+                                ) { Text("从系统相册选择", style = MaterialTheme.typography.labelMedium, color = Ink) }
+                            }
+                        }
+                    }
                 }
+            }
+            if (controller.error.isNotBlank()) {
+                Text(
+                    controller.error,
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) { controller.error = "" }
+                        .testTag("photo-drawer-error").padding(horizontal = 14.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                )
             }
             ChatPhotoBottomBar(controller, draft)
         }
@@ -621,14 +852,17 @@ private fun ChatPhotoFolderRow(
 @Composable
 private fun ChatPhotoGrid(controller: ChatPhotoController) {
     val gridState = rememberLazyGridState()
-    LaunchedEffect(gridState, controller) {
+    val showPartial = controller.access.partial && controller.bucketId == null
+    val cameraCell = controller.bucketId == null
+    val headerCount = (if (cameraCell) 1 else 0) + (if (showPartial) 1 else 0)
+    LaunchedEffect(gridState, controller, headerCount) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
             .collect { last ->
-                if (last >= controller.loaded.lastIndex - 6) controller.loadMore()
+                val loadedIndex = last - headerCount
+                if (loadedIndex >= controller.loaded.lastIndex - 6) controller.loadMore()
             }
     }
-    val showPartial = controller.access.partial && controller.bucketId == null
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
         state = gridState,
@@ -637,11 +871,48 @@ private fun ChatPhotoGrid(controller: ChatPhotoController) {
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        if (cameraCell) {
+            item(key = "camera-capture") { ChatPhotoCameraCell(controller) }
+        }
         if (showPartial) {
             item(key = "partial-more") { PartialAccessCell(controller) }
         }
         items(controller.loaded, key = { it.key }) { item ->
             ChatPhotoGridCell(controller, item)
+        }
+    }
+}
+
+@Composable
+private fun ChatPhotoCameraCell(controller: ChatPhotoController) {
+    val canCapture = controller.canCapture()
+    val tone = if (Paper.luminance() < .5f) Ink.copy(alpha = .78f) else Ink.copy(alpha = .72f)
+    Box(
+        Modifier.aspectRatio(1f).background(Chrome)
+            .clickable(role = Role.Button) { controller.startCamera() }
+            .testTag("photo-camera-cell").semantics { contentDescription = "拍摄" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.alpha(if (canCapture) 1f else .48f),
+        ) {
+            Canvas(Modifier.size(34.dp)) {
+                val stroke = 1.7.dp.toPx()
+                val bodyLeft = size.width * .10f
+                val bodyTop = size.height * .29f
+                val bodyW = size.width * .80f
+                val bodyH = size.height * .56f
+                drawRoundRect(color = tone, topLeft = Offset(bodyLeft, bodyTop), size = Size(bodyW, bodyH),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()), style = Stroke(stroke))
+                drawLine(tone, Offset(size.width * .32f, bodyTop), Offset(size.width * .39f, size.height * .18f), stroke, StrokeCap.Round)
+                drawLine(tone, Offset(size.width * .39f, size.height * .18f), Offset(size.width * .61f, size.height * .18f), stroke, StrokeCap.Round)
+                drawLine(tone, Offset(size.width * .61f, size.height * .18f), Offset(size.width * .68f, bodyTop), stroke, StrokeCap.Round)
+                drawCircle(tone, size.width * .145f, Offset(size.width * .50f, bodyTop + bodyH * .50f), style = Stroke(stroke))
+                drawCircle(tone, stroke * .55f, Offset(size.width * .78f, bodyTop + bodyH * .22f))
+            }
+            Text("拍摄", color = if (Paper.luminance() < .5f) Ink else Ink.copy(alpha = .82f), fontSize = 11.sp, lineHeight = 13.sp)
         }
     }
 }

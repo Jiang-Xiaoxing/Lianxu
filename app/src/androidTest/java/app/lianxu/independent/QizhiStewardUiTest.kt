@@ -365,7 +365,7 @@ class QizhiStewardUiTest {
                 TextChatResult.Success("先查一下。", listOf(ChatToolCall("health-f", "read_health_report", "{}")))
             } else {
                 finalGate.await()
-                TextChatResult.Success("切页回来也能看到完整回复。\n[actions:open_guide]", emptyList())
+                TextChatResult.Success("切页回来也能看到完整回复。\n[actions:open_thinking_display]", emptyList())
             }
         }
         ui.onNodeWithTag("qizhi-input").performTextInput("帮我看看本机状态")
@@ -397,7 +397,7 @@ class QizhiStewardUiTest {
         ui.waitUntil(10000) { vm.page == "qizhi-steward" }
         waitTag("qizhi-receipt-2")
         ui.onNodeWithText("切页回来也能看到完整回复。", substring = true).assertIsDisplayed()
-        ui.onNodeWithTag("qizhi-action-open_guide").assertExists()
+        ui.onNodeWithTag("qizhi-action-open_thinking_display").assertExists()
         ui.onNodeWithTag("qizhi-receipt-2").performClick()
         waitTag("qizhi-evidence-sheet")
         ui.onNodeWithTag("qizhi-evidence-0").assertExists()
@@ -409,7 +409,7 @@ class QizhiStewardUiTest {
         assertEquals(2, persisted!!.messages.size)
         val persistedAssistant = persisted.messages[1] as QizhiChatMessage.Assistant
         assertTrue(persistedAssistant.evidence.isEmpty())
-        assertEquals(listOf(QizhiAction.OPEN_GUIDE), persistedAssistant.actions)
+        assertEquals(listOf(QizhiAction.OPEN_THINKING_DISPLAY), persistedAssistant.actions)
 
         ui.activityRule.scenario.recreate()
         ui.waitUntil(15000) { vm.ready }
@@ -428,7 +428,7 @@ class QizhiStewardUiTest {
             val coldAssistant = cold.messages[1] as QizhiChatMessage.Assistant
             assertEquals("切页回来也能看到完整回复。", coldAssistant.text)
             assertTrue(coldAssistant.evidence.isEmpty())
-            assertEquals(listOf(QizhiAction.OPEN_GUIDE), coldAssistant.actions)
+            assertEquals(listOf(QizhiAction.OPEN_THINKING_DISPLAY), coldAssistant.actions)
         } finally {
             coldScope.cancel()
         }

@@ -235,6 +235,35 @@ class UnifiedReceiptStripTest {
         ui.onNodeWithText("详情不可用").assertIsDisplayed()
     }
 
+    @Test fun relationshipRecallUsesItsOwnTerminalGroupChipAndSheetSummary(){
+        val relation=ChatToolJournal.result(
+            ChatToolActivity("rel",1,"让我想想以前","running",kind=ChatToolActivity.READ,tool=RelationshipRecall.NAME),
+            mapOf("status" to "ok","events" to listOf(mapOf("消息" to 1L))),
+        )
+        val messageRef=ChatToolActivity("hist",1,"让我查一下聊天记录","success",kind=ChatToolActivity.READ,tool="agent_history_read",
+            recallGroup="history",recallRefs=listOf(RecallContentRef("message","7",1,"full","digest",0,4)))
+        ui.setContent { LianxuTheme {
+            var openRelation by remember{mutableStateOf(false)}
+            var openHistory by remember{mutableStateOf(false)}
+            val relationReceipt=rememberReplyReceipt(listOf(relation),null,emptyList())
+            val historyReceipt=rememberReplyReceipt(listOf(messageRef),null,emptyList())
+            Column {
+                ReceiptChip(relationReceipt,"relation-receipt"){openRelation=true}
+                ReceiptChip(historyReceipt,"history-receipt"){openHistory=true}
+            }
+            if(openRelation) ReplyReceiptSheet(relationReceipt,{emptyList()},{null},{MemoryPillDetails.Unavailable},ownerId="relation"){openRelation=false}
+            if(openHistory) ReplyReceiptSheet(historyReceipt,{listOf(RecallContentPart.Text("历史原话内容"))},{null},{MemoryPillDetails.Unavailable},ownerId="history"){openHistory=false}
+        }}
+        ui.onNodeWithTag("relation-receipt").assertExists().performClick()
+        ui.onNodeWithTag("receipt-sheet").assertExists()
+        ui.onNodeWithText("关系回想").assertIsDisplayed()
+        ui.onAllNodesWithText("想起来了").assertCountEquals(2)
+        ui.onNodeWithTag("receipt-close").performClick()
+        ui.onNodeWithTag("history-receipt").assertExists().performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithText("历史原话内容").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("历史原话内容").assertIsDisplayed()
+    }
+
     @Test fun appointmentReceiptShowsTimeAndOpensDetails(){
         val appointment=ChatToolActivity(
             id="apt-1",attempt=1,title="已安排联系",state="success",

@@ -55,7 +55,7 @@ private enum class ReceiptIcon { Recall, Write, Appointment, Source, Chevron }
 
 internal fun ChatToolActivity.belowReply() = state !in setOf("running","staged",ChatToolActivity.SUPERSEDED) &&
     (tool in ChatToolActivity.RECALL_TOOLS || tool=="agent_memory_update" ||
-        tool==AppointmentTool.NAME ||
+        tool==AppointmentTool.NAME || tool==RelationshipRecall.NAME ||
         (tool==ResearchRuntime.TOOL && state=="success"))
 
 internal fun visibleReceiptBatches(batches:List<MemoryPill>,hasOtherActivity:Boolean):List<MemoryPill> {
@@ -80,24 +80,31 @@ internal class ReplyReceipt(
     val batches: List<MemoryPill>,
     val sources: List<ResearchEvidence>,
     val appointments: List<ChatToolActivity> = emptyList(),
+    val relations: List<ChatToolActivity> = emptyList(),
 ) {
     val recalled = recalls.flatMap { it.recallRefs.orEmpty().filterNotNull() }.distinctBy { it.kind to it.id }.size
     val saved = writes.count { it.canOpenMemory } + batches.sumOf { it.savedCount }
     val hasMemory = recalls.isNotEmpty() || writes.isNotEmpty() || batches.isNotEmpty()
     val hasAppointment = appointments.isNotEmpty()
     val hasDetails = recalls.isNotEmpty() || writes.any { it.canOpenMemory || it.detail.isNotBlank() } ||
-        batches.any { it.savedCount > 0 } || hasAppointment || sources.isNotEmpty()
-    val isEmpty = !hasMemory && !hasAppointment && sources.isEmpty()
+        batches.any { it.savedCount > 0 } || hasAppointment || relations.isNotEmpty() || sources.isNotEmpty()
+    val isEmpty = !hasMemory && !hasAppointment && relations.isEmpty() && sources.isEmpty()
     /** 真正执行过的回想：跳过和已停止的记录不算命中，也不算没命中。 */
     private val activeRecalls = recalls.filter { it.state != ChatToolActivity.SKIPPED && it.state != ChatToolActivity.STOPPED }
     internal val recallsFound = activeRecalls.isNotEmpty() &&
         activeRecalls.all { it.state=="success" && !it.recallRefs.isNullOrEmpty() && null !in it.recallRefs }
     private val appointmentsOk = appointments.all { it.state=="success" }
+    private val relationsOk = relations.isNotEmpty() && relations.all { it.state=="success" }
     private val counted = (recalls.isEmpty() || recallsFound) &&
-        writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 } && appointmentsOk
+        writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 } && appointmentsOk &&
+        (relations.isEmpty() || relationsOk)
 
     val summary: String get() {
-        if (!hasMemory && !hasAppointment) return sources.first().title
+        if (!hasMemory && !hasAppointment) {
+            if (sources.isEmpty()) return RecallReceiptGroup(relations).label()
+            if (relations.isNotEmpty()) return RecallReceiptGroup(relations).label()+" · 来源"
+            return sources.first().title
+        }
         if (!hasMemory && sources.isEmpty()) {
             if (appointments.size == 1) {
                 val one = appointments.single()
@@ -110,18 +117,18 @@ internal class ReplyReceipt(
         }
         if (sources.isEmpty() && !hasAppointment && writes.isEmpty() && batches.isEmpty()) return if (counted)
             "想起了 $recalled 段回忆" else RecallReceiptGroup(recalls).label()
-        if (sources.isEmpty() && !hasAppointment && recalls.isEmpty()) {
+        if (sources.isEmpty() && !hasAppointment && recalls.isEmpty() && relations.isEmpty()) {
             if (batches.size==1 && writes.isEmpty()) return batches.single().text
             if (batches.isEmpty() && writes.size==1 && !writes.single().canOpenMemory) return writes.single().label()
             if (counted) return "记下了 $saved 件事"
         }
         val kinds = buildList {
-            if (recalls.isNotEmpty()) add("回忆")
+            if (recalls.isNotEmpty() || relations.isNotEmpty()) add("回忆")
             if (writes.isNotEmpty() || batches.isNotEmpty()) add(if (saved>0 && counted) "记下" else "记忆记录")
             if (hasAppointment) add(if (appointmentsOk) "预约" else "联系安排")
             if (sources.isNotEmpty()) add("来源")
         }
-        return kinds.joinToString(" · ")+(if(counted) "（"+(recalled+saved+appointments.size+sources.size)+"）" else "")
+        return kinds.joinToString(" · ")+(if(counted) "（"+(recalled+saved+appointments.size+relations.size+sources.size)+"）" else "")
     }
 }
 
@@ -148,11 +155,12 @@ internal fun replyReceiptAppointments(finished:List<ChatToolActivity>):List<Chat
     remember(activities,research,batches) {
         val finished = activities.filter { it.belowReply() }
         val recalls=finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS }
+        val relations=finished.filter { it.tool==RelationshipRecall.NAME }
         val writes=replyReceiptWrites(finished)
         val appointments=replyReceiptAppointments(finished)
         val sources=if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList()
         ReplyReceipt(recalls,writes,
-            visibleReceiptBatches(batches,recalls.isNotEmpty()||writes.isNotEmpty()||appointments.isNotEmpty()||sources.isNotEmpty()),sources,appointments)
+            visibleReceiptBatches(batches,recalls.isNotEmpty()||relations.isNotEmpty()||writes.isNotEmpty()||appointments.isNotEmpty()||sources.isNotEmpty()),sources,appointments,relations)
     }
 
 @Composable internal fun ReceiptChip(receipt:ReplyReceipt,tag:String,modifier:Modifier=Modifier,onClick:(()->Unit)?) {
@@ -165,7 +173,7 @@ internal fun replyReceiptAppointments(finished:List<ChatToolActivity>):List<Chat
     val ink=if(dark)Color(0xFFD8CEC4) else Color(0xFF574B41)
     val fill=if(dark){if(pressed)Color(0xFF453D36) else Color(0xFF3A332D)}else{if(pressed)Color(0xFFDFD5C8) else Color(0xFFE8E0D6)}
     val icon=when {
-        receipt.recalls.isNotEmpty()->ReceiptIcon.Recall
+        receipt.recalls.isNotEmpty()||receipt.relations.isNotEmpty()->ReceiptIcon.Recall
         receipt.hasMemory->ReceiptIcon.Write
         receipt.hasAppointment->ReceiptIcon.Appointment
         else->ReceiptIcon.Source
@@ -194,10 +202,11 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
     loadBatch:suspend(String)->MemoryPillDetails,ownerId:Any?=null,onDismiss:()->Unit) {
     val windowHeight=with(LocalDensity.current){LocalWindowInfo.current.containerSize.height.toDp()}
     val title=when {
-        !receipt.hasMemory && !receipt.hasAppointment -> "参考来源（"+receipt.sources.size+"）"
-        !receipt.hasMemory && receipt.sources.isEmpty() -> "这条回复的联系安排"
-        receipt.sources.isEmpty() && !receipt.hasAppointment -> "这条回复的记忆记录"
-        receipt.sources.isEmpty() -> "这条回复的记忆与安排"
+        receipt.recalls.isEmpty() && receipt.relations.isNotEmpty() && !receipt.hasMemory && !receipt.hasAppointment && receipt.sources.isEmpty() -> "这条回复的回想记录"
+        !receipt.hasMemory && !receipt.hasAppointment && receipt.relations.isEmpty() -> "参考来源（"+receipt.sources.size+"）"
+        !receipt.hasMemory && receipt.sources.isEmpty() && receipt.relations.isEmpty() -> "这条回复的联系安排"
+        receipt.sources.isEmpty() && !receipt.hasAppointment && receipt.relations.isEmpty() -> "这条回复的记忆记录"
+        receipt.sources.isEmpty() && receipt.relations.isEmpty() -> "这条回复的记忆与安排"
         else -> "这条回复的记录与来源"
     }
     val hasMemoryGroup=receipt.writes.isNotEmpty()||receipt.batches.isNotEmpty()
@@ -205,7 +214,7 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
     val recallsDone=receipt.recalled>0&&receipt.recallsFound
     val sections=buildList {
         if(hasMemoryGroup)add(ReceiptSection(if(writesDone)ReceiptTab.WRITE else ReceiptTab.RECORD,if(writesDone)"刚记下" else "记忆记录"))
-        if(receipt.recalls.isNotEmpty())add(ReceiptSection(ReceiptTab.RECALL,if(recallsDone)"想起的回忆" else "回想记录"))
+        if(receipt.recalls.isNotEmpty()||receipt.relations.isNotEmpty())add(ReceiptSection(ReceiptTab.RECALL,if(recallsDone&&receipt.relations.all{it.state=="success"})"想起的回忆" else "回想记录"))
         if(receipt.hasAppointment)add(ReceiptSection(ReceiptTab.APPOINTMENT,"联系安排"))
         if(receipt.sources.isNotEmpty())add(ReceiptSection(ReceiptTab.SOURCE,"参考来源"))
     }
@@ -247,22 +256,28 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
             key(ownerId,activeTab){
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=20.dp),
                     verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if(activeTab==ReceiptTab.RECALL&&receipt.recalls.isNotEmpty()) {
-                        val allFound=recallsDone
-                        SectionLabel(if(allFound)"想起的回忆（"+receipt.recalled+"）" else "回想记录")
-                        val parts by key(receipt.recalls,loadRecall) { produceState<List<RecallContentPart>?>(null) {
-                            value=try { loadRecall(receipt.recalls) } catch(e:CancellationException){throw e}
-                            catch(_:Exception){unavailableRecallContents(receipt.recalls)}
-                        } }
-                        if(parts==null) DetailCard { DetailText("正在读取…") }
-                        parts.orEmpty().forEachIndexed { index, part -> DetailCard {
-                            when(part) {
-                                is RecallContentPart.Text -> FoldableRecallText(part.value,index)
-                                is RecallContentPart.Status -> {DetailText(part.value);if(part.detail.isNotBlank())DetailText(part.detail)}
-                                RecallContentPart.Deleted -> DetailText("内容已删除")
-                                RecallContentPart.Unavailable -> DetailText("详情不可用")
-                            }
-                        } }
+                    if(activeTab==ReceiptTab.RECALL&&(receipt.recalls.isNotEmpty()||receipt.relations.isNotEmpty())) {
+                        if (receipt.recalls.isNotEmpty()) {
+                            val allFound=recallsDone
+                            SectionLabel(if(allFound)"想起的回忆（"+receipt.recalled+"）" else "回想记录")
+                            val parts by key(receipt.recalls,loadRecall) { produceState<List<RecallContentPart>?>(null) {
+                                value=try { loadRecall(receipt.recalls) } catch(e:CancellationException){throw e}
+                                catch(_:Exception){unavailableRecallContents(receipt.recalls)}
+                            } }
+                            if(parts==null) DetailCard { DetailText("正在读取…") }
+                            parts.orEmpty().forEachIndexed { index, part -> DetailCard {
+                                when(part) {
+                                    is RecallContentPart.Text -> FoldableRecallText(part.value,index)
+                                    is RecallContentPart.Status -> {DetailText(part.value);if(part.detail.isNotBlank())DetailText(part.detail)}
+                                    RecallContentPart.Deleted -> DetailText("内容已删除")
+                                    RecallContentPart.Unavailable -> DetailText("详情不可用")
+                                }
+                            } }
+                        }
+                        if (receipt.relations.isNotEmpty()) {
+                            SectionLabel("关系回想")
+                            DetailCard { DetailText(RecallReceiptGroup(receipt.relations).label()) }
+                        }
                     }
                     if((activeTab==ReceiptTab.WRITE||activeTab==ReceiptTab.RECORD)&&hasMemoryGroup) {
                         SectionLabel(if(writesDone) "刚记下的事（"+receipt.saved+"）" else "记忆记录")

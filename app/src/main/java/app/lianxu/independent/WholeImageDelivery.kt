@@ -8,12 +8,80 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.math.sqrt
 
+internal data class PreparedTemporaryImage(val file:File,val mime:String,val width:Int,val height:Int)
 /** One source image produces exactly one wire image. Never split or invoke another model. */
 internal class WholeImageDelivery private constructor(private val root:File):Closeable {
     data class Image(val ref:ChatImageRef,val source:ImageSource,val mime:String,val label:String){fun wire()=WireImage.file(mime,requireNotNull(source.file),label)}
     val images=linkedMapOf<ChatImageRef,Image>()
     override fun close(){root.listFiles()?.forEach{it.delete()};root.delete()}
     companion object {
+        /**
+         * Store-free Qizhi preparation: copy-validate through ChatImages, apply EXIF orientation once,
+         * lightly compress screenshots/photos with metadata removed, and leave the caller's source untouched.
+         */
+        fun prepareTemporary(directory:File,open:()->java.io.InputStream,valid:()->Unit={}):PreparedTemporaryImage {
+            directory.mkdirs()
+            val source=java.io.File.createTempFile("qizhi-src-",".image",directory)
+            var resultFile:java.io.File?=null
+            try {
+                open().use{input->source.outputStream().use{out->
+                    val buffer=ByteArray(64*1024);var total=0L
+                    while(true){valid();val n=input.read(buffer);if(n<0)break;total+=n;require(total<=32L*1024*1024){"图片文件过大"};out.write(buffer,0,n)}
+                }}
+                require(source.length()>0){"图片文件为空"}
+                val info=ChatImages.inspect(ImageSource(source))
+                val budget=(Runtime.getRuntime().maxMemory()/4).coerceAtMost(64L*1024*1024)
+                var sample=1;while(info.width.toLong()*info.height*4/sample/sample>budget)sample*=2
+                var bitmap=ImagePixels.oriented(BitmapFactory.decodeFile(source.path,BitmapFactory.Options().apply{inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888})?:error("无法读取整图压缩副本"),info.orientation)
+                try {
+                    val png=(info.mime=="image/png"&&bitmap.hasAlpha())||(bitmap.hasAlpha()&&info.mime!="image/jpeg")
+                    val longAspect=maxOf(bitmap.width,bitmap.height).toFloat()/minOf(bitmap.width,bitmap.height).coerceAtLeast(1).toFloat()>=ImagePolicy.LONG_SHOT_ASPECT
+                    fun shrinkTo(scale:Float){
+                        if(scale>=1f)return
+                        val w=maxOf(1,(bitmap.width*scale).toInt());val h=maxOf(1,(bitmap.height*scale).toInt())
+                        if(w==bitmap.width&&h==bitmap.height)return
+                        val next=Bitmap.createScaledBitmap(bitmap,w,h,true);if(next!==bitmap)bitmap.recycle();bitmap=next
+                    }
+                    if(longAspect){
+                        val pixels=bitmap.width.toLong()*bitmap.height;val edge=maxOf(bitmap.width,bitmap.height)
+                        val scale=minOf(1f,sqrt(ImagePolicy.LONG_SHOT_MAX_PIXELS.toDouble()/pixels).toFloat(),if(edge>ImagePolicy.LONG_SHOT_MAX_EDGE)ImagePolicy.LONG_SHOT_MAX_EDGE.toFloat()/edge else 1f)
+                        shrinkTo(scale)
+                    }else{
+                        val edge=maxOf(bitmap.width,bitmap.height)
+                        if(edge>ImagePolicy.HD_LONG_EDGE)shrinkTo(ImagePolicy.HD_LONG_EDGE.toFloat()/edge)
+                    }
+                    val format=if(png)Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                    val target=java.io.File(directory,"qizhi-${java.util.UUID.randomUUID()}.${if(png)"png" else "jpg"}")
+                    resultFile=target
+                    val soft=if(longAspect)ImagePolicy.LONG_SHOT_SOFT_LIMIT.toLong() else ImagePolicy.HD_SOFT_LIMIT.toLong()
+                    var quality=86
+                    while(true){
+                        valid();target.outputStream().use{out->check(bitmap.compress(format,quality,out)){"整图压缩失败"}}
+                        val encoded=target.length()
+                        if(encoded<=soft)break
+                        if(png){
+                            if(encoded<=ImagePolicy.ORIGINAL_LIMIT)break
+                            require(bitmap.width>1||bitmap.height>1){"整图无法压入上限"}
+                            shrinkTo(minOf(.9f,sqrt(ImagePolicy.ORIGINAL_LIMIT.toDouble()/encoded).toFloat()*.95f))
+                            continue
+                        }
+                        if(quality>72){quality-=4;continue}
+                        if(longAspect){
+                            if(encoded<=ImagePolicy.ORIGINAL_LIMIT)break
+                            require(bitmap.width>1||bitmap.height>1){"整图无法压入上限"}
+                            shrinkTo(minOf(.9f,sqrt(soft.toDouble()/encoded).toFloat()*.95f));quality=86;continue
+                        }
+                        require(bitmap.width>1||bitmap.height>1){"整图无法压入上限"}
+                        shrinkTo(minOf(.9f,sqrt(soft.toDouble()/encoded).toFloat()*.95f));quality=86
+                    }
+                    return PreparedTemporaryImage(target,if(png)"image/png"else"image/jpeg",bitmap.width,bitmap.height)
+                } finally {bitmap.recycle();source.delete()}
+            } catch(e:Throwable) {
+                runCatching{source.delete()}
+                runCatching{resultFile?.delete()}
+                throw e
+            }
+        }
         /** [originalMessageIds] 为显式勾选「发原图」且文件不超过 20 MB 的消息；其余一律默认高清轻压缩发送。 */
         fun prepare(context:Context,refs:List<ChatImageRef>,read:(ChatImageRef)->ImageSource,valid:()->Unit,originalMessageIds:Set<Long> = emptySet()):WholeImageDelivery = LocalStep.IMAGE_BATCH.observe(enabled = refs.isNotEmpty()) {
             require(refs.size<=ImagePolicy.MAX_IMAGES){"本轮图片数量超过本机请求限制，未丢图或分批"}

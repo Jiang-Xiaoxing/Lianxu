@@ -63,7 +63,7 @@ class QizhiContentTest {
     @Test fun actionMarkersStripUnknownIdsAndJsonForms() {
         val (first, actions) = QizhiPrompt.parseActions("先用下面入口。\n[actions:open_models,evil_tool,open_guide]")
         assertEquals("先用下面入口。", first)
-        assertEquals(listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_GUIDE), actions)
+        assertEquals(listOf(QizhiAction.OPEN_MODELS), actions)
         val (second, jsonActions) = QizhiPrompt.parseActions("结果在这里。\n{\"actions\":[\"open_thinking_display\",\"drop_database\"]}")
         assertEquals("结果在这里。", second)
         assertEquals(listOf(QizhiAction.OPEN_THINKING_DISPLAY), jsonActions)
@@ -196,8 +196,11 @@ class QizhiContentTest {
         assertEquals("遇到什么问题，或想了解哪项功能，直接说就行。", QizhiStyle.CRISP.readyLine)
         assertEquals("copy_summary", QizhiAction.COPY_SUMMARY.wire)
         assertEquals("复制排查摘要", QizhiAction.COPY_SUMMARY.label)
-        assertEquals(listOf(QizhiAction.COPY_SUMMARY, QizhiAction.OPEN_MODELS),
-            QizhiAction.parseMany(listOf("copy_summary", "open_models")))
-        assertTrue(QizhiPrompt.system(QizhiStyle.TSUNDERE).contains("copy_summary"))
+        assertEquals("open_guide", QizhiAction.OPEN_GUIDE.wire)
+        assertTrue(QizhiAction.OPEN_GUIDE !in QizhiAction.CHAT_NAV_ACTIONS && QizhiAction.COPY_SUMMARY !in QizhiAction.CHAT_NAV_ACTIONS)
+        assertEquals(listOf(QizhiAction.OPEN_MODELS), QizhiAction.parseMany(listOf("copy_summary", "open_models", "open_guide")))
+        val system = QizhiPrompt.system(QizhiStyle.TSUNDERE)
+        assertFalse("copy_summary" in system);assertFalse("open_guide" in system);assertFalse("回复下方按钮复制排查摘要" in system)
+        assertTrue("open_models" in system)
     }
 }

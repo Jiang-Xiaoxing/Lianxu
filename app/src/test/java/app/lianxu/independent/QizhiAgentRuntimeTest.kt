@@ -12,6 +12,9 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Base64
 
 class QizhiAgentRuntimeTest {
     private val config = ModelConfig("qizhi", "合成栖枝", "custom", "https://example.invalid/v1", "synthetic-model", 64000, 4096)
@@ -101,7 +104,7 @@ class QizhiAgentRuntimeTest {
         assertFalse(reply.failed)
         assertEquals(2, reply.modelRequests)
         assertEquals(2, reply.toolCalls)
-        assertEquals(setOf(QizhiAction.OPEN_THINKING_DISPLAY, QizhiAction.OPEN_GUIDE), reply.actions.toSet())
+        assertEquals(setOf(QizhiAction.OPEN_THINKING_DISPLAY), reply.actions.toSet())
         assertEquals(listOf("health", "help:thinking-display"), source.calls)
         assertTrue(reply.evidence.any { it.title == "已查状态自检" })
         assertTrue(reply.evidence.any { it.title == "已读使用指南 · 思考显示" })
@@ -395,7 +398,7 @@ class QizhiAgentRuntimeTest {
         ))
         val emissions = mutableListOf<List<QizhiLiveStep>>()
         val runtime = QizhiAgentRuntime(client, { credential }, FakeSource())
-        val reply = runtime.ask(emptyList(), "状态", QizhiStyle.GENTLE) { emissions += it }
+        val reply = runtime.ask(emptyList(), "状态", QizhiStyle.GENTLE, onProgress = { emissions += it })
         assertEquals("查完了。", reply.text)
         assertEquals(4, emissions.size)
         assertEquals(listOf(QizhiLiveStep("查看软件状态", done = false)), emissions[0])
@@ -1065,10 +1068,157 @@ class QizhiAgentRuntimeTest {
         val runtime = QizhiAgentRuntime(client, { credential }, FakeSource())
         val reply = runtime.ask(emptyList(), "你好", QizhiStyle.GENTLE)
         assertEquals("先看结论：单星号 *保留*，装饰 ✦ 栖枝 ✦，空 **** 与 ** 空格 ** 保持。", reply.text)
-        assertEquals(listOf(QizhiAction.OPEN_GUIDE), reply.actions)
+        assertEquals(emptyList<QizhiAction>(), reply.actions)
         assertEquals("重点内容", QizhiPrompt.cleanBoldMarkers("**重点内容**"))
         assertEquals("这是 加粗 和 另一处", QizhiPrompt.cleanBoldMarkers("这是 **加粗** 和 **另一处**"))
         assertEquals("*斜体* 和 2 * 3 与 ✦ 星 ✦", QizhiPrompt.cleanBoldMarkers("*斜体* 和 2 * 3 与 ✦ 星 ✦"))
         assertEquals("****", QizhiPrompt.cleanBoldMarkers("****"))
+    }
+
+    @Test fun screenshotOnlySendUsesAllThreeWireEncodersAndKeepsImageBytesOutOfPayloadLogs() = runBlocking {
+        val bytes = byteArrayOf(1, 2, 3, 4, 5)
+        val file = File.createTempFile("qizhi-vision-", ".jpg")
+        try {
+            file.writeBytes(bytes)
+            val image = QizhiDraftImage(file, "image/jpeg", 320, 240)
+            val client = ScriptedClient(mutableListOf(TextChatResult.Success("看到报错提示了。")))
+            val reply = QizhiAgentRuntime(client, { credential }, FakeSource()).ask(emptyList(), "", QizhiStyle.CRISP, images = listOf(image))
+            assertEquals("看到报错提示了。", reply.text)
+            val request = client.requests.single()
+            assertTrue(request.omitPayloadLogs)
+            val user = request.messages.last { it.role == "user" }
+            assertEquals("", user.content)
+            assertEquals(1, user.images.size)
+            assertEquals("image/jpeg", user.images.single().mime)
+            for ((provider, marker) in listOf("custom" to "image_url", "custom-anthropic" to "image", "custom-responses" to "input_image")) {
+                val config = ModelConfig("w-$provider", "协议合成", provider, "https://example.invalid/v1", "synthetic-model", 64000, 2048)
+                val wireBody = ChatWire.body(config, request, false)
+                assertEquals("image/jpeg", request.messages.last { it.role == "user" }.images.single().mime)
+                val out = ByteArrayOutputStream()
+                ChatWire.write(config, wireBody, request, out)
+                val body = out.toString("UTF-8").replace("\\/", "/")
+                assertTrue("$provider wire missing $marker", marker in body)
+                assertTrue("$provider wire missing base64 payload", Base64.getEncoder().encodeToString(bytes) in body)
+                assertTrue("$provider wire missing mime", "image/jpeg" in body)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun imageCapabilityFailureFallsBackOnceToAuxiliaryVisionWhileAuthAndRateLimitDoNot() = runBlocking {
+        val file = File.createTempFile("qizhi-vision-fallback-", ".jpg").apply { writeBytes(byteArrayOf(9, 8, 7)) }
+        try {
+            val image = QizhiDraftImage(file, "image/jpeg", 320, 240)
+            val visionConfig = ModelConfig("vision", "合成视觉", "custom", "https://example.invalid/v1", "vision-model", 64000, 2048)
+            val visionCred = ModelCredential(visionConfig, "synthetic-vision-key", "vision-stamp")
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Failure(ChatFailure.REJECTED, httpStatus = 400, detail = "unsupported image content type"),
+                TextChatResult.Success("截图是设置页，电池优化未关闭。"),
+                TextChatResult.Success("可以到电池设置里放开限制。"),
+            ))
+            val runtime = QizhiAgentRuntime(client, { credential }, FakeSource(), auxiliaryCredential = { visionCred })
+            val reply = runtime.ask(emptyList(), "截图里为什么会失败", QizhiStyle.GENTLE, images = listOf(image))
+            assertEquals("可以到电池设置里放开限制。", reply.text)
+            assertEquals(1, client.requests.count { it.messages.first().content.contains("只读观察") })
+            assertEquals(3, client.requests.size)
+            assertTrue(client.requests[0].messages.last { it.role == "user" }.images.isNotEmpty())
+            val visionRequest = client.requests[1]
+            assertTrue(visionRequest.omitPayloadLogs)
+            assertTrue(visionRequest.messages.first().content.contains("只读观察"))
+            assertTrue(visionRequest.messages.last { it.role == "user" }.images.isNotEmpty())
+            val retried = client.requests[2]
+            assertTrue(retried.omitPayloadLogs)
+            assertTrue(retried.messages.none { it.images.isNotEmpty() })
+            assertTrue(retried.messages.last { it.role == "user" }.content.contains("截图是设置页"))
+            assertTrue(client.requests.all { it.omitPayloadLogs })
+
+            for (failure in listOf(
+                TextChatResult.Failure(ChatFailure.UNAUTHORIZED, httpStatus = 401, detail = "invalid api key for image request"),
+                TextChatResult.Failure(ChatFailure.RATE_LIMIT, httpStatus = 429, detail = "too many image requests"),
+            )) {
+                var never = 0
+                val deniedClient = ScriptedClient(mutableListOf(failure))
+                val denied = QizhiAgentRuntime(deniedClient, { credential }, FakeSource(), auxiliaryCredential = { never++; visionCred })
+                    .ask(emptyList(), "看图", QizhiStyle.CRISP, images = listOf(image))
+                assertTrue(denied.failed)
+                assertEquals(0, never)
+                assertEquals(1, deniedClient.requests.size)
+                assertTrue(deniedClient.requests.single().messages.last { it.role == "user" }.images.isNotEmpty())
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun auxiliaryVisionSwitchRoutesBeforeDirectChatAndOldImageTurnsAreStrippedWhenWebIsAvailable() = runBlocking {
+        val file = File.createTempFile("qizhi-vision-aux-", ".jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        try {
+            val image = QizhiDraftImage(file, "image/jpeg", 320, 240)
+            val visionConfig = ModelConfig("vision", "合成视觉", "custom", "https://example.invalid/v1", "vision-model", 64000, 2048)
+            val visionCred = ModelCredential(visionConfig, "synthetic-vision-key", "vision-stamp")
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Success("画面是报错弹窗，提示配置超时。"),
+                TextChatResult.Success("这是连接超时，可以检查服务地址。"),
+            ))
+            val runtime = QizhiAgentRuntime(client, { credential }, FakeSource(),
+                auxiliaryVisionEnabled = { true }, auxiliaryCredential = { visionCred })
+            val reply = runtime.ask(emptyList(), "这是什么报错", QizhiStyle.CRISP, images = listOf(image))
+            assertEquals("这是连接超时，可以检查服务地址。", reply.text)
+            assertEquals(2, client.requests.size)
+            assertTrue(client.requests[0].messages.first().content.contains("只读观察"))
+            assertTrue(client.requests[0].messages.last { it.role == "user" }.images.isNotEmpty())
+            assertTrue(client.requests[1].messages.none { it.images.isNotEmpty() })
+            assertTrue(client.requests[1].messages.last { it.role == "user" }.content.contains("画面是报错弹窗"))
+            assertTrue(client.requests.all { it.omitPayloadLogs })
+        } finally {
+            file.delete()
+        }
+        val source = FakeSource().apply { web = QizhiWebTools(searchRevision = "rev-s", readRevision = "rev-r") }
+        val history = listOf(
+            QizhiChatMessage.User(1, "", imageCount = 1),
+            QizhiChatMessage.Assistant(2, "SENTINEL_IMAGE_DERIVED_ANSWER"),
+            QizhiChatMessage.User(3, "普通旧问题"),
+            QizhiChatMessage.Assistant(4, "普通旧回答"),
+        )
+        val client = ScriptedClient(mutableListOf(TextChatResult.Success("好了。")))
+        val reply = QizhiAgentRuntime(client, { credential }, source).ask(history, "公开联网查一下", QizhiStyle.GENTLE)
+        assertEquals("好了。", reply.text)
+        val joined = client.requests.single().messages.joinToString("\n") { it.content }
+        assertFalse("SENTINEL_IMAGE_DERIVED_ANSWER" in joined)
+        assertTrue("普通旧问题" in joined && "普通旧回答" in joined)
+        assertTrue("联网可用时不能重新附带旧图片字节", client.requests.single().messages.none { it.images.isNotEmpty() })
+    }
+
+    @Test fun screenshotTurnCanStillUsePublicWebSearchAndReadOnlyWhitelistedUrls() = runBlocking {
+        val file = File.createTempFile("qizhi-vision-web-", ".jpg").apply { writeBytes(byteArrayOf(7, 7, 7)) }
+        try {
+            val image = QizhiDraftImage(file, "image/jpeg", 320, 240)
+            val source = FakeSource().apply {
+                web = QizhiWebTools(searchRevision = "rev-s", readRevision = "rev-r")
+                searchOutcome = { _, _ -> QizhiWebOutcome.Success(listOf(searchEvidence("https://docs.example.com/official"))) }
+                readOutcome = { url, _ -> QizhiWebOutcome.Success(listOf(pageEvidence(url, "官方说明正文"))) }
+            }
+            val client = ScriptedClient(mutableListOf(
+                TextChatResult.Success("先查公开资料。", listOf(call("web_search", """{"query":"官方 报错 解决"}"""))),
+                TextChatResult.Success("再读网页。", listOf(
+                    ChatToolCall("bad", "read_public_page", """{"url":"https://image-ocr.example/secret"}"""),
+                    ChatToolCall("good", "read_public_page", """{"url":"https://docs.example.com/user-link"}"""),
+                )),
+                TextChatResult.Success("查好了。", emptyList()),
+            ))
+            val question = "截图里报错了，查公开资料 https://docs.example.com/user-link"
+            val reply = QizhiAgentRuntime(client, { credential }, source).ask(emptyList(), question, QizhiStyle.CRISP, images = listOf(image))
+            assertEquals("查好了。", reply.text)
+            assertEquals(listOf("官方 报错 解决"), source.searchQueries)
+            assertEquals(listOf("https://docs.example.com/user-link"), source.readUrls)
+            val tools = client.requests.last().messages.filter { it.role == "tool" }
+            assertTrue(tools.any { it.toolCallId == "bad" && "url_not_allowed" in it.content })
+            assertTrue(tools.any { it.toolCallId == "good" && "官方说明正文" in it.content })
+            assertTrue(client.requests.all { it.omitPayloadLogs })
+            assertTrue("带图当轮应正常提供 web_search", client.requests.first().tools.any { toolNameOf(it) == "web_search" })
+        } finally {
+            file.delete()
+        }
     }
 }

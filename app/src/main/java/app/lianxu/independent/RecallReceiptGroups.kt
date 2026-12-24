@@ -13,7 +13,7 @@ internal fun ChatToolActivity.recallOutcome():RecallDisplayOutcome=when(state){
     "success"->RecallDisplayOutcome.FOUND
     // Current misses have empty detail. Older ungrouped chat searches kept this fixed miss text;
     // preserve that recorded meaning without guessing whether an old lost payload had duplicates.
-    "failed"->if(detail.isBlank()||(tool=="agent_history_search"&&recallGroup==null&&detail=="没找到符合的内容"))RecallDisplayOutcome.NOT_FOUND else RecallDisplayOutcome.ERROR
+    "failed"->if(detail.isBlank()||(tool in setOf("agent_history_search","agent_history_read")&&recallGroup==null&&detail=="没找到符合的内容"))RecallDisplayOutcome.NOT_FOUND else RecallDisplayOutcome.ERROR
     "running"->RecallDisplayOutcome.RUNNING
     ChatToolActivity.SKIPPED->RecallDisplayOutcome.SKIPPED
     ChatToolActivity.STOPPED->RecallDisplayOutcome.STOPPED
@@ -28,6 +28,12 @@ internal data class RecallReceiptGroup(val items:List<ChatToolActivity>) {
         items.all{it.state=="success"||it.state==ChatToolActivity.SKIPPED||it.state==ChatToolActivity.STOPPED}
     fun label():String {
         val outcomes=items.map{it.recallOutcome()}.toSet()
+        if (items.all { it.tool == RelationshipRecall.NAME }) {
+            if (RecallDisplayOutcome.RUNNING in outcomes) return "让我想想以前" + if (hasFailure) " · 已有失败" else ""
+            if (RecallDisplayOutcome.UNKNOWN in outcomes) return "结果未确认" + if (hasFailure) " · 存在失败" else ""
+            if (hasFailure && RecallDisplayOutcome.FOUND in outcomes) return "想起来了 · 部分失败"
+            return if (RecallDisplayOutcome.FOUND in outcomes) "想起来了" else "没想起来"
+        }
         if(RecallDisplayOutcome.RUNNING in outcomes)return "让我想一想"+if(hasFailure)" · 已有失败" else ""
         if(RecallDisplayOutcome.UNKNOWN in outcomes)return (if(RecallDisplayOutcome.FOUND in outcomes)"想起来了 · 部分结果未确认" else "结果未确认")+if(hasFailure)" · 存在失败" else ""
         if(hasFailure&&RecallDisplayOutcome.FOUND in outcomes)return "想起来了 · 部分失败"

@@ -56,7 +56,9 @@ internal object RecallContentSources {
         check(current.first>=revision)
         val source=db.rawQuery("SELECT t.user_message_id FROM chat_turns t LEFT JOIN message_state u ON u.message_id=t.user_message_id LEFT JOIN message_state a ON a.message_id=t.assistant_message_id WHERE t.friend_id=? AND (t.user_message_id=? OR t.assistant_message_id=?) AND t.state IN ('COMPLETED','SUPERSEDED') AND COALESCE(u.deleted,0)=0 AND COALESCE(a.deleted,0)=0",arrayOf(role,id,id)).use{check(it.moveToFirst());it.getLong(0)}
         check(CompanionRepository.aiAllowed(db,role,source))
-        return CurrentMessage(current.third,current.first)
+        val sticker=id.toLongOrNull()?.let{Stickers.snapshot(db,it)}
+        val visible=listOfNotNull(current.third.takeIf{it.isNotBlank()},sticker?.summary).joinToString("\n")
+        return CurrentMessage(visible,current.first)
     }
 }
 
@@ -67,7 +69,8 @@ internal class RecallContentCapture(private val repo:ProcessingRepository,privat
         try {
             val duplicate=(output["visible_duplicates"] as? Number)?.toDouble()?.let{it>0}==true
             val unclipped=output["context_limited"]!=true&&output["budget_limited"]!=true&&output["page_blocked_by_capacity"]!=true&&output["recall_stopped"]!=true
-            val finalRows=output["results"] as? List<Map<String,Any>>?:emptyList()
+            @Suppress("UNCHECKED_CAST")
+            val finalRows=((output["results"]?:output["messages"]) as? List<Map<String,Any>> ?: emptyList())
             val covered=mutableSetOf<String>()
             val resolved:List<Map<String,Any>?> = finalRows.map{row->
                 if(row["in_reference"]==true&&row["truncated"]==true)null else if(row["in_reference"]==true){

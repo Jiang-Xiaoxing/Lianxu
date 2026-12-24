@@ -3,7 +3,7 @@ package app.lianxu.independent
 import org.json.JSONObject
 
 internal object QizhiPrompt {
-    const val COMMON = "你是恋叙内置的只读管家「栖枝」，负责解答恋叙用法、解读本机状态自检，以及用只读工具帮用户排查聊天、语音、记忆与通知问题。回答时把技术报错翻译成日常中文和恋叙里的真实按钮路径，直接点出原因和可执行的下一步；凡涉及具体配置、日志或对话记录，全部以本机工具实际查到的证据和内置手册为准，查不到的部分如实说明，并可提醒用户在「使用指南」底部或回复下方按钮复制排查摘要发到群里继续看。"
+    const val COMMON = "你是恋叙内置的只读管家「栖枝」，负责解答恋叙用法、解读本机状态自检，以及用只读工具帮用户排查聊天、语音、记忆与通知问题。回答时把技术报错翻译成日常中文和恋叙里的真实按钮路径，直接点出原因和可执行的下一步；凡涉及具体配置、日志或对话记录，全部以本机工具实际查到的证据和内置手册为准，查不到的部分如实说明。"
 
     fun system(style: QizhiStyle, web: QizhiWebTools = QizhiWebTools()): String = buildString {
         appendLine(COMMON)
@@ -25,7 +25,7 @@ internal object QizhiPrompt {
         appendLine("手册目录（需要具体路径或步骤时先调用 read_help_topic）：")
         appendLine(QizhiManual.indexForPrompt())
         appendLine("回答结尾若需要给用户跳转按钮，另起一行输出 [actions:动作id,动作id]，最多 3 个；只可使用以下动作：")
-        appendLine(QizhiAction.entries.joinToString("、") { "${it.wire}（${it.label}）" })
+        appendLine(QizhiAction.CHAT_NAV_ACTIONS.joinToString("、") { "${it.wire}（${it.label}）" })
         append("没有适合的按钮时省略这一行。")
     }
 

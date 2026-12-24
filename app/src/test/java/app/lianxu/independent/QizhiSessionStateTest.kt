@@ -53,6 +53,7 @@ class QizhiSessionStateTest {
     private fun env(
         generation: () -> String = { "gen-1" },
         storeFile: File? = null,
+        imageCacheRoot: File? = null,
         responder: suspend (TextChatRequest) -> TextChatResult = { TextChatResult.Success("好的。") },
     ): Env {
         val root = Files.createTempDirectory("qizhi-state-test").toFile()
@@ -72,6 +73,7 @@ class QizhiSessionStateTest {
                 QizhiAgentRuntime(client, { credential }, source, initialConversationId = conversationId)
             },
             ioDispatcher = Dispatchers.Unconfined,
+            imageCacheRoot = imageCacheRoot,
         )
         return Env(root, sessionStore, client, scope, state)
     }
@@ -92,7 +94,7 @@ class QizhiSessionStateTest {
                     "saved-conv", 5,
                     listOf(
                         QizhiChatMessage.User(3, "旧问题"),
-                        QizhiChatMessage.Assistant(4, "旧回答", actions = listOf(QizhiAction.OPEN_GUIDE)),
+                        QizhiChatMessage.Assistant(4, "旧回答", actions = listOf(QizhiAction.OPEN_THINKING_DISPLAY)),
                     ),
                 ),
             )
@@ -102,7 +104,7 @@ class QizhiSessionStateTest {
             assertEquals(5L, env.state.nextKey)
             val historical = env.state.messages[1] as QizhiChatMessage.Assistant
             assertTrue(historical.evidence.isEmpty())
-            assertEquals(listOf(QizhiAction.OPEN_GUIDE), historical.actions)
+            assertEquals(listOf(QizhiAction.OPEN_THINKING_DISPLAY), historical.actions)
 
             env.client.responder = { TextChatResult.Success("新回答 SESSDATA=raw_secret_state_999") }
             assertTrue(env.state.send("新问题", QizhiStyle.GENTLE))
@@ -430,6 +432,73 @@ class QizhiSessionStateTest {
         } finally {
             scope.cancel()
             root.deleteRecursively()
+        }
+    }
+
+    @Test fun imageOnlySendPersistsLightweightCountMovesFilesAndNewConversationCleansPreviews() = runBlocking {
+        val cacheRoot = Files.createTempDirectory("qizhi-state-images").toFile()
+        val env = env(imageCacheRoot = cacheRoot)
+        try {
+            val pendingFile = File(cacheRoot, "pending-1.jpg").apply { writeBytes(byteArrayOf(2, 4, 6, 8)) }
+            env.state.pendingImages = listOf(QizhiDraftImage(pendingFile, "image/jpeg", 320, 240))
+            var seenImages = 0
+            env.client.responder = {
+                seenImages = it.messages.last { m -> m.role == "user" }.images.size
+                TextChatResult.Success("看到截图里的报错了。")
+            }
+            assertTrue(env.state.send("", QizhiStyle.GENTLE))
+            awaitUntil { !env.state.busy && env.state.messages.size == 2 }
+            assertEquals(1, seenImages)
+            val user = env.state.messages[0] as QizhiChatMessage.User
+            assertEquals("", user.text)
+            assertEquals(1, user.imageCount)
+            assertTrue(env.state.pendingImages.isEmpty())
+            val cached = requireNotNull(env.state.messageImages[1]).single()
+            assertTrue(cached.isFile)
+            assertTrue(cached.canonicalPath.startsWith(cacheRoot.canonicalPath))
+            assertFalse(pendingFile.exists())
+            assertTrue(env.client.requests.single().omitPayloadLogs)
+            awaitUntil { env.store.load()?.messages?.size == 2 }
+            val persisted = requireNotNull(env.store.load()).messages[0] as QizhiChatMessage.User
+            assertEquals(1, persisted.imageCount)
+            assertEquals("", persisted.text)
+            val raw = QizhiSessionStore.fileIn(env.root, "state.db", "state-ns").readText(Charsets.UTF_8)
+            assertTrue("\"imageCount\":1" in raw)
+            assertFalse("preview-0.jpg" in raw)
+            assertFalse("pending-1.jpg" in raw)
+            assertFalse("images" in raw)
+
+            env.state.newConversation()
+            assertTrue(env.state.messageImages.isEmpty())
+            assertFalse(cached.exists())
+            assertTrue(cacheRoot.listFiles().orEmpty().isEmpty())
+        } finally {
+            env.close()
+            cacheRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun coldStartRemovesOrphanImageFilesAndRemovingPendingDeletesOwnedFiles() = runBlocking {
+        val cacheRoot = Files.createTempDirectory("qizhi-state-orphans").toFile()
+        val orphan = File(cacheRoot, "orphan.jpg").apply { writeBytes(byteArrayOf(1)) }
+        val env = env(imageCacheRoot = cacheRoot)
+        try {
+            assertFalse("cold start must delete orphan preview files", orphan.exists())
+            val first = File(cacheRoot, "first.jpg").apply { writeBytes(byteArrayOf(1, 2)) }
+            val second = File(cacheRoot, "second.jpg").apply { writeBytes(byteArrayOf(3, 4)) }
+            env.state.pendingImages = listOf(
+                QizhiDraftImage(first, "image/jpeg", 100, 100),
+                QizhiDraftImage(second, "image/jpeg", 100, 100),
+            )
+            env.state.removePendingImage(0)
+            assertFalse(first.exists())
+            assertEquals(1, env.state.pendingImages.size)
+            env.state.clearPendingImages()
+            assertFalse(second.exists())
+            assertTrue(env.state.pendingImages.isEmpty())
+        } finally {
+            env.close()
+            cacheRoot.deleteRecursively()
         }
     }
 }

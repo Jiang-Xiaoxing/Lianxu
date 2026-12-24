@@ -220,14 +220,13 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
     val hiddenResearch=if(turn.state==TurnState.PENDING)(rawItems+turn.toolActivities).distinctBy{it.id}.filter{it.pendingResearchInlineHidden()}else emptyList()
     val hiddenResearchIds=hiddenResearch.mapTo(hashSetOf()){it.id}
     val items=rawItems.filter{it.id !in hostedIds && it.id !in hiddenResearchIds}
-    val beforeOnly=(rawItems+hosted+hiddenResearch).distinctBy{it.id}
-        .filter{(it.id in hostedIds || it.id in hiddenResearchIds)&&it.before.isNotBlank()}
+    val beforeItems=(rawItems+hosted+hiddenResearch).distinctBy{it.id}.filter{it.before.isNotBlank()}
     val breaks=current?.thinkingBreaks.orEmpty().filter{it.toolId !in hostedIds && it.toolId !in hiddenResearchIds}
     // Once there is thinking to cut into, receipts move out of the card and into the chat flow.
     val interleaved=current?.let{chatThinkingInterleaved(it.hasReasoning,breaks,items)}==true
     val shown=current?.bubbles?.take(visible).orEmpty()
     val display=LocalThinkingDisplay.current
-    val hasUpper=items.isNotEmpty()||beforeOnly.isNotEmpty()||(current?.hasReasoning==true&&display!=ThinkingDisplay.HIDDEN)
+    val hasUpper=items.isNotEmpty()||(current?.hasReasoning==true&&display!=ThinkingDisplay.HIDDEN)
     val statusText=when(current?.phase){
         ChatReplyPhase.REPLYING->"正在回复…"
         ChatReplyPhase.THINKING->"正在接收回复…"
@@ -240,11 +239,17 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
                 else if(display!=ThinkingDisplay.HIDDEN)ChatReasoningPanel(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,mod)
             }
         }
-        ChatToolActivities(items,mod,capsules=!interleaved,loadRecall=loadRecall)
-        ChatToolActivities(beforeOnly,mod,capsules=false,loadRecall=loadRecall)
+        ChatToolActivities(items,mod,capsules=!interleaved,loadRecall=loadRecall,renderBefore=false)
     }
-    Column(modifier.testTag("reply-preview-$owner"),verticalArrangement=Arrangement.spacedBy(4.dp)){
-        if(shown.isEmpty()){
+    Column(modifier.testTag("reply-preview-$owner"),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        if(shown.isEmpty() && beforeItems.isNotEmpty()){
+            // 等待/思考中且有过渡话：思考始终在最顶并缩进 40dp，下面直接接带头像的过渡气泡与对齐状态。
+            if(hasUpper) Column(Modifier.fillMaxWidth().padding(start=40.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                Column(Modifier.widthIn(max=bubbleWidth)){ Upper(Modifier.widthIn(max=bubbleWidth)) }
+            }
+            ChatToolBeforeBubbles(friend,bubbleWidth,beforeItems,"draft-$owner",Modifier.fillMaxWidth())
+            Text(statusText,Modifier.padding(start=40.dp).testTag("turn-state-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
+        }else if(shown.isEmpty()){
             // 等待/思考中：头像占据顶部左侧，状态列与现有一致。
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
                 Avatar(friend,32)
@@ -255,12 +260,13 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
                 }
             }
         }else{
-            // 已冒出气泡：思考/工具/状态左缩进 40dp 与气泡左边对齐；每条预览气泡各自带角色头像。
+            // 已冒出气泡：思考/内联回执始终在最顶并左缩进 40dp，之后才是过渡话与每条带角色头像的预览气泡。
             if(hasUpper){
                 Row(Modifier.fillMaxWidth().padding(start=40.dp),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
                     Column(Modifier.widthIn(max=bubbleWidth),verticalArrangement=Arrangement.spacedBy(4.dp)){ Upper(Modifier.widthIn(max=bubbleWidth)) }
                 }
             }
+            ChatToolBeforeBubbles(friend,bubbleWidth,beforeItems,"draft-$owner",Modifier.fillMaxWidth())
             val sticker=current?.sticker
             val stickerIndex=current?.stickerIndex
             Column(Modifier.testTag("reply-draft-$owner").semantics(mergeDescendants=true){text=androidx.compose.ui.text.AnnotatedString(shown.joinToString("\n\n"))},verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -360,11 +366,25 @@ internal fun memoryPeekOf(saved:StoredMemory?):ChatMemoryPeek = when{
     else->ChatMemoryPeek.Saved(saved.text)
 }
 
-@Composable internal fun ChatToolActivities(items:List<ChatToolActivity>,modifier:Modifier=Modifier,capsules:Boolean=true,loadMemory:(suspend(String)->StoredMemory?)?=null,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,completedReply:Boolean=false){
+@Composable internal fun ChatToolBeforeBubbles(friend:Friend,width:androidx.compose.ui.unit.Dp,items:List<ChatToolActivity>,avatarPrefix:String,modifier:Modifier=Modifier){
+    val before=items.filter{it.before.isNotBlank()}.distinctBy{it.id}
+    if(before.isEmpty())return
+    Column(modifier,verticalArrangement=Arrangement.spacedBy(12.dp)){
+        before.forEach{item->
+            RoleBubbleRow(friend,width,"tool-avatar-$avatarPrefix-${item.id}"){
+                Surface(Modifier.testTag("tool-before-bubble-${item.id}"),shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
+                    Text(item.before,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                }
+            }
+        }
+    }
+}
+
+@Composable internal fun ChatToolActivities(items:List<ChatToolActivity>,modifier:Modifier=Modifier,capsules:Boolean=true,loadMemory:(suspend(String)->StoredMemory?)?=null,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,completedReply:Boolean=false,renderBefore:Boolean=true){
     if(items.isEmpty())return
     Column(modifier){
         items.forEachIndexed{index,item->
-            if(item.before.isNotBlank())Surface(shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
+            if(renderBefore&&item.before.isNotBlank())Surface(shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
                 Text(item.before,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
             }
             if(capsules && !(completedReply && item.belowReply()))ChatToolReceipt(item,loadMemory=loadMemory,loadRecall=loadRecall,first=index==0,last=index==items.lastIndex)

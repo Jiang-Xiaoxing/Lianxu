@@ -80,8 +80,11 @@ internal enum class QizhiAction(val wire: String, val label: String) {
     ;
 
     companion object {
+        /** Actions a model reply or saved chat bubble may expose; guide copy stays in the guide sheet. */
+        val CHAT_NAV_ACTIONS:List<QizhiAction> = entries.filterNot { it == OPEN_GUIDE || it == COPY_SUMMARY }
         fun parse(wire: String): QizhiAction? = entries.firstOrNull { it.wire == wire }
-        fun parseMany(wires: Iterable<String>): List<QizhiAction> = wires.mapNotNull(::parse).distinct().take(3)
+        fun parseChat(wire: String): QizhiAction? = parse(wire)?.takeIf { it in CHAT_NAV_ACTIONS }
+        fun parseMany(wires: Iterable<String>): List<QizhiAction> = wires.mapNotNull(::parseChat).distinct().take(3)
     }
 }
 
@@ -94,7 +97,7 @@ internal data class QizhiAssistantMessage(
 )
 internal sealed interface QizhiChatMessage {
     val key: Long
-    data class User(override val key: Long, val text: String) : QizhiChatMessage
+    data class User(override val key: Long, val text: String, val imageCount: Int = 0) : QizhiChatMessage
     data class Assistant(
         override val key: Long,
         val text: String,

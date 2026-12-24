@@ -28,7 +28,9 @@ class RecallReceiptGroupTest {
     }
     @Test fun otherToolsNeverJoinARecallGroup(){
         val groups=recallReceiptGroups(listOf(row("hidden",state=ChatToolActivity.SUPERSEDED),row("a"),row("write",tool="agent_memory_update"),row("history",tool="agent_history_read")))
-        assertEquals(setOf("a"),groups.keys)
+        assertEquals(setOf("a","history"),groups.keys)
+        assertSame(groups["a"],groups["history"])
+        assertEquals("想起来了",groups.getValue("a").label())
     }
     @Test fun actualResultMappingKeepsDeduplicatedHitsSuccessfulAndMissesSeparateFromErrors(){
         val pending=row("a",state="running")
@@ -68,7 +70,8 @@ class RecallReceiptGroupTest {
         assertEquals("batch",item.recallGroup);assertEquals("running",item.state)
         assertEquals(before,call)
         assertEquals("batch",ChatToolJournal.start(call.copy(name="agent_history_search"),2,"","batch").recallGroup)
-        assertNull(ChatToolJournal.start(call.copy(name="agent_history_read"),2,"","batch").recallGroup)
+        assertEquals("batch",ChatToolJournal.start(call.copy(name="agent_history_read"),2,"","batch").recallGroup)
+        assertNull(ChatToolJournal.start(ChatToolCall("call",RelationshipRecall.NAME,"{}"),2,"","batch").recallGroup)
     }
     @Test fun aSkippedRepeatNeverPollutesTheRealHitOfTheSameGroup(){
         val hit=row("hit")
@@ -94,6 +97,29 @@ class RecallReceiptGroupTest {
         val mixedFailure=recallReceiptGroups(listOf(realFailure,stopped)).getValue("bad")
         assertEquals("没找到",mixedFailure.label());assertTrue(mixedFailure.hasFailure)
         assertEquals(RecallDisplayOutcome.NOT_FOUND,realFailure.recallOutcome())
+    }
+    @Test fun historyReadJoinsUnifiedRecallAndLegacyEmptyReadStaysNotFound(){
+        assertEquals(setOf("agent_recall_search","agent_memory_read","agent_history_search","agent_history_read"),ChatToolActivity.RECALL_TOOLS)
+        val hit=ChatToolActivity("h",1,"让我查一下聊天记录","success",kind=ChatToolActivity.READ,tool="agent_history_read")
+        assertTrue(hit.belowReply())
+        val legacy=ChatToolActivity("old-read",1,"让我查一下聊天记录","failed",detail="没找到符合的内容",kind=ChatToolActivity.READ,tool="agent_history_read")
+        assertEquals(RecallDisplayOutcome.NOT_FOUND,legacy.recallOutcome())
+        assertEquals("没找到",recallReceiptGroups(listOf(legacy)).getValue(legacy.id).label())
+    }
+    @Test fun relationshipRecallSettlesIntoOwnBelowReplyGroupSummary(){
+        val found=ChatToolJournal.result(row("rel",state="running",tool=RelationshipRecall.NAME),mapOf("status" to "ok","events" to listOf(mapOf("消息" to 1L))))
+        assertTrue(found.belowReply())
+        assertEquals("想起来了",RecallReceiptGroup(listOf(found)).label())
+        val receipt=ReplyReceipt(emptyList(),emptyList(),emptyList(),emptyList(),relations=listOf(found))
+        assertFalse(receipt.isEmpty);assertTrue(receipt.hasDetails)
+        assertEquals("想起来了",receipt.summary)
+        assertFalse(found.tool in ChatToolActivity.RECALL_TOOLS)
+        assertNull(found.recallRefs)
+        val failed=found.copy(state="failed",detail="没想起来")
+        assertTrue(failed.belowReply())
+        assertEquals("没想起来",ReplyReceipt(emptyList(),emptyList(),emptyList(),emptyList(),relations=listOf(failed)).summary)
+        val withWrite=ReplyReceipt(emptyList(),listOf(ChatToolActivity("w",1,"我记住了","success",kind=ChatToolActivity.WRITE,tool="agent_memory_update",memoryId="m")),emptyList(),emptyList(),relations=listOf(found))
+        assertTrue("回忆" in withWrite.summary)
     }
     @Test fun aWithdrawnMemoryReceiptIsNotACountOfNewWrites(){
         val withdrawn=ChatToolActivity("w",1,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="这条已经从记忆里撤掉，原来的聊天仍然保留",

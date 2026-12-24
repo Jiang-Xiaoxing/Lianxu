@@ -68,6 +68,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val jobs=synchronized(vectorBackfillLock){vectorBackfillJobs.values.toList()}
         jobs.forEach{it.cancel()}
         qizhiSession.cancelInFlight()
+        qizhiSession.clearPendingImages()
         chatBinding.detach(this);chatDrafts.values.forEach{it.images.value.forEach{it.close()}};super.onCleared()
     }
     internal var imagePickerRole:String?=null
@@ -406,8 +407,11 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
                 credential={modelAccess.credential(ModelPurpose.CHAT)},
                 source=source,
                 initialConversationId=conversationId,
+                auxiliaryVisionEnabled={processing.read{db->ChatImages.enabled(db)}},
+                auxiliaryCredential={modelAccess.credential(ModelPurpose.AUX_VISION)},
             )
         },
+        imageCacheRoot=File(application.noBackupFilesDir,"qizhi-images"),
     )
     internal var roleAvatars by mutableStateOf(emptyMap<String,ByteArray>());private set
     internal var userAvatar by mutableStateOf<ByteArray?>(null);private set
