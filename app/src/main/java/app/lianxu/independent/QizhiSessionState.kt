@@ -49,7 +49,7 @@ internal class QizhiSessionState(
     var pendingImages by mutableStateOf<List<QizhiDraftImage>>(emptyList())
         internal set
     var importingImages by mutableStateOf(false)
-        private set
+        internal set
     var memoryContent by mutableStateOf("")
         private set
     var memoryVersion by mutableLongStateOf(0L)
@@ -305,7 +305,7 @@ internal class QizhiSessionState(
 
     /** Sends a custom sticker independently without clearing text draft or pending images; model only receives text label. */
     fun sendSticker(entry: StickerEntry, style: QizhiStyle): Boolean {
-        if (busy) return false
+        if (busy || importingImages) return false
         val safeLabel = QizhiRedaction.sanitize(entry.label.trim()).take(80)
         val wireText = if (safeLabel.isNotBlank()) "[表情：$safeLabel]" else "[表情]"
         val history = messages
@@ -327,7 +327,7 @@ internal class QizhiSessionState(
     fun send(raw: String, style: QizhiStyle): Boolean {
         val question = raw.trim()
         val sendingImages = pendingImages
-        if ((question.isEmpty() && sendingImages.isEmpty()) || busy) return false
+        if ((question.isEmpty() && sendingImages.isEmpty()) || busy || importingImages) return false
         val history = messages
         val userKey = nextKey
         nextKey = userKey + 1L

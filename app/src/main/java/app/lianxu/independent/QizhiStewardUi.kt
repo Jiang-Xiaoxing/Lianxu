@@ -915,6 +915,7 @@ internal fun QizhiComposer(
     trayOpen: Boolean = false,
     onToggleTray: (() -> Unit)? = null,
     onFocused: (Boolean) -> Unit = {},
+    importingImages: Boolean = false,
 ) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
@@ -1054,7 +1055,7 @@ internal fun QizhiComposer(
                     maxLines = 4, singleLine = false, interactionSource = interaction,
                     cursorBrush = SolidColor(GreenText),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (!busy && (draft.text.isNotBlank() || images.isNotEmpty())) onSend() }),
+                    keyboardActions = KeyboardActions(onSend = { if (!busy && !importingImages && (draft.text.isNotBlank() || images.isNotEmpty())) onSend() }),
                     decorationBox = { inner ->
                         Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 4.dp, end = 4.dp, top = 11.dp, bottom = 11.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.text.isEmpty()) Text(if (images.isEmpty()) "问问栖枝…" else "说说想问截图的什么…", style = MaterialTheme.typography.bodyLarge, color = Muted.copy(alpha = .58f), maxLines = 1)
@@ -1092,19 +1093,19 @@ internal fun QizhiComposer(
                         }
                     }
                 }
-                QizhiSendFace(draft.text.isNotBlank() || images.isNotEmpty(), busy, dark, onSend, onStop)
+                QizhiSendFace(draft.text.isNotBlank() || images.isNotEmpty(), busy, importingImages, dark, onSend, onStop)
             }
         }
     }
 }
 
 @Composable
-private fun QizhiSendFace(hasContent: Boolean, busy: Boolean, dark: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+private fun QizhiSendFace(hasContent: Boolean, busy: Boolean, importingImages: Boolean, dark: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
     val reduced = (rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f) == 0f
     val weChat = if (dark) Color(0xFF19B865) else Color(0xFF07C160)
     val stopFace = if (dark) Color(0xFF573A38) else Color(0xFFF1D6D2)
     val stopIcon = if (dark) Color(0xFFE9B6B1) else Color(0xFF915753)
-    val enabled = if (busy) true else hasContent
+    val enabled = if (busy) true else hasContent && !importingImages
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val faceScale by animateFloatAsState(

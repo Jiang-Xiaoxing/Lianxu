@@ -122,7 +122,7 @@ internal fun QizhiStewardScreen(
 
     fun send(raw: String) {
         val question = raw.trim()
-        if ((question.isEmpty() && session.pendingImages.isEmpty()) || session.busy || report?.readiness != QizhiReadiness.READY) return
+        if ((question.isEmpty() && session.pendingImages.isEmpty()) || session.busy || session.importingImages || report?.readiness != QizhiReadiness.READY) return
         trayOpen = false
         session.send(question, prefs.style())
     }
@@ -213,6 +213,7 @@ internal fun QizhiStewardScreen(
                         draft = draft,
                         onDraftChange = { session.updateDraft(it) },
                         busy = busy,
+                        importingImages = session.importingImages,
                         onSend = { send(draft.text) },
                         onStop = { session.cancelInFlight() },
                         images = session.pendingImages,
@@ -249,9 +250,7 @@ internal fun QizhiStewardScreen(
                                 vm.openStickersFromQizhi()
                             },
                             tap = { entry ->
-                                if (!busy) {
-                                    // Send sticker independently while keeping typed draft and pending images intact.
-                                    session.sendSticker(entry, prefs.style())
+                                if (!busy && !session.importingImages && session.sendSticker(entry, prefs.style())) {
                                     trayOpen = false
                                 }
                             },
