@@ -44,6 +44,19 @@ class ModelAccess(private val vault:ModelVault){
         val selected=vault.selectionStamp(purpose)
         selected.isNotEmpty() && stamp==reviewStamp(purpose,selected)
     }
+    private fun qizhiPurpose()=if(vault.purposeId(ModelPurpose.QIZHI).isBlank())ModelPurpose.CHAT else ModelPurpose.QIZHI
+    private fun qizhiStamp(purpose:ModelPurpose,selected:String)=listOf(
+        purpose.key, vault.purposeRevision(ModelPurpose.QIZHI), selected,
+        if(purpose==ModelPurpose.CHAT)vault.selectionStamp(ModelPurpose.CHAT) else ""
+    ).joinToString(":")
+    suspend fun qizhiCredential()=readSelectedCredential(::qizhiPurpose){purpose->
+        storedCredential(purpose)?.let{ModelCredential(it.config,it.key,qizhiStamp(purpose,it.stamp))}
+    }
+    fun qizhiCurrent(stamp:String):Boolean=AppMutationGate.read {
+        val purpose=qizhiPurpose()
+        val selected=vault.selectionStamp(purpose)
+        selected.isNotEmpty() && stamp==qizhiStamp(purpose,selected)
+    }
     fun current(purpose:ModelPurpose,stamp:String)=stamp.isNotEmpty()&&vault.selectionStamp(purpose)==stamp
     internal fun embeddingSelectionStamp():String=vault.selectionStamp(ModelPurpose.EMBEDDING)
 }

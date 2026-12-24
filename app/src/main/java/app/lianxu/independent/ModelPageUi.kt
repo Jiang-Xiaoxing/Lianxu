@@ -331,9 +331,9 @@ private val ModelUiLine: Color @Composable get() = Line
 }
 
 /** 「+ 添加…」行：圆角加号块 + 说明文字，整行可点。 */
-@Composable internal fun ModelAddRow(label: String, tag: String, onClick: () -> Unit) {
+@Composable internal fun ModelAddRow(label: String, tag: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = onClick)
+        modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = onClick)
             .testTag(tag).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {

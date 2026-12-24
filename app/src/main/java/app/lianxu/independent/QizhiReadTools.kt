@@ -448,8 +448,8 @@ private data class SnapshotMessage(
 )
 
 internal object QizhiRedaction {
-    private val assignedKey = Regex("""(?i)(?<![A-Za-z0-9_-])(?:\\*["'])?(SESSDATA|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)(?:\\*["'])?\s*[:=]\s*""")
-    private val headerKey = Regex("""(?i)(?<![A-Za-z0-9_-])(?:\\*["'])?(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(?:\\*["'])?\s*[:=]\s*""")
+    private val assignedKey = Regex("""(?i)(?<![A-Za-z0-9_-])(?:\\*["'])?(SESSDATA|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)(?:\\*["'])?\s*[:=：＝]\s*""")
+    private val headerKey = Regex("""(?i)(?<![A-Za-z0-9_-])(?:\\*["'])?(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(?:\\*["'])?\s*[:=：＝]\s*""")
     private val bearer = Regex("""(?i)\b(Bearer|Basic)\s+[A-Za-z0-9+/=._~-]+""")
     private val token = Regex("""(?i)\b(?:sk|sess|ghp|gho|github_pat)[-_][A-Za-z0-9_-]+""")
     private val path = Regex("""(?i)(?:[A-Za-z]:\\|/data/|/storage/|/sdcard/)[^\s"'<>]+""")

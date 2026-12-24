@@ -193,6 +193,10 @@ class ModelVault(private val context:Context,private val namespace:String="model
         if(id.isEmpty()||!file(id).exists()) "" else stableDigest(id+":"+selected.optString(purpose.key+".revision")+":"+stableDigest(java.util.Base64.getEncoder().encodeToString(AtomicFile(file(id)).readFully())))
     }
     fun hasKey(id:String)=AppMutationGate.read {keyStore.containsAlias(alias(id))}
+    /** Checks both keystore alias presence and a non-blank decrypted key (keyless restores keep empty keys). */
+    fun hasNonEmptyKey(id:String)=AppMutationGate.read {
+        hasKey(id) && runCatching { secret(id).isNotBlank() }.getOrDefault(false)
+    }
     internal fun backup(includeKeys:Boolean):Pair<List<BackupModel>,Map<ModelPurpose,String>> = AppMutationGate.read {
         val models=list().map{BackupModel(it,if(includeKeys)secret(it.id) else null)}
         val ids=models.mapTo(hashSetOf()){it.config.id}

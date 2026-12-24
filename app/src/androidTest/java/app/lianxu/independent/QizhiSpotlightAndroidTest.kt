@@ -76,15 +76,17 @@ class QizhiSpotlightAndroidTest {
         }
     }
 
-    @Test fun a_newUserSeesStepOneThenSettingsStepTwoAndAskOpensQizhiOnce() {
+    @Test fun a_newUserSeesFourStepSpotlightThroughAddApiOnce() {
         app()
+        val vault = ModelVault(context, fixture.namespace)
+        vault.list().forEach { vault.delete(it.id) }
         assertTrue(vm.friends.isEmpty())
         assertEquals("home", vm.page)
         waitTag("qizhi-spotlight-hole-step1")
-        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("1 / 2")
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("1 / 4")
         ui.onNodeWithText("嗨，我是栖枝").assertIsDisplayed()
-        ui.onNodeWithText("怎么配 API、怎么用恋叙，什么都可以问我。点下面亮起来的「设置」就能找到我～").assertExists()
-        ui.onNodeWithText("带我去看 ›").assertIsDisplayed()
+        ui.onNodeWithText("先点右下角「设置」，我带你一步步配好模型就能开始聊啦。").assertExists()
+        ui.onNodeWithText("去设置 ›").assertIsDisplayed()
         ui.onNodeWithTag("qizhi-spotlight-skip").assertIsDisplayed()
         assertFalse(prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN, false))
         shot("spotlight-step1-home")
@@ -93,25 +95,41 @@ class QizhiSpotlightAndroidTest {
         ui.onNodeWithTag("qizhi-spotlight-scrim").performTouchInput { click(Offset(width / 2f, height * .12f)) }
         ui.waitForIdle()
         assertEquals(0, vm.tab)
-        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("1 / 2")
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("1 / 4")
         ui.onNodeWithTag("qizhi-spotlight-hole-step1").assertIsDisplayed()
 
-        // Tapping the lit Settings hole moves to the Settings page and step 2.
+        // Step 2: Settings row
         ui.onNodeWithTag("qizhi-spotlight-hole-step1").performClick()
         ui.waitUntil(10000) { vm.tab == 2 }
         waitTag("qizhi-spotlight-hole-step2")
-        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("2 / 2")
-        ui.onNodeWithText("我平时就住在这儿").assertIsDisplayed()
-        ui.onNodeWithText("新朋友还是老玩家，遇上拿不准的或出了小状况，随时点进来找我聊。这条指引只看一次哦～").assertExists()
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("2 / 4")
+        ui.onNodeWithText("我平时住在这儿").assertIsDisplayed()
         ui.onNodeWithText("知道了").assertIsDisplayed()
-        ui.onNodeWithText("现在问栖枝").assertIsDisplayed()
+        ui.onNodeWithText("打开栖枝 ›").assertIsDisplayed()
         ui.onNodeWithTag("settings-qizhi-steward").assertIsDisplayed()
         shot("spotlight-step2-settings")
 
+        // Step 3: Qizhi page (no API) lights qizhi-primary-action
         ui.onNodeWithTag("qizhi-spotlight-ask").performClick()
         ui.waitUntil(12000) { vm.page == "qizhi-steward" }
-        waitTag("qizhi-home-ready")
+        waitTag("qizhi-guide-no-api")
+        waitTag("qizhi-spotlight-hole-step3")
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("3 / 4")
+        ui.onNodeWithText("先添第一个 API").assertIsDisplayed()
+        assertFalse(prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN, false))
+
+        // Step 4: Models page lights Add API button
+        ui.onNodeWithTag("qizhi-spotlight-next").performClick()
+        ui.waitUntil(12000) { vm.page == "models" }
+        waitTag("qizhi-spotlight-hole-step4")
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("4 / 4")
+        ui.onNodeWithText("最后一步：填 API").assertIsDisplayed()
+        shot("qizhi-spotlight-step4")
+
+        // Tapping primary opens provider picker and permanently marks spotlight seen
+        ui.onNodeWithTag("qizhi-spotlight-next").performClick()
         waitGone("qizhi-spotlight", 5000)
+        waitTag("provider-search", 10000)
         assertTrue(prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN, false))
 
         ui.runOnIdle { vm.home(); vm.tab = 0 }
@@ -124,18 +142,22 @@ class QizhiSpotlightAndroidTest {
         assertTrue(ui.onAllNodesWithTag("qizhi-spotlight").fetchSemanticsNodes().isEmpty())
     }
 
-    @Test fun b_oldUserWithRolesAlsoSeesSpotlightAndButtonThenHoleOpenQizhi() {
+    @Test fun b_oldUserWithReadyModelEndsAtStepThreeLightingBareDots() {
         app()
         ui.waitUntil(15000) { vm.friends.any { it.id == "spot-role" } }
         waitTag("qizhi-spotlight-hole-step1")
         ui.onNodeWithTag("friend-row-spot-role").assertExists()
-        ui.onNodeWithText("带我去看 ›").performClick()
+        ui.onNodeWithText("去设置 ›").performClick()
         ui.waitUntil(10000) { vm.tab == 2 }
         waitTag("qizhi-spotlight-hole-step2")
         ui.onNodeWithTag("settings-qizhi-steward").assertIsDisplayed()
         ui.onNodeWithTag("qizhi-spotlight-hole-step2").performClick()
         ui.waitUntil(12000) { vm.page == "qizhi-steward" }
         waitTag("qizhi-home-ready")
+        waitTag("qizhi-spotlight-hole-step3")
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("3 / 3")
+        ui.onNodeWithText("栖枝也有自己的设置页").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-spotlight-done").performClick()
         waitGone("qizhi-spotlight", 5000)
         assertTrue(prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN, false))
         ui.runOnIdle { vm.home(); vm.tab = 0 }
@@ -172,14 +194,16 @@ class QizhiSpotlightAndroidTest {
     @Test fun e_doneButtonAndEarlyQizhiEntryBothPersistSeen() {
         app()
         waitTag("qizhi-spotlight-hole-step1")
-        // Opening Qizhi directly (for example from a retained route) never leaves the spotlight behind.
+        // Direct entry to Qizhi during step 1 advances to step 3 (3 / 3 when ready), and leaving/dismissing persists seen.
         ui.runOnIdle { vm.open("qizhi-steward") }
         ui.waitUntil(12000) { vm.page == "qizhi-steward" }
         waitTag("qizhi-home-ready")
-        waitGone("qizhi-spotlight", 5000)
-        assertTrue(prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN, false))
+        waitTag("qizhi-spotlight-hole-step3", 5000)
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("3 / 3")
         ui.runOnIdle { vm.home(); vm.tab = 0 }
         waitTag("roles-empty-chat")
+        waitGone("qizhi-spotlight", 5000)
+        assertTrue(prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN, false))
         ui.waitForIdle()
         assertTrue(ui.onAllNodesWithTag("qizhi-spotlight").fetchSemanticsNodes().isEmpty())
     }
@@ -210,7 +234,7 @@ class QizhiSpotlightAndroidTest {
         ui.onNodeWithTag("update-acknowledge").performClick()
         waitGone("update-notice", 10000)
         waitTag("qizhi-spotlight-hole-step1")
-        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("1 / 2")
+        ui.onNodeWithTag("qizhi-spotlight-step").assertTextEquals("1 / 4")
         assertFalse(prefs.getBoolean(QizhiPreferences.KEY_SPOTLIGHT_SEEN, false))
         ui.onNodeWithTag("qizhi-spotlight-skip").performClick()
         waitGone("qizhi-spotlight", 5000)

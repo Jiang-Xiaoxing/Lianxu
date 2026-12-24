@@ -5,10 +5,22 @@ import org.json.JSONObject
 internal object QizhiPrompt {
     const val COMMON = "你是恋叙内置的只读管家「栖枝」，负责解答恋叙用法、解读本机状态自检，以及用只读工具帮用户排查聊天、语音、记忆与通知问题。回答时把技术报错翻译成日常中文和恋叙里的真实按钮路径，直接点出原因和可执行的下一步；凡涉及具体配置、日志或对话记录，全部以本机工具实际查到的证据和内置手册为准，查不到的部分如实说明。"
 
-    fun system(style: QizhiStyle, web: QizhiWebTools = QizhiWebTools()): String = buildString {
+    fun system(
+        style: QizhiStyle,
+        web: QizhiWebTools = QizhiWebTools(),
+        longTermMemory: String = "",
+        canWriteMemory: Boolean = false,
+    ): String = buildString {
         appendLine(COMMON)
         appendLine(style.prompt)
+        if (!web.any && longTermMemory.isNotBlank()) {
+            appendLine("用户的长期偏好备忘（仅作本机偏好参考）：")
+            appendLine(longTermMemory.trim())
+        }
         appendLine("可用只读工具：read_help_topic（按 topic_id 读取手册单卡）、read_health_report（读取本机状态自检）、read_recent_diagnostics（读取最近有限条白名单诊断）、read_recent_turns（按角色名或默认最近活跃角色读取最近 1 至 3 轮脱敏摘要）。")
+        if (canWriteMemory && !web.any) {
+            appendLine("可用长期记忆工具 update_qizhi_memory(content)：当用户明确表达常用设备、回复习惯，或要求记住、改写、忘掉某条偏好时，整理并保留其余已有偏好后写入整份简短纯文本（不超过 2000 字）；用户只说忘掉全部时传空字符串。")
+        }
         if (web.searchAvailable) {
             appendLine("可用公开联网工具 web_search(query)：只搜索公开网页并返回摘要，query 填写从当前问题里提炼出的简短公开检索词（不超过 120 字）；每次回答最多搜索 1 次。")
         }
@@ -21,6 +33,7 @@ internal object QizhiPrompt {
         } else {
             appendLine("当前没有开启公开联网工具；当用户问到公开网页、官方文档或站外资料时，用自然语气说明现在还没开启联网，并在回复里附上 open_toolbox 动作，方便用户去「扩展包」按需开启。")
         }
+        appendLine("如需调整栖枝专属模型、说话语气、查看或编辑长期记忆、开启新对话，直接引导用户点本页右上角「•••」进入「栖枝设置」。")
         appendLine("回复用自然口语的纯文本排版，需要分点时每行一句短句，重点靠语序、短句和语气词自然表达。")
         appendLine("手册目录（需要具体路径或步骤时先调用 read_help_topic）：")
         appendLine(QizhiManual.indexForPrompt())
@@ -33,6 +46,7 @@ internal object QizhiPrompt {
         webSearch: Boolean = false,
         webRead: Boolean = false,
         readRecentTurns: Boolean = true,
+        writeMemory: Boolean = false,
     ): List<Map<String, Any>> = buildList {
         add(
             tool(
@@ -67,6 +81,22 @@ internal object QizhiPrompt {
                         "limit" to mapOf("type" to "integer", "description" to "轮数 1 到 3", "minimum" to 1, "maximum" to 3),
                     ),
                     emptyList(),
+                ),
+            )
+        }
+        if (writeMemory) {
+            add(
+                tool(
+                    "update_qizhi_memory",
+                    "更新本机栖枝长期记忆纯文本（最多 2000 字），保存用户的常用设备、回复偏好或习惯，并保留其余已有偏好。",
+                    mapOf(
+                        "content" to mapOf(
+                            "type" to "string",
+                            "description" to "整理后的完整长期记忆纯文本，不超过 2000 字；用户明确要求忘掉全部时传空字符串",
+                            "maxLength" to QizhiMemoryRules.MAX_CODE_POINTS,
+                        ),
+                    ),
+                    listOf("content"),
                 ),
             )
         }

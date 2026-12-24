@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 internal const val MAX_QIZHI_IMAGES = 3
 internal data class QizhiDraftImage(val file:File,val mime:String,val width:Int,val height:Int){
@@ -37,6 +38,7 @@ internal class QizhiSessionState(
     private val runtimeFactory: (String) -> QizhiAgentRuntime,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val imageCacheRoot: File? = null,
+    private val memoryStore: QizhiMemoryStore? = null,
 ) {
     var messages by mutableStateOf<List<QizhiChatMessage>>(emptyList())
         private set
@@ -46,6 +48,16 @@ internal class QizhiSessionState(
         private set
     var pendingImages by mutableStateOf<List<QizhiDraftImage>>(emptyList())
         internal set
+    var importingImages by mutableStateOf(false)
+        private set
+    var memoryContent by mutableStateOf("")
+        private set
+    var memoryVersion by mutableLongStateOf(0L)
+        private set
+    var memoryGeneration by mutableStateOf("")
+        private set
+    var memoryLoaded by mutableStateOf(false)
+        private set
     var messageImages by mutableStateOf<Map<Long,List<File>>>(emptyMap())
         private set
     var imageNotice by mutableStateOf("")
@@ -70,6 +82,7 @@ internal class QizhiSessionState(
         private set
 
     private val persistence = Mutex()
+    private val memoryLoadEpoch = AtomicLong(0L)
     @Volatile private var sessionGenerationMirror = 0
     @Volatile private var latestSaveTicket = 0L
     private var saveTicket = 0L
@@ -99,40 +112,137 @@ internal class QizhiSessionState(
     }
 
     fun addImageUris(context: Context, uris: List<Uri>) {
-        if (uris.isEmpty() || busy) return
+        if (uris.isEmpty() || busy || importingImages) return
+        addCameraAndImageUris(context, cameraFile = null, extraUris = uris, onFinished = {})
+    }
+
+    fun addCameraAndImageUris(context: Context, cameraFile: File?, extraUris: List<Uri>, onFinished: () -> Unit) {
+        if ((cameraFile == null && extraUris.isEmpty()) || busy || importingImages) {
+            onFinished()
+            return
+        }
         imageNotice = ""
         val slots = MAX_QIZHI_IMAGES - pendingImages.size
-        if (slots <= 0) { imageNotice = "最多添加 $MAX_QIZHI_IMAGES 张截图"; return }
-        val accepted = uris.take(slots)
-        if (uris.size > slots) imageNotice = "最多添加 $MAX_QIZHI_IMAGES 张截图，已保留前 $slots 张"
+        if (slots <= 0) {
+            imageNotice = "最多添加 $MAX_QIZHI_IMAGES 张截图"
+            onFinished()
+            return
+        }
+        val acceptedExtra = if (cameraFile != null) extraUris.take((slots - 1).coerceAtLeast(0)) else extraUris.take(slots)
+        val totalRequested = extraUris.size + if (cameraFile != null) 1 else 0
+        if (totalRequested > slots) imageNotice = "最多添加 $MAX_QIZHI_IMAGES 张截图，已保留前 $slots 张"
         val root = imageCacheRoot ?: File(context.applicationContext.noBackupFilesDir, "qizhi-images")
         val pendingDir = File(root, "pending")
         val sessionToken = sessionGenerationMirror
+        importingImages = true
         scope.launch {
             var failure: String? = null
-            val prepared = withContext(ioDispatcher) {
-                accepted.mapNotNull { uri ->
-                    runCatching {
-                        val mime = context.contentResolver.getType(uri).orEmpty()
-                        if (mime.startsWith("video/")) throw IllegalArgumentException("仅支持静态 JPEG、PNG、WebP 截图")
-                        val p = WholeImageDelivery.prepareTemporary(pendingDir, { context.contentResolver.openInputStream(uri) ?: error("无法打开图片") })
-                        QizhiDraftImage(p.file, p.mime, p.width, p.height)
-                    }.onFailure { failure = it.message?.takeIf { msg -> msg.isNotBlank() } ?: "无法读取图片，请重新选择" }.getOrNull()
+            val prepared = mutableListOf<QizhiDraftImage>()
+            try {
+                withContext(ioDispatcher) {
+                    acceptedExtra.forEach { uri ->
+                        runCatching {
+                            val mime = context.contentResolver.getType(uri).orEmpty()
+                            if (mime.startsWith("video/")) throw IllegalArgumentException("仅支持静态 JPEG、PNG、WebP 截图")
+                            val p = WholeImageDelivery.prepareTemporary(pendingDir, { context.contentResolver.openInputStream(uri) ?: error("无法打开图片") })
+                            prepared += QizhiDraftImage(p.file, p.mime, p.width, p.height)
+                        }.onFailure { failure = it.message?.takeIf { msg -> msg.isNotBlank() } ?: "无法读取图片，请重新选择" }
+                    }
+                    if (cameraFile != null) {
+                        runCatching {
+                            val p = WholeImageDelivery.prepareTemporary(pendingDir, { cameraFile.inputStream() })
+                            prepared += QizhiDraftImage(p.file, p.mime, p.width, p.height)
+                        }.onFailure { failure = it.message?.takeIf { msg -> msg.isNotBlank() } ?: "无法读取拍摄照片，请重新拍摄" }
+                    }
                 }
+                failure?.let { imageNotice = it }
+                if (sessionToken != sessionGenerationMirror || busy) {
+                    prepared.forEach { runCatching { it.file.delete() } }
+                    return@launch
+                }
+                val room = MAX_QIZHI_IMAGES - pendingImages.size
+                if (room <= 0) {
+                    prepared.forEach { runCatching { it.file.delete() } }
+                    imageNotice = "最多添加 $MAX_QIZHI_IMAGES 张截图"
+                } else {
+                    pendingImages = pendingImages + prepared.take(room)
+                    prepared.drop(room).forEach { runCatching { it.file.delete() } }
+                }
+            } finally {
+                // Only clean up the camera temp file after prepareTemporary finishes reading it.
+                onFinished()
+                importingImages = false
             }
-            failure?.let { imageNotice = it }
-            if (sessionToken != sessionGenerationMirror || busy) {
-                prepared.forEach { runCatching { it.file.delete() } }
-                return@launch
+        }
+    }
+
+    fun ensureMemoryLoaded(force: Boolean = false) {
+        val backing = memoryStore ?: return
+        if (memoryLoaded && !force) return
+        val startSession = sessionGenerationMirror
+        val startEpoch = memoryLoadEpoch.get()
+        scope.launch {
+            val loaded = runCatching { backing.load() }.getOrNull() ?: return@launch
+            if (startEpoch != memoryLoadEpoch.get()) return@launch
+            if (startSession != sessionGenerationMirror && !force) return@launch
+            memoryContent = loaded.content
+            memoryVersion = loaded.version
+            memoryGeneration = loaded.vaultGeneration
+            memoryLoaded = true
+        }
+    }
+
+    fun commitMemory(
+        raw: String,
+        expectedVersion: Long,
+        expectedGeneration: String,
+        onResult: (String?) -> Unit,
+    ) {
+        val backing = memoryStore
+        if (backing == null) { onResult("长期记忆暂不可用"); return }
+        val invalid = QizhiMemoryRules.validate(raw)
+        if (invalid != null) { onResult(invalid); return }
+        val startEpoch = memoryLoadEpoch.get()
+        scope.launch {
+            when (val result = backing.commitIfCurrent(raw, expectedVersion, expectedGeneration)) {
+                is QizhiMemorySaveResult.Saved -> {
+                    if (startEpoch == memoryLoadEpoch.get()) {
+                        memoryContent = result.snapshot.content
+                        memoryVersion = result.snapshot.version
+                        memoryGeneration = result.snapshot.vaultGeneration
+                        memoryLoaded = true
+                    }
+                    onResult(null)
+                }
+                is QizhiMemorySaveResult.Invalid -> onResult(result.message)
+                QizhiMemorySaveResult.Conflict -> {
+                    refreshMemoryAfterAsk()
+                    onResult("长期记忆刚有更新，请返回重进后再保存。")
+                }
+                QizhiMemorySaveResult.Failed -> onResult("保存失败，请重试。")
             }
-            val room = MAX_QIZHI_IMAGES - pendingImages.size
-            if (room <= 0) {
-                prepared.forEach { runCatching { it.file.delete() } }
-                imageNotice = "最多添加 $MAX_QIZHI_IMAGES 张截图"
-            } else {
-                pendingImages = pendingImages + prepared.take(room)
-                prepared.drop(room).forEach { runCatching { it.file.delete() } }
-            }
+        }
+    }
+
+    fun saveMemory(raw: String, onResult: (String?) -> Unit) =
+        commitMemory(raw, memoryVersion, memoryGeneration, onResult)
+
+    fun clearMemory(
+        expectedVersion: Long = memoryVersion,
+        expectedGeneration: String = memoryGeneration,
+        onResult: (String?) -> Unit,
+    ) = commitMemory("", expectedVersion, expectedGeneration, onResult)
+
+    fun refreshMemoryAfterAsk() {
+        val backing = memoryStore ?: return
+        val startEpoch = memoryLoadEpoch.get()
+        scope.launch {
+            val loaded = runCatching { backing.load() }.getOrNull() ?: return@launch
+            if (startEpoch != memoryLoadEpoch.get()) return@launch
+            memoryContent = loaded.content
+            memoryVersion = loaded.version
+            memoryGeneration = loaded.vaultGeneration
+            memoryLoaded = true
         }
     }
 
@@ -193,6 +303,27 @@ internal class QizhiSessionState(
         }
     }
 
+    /** Sends a custom sticker independently without clearing text draft or pending images; model only receives text label. */
+    fun sendSticker(entry: StickerEntry, style: QizhiStyle): Boolean {
+        if (busy) return false
+        val safeLabel = QizhiRedaction.sanitize(entry.label.trim()).take(80)
+        val wireText = if (safeLabel.isNotBlank()) "[表情：$safeLabel]" else "[表情]"
+        val history = messages
+        val userKey = nextKey
+        nextKey = userKey + 1L
+        messages = history + QizhiChatMessage.User(
+            key = userKey,
+            text = "",
+            imageCount = 0,
+            stickerHash = entry.hash,
+            stickerLabel = safeLabel,
+        )
+        prunePreviewCache()
+        enqueueSave(sessionGenerationMirror)
+        launchAsk(history, wireText, style, emptyList())
+        return true
+    }
+
     fun send(raw: String, style: QizhiStyle): Boolean {
         val question = raw.trim()
         val sendingImages = pendingImages
@@ -207,13 +338,22 @@ internal class QizhiSessionState(
         messages = history + QizhiChatMessage.User(userKey, question, sendingImages.size)
         prunePreviewCache()
         draft = TextFieldValue("")
+        val askImages = sendingImages.mapIndexed { index, image -> image.copy(file = cached.getOrElse(index) { image.file }) }
+        launchAsk(history, question, style, askImages)
+        return true
+    }
+
+    private fun launchAsk(
+        history: List<QizhiChatMessage>,
+        question: String,
+        answerStyle: QizhiStyle,
+        askImages: List<QizhiDraftImage>,
+    ) {
         busy = true
         resetLive()
         val sessionToken = sessionGenerationMirror
         val token = ++requestGeneration
-        val answerStyle = style
         val askConversation = conversationId
-        val askImages = sendingImages.mapIndexed { index, image -> image.copy(file = cached.getOrElse(index) { image.file }) }
         requestJob = scope.launch {
             var reply: QizhiReply? = null
             try {
@@ -231,6 +371,7 @@ internal class QizhiSessionState(
                         }
                     },
                     images = askImages,
+                    commitMemoryGate = { isCurrent(sessionToken, token) },
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -245,7 +386,10 @@ internal class QizhiSessionState(
                     messages = messages + QizhiChatMessage.Assistant(
                         assistantKey, answer.text, answer.evidence, answer.actions,
                         usedPrivateTurns = answer.usedPrivateTurns,
+                        memoryUpdated = answer.memoryUpdated,
+                        usedLongTermMemory = answer.usedLongTermMemory,
                     )
+                    if (answer.memoryUpdated) refreshMemoryAfterAsk()
                     enqueueSave(sessionToken)
                 }
                 if (current) {
@@ -255,7 +399,6 @@ internal class QizhiSessionState(
                 }
             }
         }
-        return true
     }
 
     /** Stop button or real host backgrounding: discard the in-flight answer, keep completed history. */
@@ -271,7 +414,17 @@ internal class QizhiSessionState(
     fun newConversation() = resetSession()
 
     /** Called after a committed full-library restore; the vault generation check remains a crash fallback. */
-    fun clearForRestore() = resetSession()
+    fun clearForRestore() {
+        resetSession()
+        memoryLoadEpoch.incrementAndGet()
+        memoryContent = ""
+        memoryVersion = 0L
+        memoryGeneration = ""
+        memoryLoaded = false
+        memoryStore?.let { backing ->
+            scope.launch { withContext(NonCancellable) { backing.wipeFiles() } }
+        }
+    }
 
     fun toggleLive() {
         if (liveExpanded && liveCompleted) {

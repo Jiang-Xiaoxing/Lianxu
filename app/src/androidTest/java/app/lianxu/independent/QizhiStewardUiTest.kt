@@ -111,9 +111,12 @@ class QizhiStewardUiTest {
         ui.onNodeWithTag("qizhi-guide-link").assertTextEquals("第一次配？看看使用指南 ›")
         ui.onNodeWithTag("qizhi-input").assertDoesNotExist()
         ui.onNodeWithText("新对话").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-settings-open").assertIsDisplayed()
         shot("qizhi-guide-no-api")
 
-        ui.onNodeWithTag("qizhi-guide-link").performClick()
+        ui.onNodeWithTag("qizhi-settings-open").performClick()
+        waitTag("qizhi-settings-page")
+        ui.onNodeWithTag("qizhi-settings-guide").performClick()
         waitTag("qizhi-guide-sheet")
         ui.onNodeWithTag("qizhi-guide-api").assertExists()
         ui.onNodeWithTag("qizhi-copy-summary").assertExists().assertTextEquals("复制排查摘要（不含密钥与聊天）")
@@ -122,10 +125,10 @@ class QizhiStewardUiTest {
         ui.onNodeWithContentDescription("关闭使用指南").performClick()
         waitGone("qizhi-guide-sheet", 8000)
 
-        ui.onNodeWithTag("qizhi-style-pill").performClick()
         ui.onNodeWithTag("qizhi-style-gentle").performClick()
-        ui.onNodeWithText("温柔细心 ▾").assertIsDisplayed()
         assertEquals(QizhiStyle.GENTLE, QizhiPreferences(context).style())
+        ui.onNodeWithTag("qizhi-settings-back").performClick()
+        waitTag("qizhi-guide-no-api")
         val dbKeys = vm.processing.store.readableDatabase.rawQuery("SELECT key FROM preferences WHERE key LIKE '%qizhi%'", null).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
@@ -221,9 +224,12 @@ class QizhiStewardUiTest {
         assertEquals(2, requests.size)
         assertTrue(requests.all { it.omitPayloadLogs })
         assertEquals(1, requests.map { it.conversationId }.distinct().size)
-        assertEquals(setOf("read_help_topic", "read_health_report", "read_recent_diagnostics", "read_recent_turns"),
-            requests.first().tools.map { toolNameOf(it) }.toSet())
-        ui.onNodeWithTag("qizhi-new-chat").assertIsDisplayed()
+        assertEquals(
+            setOf("read_help_topic", "read_health_report", "read_recent_diagnostics", "read_recent_turns", "update_qizhi_memory"),
+            requests.first().tools.map { toolNameOf(it) }.toSet(),
+        )
+        ui.onNodeWithTag("qizhi-settings-open").assertIsDisplayed()
+        ui.onNodeWithTag("qizhi-new-chat").assertDoesNotExist()
         ui.onNodeWithTag("qizhi-trace-2").assertDoesNotExist()
         ui.onNodeWithTag("qizhi-receipt-2").assertIsDisplayed().assertTextContains("核对了 1 项记录", substring = true)
         ui.onNodeWithTag("qizhi-receipt-2").performClick()
@@ -243,11 +249,15 @@ class QizhiStewardUiTest {
         ui.onNodeWithTag("thinking-save").performClick()
         ui.waitUntil(8000) { runBlocking { ThinkingDisplay.current(store) } == ThinkingDisplay.COLLAPSED }
         waitGone("thinking-display-sheet", 8000)
-        ui.onNodeWithTag("qizhi-new-chat").performClick()
+        ui.onNodeWithTag("qizhi-settings-open").performClick()
+        waitTag("qizhi-settings-page")
+        ui.onNodeWithTag("qizhi-new-chat").performScrollTo().performClick()
+        ui.waitUntil(10000) { vm.page == "qizhi-steward" }
         waitTag("qizhi-home-ready")
-        assertTrue(ui.onAllNodesWithTag("qizhi-new-chat").fetchSemanticsNodes().isEmpty())
         ui.onNodeWithTag("qizhi-health-toggle").assertDoesNotExist()
         ui.onNodeWithTag("qizhi-home-hint").performClick()
+        waitTag("qizhi-settings-page")
+        ui.onNodeWithTag("qizhi-settings-guide").performClick()
         waitTag("qizhi-guide-sheet")
         ui.onNodeWithTag("qizhi-copy-summary").performClick()
         waitTag("qizhi-copied")
@@ -317,7 +327,10 @@ class QizhiStewardUiTest {
         ui.onNodeWithTag("qizhi-input").performTextInput("新对话测试")
         ui.onNodeWithTag("qizhi-send").performClick()
         waitTag("qizhi-stop")
-        ui.onNodeWithTag("qizhi-new-chat").performClick()
+        ui.onNodeWithTag("qizhi-settings-open").performClick()
+        waitTag("qizhi-settings-page")
+        ui.onNodeWithTag("qizhi-new-chat").performScrollTo().performClick()
+        ui.waitUntil(10000) { vm.page == "qizhi-steward" }
         waitTag("qizhi-home-ready")
         gate.complete(Unit)
         ui.waitUntil(5000) { newChatCancelled.isCompleted }
@@ -433,7 +446,10 @@ class QizhiStewardUiTest {
             coldScope.cancel()
         }
 
-        ui.onNodeWithTag("qizhi-new-chat").performClick()
+        ui.onNodeWithTag("qizhi-settings-open").performClick()
+        waitTag("qizhi-settings-page")
+        ui.onNodeWithTag("qizhi-new-chat").performScrollTo().performClick()
+        ui.waitUntil(10000) { vm.page == "qizhi-steward" }
         waitTag("qizhi-home-ready")
         ui.waitUntil(10000) { vm.qizhiSession.messages.isEmpty() && !vm.qizhiSession.busy }
         val sessionFile = QizhiSessionStore.fileIn(
@@ -441,6 +457,74 @@ class QizhiStewardUiTest {
         )
         ui.waitUntil(10000) { !sessionFile.exists() }
         ui.waitUntil(10000) { runBlocking { sessionStore.load() == null } }
+    }
+
+    @Test fun h_settingsMemoryReceiptAndStickerPreserveDraftForScreenshots() {
+        app()
+        val addedSticker = runBlocking {
+            val bytes = OriginalImageFixtures.picture(180, 180, Bitmap.CompressFormat.PNG)
+            assertTrue(Stickers.add(vm.processing.store, bytes.inputStream()))
+            val entry = Stickers.list(vm.processing.store.readableDatabase).first()
+            assertTrue(Stickers.update(vm.processing.store.writableDatabase, entry, "摸鱼"))
+            Stickers.list(vm.processing.store.readableDatabase).first { it.id == entry.id }
+        }
+        openQizhiFromSettings()
+        waitTag("qizhi-home-ready")
+        responder.set { call ->
+            if (call.tools.any { toolNameOf(it) == "update_qizhi_memory" } && requests.size == 1) {
+                TextChatResult.Success("记下啦。", listOf(ChatToolCall("mem-1", "update_qizhi_memory", """{"content":"主力机是安卓 15，喜欢简洁分点回复。"}""")))
+            } else if (call.messages.lastOrNull()?.content?.contains("[表情：摸鱼]") == true) {
+                TextChatResult.Success("收到表情啦，我也在摸鱼～")
+            } else {
+                TextChatResult.Success("已记住你的偏好，以后都会按简短分点来回复。")
+            }
+        }
+        ui.onNodeWithTag("qizhi-input").performTextInput("以后回复尽量简短分点，我主力机是安卓15")
+        ui.onNodeWithTag("qizhi-send").performClick()
+        waitTag("qizhi-memory-updated", 15000)
+        ui.waitUntil(10000) { !vm.qizhiSession.busy }
+        ui.onNodeWithTag("qizhi-memory-updated").assertTextContains("已更新长期记忆", substring = true)
+
+        ui.onNodeWithTag("qizhi-input").performTextInput("这段草稿别吞掉")
+        ui.onNodeWithTag("qizhi-stickers").performClick()
+        waitTag("tray-tab-stickers")
+        ui.onNodeWithTag("tray-tab-stickers").performClick()
+        waitTag("sticker-${addedSticker.id}", 10000)
+        ui.onNodeWithTag("sticker-${addedSticker.id}").performClick()
+        ui.waitUntil(15000) { !vm.qizhiSession.busy && vm.qizhiSession.messages.size == 4 }
+        assertEquals("这段草稿别吞掉", vm.qizhiSession.draft.text)
+        shot("qizhi-chat-main")
+
+        // Tap memory receipt -> memory page -> back returns to qizhi-steward
+        ui.onNodeWithTag("qizhi-memory-updated").performClick()
+        waitTag("qizhi-memory-page")
+        ui.onNodeWithTag("qizhi-memory-input").assertTextContains("安卓 15", substring = true)
+        shot("qizhi-memory-editor")
+        ui.onNodeWithTag("qizhi-memory-back").performClick()
+        ui.waitUntil(10000) { vm.page == "qizhi-steward" }
+
+        // Open settings page -> verify clean layout and zero-subtitle copy
+        ui.onNodeWithTag("qizhi-settings-open").performClick()
+        waitTag("qizhi-settings-page")
+        ui.onNodeWithTag("qizhi-settings-model").assertExists()
+        ui.onNodeWithTag("qizhi-settings-memory").assertExists()
+        ui.onNodeWithTag("qizhi-style-tsundere").assertExists()
+        ui.onNodeWithTag("qizhi-style-gentle").assertExists()
+        ui.onNodeWithTag("qizhi-style-crisp").assertExists()
+        ui.onNodeWithTag("qizhi-new-chat").assertExists()
+        shot("qizhi-settings-clean")
+
+        // Settings -> memory -> back returns to qizhi-settings
+        ui.onNodeWithTag("qizhi-settings-memory").performClick()
+        waitTag("qizhi-memory-page")
+        ui.onNodeWithTag("qizhi-memory-back").performClick()
+        ui.waitUntil(10000) { vm.page == "qizhi-settings" }
+        ui.onNodeWithTag("qizhi-settings-model").performClick()
+        waitTag("qizhi-model-sheet")
+        ui.onNodeWithTag("qizhi-model-manage").performClick()
+        ui.waitUntil(10000) { vm.page == "models" }
+        ui.runOnIdle { vm.back() }
+        ui.waitUntil(10000) { vm.page == "qizhi-settings" }
     }
 
     @Test fun g_typingBubbleLightAndDarkScreenshotsSurviveThemeReconfiguration() {
