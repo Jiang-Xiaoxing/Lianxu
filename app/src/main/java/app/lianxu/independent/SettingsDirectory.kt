@@ -132,7 +132,9 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
  * 角色资料等页面在批准稿里保留尾箭头，用 chevron=true 打开。
  */
 @Composable internal fun DirectoryRow(icon:String,title:String,description:String="",tag:String,descriptionTag:String="",value:String="",
-    enabled:Boolean=true, versionBadge:String?=null, badgeColor:androidx.compose.ui.graphics.Color=ConfigSuccess, chevron:Boolean=false, onBounds:((androidx.compose.ui.geometry.Rect)->Unit)?=null, onClick:()->Unit) {
+    enabled:Boolean=true, versionBadge:String?=null, badgeColor:androidx.compose.ui.graphics.Color=ConfigSuccess,
+    valueColor:androidx.compose.ui.graphics.Color=SettingsMuted, valueTabular:Boolean=false,
+    chevron:Boolean=false, onBounds:((androidx.compose.ui.geometry.Rect)->Unit)?=null, onClick:()->Unit) {
     val hasDescription = description.isNotBlank()
     val summaryTag = if (descriptionTag.isEmpty()) Modifier else Modifier.testTag(descriptionTag)
     val boundsModifier = if (onBounds == null) Modifier else Modifier.onGloballyPositioned { onBounds(it.boundsInRoot()) }
@@ -146,7 +148,7 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
             Modifier.widthIn(max=140.dp).background(badgeColor.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=9.dp,vertical=3.dp),
             color=badgeColor,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
         if(value.isNotEmpty()) Text(value,Modifier.widthIn(max=150.dp).then(if (hasDescription) Modifier else summaryTag).padding(start=8.dp),
-            color=SettingsMuted,style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+            color=valueColor,style=if(valueTabular)MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings="tnum") else MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
         if (chevron) { Spacer(Modifier.width(10.dp)); Text("›",color=SettingsMuted,fontSize=19.sp) }
     }
 }

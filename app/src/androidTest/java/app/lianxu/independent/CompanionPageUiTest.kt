@@ -50,7 +50,7 @@ class CompanionPageUiTest {
         ui.onNodeWithTag("chat-role-detail").performClick()
         ui.onNodeWithTag("role-avatar").assertHasClickAction();assertTrue(ui.onAllNodesWithText("给她选张头像",substring=true).fetchSemanticsNodes().isEmpty())
         shot("0-profile-header")
-        ui.onNodeWithTag("role-companion-open").assertDoesNotExist()
+        ui.onNodeWithTag("role-companion-open").assertExists()
         shot("2-profile")
         ui.runOnIdle{vm().open("toolbox-contact")}
         ui.onNodeWithTag("toolbox-contact-seed-lin").performScrollTo().performClick()

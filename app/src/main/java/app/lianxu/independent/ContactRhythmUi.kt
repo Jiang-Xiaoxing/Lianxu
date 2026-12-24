@@ -118,7 +118,82 @@ private fun time(at:Long)=Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()
         Text("聊完沉默 2～4 小时自动唤醒；按每日上限与免打扰调节节奏",style=MaterialTheme.typography.bodySmall,color=Muted)
     }
 }
-private fun contactTone(kind:String)=when(kind){"followup"->ContactTone.Sage;"say"->ContactTone.Plum;else->ContactTone.Amber}
+internal fun contactTone(kind:String)=when(kind){"followup","wake"->ContactTone.Sage;"say"->ContactTone.Plum;else->ContactTone.Amber}
+
+internal data class NextContactSummary(
+    val enabled:Boolean,
+    val kind:String?=null,
+    val dueAt:Long=0L,
+    val queuedCount:Int=0,
+    val badgeLabel:String?=null,
+    val tone:ContactTone?=null,
+    val cardTime:String="",
+    val cardHint:String="",
+    val detailDescription:String="",
+    val detailValue:String="",
+){
+    val hasSchedule:Boolean get()=enabled&&dueAt>0L
+    companion object{
+        private val hmFormatter=DateTimeFormatter.ofPattern("HH:mm")
+        private val dateFormatter=DateTimeFormatter.ofPattern("MM/dd")
+        fun disabled()=NextContactSummary(enabled=false,detailDescription="她想你时会自己找你",detailValue="未开启")
+        fun from(
+            enabled:Boolean,
+            queued:List<CompanionOpportunity>,
+            wakeDue:Long,
+            nowMillis:Long,
+            zone:ZoneId=ZoneId.systemDefault(),
+        ):NextContactSummary{
+            if(!enabled)return disabled()
+            val items=queued.filter{it.kind!="wake"}
+            val earliest=items.minByOrNull{it.notBefore}
+            val wake=wakeDue.takeIf{it>0L}
+            val queuedCount=items.size
+            return when{
+                earliest!=null&&(wake==null||earliest.notBefore<=wake)->{
+                    val (badge,prefix)=when(earliest.kind){
+                        "say"->"必发" to "必发预约"
+                        "followup"->"追问" to "短时追问"
+                        else->"提醒" to "提醒预约"
+                    }
+                    val label=formatContactTime(earliest.notBefore,nowMillis,zone,sameDayTimeOnly=false)
+                    NextContactSummary(
+                        enabled=true,kind=earliest.kind,dueAt=earliest.notBefore,queuedCount=queuedCount,
+                        badgeLabel=badge,tone=contactTone(earliest.kind),
+                        cardTime=label,cardHint=earliest.reason.trim().ifBlank{"约好到点找你"},
+                        detailDescription=if(queuedCount>1)"${prefix}，共 ${queuedCount} 条待发" else prefix,
+                        detailValue=label,
+                    )
+                }
+                wake!=null->NextContactSummary(
+                    enabled=true,kind="wake",dueAt=wake,queuedCount=queuedCount,
+                    badgeLabel="自动唤醒",tone=contactTone("wake"),
+                    cardTime="约 "+formatContactTime(wake,nowMillis,zone,sameDayTimeOnly=false),
+                    cardHint="聊完沉默 2～4 小时后自然想起你",
+                    detailDescription="沉默自动唤醒",
+                    detailValue="约 "+formatContactTime(wake,nowMillis,zone,sameDayTimeOnly=true),
+                )
+                else->NextContactSummary(
+                    enabled=true,queuedCount=queuedCount,
+                    cardTime="等待下一次聊天",
+                    cardHint="聊完后会自动安排唤醒，或聊天里直接约时间",
+                    detailDescription="等待下一次聊天",
+                    detailValue="已开启",
+                )
+            }
+        }
+        internal fun formatContactTime(at:Long,nowMillis:Long,zone:ZoneId,sameDayTimeOnly:Boolean):String{
+            val today=Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+            val target=Instant.ofEpochMilli(at).atZone(zone)
+            val hm=target.format(hmFormatter)
+            return when(target.toLocalDate()){
+                today->if(sameDayTimeOnly)hm else "今天 $hm"
+                today.plusDays(1)->"明天 $hm"
+                else->"${target.format(dateFormatter)} $hm"
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun PendingContacts(vm:AppState,role:String){

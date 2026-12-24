@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -465,10 +466,23 @@ class MainActivity:ComponentActivity(){
                     }
                 }
             }
+            var contactSummary by remember(friend.id) { mutableStateOf(NextContactSummary.disabled()) }
+            LaunchedEffect(vm, friend.id, vm.processingRevision) {
+                val enabled = (vm.companion.contactPolicies()[friend.id] ?: "disabled") == "enabled"
+                val queued = if (enabled) vm.queuedContacts(friend.id) else emptyList()
+                val wake = if (enabled) vm.wakeDue(friend.id) else 0L
+                contactSummary = NextContactSummary.from(enabled, queued, wake, AppServices.companionClock(), ZoneId.systemDefault())
+            }
             DirectoryGroup {
                 DirectoryRow("edit","编辑角色设定","名字、角色设定与自定义提示词","role-prompts-open",chevron=true){vm.open("role-prompts",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("chat","聊天设置","允许发语音与绑定音色","role-voice-open",chevron=true){vm.open("role-voice",friend.id)}
+                DirectoryDivider()
+                DirectoryRow("bell","主动联系",contactSummary.detailDescription,"role-companion-open",
+                    value=contactSummary.detailValue,
+                    valueColor=if(contactSummary.enabled)ContactAccent else Muted,
+                    valueTabular=contactSummary.hasSchedule,
+                    chevron=true){vm.open("role-companion",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("heart","内心世界","心情日记与跨日学习","role-inner-world-open",chevron=true){vm.open("role-relationship",friend.id)}
                 DirectoryDivider()
