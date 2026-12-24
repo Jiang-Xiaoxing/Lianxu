@@ -134,7 +134,7 @@ class ChatToolActivityTest {
         val history=ChatToolJournal.result(start("agent_history_read","""{"anchor_message_id":"1"}"""),mapOf("success" to true,"messages" to emptyList<Any>()))
         assertEquals("没想起来",history.label())
         // 其它读工具的空读仍保留原来的解释小字，本次只改回想类。
-        assertEquals("没找到符合的内容",history.detail)
+        assertEquals("",history.detail)
         val relation=ChatToolJournal.result(start(RelationshipRecall.NAME),mapOf("status" to "ok","events" to emptyList<Any>()))
         assertEquals("没想起来",relation.label())
         // A page with rows stays a success even when more candidates remain.

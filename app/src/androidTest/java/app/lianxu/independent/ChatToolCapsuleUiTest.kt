@@ -17,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
@@ -71,6 +72,26 @@ class ChatToolCapsuleUiTest {
         ui.onNodeWithText("我记住了").assertDoesNotExist()
         ui.onNodeWithText("正在记住").assertDoesNotExist()
     }
+    @Test fun transitionBeforeBubblesUseIndependentAvatarsAndTwelveDpSpacing(){
+        val friend=Friend("synthetic","林澈","合成角色")
+        val items=listOf(
+            ChatToolActivity("before-1",1,"让我想一想","success",before="我先翻一下刚才的记录。",kind=ChatToolActivity.READ,tool="agent_recall_search",reasoningAt=1,reasoningKnown=true),
+            ChatToolActivity("before-2",1,"让我再想一想","success",before="然后把两条线索对在一起。",kind=ChatToolActivity.READ,tool="agent_history_search",reasoningAt=2,reasoningKnown=true),
+        )
+        ui.setContent{LianxuTheme(false){Box(Modifier.fillMaxWidth().padding(12.dp)){ChatToolBeforeBubbles(friend,280.dp,items,"test")}}}
+        val avatar1=ui.onNodeWithTag("tool-avatar-test-before-1",useUnmergedTree=true).getUnclippedBoundsInRoot()
+        val avatar2=ui.onNodeWithTag("tool-avatar-test-before-2",useUnmergedTree=true).getUnclippedBoundsInRoot()
+        val bubble1=ui.onNodeWithTag("tool-before-bubble-before-1",useUnmergedTree=true).getUnclippedBoundsInRoot()
+        val bubble2=ui.onNodeWithTag("tool-before-bubble-before-2",useUnmergedTree=true).getUnclippedBoundsInRoot()
+        ui.onNodeWithTag("tool-before-before-1").assertTextEquals("我先翻一下刚才的记录。")
+        ui.onNodeWithTag("tool-before-before-2").assertTextEquals("然后把两条线索对在一起。")
+        assertEquals(40f,(bubble1.left-avatar1.left).value,0.5f)
+        assertEquals(40f,(bubble2.left-avatar2.left).value,0.5f)
+        assertTrue("avatar1 width should be 32dp, was ${(avatar1.right-avatar1.left).value}", kotlin.math.abs((avatar1.right-avatar1.left).value-32f)<=1f)
+        assertEquals(12f,(bubble2.top-bubble1.bottom).value,0.5f)
+        assertEquals(1,ui.onAllNodesWithTag("tool-before-before-1").fetchSemanticsNodes().size)
+    }
+
     @Test fun actualCapsulesShowOrderedResultsInLightAndLargeDarkTheme(){
         val dark=mutableStateOf(false)
         val items=listOf(

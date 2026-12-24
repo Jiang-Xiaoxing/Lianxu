@@ -267,16 +267,17 @@ internal class AgentRecallToolHandler(
             val offset = if (message.id == anchor) textOffset else 0
             val shown = message.content.substring(offset).take(perMessage.coerceAtLeast(80))
             val next = offset + shown.length
-            buildMap<String, Any> {
-                put("message_id", message.id)
-                put("source_revision", stableDigest(message.content))
-                put("role", message.role)
-                put("timestamp", message.timestamp)
-                put("content", shown)
-                put("text_offset", offset)
-                put("truncated", next < message.content.length)
-                if (next < message.content.length) put("next_text_offset", next)
-            }
+            displayOrigins = displayOrigins + RecallContentOrigin("message", message.id, message.displayVersion, "full")
+            mapOf<String, Any>(
+                "message_id" to message.id,
+                "source_revision" to stableDigest(message.content),
+                "role" to message.role,
+                "timestamp" to message.timestamp,
+                "content" to shown,
+                "text_offset" to offset,
+                "truncated" to (next < message.content.length),
+                "next_text_offset" to next,
+            )
         }
         return success("anchor_message_id" to anchor, "messages" to messages)
     }

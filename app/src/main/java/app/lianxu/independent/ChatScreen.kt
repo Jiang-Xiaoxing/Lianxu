@@ -951,7 +951,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     } else ""
                                     val interleaved=placed.isNotEmpty()&&reasoning.isNotBlank()
                                     val outside=if(interleaved)activities.filterNot{it in placed} else activities
-                                    val visibleOutside=outside.filter{!it.belowReply() || it.before.isNotBlank()}
+                                    val visibleOutside=outside.filterNot{it.belowReply()}
+                                    val beforeItems=activities.distinctBy{it.id}.filter{it.before.isNotBlank()}
                                     val shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp)
                                     val bubbleHighlight=colors.primary.copy(alpha=if(single.id==quoteHighlight) .22f else if(single.id in cd.aHighlightIds)cd.aHighlightAlpha else 0f)
                                     val receipt=rememberReplyReceipt(voiceTurn?.toolActivities.orEmpty(),cd.aResearchMessages[single.id],cd.aAttached[single.id].orEmpty())
@@ -969,12 +970,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                         if(interleaved)ChatThinkingStream("message-${single.id}",reasoning,false,
                                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader)
                                                         else if(showReasoning)ChatReasoningPanel("message-${single.id}",reasoning,false,Modifier.widthIn(max=width))
-                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
-                                                        if(interleaved)ChatToolActivities(placed.filter{it.before.isNotBlank()},Modifier.widthIn(max=width),capsules=false,loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
+                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true,renderBefore=false)
                                                     }
                                                 }
                                             }
                                         }
+                                        ChatToolBeforeBubbles(friend,width,beforeItems,"message-${single.id}",Modifier.fillMaxWidth().padding(start = 36.dp, end = 6.dp, top = 4.dp, bottom = 8.dp))
                                         if(ordered!=null && voiceTurn!=null && ordered.size>1) {
                                             ordered.take(voiceGate?.revealedCount ?: ordered.size).forEachIndexed { index, part ->
                                                 val kind=when { part.sticker -> "sticker"; part.voice -> "voice"; else -> "text" }
@@ -1075,7 +1076,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                         } else ""
                                         val interleaved=placed.isNotEmpty()&&reasoning.isNotBlank()
                                         val outside=if(interleaved)activities.filterNot{it in placed} else activities
-                                        val visibleOutside=outside.filter{!it.belowReply() || it.before.isNotBlank()}
+                                        val visibleOutside=outside.filterNot{it.belowReply()}
+                                        val beforeItems=activities.distinctBy{it.id}.filter{it.before.isNotBlank()}
                                         val showReasoning=reasoning.isNotBlank()&&thinkingDisplay!=ThinkingDisplay.HIDDEN
                                         val showStreamTools=interleaved&&placed.any{it.state!=ChatToolActivity.SUPERSEDED}
                                         if(visibleOutside.isNotEmpty() || showReasoning || showStreamTools){
@@ -1085,12 +1087,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                         if(interleaved)ChatThinkingStream("message-${message.id}",reasoning,false,
                                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader)
                                                         else if(showReasoning)ChatReasoningPanel("message-${message.id}",reasoning,false,Modifier.widthIn(max=width))
-                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
-                                                        if(interleaved)ChatToolActivities(placed.filter{it.before.isNotBlank()},Modifier.widthIn(max=width),capsules=false,loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
+                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true,renderBefore=false)
                                                     }
                                                 }
                                             }
                                         }
+                                        ChatToolBeforeBubbles(friend,width,beforeItems,"message-${message.id}",Modifier.fillMaxWidth().padding(bottom = 8.dp))
                                     }
                                     if(ordered!=null && voiceTurn!=null) {
                                         Column(Modifier.fillMaxWidth().then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);recordBounds(Rect(p,it.size.toSize()))}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -1288,20 +1290,43 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         }}?.let{it to message.sticker}}.forEach{(turn,sticker)->
                             CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
                             if(turn.state==TurnState.PENDING && typing)ChatReplyDraft(cd.aPreview,turn,friend,Modifier.fillMaxWidth(),bubbleWidth=width,visible=if(cd.aPacedTurn==turn.id)cd.aPacedShownNow else 0,viewport=cd.aViewportNow,loadRecall=recallReader,entrance=cd.aEntrance,store=vm.processing.store,onShown={count,ordered->vm.replyShown(friend.id,turn.id,turn.attempt,count,ordered,cd.aPreview?.responseGen?:0)},reasoningProvider=remember(turn.id,turn.attempt,friend.id,vm){ { vm.chatPreview?.takeIf{it.turnId==turn.id&&it.attempt==turn.attempt}?.reasoning.orEmpty() } })
-                            else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
-                                Avatar(friend,32);Spacer(Modifier.width(8.dp))
-                                Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null){
-                                    ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
+                            else Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                if(turn.assistantMessageId==null){
                                     val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(turn.toolActivities)else emptyList()
                                     val hostedIds=hosted.mapTo(hashSetOf()){it.id}
                                     val hiddenResearch=if(turn.state==TurnState.PENDING)turn.toolActivities.filter{it.pendingResearchInlineHidden()}else emptyList()
                                     val hiddenIds=hiddenResearch.mapTo(hashSetOf()){it.id}
                                     val inline=turn.toolActivities.filter{it.id !in hostedIds && it.id !in hiddenIds}
-                                    val beforeOnly=(hosted+hiddenResearch).distinctBy{it.id}.filter{it.before.isNotBlank()}
-                                    ChatToolActivities(inline,loadRecall=recallReader)
-                                    ChatToolActivities(beforeOnly,capsules=false,loadRecall=recallReader)
+                                    val beforeItems=turn.toolActivities.distinctBy{it.id}.filter{it.before.isNotBlank()}
+                                    @Composable fun ThinkingBlock(mod:Modifier){
+                                        Column(mod,verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                            ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
+                                            ChatToolActivities(inline,loadRecall=recallReader,renderBefore=false)
+                                        }
+                                    }
+                                    if(beforeItems.isNotEmpty()){
+                                        ThinkingBlock(Modifier.fillMaxWidth().padding(start=40.dp))
+                                        ChatToolBeforeBubbles(friend,width,beforeItems,"turn-${turn.id}-${turn.attempt}",Modifier.fillMaxWidth())
+                                        Row(Modifier.fillMaxWidth().padding(start=40.dp),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
+                                            ChatTurnControls(vm,turn,sticker,guard.sendBlocked)
+                                        }
+                                    }else{
+                                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
+                                            Avatar(friend,32);Spacer(Modifier.width(8.dp))
+                                            Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                                ThinkingBlock(Modifier)
+                                                ChatTurnControls(vm,turn,sticker,guard.sendBlocked)
+                                            }
+                                        }
+                                    }
+                                }else{
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
+                                        Avatar(friend,32);Spacer(Modifier.width(8.dp))
+                                        Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                            ChatTurnControls(vm,turn,sticker,guard.sendBlocked)
+                                        }
+                                    }
                                 }
-                                ChatTurnControls(vm,turn,sticker,guard.sendBlocked)}
                             }
                             }
                         }

@@ -52,9 +52,12 @@ class HistoryDedupReceiptTest {
     }
     @Test fun laterResponsesAndUnrelatedToolsDoNotJoinThisHistoryGroup(){
         val first=ChatToolJournal.result(pending(),payload());val later=ChatToolJournal.result(pending(group="later-response"),payload())
-        val unrelated=listOf("agent_history_read",RelationshipRecall.NAME,"agent_memory_update").map{pending(it)}
-        val groups=recallReceiptGroups(listOf(first,later)+unrelated)
-        assertNotEquals(groups[first.id],groups[later.id]);assertEquals(setOf(first.id,later.id),groups.keys)
+        val historyRead=ChatToolJournal.result(pending("agent_history_read"),mapOf("success" to true,"messages" to listOf(mapOf("message_id" to "1","role" to "user","content" to "旧原话","source_revision" to stableDigest("旧原话"),"text_offset" to 0))))
+        val unrelated=listOf(RelationshipRecall.NAME,"agent_memory_update").map{pending(it)}
+        val groups=recallReceiptGroups(listOf(first,later,historyRead)+unrelated)
+        assertNotEquals(groups[first.id],groups[later.id])
+        assertEquals(groups[first.id],groups[historyRead.id])
+        assertEquals(setOf(first.id,later.id,historyRead.id),groups.keys)
         assertTrue(unrelated.all{it.recallGroup==null})
     }
     @Test fun oldUngroupedHistoryMissKeepsItsRecordedMeaningWithoutInventingAHit(){

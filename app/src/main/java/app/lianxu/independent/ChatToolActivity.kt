@@ -66,7 +66,7 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
         /** Marks an add/update write rejected with explicit field problems; hidden from the final receipt. */
         const val PARAM_ERROR_WRITE="param-error-write"
         /** 查聊天与查记忆的回想调用：同次响应合并，成功统一说“想起来了”。 */
-        val RECALL_TOOLS=setOf("agent_recall_search","agent_memory_read","agent_history_search")
+        val RECALL_TOOLS=setOf("agent_recall_search","agent_memory_read","agent_history_search","agent_history_read")
     }
 }
 /**

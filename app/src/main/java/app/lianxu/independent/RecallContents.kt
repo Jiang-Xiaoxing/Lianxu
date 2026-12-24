@@ -67,7 +67,8 @@ internal class RecallContentCapture(private val repo:ProcessingRepository,privat
         try {
             val duplicate=(output["visible_duplicates"] as? Number)?.toDouble()?.let{it>0}==true
             val unclipped=output["context_limited"]!=true&&output["budget_limited"]!=true&&output["page_blocked_by_capacity"]!=true&&output["recall_stopped"]!=true
-            val finalRows=output["results"] as? List<Map<String,Any>>?:emptyList()
+            @Suppress("UNCHECKED_CAST")
+            val finalRows=((output["results"]?:output["messages"]) as? List<Map<String,Any>> ?: emptyList())
             val covered=mutableSetOf<String>()
             val resolved:List<Map<String,Any>?> = finalRows.map{row->
                 if(row["in_reference"]==true&&row["truncated"]==true)null else if(row["in_reference"]==true){

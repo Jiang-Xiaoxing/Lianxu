@@ -25,6 +25,19 @@ class RecallRecoveryAndroidTest {
  private fun usage(t:ChatTurn)=store.readableDatabase.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf("memory-recall-usage:${t.id}")).use{if(it.moveToFirst())it.getString(0) else ""}
  private fun reads(r:TextChatRequest)=r.tools.any{toolNameOf(it) in CompanionRecallBudget.readNames}
 
+ @Test fun historyReadReceiptCapturesVerifiableContentRefsForRecallSheet()=runBlocking{
+  val original="garden 原话窗口需要被回想弹层打开";val s=source(original);val t=begin();var capture:ChatToolActivity?=null
+  val result=runtime(t).run(config,"synthetic-only",request(),client{r->
+   if(outputs(r).none{it.optString("success")=="true"})ask(call("read-original","agent_history_read",JSONObject().put("message_id",s.user.id.toString()).put("before",0).put("after",0).toString()))
+   else TextChatResult.Success("final")
+  },onToolActivity={capture=it})
+  assertTrue(result is TextChatResult.Success)
+  val shown=requireNotNull(capture)
+  assertEquals("agent_history_read",shown.tool);assertEquals("success",shown.state)
+  val refs=requireNotNull(shown.recallRefs);assertTrue(refs.isNotEmpty());assertNotNull(refs[0])
+  val parts=repo.recallContents("a",listOf(shown))
+  assertTrue(parts.any{it is RecallContentPart.Text&&it.value.contains("garden")})
+ }
  @Test fun retiredOriginalStaysSearchableWhenTheSummaryDidNotKeepTheFact():Unit=runBlocking {
   val original = "隔壁那只猫叫澄子，猫牌数字是5817。"
   val archived = source(original)
