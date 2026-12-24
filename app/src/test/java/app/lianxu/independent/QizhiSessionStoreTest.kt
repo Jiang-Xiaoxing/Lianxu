@@ -36,7 +36,7 @@ class QizhiSessionStoreTest {
                             key = 2,
                             text = "回复 Authorization: Bearer $secretBearer",
                             evidence = listOf(QizhiEvidenceEntry("evidence-title-SENTINEL", "evidence-detail-SENTINEL")),
-                            actions = listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_GUIDE),
+                            actions = listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_THINKING_DISPLAY),
                             usedPrivateTurns = true,
                         ),
                     ),
@@ -63,7 +63,7 @@ class QizhiSessionStoreTest {
                 assertFalse("unexpected field $key", assistantJson.has(key))
             }
             assertFalse(userJson.has("actions"))
-            assertEquals(listOf("open_models", "open_guide"), (0 until assistantJson.getJSONArray("actions").length()).map {
+            assertEquals(listOf("open_models", "open_thinking_display"), (0 until assistantJson.getJSONArray("actions").length()).map {
                 assistantJson.getJSONArray("actions").getString(it)
             })
 
@@ -79,7 +79,7 @@ class QizhiSessionStoreTest {
             assertTrue(assistant.text.contains("[已脱敏]"))
             assertFalse(assistant.text.contains(secretBearer))
             assertTrue(assistant.evidence.isEmpty())
-            assertEquals(listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_GUIDE), assistant.actions)
+            assertEquals(listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_THINKING_DISPLAY), assistant.actions)
             assertTrue(assistant.usedPrivateTurns)
             assertTrue(assistantJson.optBoolean("privateTurns", false))
             assertFalse(userJson.has("privateTurns"))
@@ -159,7 +159,7 @@ class QizhiSessionStoreTest {
             val longText = "密".repeat(4200)
             val messages = (1..10).map { index ->
                 if (index % 2 == 1) QizhiChatMessage.User(index.toLong(), "问题 SESSDATA=topsecret_$index $longText")
-                else QizhiChatMessage.Assistant(index.toLong(), "回答 $longText", actions = listOf(QizhiAction.OPEN_GUIDE))
+                else QizhiChatMessage.Assistant(index.toLong(), "回答 $longText", actions = listOf(QizhiAction.OPEN_THINKING_DISPLAY))
             }
             sessionStore.save(QizhiStoredSession("conv-big", 11, messages))
             val file = QizhiSessionStore.fileIn(root, "synthetic.db", "synthetic-ns")
@@ -178,7 +178,7 @@ class QizhiSessionStoreTest {
                 assertFalse(text.contains("topsecret_"))
             }
             assertEquals(QizhiSessionStore.MAX_TEXT_CHARS, (loaded.messages.last() as QizhiChatMessage.Assistant).text.length)
-            assertEquals(listOf(QizhiAction.OPEN_GUIDE), (loaded.messages.last() as QizhiChatMessage.Assistant).actions)
+            assertEquals(listOf(QizhiAction.OPEN_THINKING_DISPLAY), (loaded.messages.last() as QizhiChatMessage.Assistant).actions)
         } finally {
             root.deleteRecursively()
         }
@@ -234,6 +234,37 @@ class QizhiSessionStoreTest {
             assertFalse(file.exists())
             assertFalse(temporary.exists())
             assertNull(sessionStore.load())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun imageCountPersistsWithoutBytesAndLegacyGuideActionsAreFiltered() = runBlocking {
+        val root = tempRoot()
+        try {
+            val sessionStore = store(root) { "gen" }
+            sessionStore.save(QizhiStoredSession("conv-img", 3, listOf(
+                QizhiChatMessage.User(1, "", imageCount = 2),
+                QizhiChatMessage.Assistant(2, "看到截图了。", actions = listOf(QizhiAction.OPEN_MODELS, QizhiAction.OPEN_GUIDE, QizhiAction.COPY_SUMMARY)),
+            )))
+            val raw = QizhiSessionStore.fileIn(root, "synthetic.db", "synthetic-ns").readText(Charsets.UTF_8)
+            assertTrue("\"imageCount\":2" in raw)
+            assertFalse("file" in raw.lowercase() && "preview" in raw.lowercase())
+            assertFalse("open_guide" in raw);assertFalse("copy_summary" in raw)
+            val loaded = requireNotNull(sessionStore.load())
+            val user = loaded.messages[0] as QizhiChatMessage.User
+            assertEquals("", user.text);assertEquals(2, user.imageCount)
+            assertEquals(listOf(QizhiAction.OPEN_MODELS), (loaded.messages[1] as QizhiChatMessage.Assistant).actions)
+
+            val file = QizhiSessionStore.fileIn(root, "synthetic.db", "synthetic-ns")
+            file.writeText(
+                """{"version":1,"vaultGeneration":"gen","conversationId":"legacy","nextKey":4,"messages":[{"key":1,"role":"user","text":"","imageCount":1},{"key":2,"role":"user","text":""},{"key":3,"role":"assistant","text":"旧回复","actions":["open_guide","copy_summary","open_thinking_display"]}]}""",
+                Charsets.UTF_8,
+            )
+            val legacy = requireNotNull(sessionStore.load())
+            assertEquals(2, legacy.messages.size)
+            assertEquals(1, (legacy.messages[0] as QizhiChatMessage.User).imageCount)
+            assertEquals(listOf(QizhiAction.OPEN_THINKING_DISPLAY), (legacy.messages[1] as QizhiChatMessage.Assistant).actions)
         } finally {
             root.deleteRecursively()
         }

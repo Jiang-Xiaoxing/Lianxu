@@ -2,6 +2,9 @@ package app.lianxu.independent
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
@@ -52,6 +55,7 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
     var thinkingOpen by remember { mutableStateOf(false) }
     var guideOpen by remember { mutableStateOf(false) }
     var evidenceOpen by remember { mutableStateOf<QizhiChatMessage.Assistant?>(null) }
+    var imagePreview by remember { mutableStateOf<File?>(null) }
     val vaultVersion = models.vaultVersion
     val lifecycle = ComposeLocalLifecycleOwner.current.lifecycle
     val reducedMotion = rememberReducedMotion()
@@ -63,6 +67,25 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
     val liveVisible = session.liveVisible
     val liveExpanded = session.liveExpanded
     val liveCompleted = session.liveCompleted
+    val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) session.addImageUris(context, listOf(uri))
+    }
+    val pickTwo = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(2)) { uris ->
+        if (uris.isNotEmpty()) session.addImageUris(context, uris)
+    }
+    val pickThree = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris ->
+        if (uris.isNotEmpty()) session.addImageUris(context, uris)
+    }
+    fun pickImages() {
+        val remaining = MAX_QIZHI_IMAGES - session.pendingImages.size
+        val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        when {
+            remaining <= 0 -> Unit
+            remaining == 1 -> pickOne.launch(request)
+            remaining == 2 -> pickTwo.launch(request)
+            else -> pickThree.launch(request)
+        }
+    }
 
     LaunchedEffect(session) { session.ensureLoaded() }
     val liveClearance by animateDpAsState(
@@ -115,7 +138,7 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
     }
     fun send(raw: String) {
         val question = raw.trim()
-        if (question.isEmpty() || session.busy || report?.readiness != QizhiReadiness.READY) return
+        if ((question.isEmpty() && session.pendingImages.isEmpty()) || session.busy || report?.readiness != QizhiReadiness.READY) return
         session.send(question, style)
     }
     fun chooseStyle(next: QizhiStyle) {
@@ -171,7 +194,14 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         QizhiHomePanel(style = style, onGuide = { guideOpen = true })
                     }
-                    QizhiComposer(draft, { session.updateDraft(it) }, busy, { send(draft.text) }, { session.cancelInFlight() })
+                    QizhiComposer(
+                        draft, { session.updateDraft(it) }, busy, { send(draft.text) }, { session.cancelInFlight() },
+                        images = session.pendingImages, onPickImage = ::pickImages,
+                        onRemoveImage = { session.removePendingImage(it) },
+                        onPreviewImage = { file -> if (file.isFile) imagePreview = file },
+                        onPasteImages = { uris -> session.addImageUris(context, uris) },
+                        imageNotice = session.imageNotice, onDismissImageNotice = { session.dismissImageNotice() },
+                    )
                 }
                 else -> {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -181,6 +211,8 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
                             topClearance = liveClearance,
                             liveStage = session.liveStage,
                             reducedMotion = reducedMotion,
+                            imagePreviews = session.messageImages,
+                            onPreviewImage = { file -> if (file.isFile) imagePreview = file },
                         )
                         if (liveVisible && liveSteps.isNotEmpty()) {
                             QizhiLiveOverlay(
@@ -194,10 +226,18 @@ internal fun QizhiStewardScreen(vm: AppState, models: ModelConfigState = viewMod
                             )
                         }
                     }
-                    QizhiComposer(draft, { session.updateDraft(it) }, busy, { send(draft.text) }, { session.cancelInFlight() })
+                    QizhiComposer(
+                        draft, { session.updateDraft(it) }, busy, { send(draft.text) }, { session.cancelInFlight() },
+                        images = session.pendingImages, onPickImage = ::pickImages,
+                        onRemoveImage = { session.removePendingImage(it) },
+                        onPreviewImage = { file -> if (file.isFile) imagePreview = file },
+                        onPasteImages = { uris -> session.addImageUris(context, uris) },
+                        imageNotice = session.imageNotice, onDismissImageNotice = { session.dismissImageNotice() },
+                    )
                 }
             }
         }
+        imagePreview?.takeIf { it.isFile }?.let { file -> ChatSourceViewer(ImageSource(file)) { imagePreview = null } }
         if (guideOpen) {
             QizhiGuideSheet(copied = copied, onCopy = ::copySummary) { guideOpen = false }
         }

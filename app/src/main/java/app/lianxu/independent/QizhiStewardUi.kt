@@ -1,5 +1,7 @@
 package app.lianxu.independent
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -13,10 +15,15 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +49,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -95,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 
 @Composable
 internal fun QizhiAvatar(size: Dp, large: Boolean = false) {
@@ -377,6 +386,8 @@ internal fun QizhiChatList(
     topClearance: Dp = 0.dp,
     liveStage: QizhiLiveStage = QizhiLiveStage.THINKING,
     reducedMotion: Boolean = false,
+    imagePreviews: Map<Long, List<File>> = emptyMap(),
+    onPreviewImage: (File) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(messages.lastOrNull()?.key, busy, liveStage) {
@@ -391,7 +402,7 @@ internal fun QizhiChatList(
     ) {
         itemsIndexed(messages, key = { _, item -> item.key }) { _, message ->
             when (message) {
-                is QizhiChatMessage.User -> QizhiUserBubble(message)
+                is QizhiChatMessage.User -> QizhiUserBubble(message, imagePreviews[message.key].orEmpty(), onPreviewImage)
                 is QizhiChatMessage.Assistant -> QizhiAssistantBubble(message, onAction, onEvidence)
             }
         }
@@ -460,14 +471,52 @@ private fun QizhiTypingDots(reduced: Boolean) {
 }
 
 @Composable
-private fun QizhiUserBubble(message: QizhiChatMessage.User) {
+private fun QizhiUserBubble(message: QizhiChatMessage.User, previews: List<File> = emptyList(), onPreviewImage: (File) -> Unit = {}) {
     val dark = Paper.luminance() < .5f
     val beige = if (dark) Color(0xFF3B3128) else Color(0xFFF1E4D4)
+    val hasImages = message.imageCount > 0
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Box(
+        Column(
             Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
-                .background(beige).testTag("qizhi-user-bubble-${message.key}").padding(horizontal = 13.dp, vertical = 10.dp),
-        ) { Text(message.text, style = MaterialTheme.typography.bodyMedium, color = Ink) }
+                .background(beige).testTag("qizhi-user-bubble-${message.key}")
+                .padding(horizontal = if (hasImages) 8.dp else 13.dp, vertical = if (hasImages) 8.dp else 10.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (hasImages) {
+                val shown = previews.filter { it.isFile }.take(MAX_QIZHI_IMAGES)
+                if (shown.isNotEmpty()) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()).testTag("qizhi-user-images-${message.key}"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        shown.forEachIndexed { index, file ->
+                            Box(
+                                Modifier.size(if (shown.size == 1) 148.dp else 82.dp).clip(RoundedCornerShape(10.dp))
+                                    .clickable(role = Role.Button) { onPreviewImage(file) }
+                                    .testTag("qizhi-user-image-${message.key}-$index"),
+                            ) {
+                                ChatSourcePicture(ImageSource(file), Modifier.fillMaxSize(), "栖枝对话截图，点按放大", ContentScale.Crop)
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(10.dp)).background(Paper.copy(alpha = .55f))
+                            .testTag("qizhi-user-image-placeholder-${message.key}")
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text("▣", style = MaterialTheme.typography.labelMedium, color = Ink.copy(alpha = .72f))
+                        Text("截图 ×${message.imageCount}", style = MaterialTheme.typography.labelMedium, color = Ink.copy(alpha = .82f))
+                    }
+                }
+            }
+            if (message.text.isNotBlank()) {
+                Text(message.text, Modifier.padding(horizontal = if (hasImages) 5.dp else 0.dp), style = MaterialTheme.typography.bodyMedium, color = Ink)
+            }
+        }
     }
 }
 
@@ -489,12 +538,13 @@ private fun QizhiAssistantBubble(
             if (message.evidence.isNotEmpty()) {
                 QizhiReceiptChip(message) { onEvidence(message) }
             }
-            if (message.actions.isNotEmpty()) {
+            val visibleActions = message.actions.filter { it in QizhiAction.CHAT_NAV_ACTIONS }
+            if (visibleActions.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    message.actions.forEach { action ->
+                    visibleActions.forEach { action ->
                         QizhiActionChip(action) { onAction(action) }
                     }
                 }
@@ -771,6 +821,28 @@ private fun DrawScope.drawQizhiRipple(color: Color, phase: Float, center: Offset
     drawCircle(color, base, center)
 }
 
+private fun formatQizhiImageSize(bytes: Long): String = when {
+    bytes >= 1_000_000L -> String.format(java.util.Locale.ROOT, "%.1fM", bytes / 1_000_000.0)
+    bytes >= 1_000L -> "${bytes / 1_000L}K"
+    else -> "${bytes}B"
+}
+
+@Composable
+private fun QizhiImageIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(20.dp)) {
+        val stroke = 1.5.dp.toPx()
+        drawRoundRect(color = color, topLeft = Offset(size.width * .13f, size.height * .20f), size = Size(size.width * .74f, size.height * .62f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()), style = Stroke(stroke))
+        drawCircle(color, 1.6.dp.toPx(), Offset(size.width * .37f, size.height * .42f))
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(size.width * .20f, size.height * .73f);lineTo(size.width * .43f, size.height * .55f)
+            lineTo(size.width * .58f, size.height * .68f);lineTo(size.width * .70f, size.height * .56f);lineTo(size.width * .84f, size.height * .70f)
+        }
+        drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun QizhiComposer(
     draft: TextFieldValue,
@@ -778,53 +850,155 @@ internal fun QizhiComposer(
     busy: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    images: List<QizhiDraftImage> = emptyList(),
+    onPickImage: (() -> Unit)? = null,
+    onRemoveImage: (Int) -> Unit = {},
+    onPreviewImage: (File) -> Unit = {},
+    onPasteImages: ((List<Uri>) -> Unit)? = null,
+    imageNotice: String = "",
+    onDismissImageNotice: () -> Unit = {},
 ) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     val dark = Paper.luminance() < .5f
     val shape = RoundedCornerShape(24.dp)
     val interaction = remember { MutableInteractionSource() }
-    Row(
-        Modifier.fillMaxWidth().testTag("qizhi-composer").padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
+    val canAdd = !busy && images.size < MAX_QIZHI_IMAGES
+    val receiver = remember(onPasteImages) {
+        onPasteImages?.let { paste ->
+            object : ReceiveContentListener {
+                override fun onReceive(content: TransferableContent): TransferableContent? {
+                    val clip = content.clipEntry.clipData
+                    val uris = mutableListOf<Uri>()
+                    var hasText = false
+                    for (i in 0 until clip.itemCount) {
+                        val item = clip.getItemAt(i)
+                        (item.uri ?: item.intent?.data)?.let { uris += it }
+                        if (item.text?.toString()?.isNotBlank() == true || item.htmlText?.isNotBlank() == true) hasText = true
+                    }
+                    if (uris.isEmpty()) return content
+                    paste(uris)
+                    return if (hasText) content else null
+                }
+            }
+        }
+    }
+    val receiveModifier = if (receiver != null) Modifier.contentReceiver(receiver) else Modifier
+    Column(Modifier.fillMaxWidth()) {
+        if (imageNotice.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp).clip(RoundedCornerShape(50))
+                    .background(SelectedBackground).clickable(role = Role.Button, onClick = onDismissImageNotice)
+                    .testTag("qizhi-image-notice").padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(imageNotice, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = Ink)
+                Text("知道了", style = MaterialTheme.typography.labelSmall, color = Muted)
+            }
+        }
+        if (images.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp).testTag("qizhi-pending-images"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                images.forEachIndexed { index, image ->
+                    Box(Modifier.size(60.dp)) {
+                        Box(
+                            Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(Line.copy(alpha = .25f))
+                                .clickable(enabled = !busy, role = Role.Button) { onPreviewImage(image.file) }
+                                .testTag("qizhi-pending-image-$index"),
+                        ) {
+                            ChatSourcePicture(ImageSource(image.file), Modifier.fillMaxSize(), "待发送截图 ${index + 1}", ContentScale.Crop)
+                        }
+                        Box(
+                            Modifier.align(Alignment.BottomStart).padding(4.dp).clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = .58f)).padding(horizontal = 4.dp, vertical = 1.dp)
+                                .testTag("qizhi-pending-image-size-$index"),
+                        ) {
+                            Text(formatQizhiImageSize(image.sizeBytes), color = Color.White, fontSize = 9.sp, lineHeight = 10.sp, maxLines = 1)
+                        }
+                        Box(
+                            Modifier.align(Alignment.TopEnd).size(24.dp).clickable(enabled = !busy, role = Role.Button) { onRemoveImage(index) }
+                                .testTag("qizhi-pending-image-remove-$index").semantics { contentDescription = "移除待发送截图" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.size(17.dp).clip(CircleShape).background(Color.Black.copy(alpha = .58f)), contentAlignment = Alignment.Center) {
+                                Text("×", color = Color.White, fontSize = 12.sp, lineHeight = 12.sp)
+                            }
+                        }
+                    }
+                }
+                if (images.size < MAX_QIZHI_IMAGES) {
+                    val line = Muted.copy(alpha = .55f)
+                    Box(
+                        Modifier.size(60.dp).clip(RoundedCornerShape(10.dp)).background(Paper.copy(alpha = .6f))
+                            .clickable(enabled = canAdd, role = Role.Button) { onPickImage?.invoke() }
+                            .testTag("qizhi-pending-image-add"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawRoundRect(color = line, cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                                style = Stroke(1.1.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("＋", color = Muted, fontSize = 18.sp, lineHeight = 19.sp)
+                            Text("${images.size}/$MAX_QIZHI_IMAGES", color = Muted, fontSize = 10.sp, lineHeight = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
         Row(
-            Modifier.weight(1f).heightIn(min = 48.dp).shadow(
-                2.dp, shape,
-                ambientColor = Ink.copy(alpha = if (dark) .22f else .06f),
-                spotColor = Ink.copy(alpha = if (dark) .28f else .10f),
-            ).background(Paper, shape).border(1.dp, if (focused) Outline.copy(alpha = .55f) else Line, shape),
+            Modifier.fillMaxWidth().testTag("qizhi-composer").padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            BasicTextField(
-                draft, onDraftChange,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus)
-                    .onFocusChanged { focused = it.hasFocus }.testTag("qizhi-input")
-                    .semantics { contentDescription = "向栖枝提问" },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                maxLines = 4, singleLine = false, interactionSource = interaction,
-                cursorBrush = SolidColor(GreenText),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (!busy && draft.text.isNotBlank()) onSend() }),
-                decorationBox = { inner ->
-                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp, end = 4.dp, top = 11.dp, bottom = 11.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.text.isEmpty()) Text("问问栖枝…", style = MaterialTheme.typography.bodyLarge, color = Muted.copy(alpha = .58f), maxLines = 1)
-                        inner()
-                    }
-                },
-            )
-            QizhiSendFace(draft.text.isNotBlank(), busy, dark, onSend, onStop)
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).shadow(
+                    2.dp, shape,
+                    ambientColor = Ink.copy(alpha = if (dark) .22f else .06f),
+                    spotColor = Ink.copy(alpha = if (dark) .28f else .10f),
+                ).background(Paper, shape).border(1.dp, if (focused) Outline.copy(alpha = .55f) else Line, shape),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Box(
+                    Modifier.align(Alignment.CenterVertically).size(40.dp).clip(CircleShape)
+                        .background(if (canAdd) SelectedBackground else Color.Transparent)
+                        .clickable(enabled = canAdd, role = Role.Button) { onPickImage?.invoke() }
+                        .testTag("qizhi-pick-image").semantics { contentDescription = "添加截图" },
+                    contentAlignment = Alignment.Center,
+                ) { QizhiImageIcon(if (canAdd) Ink.copy(alpha = .78f) else Muted.copy(alpha = .38f)) }
+                BasicTextField(
+                    draft, onDraftChange,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus)
+                        .onFocusChanged { focused = it.hasFocus }.testTag("qizhi-input")
+                        .then(receiveModifier)
+                        .semantics { contentDescription = "向栖枝提问" },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                    maxLines = 4, singleLine = false, interactionSource = interaction,
+                    cursorBrush = SolidColor(GreenText),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (!busy && (draft.text.isNotBlank() || images.isNotEmpty())) onSend() }),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 4.dp, end = 4.dp, top = 11.dp, bottom = 11.dp), contentAlignment = Alignment.CenterStart) {
+                            if (draft.text.isEmpty()) Text(if (images.isEmpty()) "问问栖枝…" else "说说想问截图的什么…", style = MaterialTheme.typography.bodyLarge, color = Muted.copy(alpha = .58f), maxLines = 1)
+                            inner()
+                        }
+                    },
+                )
+                QizhiSendFace(draft.text.isNotBlank() || images.isNotEmpty(), busy, dark, onSend, onStop)
+            }
         }
     }
 }
 
 @Composable
-private fun QizhiSendFace(hasText: Boolean, busy: Boolean, dark: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+private fun QizhiSendFace(hasContent: Boolean, busy: Boolean, dark: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
     val reduced = (rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f) == 0f
     val weChat = if (dark) Color(0xFF19B865) else Color(0xFF07C160)
     val stopFace = if (dark) Color(0xFF573A38) else Color(0xFFF1D6D2)
     val stopIcon = if (dark) Color(0xFFE9B6B1) else Color(0xFF915753)
-    val enabled = if (busy) true else hasText
+    val enabled = if (busy) true else hasContent
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val faceScale by animateFloatAsState(

@@ -61,14 +61,16 @@ internal class QizhiSessionStore(
                 val key = item.optLong("key", 0L)
                 if (key <= 0L) continue
                 val text = limitChars(item.optString("text", ""), MAX_TEXT_CHARS)
-                if (text.isBlank()) continue
+                val imageCount = item.optInt("imageCount", 0).coerceIn(0, 3)
+                if (text.isBlank() && imageCount == 0) continue
                 when (item.optString("role", "")) {
-                    "user" -> messages += QizhiChatMessage.User(key, text)
+                    "user" -> messages += QizhiChatMessage.User(key, text, imageCount)
                     "assistant" -> {
+                        if (text.isBlank()) continue
                         val actions = ArrayList<QizhiAction>()
                         item.optJSONArray("actions")?.let { wires ->
                             for (position in 0 until minOf(wires.length(), 3)) {
-                                val action = QizhiAction.parse(wires.optString(position, "")) ?: continue
+                                val action = QizhiAction.parseChat(wires.optString(position, "")) ?: continue
                                 if (action !in actions) actions += action
                             }
                         }
@@ -114,19 +116,21 @@ internal class QizhiSessionStore(
                             role = "user",
                             text = limitChars(QizhiRedaction.sanitize(message.text), MAX_TEXT_CHARS),
                             actions = emptyList(),
+                            imageCount = message.imageCount.coerceIn(0, 3),
                         )
                         is QizhiChatMessage.Assistant -> StoredEntry(
                             key = message.key,
                             role = "assistant",
                             text = limitChars(QizhiRedaction.sanitize(message.text), MAX_TEXT_CHARS),
                             actions = message.actions.map { it.wire }
-                                .filter { wire -> QizhiAction.parse(wire) != null }
+                                .filter { wire -> QizhiAction.parseChat(wire) != null }
                                 .distinct()
                                 .take(3),
                             privateTurns = message.usedPrivateTurns,
                         )
                     }
                 }
+                .filterNot { it.role == "user" && it.text.isBlank() && it.imageCount == 0 }
             var bytes = encode(currentGeneration, session, entries)
             while (bytes.size > MAX_BYTES && entries.isNotEmpty()) {
                 // Drop oldest whole turns first so the surviving transcript stays paired.
@@ -146,6 +150,7 @@ internal class QizhiSessionStore(
         val text: String,
         val actions: List<String>,
         val privateTurns: Boolean = false,
+        val imageCount: Int = 0,
     )
 
     private fun encode(generation: String, session: QizhiStoredSession, entries: List<StoredEntry>): ByteArray {
@@ -163,6 +168,8 @@ internal class QizhiSessionStore(
             if (entry.role == "assistant") {
                 item.put("actions", JSONArray(entry.actions))
                 if (entry.privateTurns) item.put("privateTurns", true)
+            } else if (entry.imageCount > 0) {
+                item.put("imageCount", entry.imageCount)
             }
             array.put(item)
         }
