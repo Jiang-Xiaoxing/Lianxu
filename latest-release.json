@@ -1,11 +1,12 @@
 {
-  "versionCode": 220,
-  "versionName": "2.2.3",
+  "versionCode": 221,
+  "versionName": "2.2.4",
   "highlights": [
-    "聊天「工具」面板新增「下次联系」卡片：开启主动联系后一眼看清下次预约或自动唤醒时间与缘由，点卡片直达管理。",
-    "角色资料页新增「主动联系」入口行：直接展示开启状态与最近联系时间，点按直达节奏与预约管理。",
-    "主动联系页面支持原路返回：从聊天、角色资料页或扩展包进入，返回均准确回原位。"
+    "角色聊天与栖枝顶栏无框焕新：去掉左上角尖括号与米色胶囊，全应用统一最右无框「•••」进角色资料或栖枝设置。",
+    "新增「栖枝设置」内部页与纯大文本「长期记忆」：自由编辑最多 2000 字偏好，也支持聊天里让栖枝顺手记/忘。",
+    "新增「栖枝」专属可选模型（默认沿用聊天）：主聊天配坏时栖枝也能靠独立模型照常排错。",
+    "栖枝复用主聊天「＋」相册抽屉（含拍摄）与完整表情面板；新手黑色阴影引导升级为 4 步直达添加 API。"
   ],
   "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
-  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.2.3.apk"
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.2.4.apk"
 }
