@@ -46,7 +46,10 @@ internal object MemoryRecall {
     fun diagnostics(hits:List<Hit>)=hits.map{h->val p=h.points;mapOf("memoryId" to h.memory.id,"totalPoints" to p.total,"directPoints" to p.direct,"associationPoints" to p.association,"path" to h.path)}
     private val date=Regex("(?<!\\d)(\\d{4})[-年/](\\d{1,2})[-月/](\\d{1,2})日?")
     private fun dates(text:String)=date.findAll(text).map{m->m.groupValues.drop(1).map(String::toInt).joinToString("-")}.toSet()
-    internal val CHINESE_STOPWORDS = setOf("我们","这个","那个","就是","还是","什么","知道","感觉","可以","没有","一个","不是","然后","但是","因为","所以","有点","觉得","其实","真的","怎么","这样","那样","你们","他们","她们","这些","那些","那种","这种","而且","不过","或者","可能","已经","如果","那么","这么","也是","还有")
+    internal val CHINESE_STOPWORDS = setOf(
+        "我们","这个","那个","就是","还是","什么","知道","感觉","可以","没有","一个","不是","然后","但是","因为","所以","有点","觉得","其实","真的","怎么","这样","那样","你们","他们","她们","这些","那些","那种","这种","而且","不过","或者","可能","已经","如果","那么","这么","也是","还有",
+        "在哪","哪里","哪儿","在家","这里","那里","这边","那边","为什么","怎么了","怎么样","干嘛","干啥","什么样","自己","别人","大家","时候","一下","刚才","刚刚","之前","以前","现在","最近","东西","事情","地方","一直","非常","特别","比较","好像","似乎","突然","本来","原来","应该","不会","不要","不能","不用","反正","虽然","即使","只要","只有","不管","无论","大概","差不多","确实","居然","竟然","根本","完全","稍微"
+    )
     const val ASSOCIATION_SLOTS = 2
     // Android 8 的 ICU 和 JVM 都支持 sc=Han，保留基本区以外的汉字。
     private val wordPattern=Regex("[a-z0-9_]+|[\\p{sc=Han}]+")

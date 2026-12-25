@@ -148,7 +148,7 @@ class CompanionPromptTest {
     }
     @Test fun proactiveRecallGuidanceStaysPositiveAndOnlyShowsWithSearchTools(){
         val guidance=CompanionPrompt.REMEMBERING_GUIDANCE
-        for(phrase in listOf("具体的过往","由来","细节","换不同关键词","翻记忆","翻聊天记录","确认后再回应"))assertTrue("positive guidance should include '$phrase'",guidance.contains(phrase))
+        for(phrase in listOf("具体的过往","由来","细节","换关键词","翻记忆","查清脉络","记忆里没写细","当时原话","翻聊天记录","确认后再回应"))assertTrue("positive guidance should include '$phrase'",guidance.contains(phrase))
         for(negative in listOf("别编","不要编","不能编","瞎编","胡编","乱编","别瞎"))assertFalse("positive guidance must not include '$negative'",guidance.contains(negative))
         assertTrue(CompanionPrompt.REMEMBERING_EMPTY.contains("以前的事"))
         val ready=(CompanionPrompt.build(f,RolePrompts(),emptyList(),"聊聊以前") as PromptBuild.Ready).request
@@ -202,5 +202,10 @@ class CompanionPromptTest {
         assertTrue(polish.messages.first().content.contains("不补写空白字段"))
         @Suppress("UNCHECKED_CAST") val voiceDesc=(OrderedChatReply.definition["function"] as Map<String,Any>)["description"] as String
         assertTrue(voiceDesc.contains("自然口语化"))
+    }
+    @Test fun defaultExpressionUsesNaturalRelationAwareWording(){
+        assertTrue(CompanionPrompt.DEFAULT_EXPRESSION.contains("真实关系"))
+        assertTrue(CompanionPrompt.DEFAULT_EXPRESSION.contains("平时闲聊利落简短"))
+        assertFalse(CompanionPrompt.DEFAULT_EXPRESSION.contains("亲近的人过日子"))
     }
 }

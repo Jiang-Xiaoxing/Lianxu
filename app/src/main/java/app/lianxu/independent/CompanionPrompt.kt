@@ -41,14 +41,14 @@ object CompanionPrompt {
     /** One section in the final turn context; custom text replaces the default, never appends. */
     internal fun thinkingText(friend:Friend,prompts:RolePrompts,persona:UserPersona)=
         thinkingSection(expand(prompts.thinkingPrompt.ifBlank{DEFAULT_THINKING_BODY},friend,persona))
-    const val DEFAULT_EXPRESSION="像平时和亲近的人过日子一样，带着你自己的性子、口语习惯和情绪节奏跟{{user}}自然聊。"
+    const val DEFAULT_EXPRESSION="像真人在手机上聊天一样，顺着你们此刻的真实关系拿捏亲疏与称呼，带着你自己的性子、用词习惯和情绪起伏直接开口。平时闲聊利落简短，有兴致或聊深了再多说几句；顺着话头给真实反应，说完自然收住，想问再顺口问一句。"
     internal const val NO_MEMORY_TOOLS="本次未提供记忆工具，不能调用记忆回查或写入工具。"
     /** Template tone describes how a proactive message should sound; it is not reply guidance. */
     const val TONE_LABEL="当前性格语气"
     /** Reply rounds drop the tone reference; proactive paths keep it. */
     internal fun replyReferences(values:List<PromptReference>)=values.filterNot{it.label==TONE_LABEL}
     /** 仅在本轮提供翻记忆/翻聊天记录检索工具时保留的条件提示；保持纯正向引导。 */
-    internal const val RECALL_HINT="聊到具体的过往、由来或细节，而手头记忆里一时没看到时，先换不同关键词用翻记忆或翻聊天记录工具查一查，确认后再回应。"
+    internal const val RECALL_HINT="聊到具体的过往、由来或细节，而手头记忆里一时没看到时，优先换关键词用翻记忆工具查清脉络；记忆里没写细、需要核对当时原话再翻聊天记录，确认后再回应。"
     /** Shared memory wording without tool-specific history browsing hint (used by tool-less background calls). */
     internal const val REMEMBERING_BASE="""聊到你们之间的过去时，记得清楚的就顺着聊，记得模糊的就说个大概；一时没想起具体的事，就按你的性格顺着对方的话自然接。
 有相关回忆就融在聊天里自然带出来。
