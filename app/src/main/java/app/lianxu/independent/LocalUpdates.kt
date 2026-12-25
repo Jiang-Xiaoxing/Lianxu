@@ -7,6 +7,13 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(227,"2.3.5","恋叙 2.3.5",listOf(
+            "当前活跃角色记忆向量升级瘦身内存缓存：聊天与记忆检索优先复用常驻内存的归一化轻量向量并按记忆指纹自动增量同步，大幅缩短上千条记忆下的本地检索耗时；切角色、删改记忆、全库恢复或系统内存紧张时自动更新释放。",
+            "优化发送消息前的本地准备链路：保留全部人设变动、最新聊天快照与核心记忆上限校验，移除重复查库与冗余提示词试拼，并让向量联网查询与本地上下文读取并发执行，显著加快发出消息的速度。"
+        ),listOf(
+            "沿用既有 SQLite v28 结构，支持从 2.3.4 或更早正式版直接覆盖升级，无须卸载重装。",
+            "单角色内存向量缓存严格限制在 48 MiB 以内并采用软引用，超出容量的超大规模记忆库仍自动分页参与全部打分，不漏记、不撑爆内存；云端模型自身排队耗时取决于所选服务商。"
+        )),
         LocalReleaseNote(226,"2.3.4","恋叙 2.3.4",listOf(
             "修复角色历史表情包与语音备注偶尔被认成用户发送的问题：发往模型前为角色历史表情包与语音备注补上角色本名主语，兼容 OpenAI、Anthropic 与 Responses 三类协议，不再误归属说话人。",
             "栖枝对话升级实时流式思考与分气泡弹性弹入：同步全局「思考显示」设置，思考时实时展开、答完自动折回「思考内容 ›」；回复按自然节奏拆成多段独立气泡并沿用角色聊天同款弹性动画依次弹出，旧记录退出重进绝不重播。"
