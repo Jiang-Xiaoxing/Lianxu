@@ -7,6 +7,13 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(228,"2.3.6","恋叙 2.3.6",listOf(
+            "修复角色连续翻找记忆或聊天记录逼近上下文上限时直接报错中断的问题：空间快见底时自动温和叫停继续翻查并腾出工具空间，让角色直接依据已查到的内容自然回复。",
+            "优化失败或中断消息的回想展示：多条翻找记录统一收进 1 颗暖纸回执胶囊（点击复用暖玉珠串线抽屉查看），并自动过滤只读翻找中途被打断产生的「结果未确认」空条，告别竖排刷屏。"
+        ),listOf(
+            "沿用既有 SQLite v28 结构，支持从 2.3.5 或更早正式版直接覆盖升级，无须卸载重装。",
+            "仅只读回想的中途断尾记录在界面隐藏，写入记忆与联系安排的未确认状态及完整备份导出规则保持原样不变。"
+        )),
         LocalReleaseNote(227,"2.3.5","恋叙 2.3.5",listOf(
             "当前活跃角色记忆向量升级瘦身内存缓存：聊天与记忆检索优先复用常驻内存的归一化轻量向量并按记忆指纹自动增量同步，大幅缩短上千条记忆下的本地检索耗时；切角色、删改记忆、全库恢复或系统内存紧张时自动更新释放。",
             "优化发送消息前的本地准备链路：保留全部人设变动、最新聊天快照与核心记忆上限校验，移除重复查库与冗余提示词试拼，并让向量联网查询与本地上下文读取并发执行，显著加快发出消息的速度。"

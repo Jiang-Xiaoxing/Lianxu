@@ -161,6 +161,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val friend=vm.friends.find{it.id==vm.activeId}?:return
     var memoryBatch by remember(friend.id){mutableStateOf<String?>(null)}
     var receiptMessage by remember(friend.id){mutableStateOf<Long?>(null)}
+    var receiptTurn by remember(friend.id){mutableStateOf<String?>(null)}
     var selection by remember(friend.id){mutableStateOf<Set<ChatSelectionKey>?>(null)}
     val selecting=selection!=null
     val parameterCards=rememberParameterCards(vm,friend.id)
@@ -675,13 +676,20 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val recallReader:suspend(List<ChatToolActivity>)->List<RecallContentPart> = remember(vm,friend.id,vm.processingRevision){
         {items->vm.processing.recallContents(friend.id,items)}
     }
-    val selected=receiptMessage
-    val batches=standaloneBatches[memoryBatch]
-    if(selected!=null || memoryBatch!=null){
-        val details=rememberReplyReceipt(byAssistant[selected]?.toolActivities.orEmpty(),researchMessages[selected],batches ?: attached[selected].orEmpty())
-        if(details.hasDetails) ReplyReceiptSheet(details,recallReader,memoryReader,batchReader,ownerId=selected){receiptMessage=null;memoryBatch=null}
-        else LaunchedEffect(selected,batches){receiptMessage=null;memoryBatch=null}
-    }
+    ChatReceiptHost(
+        selected = receiptMessage,
+        memoryBatch = memoryBatch,
+        receiptTurn = receiptTurn,
+        byAssistant = byAssistant,
+        turns = turns,
+        researchMessages = researchMessages,
+        standaloneBatches = standaloneBatches,
+        attached = attached,
+        recallReader = recallReader,
+        memoryReader = memoryReader,
+        batchReader = batchReader,
+        onDismiss = { receiptMessage = null; memoryBatch = null; receiptTurn = null },
+    )
     // 本页会话里新落库的查资料回复逐条冒出来；页面打开时已有的历史回复直接完整显示。
     val researchOpenedAt=remember(friend.id){System.currentTimeMillis()}
     val researchShown=remember(friend.id){mutableStateMapOf<Long,Int>()}
@@ -939,7 +947,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         val label=if(row.created==0L){val date=LocalDate.ofEpochDay(row.day);if(date==LocalDate.now())"今天" else date.format(DateTimeFormatter.ofPattern("M月d日"))}else formatChatTimeDivider(row.created)
                         Text(label,Modifier.fillMaxWidth().padding(top=6.dp,bottom=2.dp).testTag("chat-time-${row.firstId}"),style=MaterialTheme.typography.labelSmall,color=Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                     }
-                    is ChatRow.Pill->MemorySummaryPill(row.value,cd.aStandaloneBatches.getValue(row.value.batchId)){memoryBatch=row.value.batchId}
+                    is ChatRow.Pill->MemorySummaryPill(row.value,cd.aStandaloneBatches.getValue(row.value.batchId)){memoryBatch=row.value.batchId;receiptMessage=null;receiptTurn=null}
                     is ChatRow.Group->{val group=row.value
                         val single=group.messages.singleOrNull()
                         val system=group.messages.singleOrNull()?.let{cd.aNotices[it.id]}
@@ -1055,7 +1063,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 Spacer(Modifier.width(70.dp))
                                                 Column(horizontalAlignment=Alignment.Start,verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                                     ReceiptChip(receipt,"reply-receipt-"+single.id,
-                                                        Modifier.padding(top=2.dp).widthIn(max=width).then(receiptBounds(single.id))){receiptMessage=single.id}
+                                                        Modifier.padding(top=2.dp).widthIn(max=width).then(receiptBounds(single.id))){receiptMessage=single.id;memoryBatch=null;receiptTurn=null}
                                                 }
                                             }
                                         }
@@ -1281,9 +1289,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                             Row(Modifier.fillMaxWidth().padding(start=40.dp),horizontalArrangement=Arrangement.Start){
                                                 if(paced) SoftReveal(researchReduced) {
                                                     ReceiptChip(receipt,"reply-receipt-"+message.id,
-                                                        Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
+                                                        Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id;memoryBatch=null;receiptTurn=null}
                                                 } else ReceiptChip(receipt,"reply-receipt-"+message.id,
-                                                    Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id}
+                                                    Modifier.padding(top=6.dp).widthIn(max=width).then(receiptBounds(message.id))){receiptMessage=message.id;memoryBatch=null;receiptTurn=null}
                                             }
                                         }
                                     }
@@ -1316,44 +1324,16 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         }}?.let{it to message.sticker}}.forEach{(turn,sticker)->
                             CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
                             if(turn.state==TurnState.PENDING && typing)ChatReplyDraft(cd.aPreview,turn,friend,Modifier.fillMaxWidth(),bubbleWidth=width,visible=if(cd.aPacedTurn==turn.id)cd.aPacedShownNow else 0,viewport=cd.aViewportNow,loadRecall=recallReader,entrance=cd.aEntrance,store=vm.processing.store,onShown={count,ordered->vm.replyShown(friend.id,turn.id,turn.attempt,count,ordered,cd.aPreview?.responseGen?:0)},reasoningProvider=remember(turn.id,turn.attempt,friend.id,vm){ { vm.chatPreview?.takeIf{it.turnId==turn.id&&it.attempt==turn.attempt}?.reasoning.orEmpty() } })
-                            else Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                if(turn.assistantMessageId==null){
-                                    val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(turn.toolActivities)else emptyList()
-                                    val hostedIds=hosted.mapTo(hashSetOf()){it.id}
-                                    val hiddenResearch=if(turn.state==TurnState.PENDING)turn.toolActivities.filter{it.pendingResearchInlineHidden()}else emptyList()
-                                    val hiddenIds=hiddenResearch.mapTo(hashSetOf()){it.id}
-                                    val inline=turn.toolActivities.filter{it.id !in hostedIds && it.id !in hiddenIds}
-                                    val beforeItems=turn.toolActivities.distinctBy{it.id}.filter{it.before.isNotBlank()}
-                                    @Composable fun ThinkingBlock(mod:Modifier){
-                                        Column(mod,verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                            ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
-                                            ChatToolActivities(inline,loadRecall=recallReader,renderBefore=false)
-                                        }
-                                    }
-                                    if(beforeItems.isNotEmpty()){
-                                        ThinkingBlock(Modifier.fillMaxWidth().padding(start=40.dp))
-                                        ChatToolBeforeBubbles(friend,width,beforeItems,"turn-${turn.id}-${turn.attempt}",Modifier.fillMaxWidth())
-                                        Row(Modifier.fillMaxWidth().padding(start=40.dp),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
-                                            ChatTurnControls(vm,turn,sticker,guard.sendBlocked)
-                                        }
-                                    }else{
-                                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
-                                            Avatar(friend,32);Spacer(Modifier.width(8.dp))
-                                            Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                                ThinkingBlock(Modifier)
-                                                ChatTurnControls(vm,turn,sticker,guard.sendBlocked)
-                                            }
-                                        }
-                                    }
-                                }else{
-                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
-                                        Avatar(friend,32);Spacer(Modifier.width(8.dp))
-                                        Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                            ChatTurnControls(vm,turn,sticker,guard.sendBlocked)
-                                        }
-                                    }
-                                }
-                            }
+                            else TurnFallbackContent(
+                                vm = vm,
+                                friend = friend,
+                                turn = turn,
+                                sticker = sticker,
+                                width = width,
+                                sendBlocked = guard.sendBlocked,
+                                recallReader = recallReader,
+                                onOpenTurnReceipt = { id -> receiptTurn = id; receiptMessage = null; memoryBatch = null },
+                            )
                             }
                         }
                         }
@@ -1757,6 +1737,132 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatReceiptHost(
+    selected: Long?,
+    memoryBatch: String?,
+    receiptTurn: String?,
+    byAssistant: Map<Long, ChatTurn>,
+    turns: List<ChatTurn>,
+    researchMessages: Map<Long, ResearchTask>,
+    standaloneBatches: Map<String, List<MemoryPill>>,
+    attached: Map<Long, List<MemoryPill>>,
+    recallReader: suspend (List<ChatToolActivity>) -> List<RecallContentPart>,
+    memoryReader: suspend (String) -> StoredMemory?,
+    batchReader: suspend (String) -> MemoryPillDetails,
+    onDismiss: () -> Unit,
+) {
+    if (receiptTurn != null) {
+        val turnActivities = remember(turns, receiptTurn) {
+            turns.firstOrNull { it.id == receiptTurn }?.toolActivities.orEmpty()
+        }
+        val details = rememberReplyReceipt(turnActivities, null, emptyList())
+        if (details.hasDetails) {
+            ReplyReceiptSheet(details, recallReader, memoryReader, batchReader, ownerId = receiptTurn, onDismiss = onDismiss)
+        } else {
+            LaunchedEffect(receiptTurn, turnActivities) { onDismiss() }
+        }
+    } else if (selected != null || memoryBatch != null) {
+        val batches = standaloneBatches[memoryBatch]
+        val details = rememberReplyReceipt(
+            byAssistant[selected]?.toolActivities.orEmpty(),
+            researchMessages[selected],
+            batches ?: attached[selected].orEmpty(),
+        )
+        if (details.hasDetails) {
+            ReplyReceiptSheet(details, recallReader, memoryReader, batchReader, ownerId = selected, onDismiss = onDismiss)
+        } else {
+            LaunchedEffect(selected, batches) { onDismiss() }
+        }
+    }
+}
+
+@Composable
+private fun TurnFallbackContent(
+    vm: AppState,
+    friend: Friend,
+    turn: ChatTurn,
+    sticker: StickerSnapshot?,
+    width: androidx.compose.ui.unit.Dp,
+    sendBlocked: Boolean,
+    recallReader: suspend (List<ChatToolActivity>) -> List<RecallContentPart>,
+    onOpenTurnReceipt: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (turn.assistantMessageId == null) {
+            val hosted = if (turn.state == TurnState.PENDING) topSlotToolActivities(turn.toolActivities) else emptyList()
+            val hostedIds = hosted.mapTo(hashSetOf()) { it.id }
+            val hiddenResearch = if (turn.state == TurnState.PENDING) turn.toolActivities.filter { it.pendingResearchInlineHidden() } else emptyList()
+            val hiddenIds = hiddenResearch.mapTo(hashSetOf()) { it.id }
+            val inline = turn.toolActivities.filter { it.id !in hostedIds && it.id !in hiddenIds }
+            val beforeItems = turn.toolActivities.distinctBy { it.id }.filter { it.before.isNotBlank() }
+            if (beforeItems.isNotEmpty()) {
+                if (turn.state != TurnState.PENDING) {
+                    FailedTurnThinkingBlock(turn, inline, recallReader, onOpenTurnReceipt, Modifier.fillMaxWidth().padding(start = 40.dp))
+                } else {
+                    Column(Modifier.fillMaxWidth().padding(start = 40.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChatReasoningPanel("${turn.id}-${turn.attempt}", turn.partialReasoning, false)
+                        ChatToolActivities(inline, loadRecall = recallReader, renderBefore = false)
+                    }
+                }
+                ChatToolBeforeBubbles(friend, width, beforeItems, "turn-${turn.id}-${turn.attempt}", Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth().padding(start = 40.dp), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
+                    ChatTurnControls(vm, turn, sticker, sendBlocked)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
+                    Avatar(friend, 32)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.widthIn(max = width), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (turn.state != TurnState.PENDING) {
+                            FailedTurnThinkingBlock(turn, inline, recallReader, onOpenTurnReceipt, Modifier)
+                        } else {
+                            ChatReasoningPanel("${turn.id}-${turn.attempt}", turn.partialReasoning, false)
+                            ChatToolActivities(inline, loadRecall = recallReader, renderBefore = false)
+                        }
+                        ChatTurnControls(vm, turn, sticker, sendBlocked)
+                    }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
+                Avatar(friend, 32)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.widthIn(max = width), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChatTurnControls(vm, turn, sticker, sendBlocked)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailedTurnThinkingBlock(
+    turn: ChatTurn,
+    inline: List<ChatToolActivity>,
+    recallReader: suspend (List<ChatToolActivity>) -> List<RecallContentPart>,
+    onOpenTurnReceipt: (String) -> Unit,
+    modifier: Modifier,
+) {
+    val turnReceipt = rememberReplyReceipt(inline, null, emptyList())
+    val residual = remember(inline) { inline.filterNot { it.belowReply() } }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChatReasoningPanel("${turn.id}-${turn.attempt}", turn.partialReasoning, false)
+        if (!turnReceipt.isEmpty) {
+            ReceiptChip(
+                receipt = turnReceipt,
+                tag = "turn-receipt-${turn.id}",
+                onClick = if (turnReceipt.hasDetails) {
+                    { onOpenTurnReceipt(turn.id) }
+                } else null,
+            )
+        }
+        if (residual.isNotEmpty()) {
+            ChatToolActivities(residual, loadRecall = recallReader, renderBefore = false)
         }
     }
 }

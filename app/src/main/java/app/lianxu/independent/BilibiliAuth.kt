@@ -211,7 +211,7 @@ internal open class BilibiliQrClient(
     val maxPolls: Int = 60,
 ) {
     private fun builder(url: HttpUrl): Request.Builder = Request.Builder().url(url).get()
-        .header("User-Agent", "Lianxu/2.3.5 (public read-only)")
+        .header("User-Agent", "Lianxu/2.3.6 (public read-only)")
         .header("Referer", "https://www.bilibili.com/")
 
     private suspend fun json(request: Request): JSONObject = wire.use(request, RequestSafety.ReadOnly) { response ->

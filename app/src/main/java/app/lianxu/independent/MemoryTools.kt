@@ -876,29 +876,36 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     (parallelStickerRetries>=PARALLEL_STICKER_RETRY_LIMIT&&name==SendSticker.NAME)
             }
             val preparedMessages=CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages
-            val maps=messageMaps(preparedMessages)
             val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
             if(continuationCost>=config.contextTokens-request.outputLimit)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
-            var prepared=try{budget.prepare(actor,maps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){
-                if(messages.any{it.worldBook}){
-                    messages.removeAll{it.worldBook}
-                    val retryMaps=messageMaps(CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages)
-                    try{budget.prepare(actor,retryMaps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}
-                } else return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            val budgetMax=config.contextTokens-continuationCost
+            var activeDefs=stepDefinitions
+            var prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
+            if(prepared==null&&messages.any{it.worldBook}){
+                messages.removeAll{it.worldBook}
+                prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
             }
-            val preparedTools=prepared.tools
-            val offered=if(preparedTools.any{toolNameOf(it)=="agent_memory_update"}&&preparedTools.none{toolNameOf(it) in ChatToolActivity.RECALL_TOOLS})
-                preparedTools.map{tool->if(toolNameOf(tool)=="agent_memory_update")writeDefinition(includeRecallHint=false) else tool}
-            else preparedTools
+            if(prepared==null&&step>0L&&hasRecallTool(activeDefs)){
+                stopRecallForCapacity()
+                activeDefs=withoutRecallTools(activeDefs)
+                prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
+            }
+            val readyPrepared=prepared?:return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            var offered=offeredFor(readyPrepared.tools)
             var outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
-            val availableWriteEvidence=writeEvidence.filter{(alias,proof)->ImmediateMemoryEvidence.visible(proof,outgoing.messages,alias=="S1")}
-            if(requestCost(outgoing,offered)>config.contextTokens){
-                if(messages.any{it.worldBook}){
-                    messages.removeAll{it.worldBook}
-                    outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
-                }
-                if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            if(requestCost(outgoing,offered)>config.contextTokens&&messages.any{it.worldBook}){
+                messages.removeAll{it.worldBook}
+                outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
             }
+            if(requestCost(outgoing,offered)>config.contextTokens&&step>0L&&hasRecallTool(offered)){
+                stopRecallForCapacity()
+                activeDefs=withoutRecallTools(activeDefs)
+                val shrunk=prepareOrNull(actor,request,activeDefs,budgetMax)?:return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+                offered=offeredFor(shrunk.tools)
+                outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+            }
+            if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            val availableWriteEvidence=writeEvidence.filter{(alias,proof)->ImmediateMemoryEvidence.visible(proof,outgoing.messages,alias=="S1")}
             // One batch span per model request so its reasoning, tool calls and reply can be tied
             // back to the same turn even when the tool loop runs several requests.
             val result=Diagnostics.span("model.batch",mapOf("turn" to turn.id,"attempt" to turn.attempt,"step" to step,"offered_tools" to offered.map(::toolNameOf))){send(outgoing,eligibility)}
@@ -925,6 +932,23 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             step++
         }
     }
+    private fun hasRecallTool(defs:List<Map<String,Any>>)=defs.any{
+        val n=toolNameOf(it);n in CompanionRecallBudget.readNames||n==RelationshipRecall.NAME
+    }
+    private fun withoutRecallTools(defs:List<Map<String,Any>>)=defs.filterNot{
+        val n=toolNameOf(it);n in CompanionRecallBudget.readNames||n==RelationshipRecall.NAME
+    }
+    private fun offeredFor(preparedTools:List<Map<String,Any>>)=
+        if(preparedTools.any{toolNameOf(it)=="agent_memory_update"}&&preparedTools.none{toolNameOf(it) in ChatToolActivity.RECALL_TOOLS})
+            preparedTools.map{tool->if(toolNameOf(tool)=="agent_memory_update")writeDefinition(includeRecallHint=false) else tool}
+        else preparedTools
+    private fun stopRecallForCapacity(){
+        progress.accept(mapOf("success" to true,"recall_stopped" to true,"reason" to "context_full"))
+        Diagnostics.event("recall.stopped",mapOf("reason" to "context_full","turn" to turn.id,"step" to step))
+    }
+    private suspend fun prepareOrNull(actor:String,request:TextChatRequest,defs:List<Map<String,Any>>,budgetMax:Int):CompanionRecallRequest? =
+        try{budget.prepare(actor,messageMaps(CompanionPrompt.forSend(request.copy(messages=messages.toList()),defs).messages),defs,budgetMax,request.outputLimit)}
+        catch(_:RecallContextCapacity){null}
     private sealed interface RawToolResult {
         data class Output(val internal:Map<String,Any>,val outbound:Map<String,Any> = internal,val recallRows:List<Map<String,Any>>?=null,val recallOrigins:List<RecallContentOrigin> = emptyList()):RawToolResult
         data object ContextCapacity:RawToolResult
@@ -1013,7 +1037,15 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:RecallContextCapacity){
-            if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full") else return RawToolResult.ContextCapacity
+            if(call.name==RelationshipRecall.NAME)mapOf("status" to "context_full")
+            else if(call.name in ChatToolActivity.RECALL_TOOLS)mapOf(
+                "success" to true,
+                "recall_stopped" to true,
+                "reason" to "context_full",
+                "status" to "stopped",
+                "note" to "上下文空间已接近上限，请直接依据已经查到的内容自然回复，不要再继续查找。",
+            )
+            else return RawToolResult.ContextCapacity
         }catch(e:Exception){
             ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,available,turn.userMessageId)
         }
