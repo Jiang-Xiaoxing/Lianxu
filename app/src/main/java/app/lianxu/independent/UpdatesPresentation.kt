@@ -20,6 +20,11 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        225L->listOf(
+            "回复底部记忆抽屉焕新：暖细横线页签带计数，想起的回忆改用无框连续竖向暖细线串珠。",
+            "记忆变动页收束为统一暖纸卡，新增赭红「已删除记忆」标签与被删原文，苔绿「已更新旧记忆」更柔和。",
+            "消除同轮刚撤回记忆残留「内容已删除」空框；已删原文仅本地查看，备份与删聊天/遗忘自动擦净。"
+        )
         224L->listOf(
             "向量读取自动零点击离线认领旧戳：升级后打开向量页、星图或聊天不再误显 0 条。",
             "修复角色资料简介「展开全文 / 收起」高度卡死在 3 行的问题，恢复平滑幕布展开与上滑收起。"
@@ -199,6 +204,11 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        225L->listOf(
+            "回复底部记忆抽屉全新排版：顶部换用恋叙原生暖细横线页签并带精简计数，想起的回忆改用无框连续竖向暖细线与空心暖玉珠串起，长文紧贴轻字「展开全文 / 收起」折角，彻底告别杂乱碎框。",
+            "记忆变动页收束为一张统一暖纸卡，并新增柔和赭红「已删除记忆」标签与被删原文展示，同轮已更新旧记忆同步换用柔和苔绿标签，删改了哪条一目了然。",
+            "彻底消除同轮刚撤回的记忆在「想起的回忆」里残留「内容已删除」空框的问题（非同轮后续手动删除照旧诚实提示）；已删记忆原文仅作本地查看，导出备份或删除聊天与遗忘来源时会自动擦净，不留隐私残留。"
+        )
         224L->listOf(
             "向量读取自动零点击离线认领旧戳：从老版本覆盖升到 2.3.1 后若未改动向量配置，打开「向量」页、记忆星图或聊天检索时会自动离线认领完全匹配的既有向量，不再误显 0 条（星图构建期间保持静默认领不中断加载）。",
             "修复角色资料页简介「展开全文 / 收起」点击后高度卡死在 3 行的问题：展开期间改为无界测量全文并保持平滑幕布上下滑动，点击「展开全文」可完整展开、再点「收起」流畅回落。"

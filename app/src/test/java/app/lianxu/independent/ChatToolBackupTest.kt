@@ -91,4 +91,27 @@ class ChatToolBackupTest {
         assertEquals("new-a",out[0]["memoryId"].asString);assertFalse(out[1].has("memoryId"));assertFalse(out[2].has("memoryId"))
         assertEquals(listOf("a","b","c"),out.map{it["id"].asString});assertEquals("op-a",out[0]["operation"].asString)
     }
+    @Test fun retractedDetailIsClearedInBackupAndRetractedOnlyRecallPassesValidation(){
+        val retracted=ChatToolActivity(
+            "ret",1,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="绝不该进备份的已删记忆正文",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d-ret",retracts=true,
+        )
+        val recall=ChatToolActivity(
+            "rec",1,"让我想一想","success",before="先想一下",
+            kind=ChatToolActivity.READ,tool="agent_recall_search",operation=ChatToolActivity.RETRACTED_ONLY_RECALL,recallRefs=null,
+        )
+        val raw=json(retracted,recall)
+        val out=ChatToolJournal.forBackup(raw,emptySet())
+        assertFalse("backup must scrub deleted-memory detail",out.contains("绝不该进备份"))
+        ChatToolJournal.validateBackup(out,emptySet())
+        val remapped=ChatToolJournal.remapBackup(out,emptyMap())
+        ChatToolJournal.validateBackup(remapped,emptySet())
+        val rows=ChatToolJournal.rows(remapped)
+        assertEquals("",rows[0].detail)
+        assertEquals(ChatToolActivity.RETRACTED,rows[0].state)
+        assertEquals(ChatToolActivity.RETRACTED_ONLY_RECALL,rows[1].operation)
+        assertEquals("先想一下",rows[1].before)
+        val receipt=ReplyReceipt(emptyList(),listOf(rows[0]),emptyList(),emptyList())
+        assertTrue("retracted receipt with blank detail must still open sheet",receipt.hasDetails)
+    }
 }

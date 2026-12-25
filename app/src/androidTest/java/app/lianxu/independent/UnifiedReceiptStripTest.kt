@@ -38,19 +38,16 @@ class UnifiedReceiptStripTest {
         chip.assertIsDisplayed()
         val before=ui.onNodeWithTag("next").getUnclippedBoundsInRoot()
         chip.performClick()
-        // 三类都有时顶部显示页签，默认先看成功写入；其余内容只在切换后渲染。
-        ui.onNodeWithTag("receipt-tab-write").assertIsDisplayed()
-        ui.onNodeWithTag("receipt-tab-recall").assertIsDisplayed()
-        ui.onNodeWithTag("receipt-tab-source").assertIsDisplayed()
-        ui.onNodeWithText("刚记下的事（1）").assertIsDisplayed()
+        // 三类都有时顶部显示暖细横线页签（自带精简计数，不再重复渲染同义 SectionLabel），默认先看成功写入。
+        ui.onNodeWithTag("receipt-tab-write").assertIsDisplayed().assertTextContains("刚记下").assertTextContains("1")
+        ui.onNodeWithTag("receipt-tab-recall").assertIsDisplayed().assertTextContains("想起的回忆").assertTextContains("1")
+        ui.onNodeWithTag("receipt-tab-source").assertIsDisplayed().assertTextContains("参考来源").assertTextContains("2")
+        ui.onNodeWithText("刚记下的事（1）").assertDoesNotExist()
         ui.onNodeWithText("想起的回忆（1）").assertDoesNotExist()
         ui.onNodeWithText("参考来源（2）").assertDoesNotExist()
         ui.onNodeWithTag("receipt-tab-recall").performClick()
-        ui.onNodeWithText("想起的回忆（1）").assertIsDisplayed()
         ui.onNodeWithText("内容已删除").assertIsDisplayed()
-        ui.onNodeWithText("刚记下的事（1）").assertDoesNotExist()
         ui.onNodeWithTag("receipt-tab-source").performClick()
-        ui.onNodeWithText("参考来源（2）").assertIsDisplayed()
         ui.onNodeWithText("example.invalid ↗").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("notice.invalid ↗").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("内容已删除").assertDoesNotExist()
@@ -152,13 +149,11 @@ class UnifiedReceiptStripTest {
         }}
         // a writes-only tab remains if switch to recall in reply A
         ui.onNodeWithTag("receipt-tab-recall").performClick()
-        ui.onNodeWithText("想起的回忆（1）").assertIsDisplayed()
         ui.onNodeWithText("合成回忆正文").assertIsDisplayed()
         ui.runOnIdle{owner.value="reply-b"}
         // switching reply restores default WRITE priority and drops the old tab's content
-        ui.onNodeWithText("刚记下的事（1）").assertIsDisplayed()
+        ui.onNodeWithTag("receipt-tab-write").assertIsDisplayed()
         ui.onNodeWithText("合成回忆正文").assertDoesNotExist()
-        ui.onNodeWithText("想起的回忆（1）").assertDoesNotExist()
     }
 
     @Test fun recoveredWriteFailureIsHiddenFromDisplayedReceipt() {

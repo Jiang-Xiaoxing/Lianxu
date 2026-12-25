@@ -1117,6 +1117,9 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val resolved=mutableMapOf<String,ProcessingRepository.Candidate>()
         /** 这次回复里真正撤掉的暂存：它们按“已撤回”结算，既不算新写入，也不再指向旧记录。 */
         val retracted=mutableSetOf<String>()
+        val retractedTexts=mutableMapOf<String,String>()
+        val retractedMemoryIds=mutableSetOf<String>()
+        val retractedSources=mutableMapOf<String,List<Long>>()
         val committedWritten=mutableListOf<String>()
         val validSources=validWriteEvidence(db)
         for(i in 0 until stages.length()){
@@ -1157,9 +1160,17 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 if(kind=="retract"){
                     // 真正撤回只删除记忆行，原聊天保留；同批指向这一行的回执一并改成已撤回。
                     if(old!=null){
+                        val sourceIds=old.evidence.filter{it.source.characterId==turn.friendId}.map{it.source.turnId}.distinct()
                         repo.deleteMemory(db,old)
+                        retractedMemoryIds.add(old.id)
+                        val display=MemoryDates.display(old.text,old.eventDate).trim().take(460)
+                        retractedTexts[digest]=display
+                        if(sourceIds.isNotEmpty())retractedSources[digest]=sourceIds
                         committedWritten.removeAll{it==old.id}
-                        linked.filterValues{it==old.id}.keys.toList().forEach{linked.remove(it);retracted.add(it)}
+                        linked.filterValues{it==old.id}.keys.toList().forEach{
+                            linked.remove(it);retracted.add(it);retractedTexts[it]=display
+                            if(sourceIds.isNotEmpty())retractedSources[it]=sourceIds
+                        }
                     }
                     retracted.add(digest)
                 }else{
@@ -1175,7 +1186,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
         db.delete("preferences","key=?",arrayOf(stageKey))
         // The receipt may only offer the row this transaction really wrote.
-        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted,recoveredWrites)
+        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted,recoveredWrites,retractedTexts,retractedMemoryIds)
+        if(retractedSources.isNotEmpty())ChatToolJournal.recordRetractedSources(db,turn.friendId,turn.id,turn.attempt,retractedSources)
         if(committedWritten.isNotEmpty())MemoryReferenceHistory.appendWritten(db,turn.friendId,turn.userMessageId,committedWritten)
         return true
     }
