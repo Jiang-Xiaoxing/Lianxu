@@ -168,8 +168,8 @@ internal fun replyReceiptAppointments(finished:List<ChatToolActivity>):List<Chat
 @Composable internal fun rememberReplyReceipt(activities:List<ChatToolActivity>,research:ResearchTask?,batches:List<MemoryPill>) =
     remember(activities,research,batches) {
         val finished = activities.filter { it.belowReply() }
-        val recalls=finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS && it.operation!=ChatToolActivity.RETRACTED_ONLY_RECALL }
-        val relations=finished.filter { it.tool==RelationshipRecall.NAME }
+        val recalls=finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS && it.operation!=ChatToolActivity.RETRACTED_ONLY_RECALL && it.state!="unknown" }
+        val relations=finished.filter { it.tool==RelationshipRecall.NAME && it.state!="unknown" }
         val writes=replyReceiptWrites(finished)
         val appointments=replyReceiptAppointments(finished)
         val sources=if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList()
