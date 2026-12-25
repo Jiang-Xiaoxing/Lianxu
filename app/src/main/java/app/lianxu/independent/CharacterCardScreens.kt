@@ -3,25 +3,45 @@ package app.lianxu.independent
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -30,6 +50,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,7 +104,11 @@ import kotlinx.coroutines.withContext
     var definition by remember(parsed) { mutableStateOf(parsed.characterDefinition) }
     var relationship by remember(parsed) { mutableStateOf(parsed.initialRelationship) }
     var opening by remember(parsed) { mutableStateOf(parsed.opening) }
-    var cardStyle by remember(parsed) { mutableStateOf(parsed.cardSystemPrompt.isNotBlank() || parsed.cardPostHistory.isNotBlank()) }
+    val styleDraftKey = remember(parsed) {
+        listOf(parsed.name, parsed.characterDefinition, parsed.cardSystemPrompt, parsed.cardPostHistory, parsed.cardMesExample)
+            .joinToString("\u0000").hashCode()
+    }
+    var cardStyle by rememberSaveable(styleDraftKey) { mutableStateOf(parsed.cardSystemPrompt.isNotBlank() || parsed.cardPostHistory.isNotBlank()) }
     var checkedEntries by remember(parsed) {
         mutableStateOf(parsed.book?.entries?.filter { it.enabled }?.map { it.id }?.toSet() ?: emptySet())
     }
@@ -135,7 +160,13 @@ import kotlinx.coroutines.withContext
                 }
             }
 
-            CardStyleToggle(cardStyle) { cardStyle = it }
+            CardStyleDiffCard(
+                cardMode = cardStyle,
+                cardSystemPrompt = parsed.cardSystemPrompt,
+                cardMesExample = parsed.cardMesExample,
+                cardPostHistory = parsed.cardPostHistory,
+                onChange = { cardStyle = it },
+            )
 
             if (hasOverflow) {
                 Surface(shape = RoundedCornerShape(14.dp), color = ContactTone.Amber.fill, border = BorderStroke(.5.dp, ContactTone.Amber.ink.copy(alpha = .25f))) {
@@ -234,24 +265,240 @@ import kotlinx.coroutines.withContext
     }
 }
 
-@Composable private fun CardStyleToggle(cardMode: Boolean, onChange: (Boolean) -> Unit) {
-    val dark = Paper.luminance() < 0.5f
-    val trackBg = if (dark) Color(0xFF2B2621) else Color(0xFFECE5DA)
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(trackBg).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+private data class CardDiffRow(
+    val key: String,
+    val tag: String,
+    val title: String,
+    val body: String,
+    val active: Boolean,
+    val showCount: Boolean,
+)
+
+@Composable internal fun CardStyleDiffCard(
+    cardMode: Boolean,
+    cardSystemPrompt: String,
+    cardMesExample: String,
+    cardPostHistory: String,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cardKeys = remember(cardSystemPrompt, cardMesExample, cardPostHistory) {
+        buildList {
+            if (cardSystemPrompt.isNotBlank()) add("system")
+            if (cardMesExample.isNotBlank()) add("example")
+            if (cardPostHistory.isNotBlank()) add("post")
+        }
+    }
+    val openMap = remember(cardKeys) {
+        mutableStateMapOf<String, Boolean>().apply {
+            if (cardMode) {
+                cardKeys.firstOrNull()?.let { put(it, true) }
+            } else {
+                put("daily", true)
+            }
+        }
+    }
+    val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+    val switchMode: (Boolean) -> Unit = { isCard ->
+        if (isCard) {
+            openMap["daily"] = false
+            if (cardKeys.none { openMap[it] == true }) {
+                cardKeys.firstOrNull()?.let { openMap[it] = true }
+            }
+        } else {
+            openMap["daily"] = true
+            cardKeys.forEach { openMap[it] = false }
+        }
+        onChange(isCard)
+    }
+    val dailyRow = CardDiffRow(
+        key = "daily",
+        tag = "card-diff-row-daily",
+        title = "恋叙默认表达",
+        body = CompanionPrompt.DEFAULT_EXPRESSION,
+        active = !cardMode,
+        showCount = false,
+    )
+    val cardRows = buildList {
+        if (cardSystemPrompt.isNotBlank()) add(CardDiffRow("system", "card-diff-row-system", "原卡系统引导", cardSystemPrompt, cardMode, true))
+        if (cardMesExample.isNotBlank()) add(CardDiffRow("example", "card-diff-row-example", "原卡对话示例", cardMesExample, cardMode, true))
+        if (cardPostHistory.isNotBlank()) add(CardDiffRow("post", "card-diff-row-post", "原卡风格补充", cardPostHistory, cardMode, true))
+    }
+    val rows = if (cardMode) cardRows + dailyRow else listOf(dailyRow) + cardRows
+
+    Surface(
+        modifier = modifier.fillMaxWidth().testTag("card-style-diff"),
+        shape = RoundedCornerShape(18.dp),
+        color = Paper,
+        border = BorderStroke(0.5.dp, Line),
     ) {
-        listOf(false to "恋叙日常风", true to "原卡风格").forEach { (isCard, label) ->
-            val active = cardMode == isCard
+        Column(Modifier.fillMaxWidth()) {
+            CardStyleTabs(cardMode = cardMode, reduced = reduced, onSelect = switchMode)
+            Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            Modifier.padding(horizontal = 14.dp),
+                            thickness = 0.5.dp,
+                            color = Line.copy(alpha = 0.75f),
+                        )
+                    }
+                    CardDiffRowItem(
+                        row = row,
+                        expanded = openMap[row.key] == true,
+                        reduced = reduced,
+                        onToggle = { openMap[row.key] = !(openMap[row.key] == true) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun CardStyleTabs(
+    cardMode: Boolean,
+    reduced: Boolean,
+    onSelect: (Boolean) -> Unit,
+) {
+    val lineColor = Line
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().drawBehind {
+            drawLine(lineColor, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = 0.5.dp.toPx())
+        },
+    ) {
+        val indicatorWidth = 32.dp
+        val targetX = if (cardMode) maxWidth * 0.75f - indicatorWidth / 2 else maxWidth * 0.25f - indicatorWidth / 2
+        val indicatorX by animateDpAsState(
+            targetValue = targetX,
+            animationSpec = if (reduced) snap() else tween(220, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)),
+            label = "风格页签指示线",
+        )
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            listOf(false to "恋叙日常风", true to "原卡风格").forEach { (isCard, label) ->
+                val active = cardMode == isCard
+                Box(
+                    Modifier.weight(1f).heightIn(min = 44.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                        ) { onSelect(isCard) }
+                        .semantics { selected = active }
+                        .testTag(if (isCard) "card-style-card" else "card-style-daily"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) Ink else Muted,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier.align(Alignment.BottomStart)
+                .offset(x = indicatorX)
+                .size(indicatorWidth, 2.dp)
+                .background(ContactAccent, RoundedCornerShape(2.dp)),
+        )
+    }
+}
+
+@Composable private fun CardDiffRowItem(
+    row: CardDiffRow,
+    expanded: Boolean,
+    reduced: Boolean,
+    onToggle: () -> Unit,
+) {
+    val activeInk = ContactTone.Sage.ink
+    val mutedInk = Muted.copy(alpha = 0.65f)
+    val lineColor = Line
+    val chevronColor = Muted.copy(alpha = 0.7f)
+    val chevAngle by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reduced) snap() else tween(180),
+        label = "对比行箭头",
+    )
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { onToggle() }
+                .testTag(row.tag)
+                .padding(horizontal = 15.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Canvas(Modifier.size(15.dp)) {
+                scale(size.width / 24f, size.height / 24f, Offset.Zero) {
+                    if (row.active) {
+                        val path = Path().apply {
+                            moveTo(5f, 12.5f)
+                            lineTo(9.8f, 17.2f)
+                            lineTo(19f, 7.5f)
+                        }
+                        drawPath(path, activeInk, style = Stroke(1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    } else {
+                        drawLine(mutedInk, Offset(7f, 7f), Offset(17f, 17f), strokeWidth = 1.9f, cap = StrokeCap.Round)
+                        drawLine(mutedInk, Offset(17f, 7f), Offset(7f, 17f), strokeWidth = 1.9f, cap = StrokeCap.Round)
+                    }
+                }
+            }
+            Text(
+                text = row.title,
+                modifier = Modifier.weight(1f),
+                color = if (row.active) Ink else Muted.copy(alpha = 0.72f),
+                fontWeight = if (row.active) FontWeight.Medium else FontWeight.Normal,
+                fontSize = 13.5.sp,
+                textDecoration = if (row.active) TextDecoration.None else TextDecoration.LineThrough,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (row.showCount) {
+                Text(
+                    text = "${row.body.length} 字",
+                    color = Muted.copy(alpha = if (row.active) 0.8f else 0.55f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                )
+            }
+            Canvas(Modifier.size(14.dp).graphicsLayer { rotationZ = chevAngle }) {
+                scale(size.width / 24f, size.height / 24f, Offset.Zero) {
+                    val path = Path().apply {
+                        moveTo(6f, 9f)
+                        lineTo(12f, 15f)
+                        lineTo(18f, 9f)
+                    }
+                    drawPath(path, chevronColor, style = Stroke(1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = if (reduced) EnterTransition.None else androidx.compose.animation.expandVertically(),
+            exit = if (reduced) ExitTransition.None else androidx.compose.animation.shrinkVertically(),
+        ) {
             Box(
-                Modifier.weight(1f).heightIn(min = 42.dp).clip(RoundedCornerShape(9.dp))
-                    .background(if (active) Paper else Color.Transparent)
-                    .clickable(role = Role.Tab) { onChange(isCard) }
-                    .semantics { selected = active }
-                    .testTag(if (isCard) "card-style-card" else "card-style-daily"),
-                contentAlignment = Alignment.Center,
+                Modifier.fillMaxWidth()
+                    .padding(start = 40.dp, end = 15.dp, bottom = 13.dp)
+                    .drawBehind {
+                        drawLine(lineColor, Offset(0f, 2.dp.toPx()), Offset(0f, size.height - 2.dp.toPx()), strokeWidth = 2.dp.toPx())
+                    }
+                    .padding(start = 10.dp)
+                    .heightIn(max = 160.dp)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                Text(label, color = if (active) ContactAccent else Muted, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, fontSize = 14.sp)
+                Text(
+                    text = row.body,
+                    color = if (row.active) Ink.copy(alpha = 0.88f) else Muted.copy(alpha = 0.72f),
+                    fontSize = 12.5.sp,
+                    lineHeight = 20.sp,
+                    textDecoration = if (row.active) TextDecoration.None else TextDecoration.LineThrough,
+                )
             }
         }
     }

@@ -1355,9 +1355,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun saveRoleCard(id:String,card:RoleCard){
         save{store.saveRoleCard(id,card);reload();back()}
     }
-    fun saveCharacter(id:String,name:String,definition:String,expression:String,opening:String,extra:String,initialRelationship:String,thinkingPrompt:String){
+    fun saveCharacter(id:String,name:String,definition:String,expression:String,opening:String,extra:String,initialRelationship:String,thinkingPrompt:String,cardStyleMode:String?=null){
         if(name.isBlank()||definition.isBlank()){error="请填写名字和角色设定。";return}
-        save{store.saveConfigured(id,name){old->old.copy(characterDefinition=definition,expression=expression,opening=opening,extra=extra,initialRelationship=initialRelationship,thinkingPrompt=thinkingPrompt.ifBlank{""})};reload();back()}
+        save{store.saveConfigured(id,name){old->old.copy(characterDefinition=definition,expression=expression,opening=opening,extra=extra,initialRelationship=initialRelationship,thinkingPrompt=thinkingPrompt.ifBlank{""},cardStyleMode=cardStyleMode?:old.cardStyleMode)};reload();back()}
     }
     fun setRoleAvatar(id:String,mime:String,bytes:ByteArray){
         if(friends.none{it.id==id})return

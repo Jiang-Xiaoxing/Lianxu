@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -947,7 +948,7 @@ private fun ThinkingConfigCard(
                     modes.forEach { mode ->
                         val selected = shownMode == mode
                         val pillBg by animateColorAsState(
-                            if (selected) Paper else Color.Transparent,
+                            if (selected) Paper else Paper.copy(alpha = 0f),
                             tween(160),
                             label = "思考档位底色",
                         )
@@ -960,7 +961,12 @@ private fun ThinkingConfigCard(
                             Modifier.weight(1f).heightIn(min = 38.dp)
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(pillBg)
-                                .selectable(selected, role = Role.RadioButton) {
+                                .selectable(
+                                    selected = selected,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.RadioButton,
+                                ) {
                                     onModeChange(mode)
                                 }.testTag("thinking-${mode.key}")
                                 .padding(horizontal = 2.dp, vertical = 6.dp),
@@ -1062,7 +1068,13 @@ private fun ReplyModeRow(streaming: Boolean, onChange: (Boolean) -> Unit) {
                         val selected = stream == streaming
                         val tone by animateColorAsState(if (selected) ConfigInk else ConfigMuted, tween(150), label = "回复方式文字")
                         Box(Modifier.width(width).heightIn(min = 48.dp).fillMaxHeight()
-                            .selectable(selected, role = Role.RadioButton) { onChange(stream) }
+                            .clip(CircleShape)
+                            .selectable(
+                                selected = selected,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.RadioButton,
+                            ) { onChange(stream) }
                             .testTag(if (stream) "reply-mode-stream" else "reply-mode-complete")
                             .padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                             Text(if (stream) "流式" else "非流式", style = MaterialTheme.typography.labelLarge, color = tone)
