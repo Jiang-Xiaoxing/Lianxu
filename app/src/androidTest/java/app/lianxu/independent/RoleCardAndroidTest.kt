@@ -231,7 +231,10 @@ class RoleCardAndroidTest {
         val longBio = "她是栖居在旧书阁窗边的观察者，习惯在黄昏把散落的笔记按日期理成薄薄几册。" +
             "遇上下雨的傍晚会煮一壶淡桂花乌龙，留一盏暖灯给晚归的人。" +
             "平时说话轻缓克制，记住很多容易被忽略的小习惯，偶尔也会用一句轻描淡写的话逗人发笑。" +
-            "她偏爱安静而有烟火气的地方，比如刚打烊前的小书店与清晨微凉的石阶。"
+            "她偏爱安静而有烟火气的地方，比如刚打烊前的小书店与清晨微凉的石阶。" +
+            "窗台上摆着两盆叫不出名字的蕨类，下雨时会搬到屋檐下避风。" +
+            "夜里常把读完的书签夹回原处，再慢慢写下当天值得留着的一两句话。" +
+            "如果朋友突然想聊点无关紧要的小事，她也会放下手里的纸笔认真听完。"
         lateinit var vm: AppState
         ui.activityRule.scenario.onActivity { vm = ViewModelProvider(it)[AppState::class.java] }
         ui.waitUntil(15000) { vm.ready }
@@ -241,14 +244,43 @@ class RoleCardAndroidTest {
         ui.runOnIdle { vm.foreground() }
         ui.waitUntil(15000) { vm.friends.any { it.id == "bio-a" } }
         ui.runOnIdle { vm.open("detail", "bio-a") }
-        ui.waitUntil(10000) { ui.onAllNodesWithTag("role-bio-expand").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithTag("role-bio-expand").fetchSemanticsNodes().isNotEmpty() &&
+                ui.onAllNodesWithTag("role-bio-box").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitForIdle()
+        val collapsedH = ui.onNodeWithTag("role-bio-box").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("collapsed bio box must have positive height: $collapsedH", collapsedH > 0f)
+        val shotDir = File(context.getExternalFilesDir(null), "research-232").apply { mkdirs() }
+        fun saveShot(fileName: String) {
+            val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+            try {
+                File(shotDir, "$fileName.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        saveShot("bio-collapsed")
         ui.onNodeWithTag("role-bio-expand").assertTextContains("展开全文").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("收起").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("role-bio-expand").assertTextContains("收起")
+        ui.waitUntil(5000) {
+            ui.onNodeWithTag("role-bio-box").fetchSemanticsNode().boundsInRoot.height > collapsedH * 1.4f
+        }
         ui.waitForIdle()
         android.os.SystemClock.sleep(500)
+        val expandedH = ui.onNodeWithTag("role-bio-box").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("expanded height ($expandedH) must exceed collapsed ($collapsedH) * 1.4", expandedH > collapsedH * 1.4f)
+        ui.onNodeWithTag("role-bio-expand").assertTextContains("收起")
         shot("role-detail-bio-a")
+        saveShot("bio-expanded")
         ui.onNodeWithTag("role-bio-expand").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("展开全文").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(5000) {
+            kotlin.math.abs(ui.onNodeWithTag("role-bio-box").fetchSemanticsNode().boundsInRoot.height - collapsedH) <= 6f
+        }
+        ui.waitForIdle()
+        android.os.SystemClock.sleep(500)
+        val collapsedAgainH = ui.onNodeWithTag("role-bio-box").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("collapsed-again height ($collapsedAgainH) should return near initial ($collapsedH)", kotlin.math.abs(collapsedAgainH - collapsedH) <= 6f)
     }
 }
