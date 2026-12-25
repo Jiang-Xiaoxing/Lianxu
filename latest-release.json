@@ -1,10 +1,10 @@
 {
-  "versionCode": 226,
-  "versionName": "2.3.4",
+  "versionCode": 227,
+  "versionName": "2.3.5",
   "highlights": [
-    "修复角色历史表情包与语音备注偶尔被误认成用户发送的问题：发往模型前补齐角色本名主语，兼容 OpenAI、Anthropic 与 Responses 三类协议，不再错位说话人。",
-    "栖枝对话升级实时流式思考与分气泡弹性弹入：同步全局「思考显示」设置，思考时实时展开、答完自动折回「思考内容 ›」；回复拆成多段独立气泡并沿用角色聊天同款弹性动画依次弹出，旧记录退出重进绝不重播。"
+    "当前活跃角色记忆向量升级瘦身内存缓存（单角色 48 MiB 硬顶软引用，按指纹自动增量同步），大幅缩短上千条记忆下的本地检索耗时。",
+    "优化发送消息前的本地准备链路：保留全部人设变动、最新聊天快照与核心记忆上限校验，移除重复查库与冗余试拼，并让向量联网检索与本地读取并发执行。"
   ],
   "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
-  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.3.4.apk"
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.3.5.apk"
 }
