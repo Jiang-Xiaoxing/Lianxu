@@ -141,21 +141,11 @@ class V139MemorySearchAndCleanUiTest {
         ui.onNodeWithTag("memory-maintenance").assertIsDisplayed().performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("记忆管理").assertIsDisplayed()
-        for(tag in listOf("memory-task-status","memory-retry","memory-rules-open","core-budget-status","processing-sources"))
+        for(tag in listOf("memory-task-status","memory-retry","processing-sources"))
             ui.onNodeWithTag(tag).assertExists()
-        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
-        ui.onNodeWithTag("memory-batch-failure").assertDoesNotExist()
+        for(tag in listOf("memory-rules-open","core-budget-status","memory-vector-entry","memory-core-goal","memory-batch-failure"))
+            ui.onNodeWithTag(tag).assertDoesNotExist()
         shot("memory-manage-light")
-
-        // 调整容量上限弹窗
-        ui.onNodeWithTag("core-budget-status").performScrollTo().performClick()
-        ui.waitUntil(5000){ui.onAllNodesWithTag("memory-core-goal").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("memory-core-goal").performTextReplacement("99")
-        ui.onNodeWithTag("memory-core-save").assertIsNotEnabled()
-        ui.onNodeWithTag("memory-core-goal").performTextReplacement("1500")
-        ui.onNodeWithTag("memory-core-save").assertIsEnabled().performClick()
-        ui.waitUntil(10000){runBlocking{repo.policy(role).first.coreGoal==1500}}
-        ui.waitUntil(5000){ui.onAllNodesWithTag("memory-core-goal").fetchSemanticsNodes().isEmpty()}
 
         // 原始聊天来源记录直接可见可点
         ui.onNodeWithTag("processing-sources").performScrollTo().performClick()
@@ -163,14 +153,6 @@ class V139MemorySearchAndCleanUiTest {
         ui.onNodeWithText("周六一起去看展，记得带伞").assertExists()
         ui.onNodeWithText("关闭").performClick()
         ui.waitUntil(5000){ui.onAllNodesWithText("聊天原话").fetchSemanticsNodes().isEmpty()}
-
-        // 总结规则行进入设置页并返回记忆管理页
-        ui.onNodeWithTag("memory-rules-open").performScrollTo().performClick()
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-rules-page").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
-        ui.onNodeWithTag("memory-rules-open").performScrollTo().assertExists()
     }
 
     @Test fun darkMainBrowserScreenshotUsesCleanTwoRowLayout(){

@@ -48,7 +48,10 @@ private val badgeArt=mapOf(
     "chat" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 4h15q2 0 2 2v9q0 2-2 2h-8l-5 4v-4H4q-2 0-2-2V6q0-2 2-2Z","M7 9h10 M7 12h7"),
     "bell" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 17Q6.5 14.5 6.5 10C6.5 2.8 17.5 2.8 17.5 10Q17.5 14.5 20 17Z","M10 20Q12 22 14 20"),
     "nodes" to BadgeArt(Color(0xFFE4EDF2),Color(0xFF447084),"M12 4.5a2.2 2.2 0 1 0 .01 0Z M5 16a2.2 2.2 0 1 0 .01 0Z M19 16a2.2 2.2 0 1 0 .01 0Z","M10.9 6.6 6.2 14 M13.1 6.6 17.8 14 M7.2 18h9.6"),
-    "list" to BadgeArt(Color(0xFFEFE6F2),Color(0xFF7C588C),"M3 5q5-2 9 1q5-3 9-1v14q-5-1-9 2q-4-3-9-2Z","M12 6v15 M5.5 9q2-.5 4 .5 M15 10l3-1")
+    "list" to BadgeArt(Color(0xFFEFE6F2),Color(0xFF7C588C),"M3 5q5-2 9 1q5-3 9-1v14q-5-1-9 2q-4-3-9-2Z","M12 6v15 M5.5 9q2-.5 4 .5 M15 10l3-1"),
+    "book" to BadgeArt(Color(0xFFE7EFEA),Color(0xFF3D6B4F),"M5 4.5Q5 3 7 3H18Q19.5 3 19.5 4.5V19Q19.5 20.5 18 20.5H7Q5 20.5 5 19Z","M8.5 3v17.5 M11.5 8h5 M11.5 12h4"),
+    "export" to BadgeArt(Color(0xFFE2EAF0),Color(0xFF4B6B88),"M5 14v4q0 2 2 2h10q2 0 2-2v-4","M12 4v10 M8.5 7.5 12 4l3.5 3.5"),
+    "import" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M5 14v4q0 2 2 2h10q2 0 2-2v-4","M12 14V4 M8.5 10.5 12 14l3.5-3.5")
 )
 
 @Composable internal fun DirectoryBadge(icon:String){

@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 /**
  * 模型用途：清单 34、35。
@@ -46,8 +47,11 @@ import androidx.compose.ui.unit.dp
     onVisionChoiceFailed: ((VisionChoice?) -> Unit)? = null,
     onAuxVisionDisabled: (() -> Unit)? = null,
     onChatPurposeBounds: ((Rect) -> Unit)? = null,
-    openChatPurposeTick: Int = 0) {
+    openChatPurposeTick: Int = 0,
+    onOpenVectorBackfill: (() -> Unit)? = null) {
     var selecting by remember { mutableStateOf<ModelPurpose?>(null) }
+    var switchedVectorDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(openChatPurposeTick) {
         if (openChatPurposeTick > 0) selecting = ModelPurpose.CHAT
     }
@@ -95,6 +99,16 @@ import androidx.compose.ui.unit.dp
                 val choice = onVisionChoiceStarted?.invoke(next)
                 state.selectPurpose(purpose, next) { ok ->
                     if (ok) onVisionChoiceSaved?.invoke(choice, next) else onVisionChoiceFailed?.invoke(choice)
+                }
+            } else if (purpose == ModelPurpose.EMBEDDING) {
+                val oldConfig = state.configs.firstOrNull { it.id == id }
+                val newConfig = state.configs.firstOrNull { it.id == next }
+                state.selectPurpose(purpose, next) { ok ->
+                    if (ok) scope.launch {
+                        if (state.shouldPromptVectorModelSwitch(oldConfig, newConfig)) {
+                            switchedVectorDialog = true
+                        }
+                    }
                 }
             } else state.selectPurpose(purpose, next)
         }
@@ -148,23 +162,50 @@ import androidx.compose.ui.unit.dp
             }
         }
     }
+    if (switchedVectorDialog) {
+        AlertDialog(
+            onDismissRequest = { switchedVectorDialog = false },
+            containerColor = Paper,
+            titleContentColor = Ink,
+            textContentColor = Muted,
+            title = { Text("已切换向量模型") },
+            text = { Text("新旧向量模型不互通，已有回忆需要重新建档。") },
+            dismissButton = {
+                SoftTextButton(
+                    onClick = { switchedVectorDialog = false },
+                    modifier = Modifier.testTag("vector-switch-later"),
+                ) { Text("稍后再说", color = Muted) }
+            },
+            confirmButton = {
+                SoftTextButton(
+                    onClick = {
+                        switchedVectorDialog = false
+                        onOpenVectorBackfill?.invoke()
+                    },
+                    modifier = Modifier.testTag("vector-switch-goto"),
+                ) { Text("去建档", color = GreenText) }
+            },
+        )
+    }
 }
 
 @Composable private fun PurposeGroupCard(
     state: ModelConfigState, purposes: List<ModelPurpose>, selecting: (ModelPurpose) -> Unit,
     onChatPurposeBounds: ((Rect) -> Unit)? = null,
 ) {
+    val alertRev by BackgroundModelAlerts.revision.collectAsState()
+    val alerts = remember(state.alertStore, alertRev) { BackgroundModelAlerts.forPurposeMap(state.alertStore) }
     val shape = RoundedCornerShape(UiSpace.radius)
     Column(Modifier.fillMaxWidth().clip(shape).background(Paper).border(.5.dp, Line, shape)) {
         purposes.forEachIndexed { index, purpose ->
             if (index > 0) ModelCardDivider(start = 16)
-            PurposeRow(state, purpose, if (purpose == ModelPurpose.CHAT) onChatPurposeBounds else null) { selecting(purpose) }
+            PurposeRow(state, purpose, alerts[purpose], if (purpose == ModelPurpose.CHAT) onChatPurposeBounds else null) { selecting(purpose) }
         }
     }
 }
 
 @Composable private fun PurposeRow(
-    state: ModelConfigState, purpose: ModelPurpose, onBounds: ((Rect) -> Unit)? = null, onOpen: () -> Unit,
+    state: ModelConfigState, purpose: ModelPurpose, alert: BackgroundModelAlert?, onBounds: ((Rect) -> Unit)? = null, onOpen: () -> Unit,
 ) {
     val chosen = state.configs.firstOrNull { it.id == state.purposes[purpose] }
     val inheritedFrom = when (purpose) {
@@ -202,7 +243,13 @@ import androidx.compose.ui.unit.dp
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                     Text(value, Modifier.weight(1f, fill = false), color = if (chosen != null) Ink else Muted,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (chosen != null) {
+                    if (alert != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(BackgroundModelAlerts.shortLabel(alert.failure),
+                            Modifier.testTag("purpose-alert-${purpose.key}"),
+                            color = ContactTone.Plum.ink, style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    } else if (chosen != null) {
                         Spacer(Modifier.width(6.dp))
                         Spacer(Modifier.size(6.dp).background(ContactTone.Sage.ink, CircleShape).testTag("purpose-dot-${purpose.key}"))
                     }

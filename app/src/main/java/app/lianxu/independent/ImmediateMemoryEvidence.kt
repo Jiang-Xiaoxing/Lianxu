@@ -44,7 +44,13 @@ internal object ImmediateMemoryEvidence {
     }
     fun quote(proof:MemoryEvidence,args:JSONObject):MemoryEvidence {
         if(!args.has("quote"))return proof
-        val quote=args.opt("quote") as? String?:throw ProcessingRejected("USER_EVIDENCE")
+        val op=args.optString("op")
+        val raw=if(args.isNull("quote")) null else args.opt("quote")
+        if(raw==null || (raw is String && raw.isBlank())){
+            if(op in setOf("retract","cancel","complete"))return proof
+            throw ProcessingRejected("USER_EVIDENCE")
+        }
+        val quote=raw as? String?:throw ProcessingRejected("USER_EVIDENCE")
         rejectUnless(quote.isNotBlank()&&quote in proof.snapshot,"USER_EVIDENCE")
         return proof.copy(quote=quote)
     }

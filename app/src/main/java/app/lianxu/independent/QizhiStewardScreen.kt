@@ -51,7 +51,7 @@ internal fun QizhiStewardScreen(
     val diagnosticsDirectory = remember(context) {
         File(context.filesDir, "diagnostics/${AppServices.vaultNamespace}")
     }
-    var report by remember { mutableStateOf<QizhiHealthReport?>(null) }
+    var report by remember(vm.qizhiSession) { mutableStateOf(vm.qizhiSession.lastReport) }
     var resumeTick by remember { mutableIntStateOf(0) }
     val thinkingRevision by ThinkingDisplay.revision.collectAsState()
     var thinkingCurrent by remember { mutableStateOf(ThinkingDisplay.DEFAULT) }
@@ -106,6 +106,7 @@ internal fun QizhiStewardScreen(
             null
         }
         if (snapshot != null) {
+            session.lastReport = snapshot
             report = snapshot
             onReadinessChanged(snapshot.readiness)
         }
@@ -163,6 +164,11 @@ internal fun QizhiStewardScreen(
                     trayOpen = false
                     vm.open("qizhi-settings")
                 },
+                onNewChat = {
+                    trayOpen = false
+                    session.newConversation()
+                },
+                newChatEnabled = messages.isNotEmpty() && !busy,
                 onSettingsBounds = onSettingsBounds,
             )
             val snapshot = report

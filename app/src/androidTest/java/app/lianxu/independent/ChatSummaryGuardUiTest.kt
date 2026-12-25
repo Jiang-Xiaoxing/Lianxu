@@ -61,8 +61,7 @@ class ChatSummaryGuardUiTest {
         ui.onNodeWithText("记忆管理").assertIsDisplayed()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("待重试").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("memory-task-status").assertTextEquals("待重试")
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("2 / 1 ›").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("memory-rules-open").assertTextContains("2 / 1 ›")
+        ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
         ui.dismissMemoryMaintenance()
         ui.onNodeWithTag("message-input").assertTextContains("草稿")
         assertEquals(role,vm.activeId)

@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -7,6 +8,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import android.os.Bundle
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
@@ -190,6 +200,12 @@ class MainActivity:ComponentActivity(){
                     "theater"->if(vm.page=="theater")key(route.second){TheaterScreen(vm)}
                     "keepsake"->KeepsakeBookScreen(vm)
                     "role-keepsake"->key(route.second){KeepsakeBookScreen(vm, route.second)}
+                    "worldbook-list"->WorldBookListScreen(vm)
+                    "worldbook-detail"->key(route.second){WorldBookDetailScreen(vm, route.second)}
+                    "worldbook-entry"->key(route.second,vm.editingWorldBookEntry?.id){WorldBookEntryEditScreen(vm, route.second)}
+                    "role-worldbooks"->key(route.second){RoleWorldBookLinkScreen(vm, route.second)}
+                    "card-import"->CharacterCardImportScreen(vm)
+                    "card-export"->key(route.second){CharacterCardExportScreen(vm, route.second)}
                     "detail"->Detail(vm)
                     "role-card"->key(route.second){RoleCardScreen(vm)}
                     "role-prompts"->RolePromptsScreen(vm)
@@ -222,12 +238,14 @@ class MainActivity:ComponentActivity(){
                         onInitialHandled={vm.clearModelsTarget()},
                         onSpotlightTargetBounds={modelAddRect=it},
                         spotlightTriggerTick=modelSpotlightTriggerTick,
+                        onOpenVectorBackfill={if(vm.modelsVectorReturnPending)vm.back() else vm.open("settings-memory-hub")},
                     )
                     "models-purposes"->ModelConfigScreen(
                         onBack={vm.back()},
                         startAtPurposes=true,
                         onSpotlightTargetBounds={modelAddRect=it},
                         spotlightTriggerTick=modelSpotlightTriggerTick,
+                        onOpenVectorBackfill={if(vm.modelsVectorReturnPending)vm.back() else vm.open("settings-memory-hub")},
                     )
                     "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
                     "settings-memory"->MemoryRulesScreen(vm)
@@ -291,7 +309,7 @@ class MainActivity:ComponentActivity(){
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun AddRoleSheet(close:()->Unit,search:()->Unit,create:()->Unit) {
+@Composable private fun AddRoleSheet(close:()->Unit,search:()->Unit,create:()->Unit,importCard:()->Unit) {
     val focus = remember { FocusRequester() }
     ModalBottomSheet(onDismissRequest=close,containerColor=Paper,
         sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
@@ -312,6 +330,8 @@ class MainActivity:ComponentActivity(){
             DirectoryRow("research","寻找角色",tag="add-role-search",chevron=true,onClick=search)
             HorizontalDivider(Modifier.padding(horizontal=18.dp),color=Line,thickness=.5.dp)
             DirectoryRow("edit","创建角色",tag="add-role-create",chevron=true,onClick=create)
+            HorizontalDivider(Modifier.padding(horizontal=18.dp),color=Line,thickness=.5.dp)
+            DirectoryRow("import","导入角色卡",tag="add-role-import",chevron=true,onClick=importCard)
         }
     }
 }
@@ -358,10 +378,12 @@ class MainActivity:ComponentActivity(){
                         ControlIcon("plus",iconTint,17.dp)
                     }
                 }
+                val launchCardImport = rememberCardImportLauncher(vm) { removalError = it }
                 if(menu) AddRoleSheet(
                     close={menu=false},
                     search={menu=false;vm.startSearch()},
-                    create={menu=false;vm.open("create")}
+                    create={menu=false;vm.open("create")},
+                    importCard={menu=false;removalError="";launchCardImport()}
                 )
             }
         }
@@ -483,7 +505,7 @@ class MainActivity:ComponentActivity(){
                         Text(friend.name,style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
                         if(card.identity.isNotBlank())Text(card.identity,style=MaterialTheme.typography.bodySmall,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
-                    Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(role=androidx.compose.ui.semantics.Role.Button,enabled=!vm.busy){vm.open("role-card",friend.id)}.testTag("role-card-edit").padding(horizontal=14.dp,vertical=8.dp)){
+                    Box(Modifier.heightIn(min=40.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(role=androidx.compose.ui.semantics.Role.Button){vm.open("role-card",friend.id)}.testTag("role-card-edit").padding(horizontal=14.dp,vertical=8.dp),contentAlignment=Alignment.Center){
                         Text("编辑名片",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
                     }
                 }
@@ -491,50 +513,124 @@ class MainActivity:ComponentActivity(){
                 val bioText=if(card.summary.isNotBlank())card.summary else friend.bio
                 var bioExpanded by rememberSaveable(friend.id,bioText) { mutableStateOf(false) }
                 var bioOverflow by remember(friend.id,bioText) { mutableStateOf(false) }
+                var bioCollapsedLines by remember(friend.id,bioText) { mutableStateOf(true) }
+                var bioFullPx by remember(friend.id,bioText) { mutableIntStateOf(0) }
+                var bioCollapsedPx by remember(friend.id,bioText) { mutableIntStateOf(0) }
+                val reducedMotion=rememberReducedMotion()
+                val density=androidx.compose.ui.platform.LocalDensity.current
+                LaunchedEffect(bioExpanded,reducedMotion){
+                    if(bioExpanded || reducedMotion) bioCollapsedLines = !bioExpanded
+                }
                 @Composable fun bioBody(){
                     if(bioText.isBlank())return
-                    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
-                        if(bioExpanded||bioOverflow)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Spacer(Modifier.weight(1f))
-                            SoftTextButton({bioExpanded=!bioExpanded},
-                                Modifier.testTag("role-bio-expand")){Text(if(bioExpanded)"收起 ︿"else"展开 ﹀")}
+                    val toggleable=bioExpanded||bioOverflow
+                    val bioInteraction=remember{MutableInteractionSource()}
+                    val chevronAngle by animateFloatAsState(
+                        targetValue=if(bioExpanded)180f else 0f,
+                        animationSpec=if(reducedMotion)androidx.compose.animation.core.snap() else tween(240,easing=CubicBezierEasing(.23f,1f,.32f,1f)),
+                        label="简介展开箭头",
+                    )
+                    val targetHeight=with(density){
+                        (if(bioExpanded)bioFullPx else bioCollapsedPx).toDp()
+                    }
+                    val animHeight by androidx.compose.animation.core.animateDpAsState(
+                        targetValue=targetHeight,
+                        animationSpec=if(reducedMotion)androidx.compose.animation.core.snap() else tween(240,easing=CubicBezierEasing(.23f,1f,.32f,1f)),
+                        finishedListener={ if(!bioExpanded) bioCollapsedLines = true },
+                        label="简介高度幕布",
+                    )
+                    val measureFull=bioFullPx>0 && bioCollapsedPx>0
+                    val constrainBox=measureFull && (!bioCollapsedLines || bioExpanded)
+                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .then(if(constrainBox)Modifier.height(animHeight) else Modifier)
+                                .clipToBounds(),
+                        ){
+                            Text(
+                                bioText,
+                                Modifier.fillMaxWidth()
+                                    .then(if(toggleable)Modifier.clickable(bioInteraction,indication=null,role=Role.Button){
+                                        val next=!bioExpanded
+                                        if(next)bioCollapsedLines=false
+                                        bioExpanded=next
+                                    } else Modifier)
+                                    .testTag("role-bio"),
+                                style=MaterialTheme.typography.bodyLarge,
+                                maxLines=if(bioCollapsedLines && !bioExpanded)3 else Int.MAX_VALUE,
+                                overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                onTextLayout={ layout ->
+                                    if(!bioExpanded && bioCollapsedLines){
+                                        bioOverflow=layout.hasVisualOverflow
+                                        bioCollapsedPx=layout.size.height
+                                    } else if(bioExpanded || !bioCollapsedLines){
+                                        if(layout.lineCount>3) bioOverflow=true
+                                        bioFullPx=layout.size.height
+                                        if(layout.lineCount<=3) bioCollapsedPx=layout.size.height
+                                    }
+                                },
+                            )
                         }
-                        Text(bioText,Modifier.fillMaxWidth().testTag("role-bio").animateContentSize(),
-                            style=MaterialTheme.typography.bodyLarge,
-                            maxLines=if(bioExpanded)Int.MAX_VALUE else 3,
-                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            onTextLayout={if(!bioExpanded)bioOverflow=it.hasVisualOverflow})
+                        if(toggleable){
+                            Row(
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(role=Role.Button){
+                                        val next=!bioExpanded
+                                        if(next)bioCollapsedLines=false
+                                        bioExpanded=next
+                                    }
+                                    .testTag("role-bio-expand")
+                                    .padding(horizontal=2.dp,vertical=2.dp),
+                                verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(4.dp),
+                            ){
+                                val chevronColor=Muted
+                                Text(if(bioExpanded)"收起" else "展开全文",fontSize=13.sp,color=chevronColor,maxLines=1)
+                                Canvas(Modifier.size(13.dp).graphicsLayer{rotationZ=chevronAngle}){
+                                    val stroke=1.35.dp.toPx()
+                                    val path=Path().apply{
+                                        moveTo(size.width*.22f,size.height*.36f)
+                                        lineTo(size.width*.50f,size.height*.66f)
+                                        lineTo(size.width*.78f,size.height*.36f)
+                                    }
+                                    drawPath(path,chevronColor,style=Stroke(stroke,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                                }
+                            }
+                        }
                     }
                 }
                 if(card.isEmpty){
                     bioBody()
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal=14.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                         Text("还没整理名片，不发给 AI、只给自己看",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=Muted)
-                        Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).clickable(role=androidx.compose.ui.semantics.Role.Button,enabled=!vm.busy){vm.open("role-card",friend.id)}.testTag("role-card-organize").padding(horizontal=14.dp,vertical=8.dp)){
+                        Box(Modifier.heightIn(min=40.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).clickable(role=androidx.compose.ui.semantics.Role.Button){vm.open("role-card",friend.id)}.testTag("role-card-organize").padding(horizontal=14.dp,vertical=8.dp),contentAlignment=Alignment.Center){
                             Text("整理成名片",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onPrimary)
                         }
                     }
                 }else{
                     bioBody()
                     if(card.tags.isNotEmpty())FlowRow(Modifier.fillMaxWidth().testTag("role-card-tags"),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        card.tags.forEach{tag->
-                            Text(tag,Modifier.clip(RoundedCornerShape(50)).background(Accent).padding(horizontal=12.dp,vertical=6.dp),
-                                style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSecondaryContainer,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        card.tags.forEachIndexed{index,tag->
+                            RoleCardTagPill(tag, card.resolvedTone(index))
                         }
                     }
                 }
             }
             var contactSummary by remember(friend.id) { mutableStateOf(NextContactSummary.disabled()) }
-            LaunchedEffect(vm, friend.id, vm.processingRevision) {
+            var worldBookBoundCount by remember(friend.id) { mutableIntStateOf(0) }
+            LaunchedEffect(vm, friend.id, vm.processingRevision, vm.worldBookRevision) {
                 val enabled = (vm.companion.contactPolicies()[friend.id] ?: "disabled") == "enabled"
                 val queued = if (enabled) vm.queuedContacts(friend.id) else emptyList()
                 val wake = if (enabled) vm.wakeDue(friend.id) else 0L
                 contactSummary = NextContactSummary.from(enabled, queued, wake, AppServices.companionClock(), ZoneId.systemDefault())
+                worldBookBoundCount = vm.worldBooks.linkIds(friend.id).size
             }
             DirectoryGroup {
                 DirectoryRow("edit","编辑角色设定","名字、角色设定与自定义提示词","role-prompts-open",chevron=true){vm.open("role-prompts",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("chat","聊天设置","允许发语音与绑定音色","role-voice-open",chevron=true){vm.open("role-voice",friend.id)}
+                DirectoryRow("book","世界书",tag="role-worldbooks-open",value=if(worldBookBoundCount>0)"$worldBookBoundCount 本" else "",chevron=true){vm.open("role-worldbooks",friend.id)}
+                DirectoryDivider()
+                DirectoryRow("voice","语音设置","允许发语音、音色与语气导演","role-voice-open",chevron=true){vm.open("role-voice",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("bell","主动联系",contactSummary.detailDescription,"role-companion-open",
                     value=contactSummary.detailValue,
@@ -547,6 +643,8 @@ class MainActivity:ComponentActivity(){
                 DirectoryRow("nodes","记忆与向量","回忆列表、记忆星图与本地向量库","role-memory-open",chevron=true){vm.open("processing-role",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("memory","纪念册","你和${friend.name}的陪伴点滴","role-keepsake-open",chevron=true){vm.open("role-keepsake",friend.id)}
+                DirectoryDivider()
+                DirectoryRow("export","导出角色卡",tag="role-card-export-open",chevron=true){vm.open("card-export",friend.id)}
             }
             PrimaryAction("发消息",modifier=Modifier.fillMaxWidth()){vm.open("chat",friend.id)}
         }

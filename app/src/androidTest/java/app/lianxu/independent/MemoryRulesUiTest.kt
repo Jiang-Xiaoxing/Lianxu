@@ -42,6 +42,7 @@ class MemoryRulesUiTest{
         open()
         ui.onNodeWithTag("rules-rhythm").assertTextEquals("满 40 轮总结最早 30 轮，留 10 轮热聊 · 超 70 轮暂停")
         ui.onNodeWithTag("rules-preset-40-30").assertIsSelected()
+        ui.onNodeWithTag("rules-core-goal").assertTextContains("1500 Token",substring=true)
         ui.onNodeWithTag("rules-related-open").assertTextContains("15",substring=true)
         ui.onNodeWithTag("rules-review-open").assertTextContains("停聊 15 分钟",substring=true)
         shot("memory-rules")
@@ -62,9 +63,10 @@ class MemoryRulesUiTest{
         ui.onNodeWithTag("rules-mode-adaptive").performClick()
         waitSaved(fixed.copy(adaptiveContext=true))
         ui.onNodeWithTag("rules-mode-adaptive").assertIsSelected()
-        for (tag in listOf("rules-recent-open","rules-summary-open","rules-preset-40-30","rules-related-open"))
+        for (tag in listOf("rules-recent-open","rules-summary-open","rules-preset-40-30"))
             ui.onNodeWithTag(tag).assertDoesNotExist()
-        ui.onNodeWithText("最多自动带入 15 条相关记忆").assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithTag("rules-related-open").assertHasClickAction()
+        ui.onNodeWithTag("rules-core-goal").assertIsDisplayed()
         ui.onNodeWithTag("rules-review-open").assertHasClickAction()
         shot("adaptive")
         ui.onNodeWithTag("rules-info").performClick()
@@ -74,16 +76,33 @@ class MemoryRulesUiTest{
         ui.onNodeWithTag("back").performClick()
         ui.runOnIdle { app().open("processing-role","seed-lin") }
         ui.onNodeWithTag("memory-maintenance").performClick()
-        ui.waitUntil(10000) { ui.onAllNodes(hasTestTag("memory-rules-open") and hasText("自适应 ›")).fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("memory-rules-open").assertTextContains("自适应 ›")
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
+        ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
+        ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
         shot("entry")
-        ui.onNodeWithTag("memory-rules-open").performClick()
+        ui.runOnIdle { app().open("settings-memory") }
         ui.waitUntil(10000) { ui.onAllNodesWithTag("rules-mode-adaptive").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("rules-mode-adaptive").assertIsSelected()
         ui.onNodeWithTag("rules-mode-fixed").performClick()
         waitSaved(fixed)
         ui.onNodeWithTag("rules-preset-40-30").assertIsSelected()
         ui.onNodeWithTag("rules-related-open").assertHasClickAction()
+    }
+    @Test fun coreGoalInheritsLegacy5000AndSavesGlobally(){
+        ui.waitUntil(15000){app().ready}
+        runBlocking { app().processing.savePolicy("seed-lin", ProcessingPolicy(coreGoal = 5000)) }
+        open()
+        ui.onNodeWithTag("rules-core-goal").assertTextContains("5000 Token", substring = true)
+        shot("memory-rules-with-core")
+        ui.onNodeWithTag("rules-core-goal").performClick()
+        ui.onNodeWithTag("rules-value").assertTextContains("5000")
+        ui.onNodeWithTag("rules-value").performTextReplacement("99")
+        ui.onNodeWithTag("rules-save").assertIsNotEnabled()
+        ui.onNodeWithTag("rules-quick-3000").performClick()
+        ui.onNodeWithTag("rules-save").assertIsEnabled().performClick()
+        ui.waitUntil(10000){runBlocking{app().processing.memoryRules().first.coreGoal==3000 && app().processing.policy("seed-lin").first.coreGoal==3000}}
+        ui.onNodeWithTag("rules-core-goal").assertTextContains("3000 Token", substring = true)
     }
     @androidx.test.filters.SdkSuppress(minSdkVersion = 31)
     @Test fun adaptiveWindowIsReadableInDarkMode(){
@@ -103,10 +122,14 @@ class MemoryRulesUiTest{
         }
     }
     @Test fun presetsValidationClampCancellationAndRestart(){
+        fun openField(tag:String){
+            ui.onNodeWithTag(tag).performScrollTo().performClick()
+            ui.waitUntil(5000){ui.onAllNodesWithTag("rules-value").fetchSemanticsNodes().isNotEmpty()}
+        }
         open()
         ui.onNodeWithTag("rules-preset-40-20").performClick();waitSaved(MemoryRules(40,20))
         ui.onNodeWithTag("rules-preset-60-30").performClick();waitSaved(MemoryRules(60,30))
-        ui.onNodeWithTag("rules-summary-open").performClick()
+        openField("rules-summary-open")
         for(invalid in listOf("","0","-2","61","2147483648")){
             ui.onNodeWithTag("rules-value").performTextReplacement(invalid)
             ui.onNodeWithTag("rules-save").assertIsNotEnabled()
@@ -114,19 +137,20 @@ class MemoryRulesUiTest{
         }
         ui.onNodeWithTag("rules-value").performTextReplacement("17")
         hideIme();ui.onNodeWithTag("rules-save").performClick();waitSaved(MemoryRules(60,17))
-        ui.onNodeWithTag("rules-recent-open").performClick()
+        openField("rules-recent-open")
         ui.onNodeWithTag("rules-value").performTextReplacement("12");hideIme()
         ui.onNodeWithTag("rules-hint").assertTextContains("每批总结也会调为 12",substring=true)
         ui.onNodeWithTag("rules-save").performClick();waitSaved(MemoryRules(12,12))
-        ui.onNodeWithTag("rules-summary-open").performClick()
+        openField("rules-summary-open")
         ui.onNodeWithTag("rules-quick-20").assertDoesNotExist()
         ui.onNodeWithTag("rules-quick-10").performClick();ui.onNodeWithTag("rules-close").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("rules-value").fetchSemanticsNodes().isEmpty()}
         assertEquals(MemoryRules(12,12),stored())
-        ui.onNodeWithTag("rules-related-open").performClick()
+        openField("rules-related-open")
         ui.onNodeWithTag("rules-quick-20").performClick();ui.onNodeWithTag("rules-minus").performClick()
         ui.onNodeWithTag("rules-save").performClick();waitSaved(MemoryRules(12,12,19))
         ui.activityRule.scenario.recreate()
-        ui.onNodeWithTag("rules-related-open").assertTextContains("19",substring=true)
+        ui.onNodeWithTag("rules-related-open").performScrollTo().assertTextContains("19",substring=true)
     }
     @Test fun legacyCountsSurviveOtherEditsAndNewCountsAreBounded(){
         ui.waitUntil(15000){app().ready}

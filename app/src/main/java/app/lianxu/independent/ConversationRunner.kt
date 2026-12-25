@@ -963,8 +963,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 if(flow.feelings.isNotEmpty())append("你当时的感受：${flow.feelings.joinToString{ExperiencePresentation.emotion(it.kind)+"，因为"+it.reason}}；")
                 flow.goal?.let{append("你想做的是：${it.description}；")}
                 flow.selectedChoice()?.let{append("选择这样回应，是因为${it.reason}。\n")}
-                append("按已选回应自然表达，忠于原话及仍有效的依据，不扩大工具权限。\n${ExperiencePresentation.REFS}\n这次理解：${ExperiencePresentation.reference(source)}")
-                flow.selectedChoice()?.let{append("；回应方式 ${it.action}")}
+                append("按已选回应自然表达，忠于原话及仍有效的依据，不扩大工具权限。")
+                flow.selectedChoice()?.let{append("回应方式：${it.action}")}
             },true))}.orEmpty()
         contactScheduling=companionState.policy=="enabled"
         voiceAccount=BreezeVoiceAccount(store.applicationContext)
@@ -1140,7 +1140,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     private fun jointReserve(recentSize:Int=context.recent.size)=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(recentSize+6)*8 else 0
     private fun withFollowGuide(request:TextChatRequest)=CompanionPrompt.withFollowGuide(request,followEnabled)
     private suspend fun attemptBuild(recent:List<Message>):PromptBuild {
-                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve(recent.size)+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds)
+                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve(recent.size)+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds)
                 val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona,rules.adaptiveContext)else base
                 if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,withFollowGuide(prepared.request))!=null){
                     return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
@@ -1166,13 +1166,24 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
             }
             companionState=companionState.copy(innerVersions=used)
-            if(rules.adaptiveContext)processing.recordReferences(friendId,current.userMessageId,ready.selectedReferences.mapNotNull{it.memoryId.ifBlank{null}}.filter{it in refs.freshMemoryIds})
-            return ready
+            val worldBooks=processing.read{db->WorldBookStore.linkedBooks(db,friendId)}
+            val withBooks=if(worldBooks.isEmpty()) ready else {
+                val wbReq=WorldBookEngine.fitIntoRequest(
+                    ready.request,worldBooks,context.input,activeRecent,context.friend.name,context.persona,
+                    credentials.config.contextTokens,credentials.config.outputTokens,
+                    toolReserve=jointReserve(activeRecent.size)+if(rules.adaptiveContext)toolReserve()else 0,
+                    adaptive=rules.adaptiveContext,
+                )
+                val finalWb=if(wbReq!==ready.request && checker.initialCapacityFailure(credentials.config,withFollowGuide(wbReq))!=null) ready.request else wbReq
+                ready.copy(request=finalWb,estimatedInputTokens=if(finalWb===ready.request)ready.estimatedInputTokens else finalWb.messages.sumOf{ConservativeTokens.tokens(it.content)})
+            }
+            if(rules.adaptiveContext)processing.recordReferences(friendId,current.userMessageId,withBooks.selectedReferences.mapNotNull{it.memoryId.ifBlank{null}}.filter{it in refs.freshMemoryIds})
+            return withBooks
     }
     private suspend fun fitExperiences(){
             if(needsPlan)return
             if(rules.adaptiveContext){companionState=replySnapshot();return}
-            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds)
+            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds)
             val empty=replySnapshot(0)
             val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-ConservativeTokens.tokens(empty.prompt)-8 else 0
             companionState=replySnapshot(available.coerceAtLeast(0))

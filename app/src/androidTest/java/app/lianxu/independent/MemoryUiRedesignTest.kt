@@ -147,9 +147,11 @@ class MemoryUiRedesignTest {
         }
         openMaintenance(role)
         ui.onNodeWithTag("memory-manage").assertIsDisplayed()
-        ui.onNodeWithTag("core-budget-status").assertIsDisplayed()
-        ui.onNodeWithText(" / 100",substring=true).assertIsDisplayed()
-        ui.onNodeWithTag("memory-rules-open").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
+        ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
+        ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
+        ui.onNodeWithTag("memory-retry").assertIsDisplayed()
+        ui.onNodeWithTag("processing-sources").assertIsDisplayed()
         ui.onNodeWithTag("manage-goto-core").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("core-demote-over-1").assertDoesNotExist()
         shot("maintenance-overgoal-light")
@@ -184,12 +186,28 @@ class MemoryUiRedesignTest {
             openMaintenance(role)
             ui.onNodeWithTag("memory-manage").assertIsDisplayed()
             ui.onNodeWithTag("memory-task-status").assertIsDisplayed()
-            ui.onNodeWithTag("core-budget-status").assertIsDisplayed()
+            ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
+            ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
+            ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
             ui.onNodeWithTag("manage-goto-core").assertExists()
             shot("maintenance-overgoal-dark")
         }finally{
             setNight(false);ui.activityRule.scenario.recreate()
         }
+    }
+
+    @Test fun memoryManageSlimShot(){
+        val v=app()
+        openMaintenance("seed-lin")
+        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
+        ui.onNodeWithText("林间").assertExists()
+        ui.onNodeWithTag("memory-retry").assertIsDisplayed()
+        ui.onNodeWithTag("processing-sources").assertIsDisplayed()
+        ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
+        ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
+        ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
+        ui.onNodeWithText("整理与容量").assertDoesNotExist()
+        shot("memory-manage-slim")
     }
 
     @Test fun detailCoreChipTogglesAndDemotesWithConfirmation(){

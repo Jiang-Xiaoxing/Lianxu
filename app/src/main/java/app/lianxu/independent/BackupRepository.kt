@@ -59,8 +59,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      */
     // Research journals are keyed by a regenerated task id and the done receipt already carries
     // its sources and layout, so they are rebuilt/omitted rather than exported as loose prefs.
-    private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX)
-    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:")
+    private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX,BackgroundModelAlerts.PREFIX)
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX)
     private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
@@ -126,6 +126,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         }
         val models=JsonArray();val selections=JsonObject();if(id==null){val saved=vault.backup(includeKeys);saved.first.forEach{models.add(modelJson(it,includeKeys))};saved.second.forEach{(p,v)->if ((p != ModelPurpose.RESEARCH && p != ModelPurpose.QIZHI) || v.isNotEmpty()) selections.addProperty(p.key,v)}}
         val root=JsonObject().apply{addProperty("scope",if(id==null)"all" else "role");add("roles",roles);add("preferences",settings);add("models",models);add("selections",selections);addProperty("includesKeys",includeKeys)}
+        val worldBooks=if(id==null)WorldBookStore.exportAll(db) else WorldBookStore.exportRole(db,id)
+        if(worldBooks!=null)root.add("worldBooks",worldBooks)
         StickerBackup.export(store,db,root,sources)
         val safe=if(includeKeys)BackupKeySeal.seal(root,requireNotNull(password))else root
         val prepared=BackupArchive.snapshot(safe,SourceBackupAssets(sources),store.applicationContext.cacheDir,valid)
@@ -216,6 +218,11 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             valid();validateImages(role,files,valid)
             val paths=hashSetOf<String>();role["assets"].asJsonArray.forEach{a->val j=a.asJsonObject;require(j.keySet()==setOf("path","kind","mime","entry"));val path=RoleArchive.entryName(j["path"].asString);require(path.length<=240&&paths.add(path)&&j["kind"].asString in setOf("avatar","attachment")&&j["mime"].asString.length in 1..100);val entry=j["entry"].asString;require(used.add(entry)&&files.containsKey(entry)&&BackupAssetIO.length(files,entry)>=0)}
         }
+        val wbEl = root["worldBooks"]
+        if (wbEl != null && !wbEl.isJsonNull) {
+            require(wbEl.isJsonObject) { "世界书备份格式非法" }
+            WorldBookStore.validateBackupSection(wbEl.asJsonObject, ids)
+        }
         StickerBackup.validate(store,root,files,used,valid)
         require(used==files.keys){"资源清单不完整"}
     }
@@ -299,7 +306,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val keys=db.rawQuery("SELECT key FROM preferences ORDER BY key",null).use{c->buildList{while(c.moveToNext()){
                 val key=c.getString(0)
                 if(!derivedPrefixes.any(key::startsWith) && (roleKey(key,role,turns,batches)||transientTurnKey(key,turns)||
-                    key==ChatUnread.KEY_PREFIX+role||key==RelationFeeling.key(role)||key==MemoryBatchRepository.FAILURE_PREFIX+role||key==MemoryBatchRepository.PAUSE_PREFIX+role))add(key)
+                    key==ChatUnread.KEY_PREFIX+role||key==RelationFeeling.key(role)||key==MemoryBatchRepository.FAILURE_PREFIX+role||key==MemoryBatchRepository.PAUSE_PREFIX+role||key=="memory-core-set:$role"||key==WorldBookStore.linksKey(role)))add(key)
             }}}
             keys.chunked(400).forEach{part->hashPrefs("key IN ("+part.joinToString(","){"?"}+")",part.toTypedArray())}
         }
@@ -355,9 +362,18 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 pack.all->db.rawQuery("SELECT id FROM friends",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
                 else->listOf(requireNotNull(plan.target))
             }
+            val wbSection=pack.root["worldBooks"]?.takeIf{it.isJsonObject}?.asJsonObject
+            val wbRemap=if(plan.mode=="REPLACE"&&pack.all)emptyMap() else WorldBookStore.prepareIdRemap(wbSection)
             if(plan.mode=="REPLACE"&&pack.all){staged=LocalStep.STAGE_MODELS.observe { vault.prepareRestore(models(keysRoot),backupPurposeSelections(pack.root["selections"].asJsonObject),pack.includesKeys) };clearAll(db);checkpoint()}
             StickerBackup.restore(store,db,pack.root,pack.files,plan.mode=="REPLACE"&&pack.all,newStickerFiles,valid)
-            val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);if(plan.mode=="REPLACE"&&!pack.all)Store.replaceDraftGeneration(db,target);target} }
+            val roleIdPairs=mutableListOf<Pair<String,String>>()
+            val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val oldId=old["character"].asJsonObject["id"].asString;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);if(plan.mode=="REPLACE"&&!pack.all)Store.replaceDraftGeneration(db,target);roleIdPairs+=oldId to target;target} }
+            if(plan.mode=="REPLACE"&&pack.all){
+                WorldBookStore.restoreAllInTx(db,wbSection,roleIdPairs.toMap())
+            }else if(wbSection!=null){
+                WorldBookStore.importRemappedBooksInTx(db,wbSection,wbRemap)
+                roleIdPairs.forEach{(oldId,newId)->WorldBookStore.linkRemappedRoleInTx(db,wbSection,oldId,newId,wbRemap)}
+            }
             if(plan.mode=="REPLACE"&&pack.all){
                 val settings=pack.root["preferences"].asJsonObject
                 ToolRegistry.restoreBuiltin(db,settings[ToolRegistry.BILIBILI_BACKUP]?.asString)
@@ -429,6 +445,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         }
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
+        WorldBookStore.deleteLinksInTx(db,id)
         TheaterRepository.clear(db,id)
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
         db.delete("preferences","key IN (?,?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id,ReplyDelay.WAIT_PREFIX+id))

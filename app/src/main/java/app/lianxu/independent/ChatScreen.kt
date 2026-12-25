@@ -123,6 +123,30 @@ private suspend fun LazyListState.showEndOf(index:Int){
     }
 }
 
+/** 抽离为独立子组件，将 ChatScreenKt::Chat DEX 寄存器压回安全区。 */
+@Composable private fun BackgroundModelAlertBanner(store:Store,onOpenPurposes:()->Unit){
+    val bgAlertRev by BackgroundModelAlerts.revision.collectAsState()
+    val bgAlerts=remember(store,bgAlertRev){BackgroundModelAlerts.activeBanner(store)}
+    if(bgAlerts.isEmpty())return
+    val first=bgAlerts.first()
+    val shape=RoundedCornerShape(12.dp)
+    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp).clip(shape)
+        .background(ContactTone.Amber.fill).border(.5.dp,ContactTone.Amber.ink.copy(alpha=.28f),shape)
+        .testTag("chat-bg-quota-alert").padding(start=12.dp,end=4.dp,top=7.dp,bottom=7.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Text(BackgroundModelAlerts.bannerText(bgAlerts),Modifier.weight(1f).testTag("chat-bg-quota-text"),
+            style=MaterialTheme.typography.bodySmall,color=ContactTone.Amber.ink,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Text("去更换 ›",Modifier.clip(RoundedCornerShape(8.dp)).clickable(role=Role.Button,onClick=onOpenPurposes)
+            .testTag("chat-bg-quota-action").padding(horizontal=8.dp,vertical=6.dp),
+            style=MaterialTheme.typography.labelMedium,color=ContactTone.Amber.ink,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
+        Box(Modifier.size(32.dp).clip(CircleShape).clickable(role=Role.Button){
+            BackgroundModelAlerts.dismiss(store,first.configId,first.failure)
+        }.testTag("chat-bg-quota-dismiss").semantics{contentDescription="关闭提示"},contentAlignment=Alignment.Center){
+            Text("×",color=ContactTone.Amber.ink,fontSize=17.sp)
+        }
+    }
+}
+
 /** 微信风用户侧独立气泡行：右侧 32dp 本人头像 + 8dp 间距 + 气泡内容。 */
 @Composable internal fun UserBubbleRow(width:androidx.compose.ui.unit.Dp,selfAvatar:ByteArray?,avatarTag:String,content:@Composable ColumnScope.()->Unit){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.Top){
@@ -817,6 +841,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
 
         ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
+        BackgroundModelAlertBanner(thinkingStore) { vm.open("models-purposes") }
+        ChatProtectedMemoryOverlay(vm, friend)
         voiceNotice?.let { alert ->
             val shape=RoundedCornerShape(12.dp)
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp).clip(shape)

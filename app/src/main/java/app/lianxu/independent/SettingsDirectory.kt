@@ -49,9 +49,11 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
     var editing by remember { mutableStateOf(false) }
     var thinkingDisplay by remember { mutableStateOf(ThinkingDisplay.DEFAULT) }
     var thinkingOpen by remember { mutableStateOf(false) }
+    var worldBookCount by remember { mutableIntStateOf(0) }
     val thinkingRevision by ThinkingDisplay.revision.collectAsState()
     LaunchedEffect(store) { seconds=ReplyDelay.seconds(store) }
     LaunchedEffect(store,thinkingRevision) { thinkingDisplay=ThinkingDisplay.current(store) }
+    LaunchedEffect(vm,vm.worldBookRevision) { worldBookCount=vm.worldBooks.list().size }
     if(editing)ReplyDelaySheet(seconds,{editing=false}) { value ->
         if(store.savePreference(ReplyDelay.KEY,value.toString())==-1L)throw android.database.SQLException("保存失败")
         seconds=value
@@ -75,6 +77,8 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
                 value=if(vm.friends.isEmpty())"暂无角色" else "${vm.friends.size} 位角色"){vm.open("settings-memory-hub")}
             DirectoryDivider()
             DirectoryRow("memory","记忆规则",tag="settings-memory-rules"){vm.open("settings-memory")}
+            DirectoryDivider()
+            DirectoryRow("book","世界书",tag="settings-worldbook",value=if(worldBookCount>0)"$worldBookCount 本" else ""){vm.open("worldbook-list")}
             DirectoryDivider()
             DirectoryRow("delay","回复延迟",tag="settings-reply-delay",value=if(seconds==0)"立刻回复" else "${seconds} 秒"){editing=true}
             DirectoryDivider()

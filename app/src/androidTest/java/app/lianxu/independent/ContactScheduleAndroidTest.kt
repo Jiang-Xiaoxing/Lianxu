@@ -398,7 +398,7 @@ class ContactScheduleAndroidTest {
             repo.saveMemory(db,auto)
             MemoryForgetting.put(db,auto,MemoryRecallState(now,0,120.0,100.0))
         }
-        val body=MemoryForgetting.text(auto,100.0){repo.describe(auto)}
+        val body=MemoryForgetting.text(auto,100.0){repo.describeNatural(auto)}
         val atmo=InnerEvents.material(atmosphere,now)
         val bodyCost=ConservativeTokens.tokens(body)
         val atmoCost=ConservativeTokens.tokens(atmo)

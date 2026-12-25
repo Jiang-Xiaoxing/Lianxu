@@ -233,6 +233,48 @@ class Store(context: Context, name: String = AppServices.databaseName) :
             seedOpening(db,friend.id,prompts.opening);db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }}
+    /** Single ordinary transaction (never txData) for Character Card PNG/JSON import with full rollback. */
+    internal suspend fun importCharacterCard(
+        friend:Friend,
+        prompts:RolePrompts,
+        tags:List<String>,
+        avatarPng:ByteArray?,
+        worldBook:WorldBook?,
+    ):Friend = withContext(Dispatchers.IO){AppMutationGate.read{
+        val name=friend.name.trim()
+        require(name.isNotBlank()&&name.length<=30)
+        require(prompts.characterDefinition.isNotBlank()&&prompts.characterDefinition.length<=8000)
+        require(prompts.initialRelationship.length<=4000)
+        require(listOf(prompts.expression,prompts.opening,prompts.extra,prompts.thinkingPrompt,prompts.cardSystemPrompt,prompts.cardPostHistory,prompts.cardMesExample).all{it.length<=8000})
+        val normalizedFriend=friend.copy(name=name,bio=characterSummary(prompts.characterDefinition))
+        val db=writableDatabase;db.beginTransaction()
+        try{
+            check(insertFriend(db,normalizedFriend)){"写入角色失败"}
+            check(db.insertWithOnConflict("preferences",null,ContentValues().apply{
+                put("key",RolePromptStore.key(normalizedFriend.id));put("value",RolePromptStore.encode(prompts))
+            },SQLiteDatabase.CONFLICT_REPLACE)!=-1L){"写入角色设定失败"}
+            val cleanTags=tags.map{it.trim()}.filter{it.isNotEmpty()}.distinct().take(5).map{it.take(12)}
+            if(cleanTags.isNotEmpty()){
+                val card=RoleCard(summary=normalizedFriend.bio,tags=cleanTags).normalized()
+                check(db.insertWithOnConflict("preferences",null,ContentValues().apply{
+                    put("key",RoleCardStore.key(normalizedFriend.id));put("value",RoleCardStore.encode(card))
+                },SQLiteDatabase.CONFLICT_REPLACE)!=-1L){"写入角色标签失败"}
+            }
+            if(avatarPng!=null&&avatarPng.isNotEmpty()){
+                db.delete("role_assets","friend_id=? AND kind='avatar'",arrayOf(normalizedFriend.id))
+                check(db.replaceOrThrow("role_assets",null,ContentValues().apply{
+                    put("friend_id",normalizedFriend.id);put("path","avatar.png");put("kind","avatar");put("mime","image/png");put("data",avatarPng)
+                })!=-1L){"写入角色头像失败"}
+            }
+            if(worldBook!=null&&worldBook.entries.isNotEmpty()){
+                val created=WorldBookStore.saveBookInTx(db,worldBook.copy(id=java.util.UUID.randomUUID().toString(),revision=1L),bumpRevision=false)
+                WorldBookStore.saveLinksInTx(db,normalizedFriend.id,listOf(created.id))
+            }
+            seedOpening(db,normalizedFriend.id,prompts.opening)
+            db.setTransactionSuccessful()
+            normalizedFriend
+        }finally{db.endTransaction()}
+    }}
     internal suspend fun saveConfigured(id:String,name:String,change:(RolePrompts)->RolePrompts)=withContext(Dispatchers.IO){AppMutationGate.read{
         require(name.isNotBlank()&&name.trim().length<=30)
         val db=writableDatabase;db.beginTransaction()

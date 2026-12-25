@@ -136,8 +136,11 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
         val now=AppServices.companionClock()
         val (targets,learning)=repo.read{db->InnerEvents.view(db,role,InnerPurpose.NOW,now).thoughts to
             companion.roleContext(db,role,first,innerReview=true).beforeCurrent().learning}
-        val result=try{ReviewBatchModel.run(client,credential.config,credential.key,batch,valid,targets,learning,snapshot.roleProfile,now,::active)}
+        val result=try{ReviewBatchModel.run(client,credential.config,credential.key,batch,valid,targets,learning,snapshot.roleProfile,now,::active).also{
+            BackgroundModelAlerts.clearPurposeAndConfig(store,ModelPurpose.REVIEW,credential.config.id)
+        }}
         catch(e:CompanionModelFailure){
+            BackgroundModelAlerts.record(store,ModelPurpose.REVIEW,credential.config.id,e.failure)
             if(e.failure==ChatFailure.CONTEXT_CAPACITY){
                 val split=valid.size>1&&repo.tx{db->active()&&ReplyAccountingQueue.splitForCapacity(db,role,batch)}
                 Diagnostics.event("reply.accounting.capacity",mapOf("items" to valid.size,"action" to if(split)"split"else"blocked_single_or_changed"))

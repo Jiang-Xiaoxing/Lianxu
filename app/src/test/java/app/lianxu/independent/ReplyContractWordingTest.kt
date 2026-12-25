@@ -58,11 +58,13 @@ class ReplyContractWordingTest {
             assertFalse("精简后不应再出现：$bad",bad in system)
         }
         assertTrue(system.contains("直接回复给对方看的正文，以你们真实聊过和手头有效资料为准。"))
-        assertTrue(system.contains("笔记中最近关系变化旁的消息编号可以直接用。"))
-        // 最后一行固定为编号提示，避免末行 conditional 指令被 trimEnd 破坏偏移。
-        val contractTail=system.trimEnd().lines().last()
+        assertFalse(system.contains("笔记中最近关系变化旁的消息编号可以直接用。"))
+        val recordOn=replySystem(recordEnabled=true)
+        assertTrue(recordOn.contains("笔记中最近关系变化旁的消息编号可以直接用。"))
+        // 开启记账时最后一行固定为编号提示，避免末行 conditional 指令被 trimEnd 破坏偏移。
+        val contractTail=recordOn.trimEnd().lines().last()
         assertEquals("笔记中最近关系变化旁的消息编号可以直接用。",contractTail)
-        assertFalse(system.trimEnd().endsWith("需要核对旧事时可以先顺手查一下，查到再自然接话。"))
+        assertFalse(recordOn.trimEnd().endsWith("需要核对旧事时可以先顺手查一下，查到再自然接话。"))
     }
 
     @Test fun nonExclusiveBoundaryIsPositiveInTheFixedHeader(){
@@ -105,9 +107,9 @@ class ReplyContractWordingTest {
             assertTrue("回话规矩要和人设放在开头",it.contains("[companion.reply.v1]"))
             "[companion.reply.v1]"+it.substringAfter("[companion.reply.v1]")
         }
-        val notes=off.request.messages.first{it.content.startsWith("[这一轮的笔记")}.content
+        assertTrue("关掉记账且无内容时省略空白笔记消息",off.request.messages.none{it.content.startsWith("[这一轮的笔记")})
         assertFalse("关掉记账时不再提示记下来","顺手记下来" in system)
         assertFalse("关掉记账时不再注入旧版记账工具句","记账" in system)
-        assertFalse("关掉记账时本轮笔记不再提记账","记账" in notes)
+        assertFalse("关掉记账时不再提消息编号","消息编号" in system)
     }
 }

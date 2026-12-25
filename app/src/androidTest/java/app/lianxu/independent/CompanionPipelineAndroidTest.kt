@@ -435,7 +435,8 @@ class CompanionPipelineAndroidTest {
         val first=sendContact("第一条合成主动消息")
         val stateBefore=core.relationship("a").state
         val unread=core.contactFacts("a",now)
-        assertTrue(unread.contains("回复 $first：未读"))
+        assertTrue(unread.contains("：未读"))
+        assertFalse(unread.contains("回复 $first"))
         core.markRead("a",first){false};core.markRead("b",first)
         assertEquals(unread,core.contactFacts("a",now))
         core.markRead("a",first);val readAt=core.receipts("a").single{it.messageId==first}.readAt
@@ -447,7 +448,8 @@ class CompanionPipelineAndroidTest {
         event("我回复另一件事",role="b")
         assertEquals(readAt,core.receipts("a").single{it.messageId==first}.readAt)
         val facts=core.contactFacts("a",now)
-        assertTrue(facts.contains("回复 $first：已读"));assertTrue(facts.contains("回复 $second：未读"))
+        assertTrue(facts.contains("：已读"));assertTrue(facts.contains("：未读"))
+        assertFalse(facts.contains("回复 $first"));assertFalse(facts.contains("回复 $second"))
         assertFalse(facts.contains("第一条合成主动消息"));assertFalse(facts.contains("不代表"))
         val snapshots=mutableListOf<Pair<Boolean,CompanionSnapshot>>()
         for(adaptive in listOf(false,true)){
@@ -456,7 +458,9 @@ class CompanionPipelineAndroidTest {
         }
         // The Worker reads facts after taking its snapshot; a later read marker must win.
         core.markRead("a",second);val latestFacts=core.contactFacts("a",now)
-        assertTrue(latestFacts.contains("回复 $second：已读"))
+        assertEquals(Regex("：已读").findAll(facts).count()+1,Regex("：已读").findAll(latestFacts).count())
+        assertEquals(Regex("：未读").findAll(facts).count()-1,Regex("：未读").findAll(latestFacts).count())
+        assertFalse(latestFacts.contains("回复 $second"))
         for((adaptive,snapshot) in snapshots){
             val refs=if(adaptive)CompanionPrompt.replyReferences(snapshot.references)else listOf(PromptReference("经历",snapshot.replyPrompt,true))
             val request=(CompanionPrompt.build(Friend("a","合成角色甲","合成设定"),RolePrompts(),emptyList(),"当前用户原话",refs,capacity=128000,adaptive=adaptive) as PromptBuild.Ready).request
@@ -473,7 +477,7 @@ class CompanionPipelineAndroidTest {
                 calls++;val text=request.messages.joinToString("\n"){it.content}
                 assertEquals(1,Regex.fromLiteral(latestFacts).findAll(text).count())
                 latestFacts.lines().forEach{line->assertEquals(line,1,Regex.fromLiteral(line).findAll(text).count())}
-                assertFalse(text.contains("回复 $second：未读"))
+                assertEquals(Regex("：未读").findAll(latestFacts).count(),Regex("：未读").findAll(text).count())
                 // General rules are not assertions about a message; every actual state must be in facts.
                 val withoutFacts=text.replace(latestFacts,"").replace(ExperiencePresentation.READ_STATE_RULE,"")
                     .replace("未读/没回复不等于故意不理","")

@@ -191,7 +191,7 @@ class MemoryEditorSessionUiTest {
         field("memory-text","检查表单")
         val switch=SemanticsMatcher.expectValue(SemanticsProperties.Role,Role.Switch)
         tag("memory-core").performScrollTo().assert(switch).assertTextContains("核心记忆").assertIsOff().performClick().assertIsOn()
-        tag("memory-lock").performScrollTo().assert(switch).assertTextContains("锁定").assertIsOn().performClick().assertIsOff()
+        tag("memory-lock").performScrollTo().assert(switch).assertTextContains("锁定").assertIsOff().performClick().assertIsOn().performClick().assertIsOff()
         fun rejects(field:String,value:String,message:String){
             field(field,value)
             tag("memory-save").performClick()

@@ -42,7 +42,7 @@ class V204VectorBackfillAndroidTest {
     private fun cacheVectors(rows:List<StoredMemory>)=runBlocking{
         val credential=requireNotNull(vm.modelAccess.credential(ModelPurpose.EMBEDDING))
         val index=MemoryVectorIndex(vm.processing,vm.modelAccess)
-        vm.processing.tx{db->rows.forEach{m->MemoryVectorStore.put(db,role,m.id,credential.stamp,index.fingerprint(m),doubleArrayOf(1.0,0.0))}}
+        vm.processing.tx{db->rows.forEach{m->MemoryVectorStore.put(db,role,m.id,embeddingSpaceKey(credential.config),index.fingerprint(m),doubleArrayOf(1.0,0.0))}}
     }
     private fun openMaintenance(){
         ui.runOnIdle{vm.openMaintenance(role)}
@@ -75,10 +75,10 @@ class V204VectorBackfillAndroidTest {
 
     @Test fun unconfiguredVectorEntryJumpsToEmbeddingTabAndReturnsThroughManageToSource(){
         app();seedMemories(listOf(StoredMemory("v204-u1",role,MemoryCategory.STATE_FACT,"未配置向量时的一条记忆",manual=true,about=MemoryAbout.USER)))
-        openMaintenance()
-        waitTag("memory-vector-entry")
+        ui.runOnIdle{vm.open("processing-role",role)}
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(5000){state!=null&&!state!!.configured}
-        ui.onNodeWithTag("memory-vector-entry").assert(hasText("未配置 ›",substring=true)).performClick()
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("memory-vector-page")
         ui.onNodeWithTag("vector-goto-config").assertIsDisplayed().performClick()
         ui.waitUntil(5000){vm.page=="models"}
@@ -89,12 +89,10 @@ class V204VectorBackfillAndroidTest {
         ui.waitForIdle()
         ui.waitUntil(5000){vm.page=="processing-role"&&vm.activeId==role}
         waitTag("memory-vector-page")
-        ui.onNodeWithText("向量建档",substring=true).assertExists()
+        ui.onNodeWithTag("memory-hub-tab-vectors").assertIsSelected()
+        ui.onNodeWithTag("vector-goto-config").assertExists()
         ui.onNodeWithTag("back").performClick()
-        waitTag("memory-manage")
-        ui.onNodeWithTag("back").performClick()
-        ui.waitUntil(8000){vm.page=="chat"&&vm.activeId==role}
-        waitTag("message-input")
+        ui.waitUntil(5000){vm.page=="home"}
     }
 
     @Test fun configuredEntryShowsOversizedDenominatorAndBackfillCompletesToGreenState(){
@@ -104,27 +102,28 @@ class V204VectorBackfillAndroidTest {
         seedMemories(normal+oversized)
         cacheVectors(normal.take(2))
         val fake=ImmediateEmbeddings();ui.runOnIdle{vm.vectorEmbeddingClient=fake;vm.vectorNetworkMetered={false}}
-        openMaintenance()
+        ui.runOnIdle{vm.open("processing-role",role)}
+        waitTag("memory-hub-tab-vectors")
         ui.waitUntil(5000){state?.let{it.configured&&it.indexed==2&&it.indexable==4&&it.oversized==1}==true}
-        ui.onNodeWithTag("memory-vector-entry").assert(hasText("2 / 4 ›",substring=true)).performClick()
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("memory-vector-page")
         ui.onNodeWithText("2 / 4 条").assertIsDisplayed()
-        ui.onNodeWithText("合成向量").assertIsDisplayed()
-        ui.onNodeWithTag("vector-oversized-note").assert(hasText("另有 1 条内容过长已自动跳过，不计入总数"))
+        ui.onNodeWithText("embedding-v1 ›").assertIsDisplayed()
+        ui.onNodeWithTag("vector-oversized-note").assert(hasText("另有 1 条过长已跳过"))
         ui.onNodeWithTag("vector-backfill-start").assert(hasText("开始补建剩余 2 条",substring=true)).performClick()
         ui.waitUntil(8000){state?.let{it.indexed==4&&!it.running&&it.addedThisRun==2}==true}
         waitTag("vector-complete-state")
         assertTrue(fake.requests.isNotEmpty())
-        assertEquals(4,MemoryVectorStore.fingerprints(vm.processing.store.readableDatabase,role,runBlocking{vm.modelAccess.credential(ModelPurpose.EMBEDDING)!!.stamp}).size)
+        assertEquals(4,MemoryVectorStore.fingerprints(vm.processing.store.readableDatabase,role,embeddingSpaceKey(runBlocking{vm.modelAccess.credential(ModelPurpose.EMBEDDING)!!.config})).size)
     }
 
     @Test fun meteredNetworkAsksFirstAndNonMeteredStartsImmediatelyWithImmediateStop(){
         app();configure()
         seedMemories((0 until 3).map{i->StoredMemory("v204-m$i",role,MemoryCategory.STATE_FACT,"移动网络补建 $i",manual=true,about=MemoryAbout.USER)})
         val fake=BlockingEmbeddings();ui.runOnIdle{vm.vectorEmbeddingClient=fake;vm.vectorNetworkMetered={true}}
-        openMaintenance()
-        waitTag("memory-vector-entry")
-        ui.onNodeWithTag("memory-vector-entry").performClick()
+        ui.runOnIdle{vm.open("processing-role",role)}
+        waitTag("memory-hub-tab-vectors")
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("vector-backfill-start")
         ui.onNodeWithTag("vector-backfill-start").performClick()
         waitTag("vector-metered-confirm")

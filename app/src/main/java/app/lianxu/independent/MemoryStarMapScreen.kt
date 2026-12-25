@@ -370,29 +370,25 @@ private fun DrawScope.drawSpiralGalaxy(
     val muted = tone(0xFF6E6355, 0xFFA19586)
     val line = tone(0xFFE4DACB, 0xFF342E28)
     val ready = state?.configured == true && state.indexed >= 3
-    val subtitle = if (ready) {
-        "离线将 ${vectorCount(state.indexed)} 条回忆绘成多页星穹，点亮相似回忆连线"
-    } else {
-        "至少建档 3 条回忆即可点亮记忆星图"
-    }
+    val badgeText = if (ready) "${vectorCount(state.indexed)} 颗星" else "满 3 条解锁"
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = paper,
         contentColor = ink,
         border = BorderStroke(.5.dp, line),
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .clickable(role = Role.Button, onClick = onOpen)
             .testTag("memory-starmap-entry")
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Canvas(
-                Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
+                Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
                     .background(Brush.linearGradient(listOf(SpaceObsidianTop, SpaceObsidianDeep, SpaceObsidianEnd)))
-                    .border(.5.dp, StarChampagne.copy(alpha = .24f), RoundedCornerShape(14.dp))
+                    .border(.5.dp, StarChampagne.copy(alpha = .24f), RoundedCornerShape(11.dp))
             ) {
                 val w = size.width
                 val h = size.height
@@ -408,21 +404,18 @@ private fun DrawScope.drawSpiralGalaxy(
                     active = false,
                     stepCount = 12
                 )
-                drawOpticalStar(Offset(w * .34f, h * .34f), 2.8.dp.toPx(), SpectralGold, hero = true, brightness = 1.05f)
-                drawOpticalStar(Offset(w * .74f, h * .64f), 1.9.dp.toPx(), SpectralTeal, hero = false, brightness = .92f)
-                drawOpticalStar(Offset(w * .68f, h * .28f), 1.7.dp.toPx(), SpectralRose, hero = false, brightness = .88f)
+                drawOpticalStar(Offset(w * .34f, h * .34f), 2.4.dp.toPx(), SpectralGold, hero = true, brightness = 1.05f)
+                drawOpticalStar(Offset(w * .74f, h * .64f), 1.6.dp.toPx(), SpectralTeal, hero = false, brightness = .92f)
+                drawOpticalStar(Offset(w * .68f, h * .28f), 1.4.dp.toPx(), SpectralRose, hero = false, brightness = .88f)
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("记忆星图", style = MaterialTheme.typography.titleMedium, color = ink, fontWeight = FontWeight.SemiBold)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = muted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Text("›", style = MaterialTheme.typography.headlineSmall, color = muted)
+            Text("记忆星图", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                badgeText,
+                style = MaterialTheme.typography.bodySmall,
+                color = muted,
+                maxLines = 1,
+            )
+            Text("›", style = MaterialTheme.typography.titleLarge, color = muted)
         }
     }
 }

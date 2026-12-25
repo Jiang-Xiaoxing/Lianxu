@@ -20,6 +20,10 @@ internal object ExperiencePresentation {
     fun receipt(messageId:Long,readAt:Long?,now:Long,zone:ZoneId=ZoneId.systemDefault(),createdAt:Long?=null)=
         "回复 $messageId：${visibility(readAt,now,zone)}"+
             createdAt?.let{"；发送于${at(it,now,zone)}"+(if(it<=now)"，距现在约 ${ProactiveMaterial.ago(now-it)}"else "")}.orEmpty()
+    /** 前台聊天用纯净消息状态文本，不含内部消息编号。 */
+    fun receiptNatural(readAt:Long?,now:Long,zone:ZoneId=ZoneId.systemDefault(),createdAt:Long?=null)=
+        (createdAt?.let{"发送于${at(it,now,zone)}："}.orEmpty())+visibility(readAt,now,zone)+
+            createdAt?.takeIf{it<=now}?.let{"，距现在约 ${ProactiveMaterial.ago(now-it)}"}.orEmpty()
     fun permission(policy:String)=when(policy){
         "enabled"->"对方允许主动联系"
         "paused_by_user"->"对方已暂停主动联系"

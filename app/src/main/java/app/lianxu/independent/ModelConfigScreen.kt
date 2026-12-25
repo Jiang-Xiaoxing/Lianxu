@@ -86,6 +86,7 @@ private val chatPurposeLabels = listOf(
     onInitialHandled:()->Unit={},
     onSpotlightTargetBounds:((Rect)->Unit)?=null,
     spotlightTriggerTick:Int=0,
+    onOpenVectorBackfill:(()->Unit)?=null,
 ) {
     LaunchedEffect(state.vaultVersion){state.refresh()}
     val catalogRevision=state.catalogVersion
@@ -252,6 +253,7 @@ private val chatPurposeLabels = listOf(
                 onVoiceStudio = { screen = "voice-studio" },
                 onImageNotice = { imageNotice = true },
                 onAddBounds = onSpotlightTargetBounds,
+                onOpenVectorBackfill = onOpenVectorBackfill,
             )
         }else if(panel=="purposes"){
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
@@ -261,6 +263,7 @@ private val chatPurposeLabels = listOf(
                     only = if (directPurposes) ModelPurpose.MEMORY else null,
                     onChatPurposeBounds = onSpotlightTargetBounds,
                     openChatPurposeTick = spotlightTriggerTick,
+                    onOpenVectorBackfill = onOpenVectorBackfill,
                 )
             }
         }else if(panel=="providers"){
@@ -713,6 +716,7 @@ private fun ModelOverviewPanel(
     onVoiceStudio: () -> Unit,
     onImageNotice: () -> Unit,
     onAddBounds: ((Rect) -> Unit)? = null,
+    onOpenVectorBackfill: (() -> Unit)? = null,
 ) {
     if (saveForPurpose == null) SlidingPageTabs(tabs, listOf("聊天", "向量", "语音", "画图"),
         listOf("config-tab-chat", "config-tab-embedding", "config-tab-voice", "config-tab-image"),
@@ -720,7 +724,7 @@ private fun ModelOverviewPanel(
     if (saveForPurpose != null) {
         LazyColumn(Modifier.fillMaxSize().testTag("config-overview"), state = purposesScroll, contentPadding = PaddingValues(UiSpace.page), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (state.status.isNotBlank()) item("status") { Notice(state.status, state.statusError) }
-            item("purposes") { PurposeSelection(state, only = saveForPurpose) }
+            item("purposes") { PurposeSelection(state, only = saveForPurpose, onOpenVectorBackfill = onOpenVectorBackfill) }
             if (saveForPurpose == ModelPurpose.CHAT) item("add-chat") {
                 ModelAddRow("添加聊天服务商", "config-add") { onAdd(false) }
             }

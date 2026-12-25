@@ -31,6 +31,10 @@ import kotlinx.coroutines.launch
     var tagList by rememberSaveable(friend.id, stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it.toList() })) {
         mutableStateOf(stored.tags)
     }
+    var tagTones by rememberSaveable(friend.id, stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it.toList() })) {
+        mutableStateOf(stored.tagTones)
+    }
+    var selectedTagIdx by rememberSaveable(friend.id) { mutableIntStateOf(-1) }
     var summary by rememberSaveable(friend.id) { mutableStateOf(stored.summary) }
     var draft by rememberSaveable(friend.id) { mutableStateOf("") }
     var adding by rememberSaveable(friend.id) { mutableStateOf(false) }
@@ -38,7 +42,8 @@ import kotlinx.coroutines.launch
     val scope = rememberCoroutineScope()
     LaunchedEffect(summarizer.result) {
         summarizer.result?.let {
-            identity = it.card.identity; tagList = it.card.tags; summary = it.card.summary
+            identity = it.card.identity; tagList = it.card.tags; tagTones = it.card.tagTones; summary = it.card.summary
+            selectedTagIdx = -1
             summarizer.applied()
         }
     }
@@ -57,9 +62,19 @@ import kotlinx.coroutines.launch
             )
         }
     }
+    fun toneAt(idx: Int): RoleTagTone =
+        RoleTagTone.byId(tagTones.getOrNull(idx)) ?: RoleTagTone.defaultFor(tagList.getOrNull(idx).orEmpty(), idx)
+    fun setToneAt(idx: Int, tone: RoleTagTone) {
+        val next = MutableList(tagList.size) { i -> tagTones.getOrNull(i).orEmpty() }
+        if (idx in next.indices) next[idx] = tone.id
+        tagTones = next
+    }
     fun addTag() {
         val flat = draft.replace(Regex("[\\r\\n]+"), " ").trim().take(RoleCard.TAG_CHARS)
-        if (flat.isNotBlank() && tagList.size < RoleCard.MAX_TAGS && flat !in tagList) tagList = tagList + flat
+        if (flat.isNotBlank() && tagList.size < RoleCard.MAX_TAGS && flat !in tagList) {
+            tagList = tagList + flat
+            tagTones = MutableList(tagList.size) { i -> tagTones.getOrNull(i).orEmpty() }
+        }
         draft = ""; adding = false
     }
     Column(Modifier.fillMaxSize().background(Chrome)) {
@@ -67,7 +82,7 @@ import kotlinx.coroutines.launch
             "编辑角色名片", { vm.back() },
             extra = {
                 CompactSaveAction(!vm.busy && !summarizer.running, "role-card-save", "保存名片") {
-                    vm.saveRoleCard(friend.id, RoleCard(identity, tagList, summary))
+                    vm.saveRoleCard(friend.id, RoleCard(identity, tagList, summary, tagTones))
                 }
             },
         )
@@ -76,12 +91,6 @@ import kotlinx.coroutines.launch
                 .padding(UiSpace.page).imePadding(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                "名片只用来在角色主页和列表里展示给你自己看，不会作为提示词发给角色，也不会改动你的角色设定原文。",
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
-                style = MaterialTheme.typography.bodySmall, color = Muted,
-            )
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Paper)
                     .border(.5.dp, Line, RoundedCornerShape(16.dp)).padding(16.dp),
@@ -90,10 +99,6 @@ import kotlinx.coroutines.launch
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("按设定帮我总结成名片", style = MaterialTheme.typography.titleSmall, color = Ink)
-                        Text(
-                            "汇总设定、说话方式与关系背景，点一次调一次模型",
-                            style = MaterialTheme.typography.bodySmall, color = Muted,
-                        )
                     }
                     Box(
                         Modifier.clip(RoundedCornerShape(50)).background(Accent)
@@ -128,7 +133,7 @@ import kotlinx.coroutines.launch
                 }
                 Column(
                     Modifier.fillMaxWidth().testTag("role-card-tags-editor"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text("印象标签", style = MaterialTheme.typography.labelLarge, color = Ink)
                     FlowRow(
@@ -137,22 +142,20 @@ import kotlinx.coroutines.launch
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         tagList.forEachIndexed { index, tag ->
-                            Row(
-                                Modifier.clip(RoundedCornerShape(50)).background(Accent).padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    tag, style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    " ×", Modifier.clickable(role = Role.Button) { tagList = tagList - tag }
-                                        .testTag("role-card-tag-remove-$index"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                            }
+                            RoleCardTagPill(
+                                text = tag,
+                                tone = toneAt(index),
+                                selectedRing = selectedTagIdx == index,
+                                onClick = { selectedTagIdx = if (selectedTagIdx == index) -1 else index },
+                                onRemove = {
+                                    val nextTags = tagList.toMutableList().apply { removeAt(index) }
+                                    val nextTones = MutableList(tagList.size) { i -> tagTones.getOrNull(i).orEmpty() }.apply { removeAt(index) }
+                                    tagList = nextTags; tagTones = nextTones
+                                    if (selectedTagIdx == index) selectedTagIdx = -1
+                                    else if (selectedTagIdx > index) selectedTagIdx--
+                                },
+                                removeTag = "role-card-tag-remove-$index",
+                            )
                         }
                         if (tagList.size < RoleCard.MAX_TAGS && !adding) {
                             Box(
@@ -161,6 +164,20 @@ import kotlinx.coroutines.launch
                                     .clickable(role = Role.Button) { adding = true }.padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text("+ 添加", style = MaterialTheme.typography.labelMedium, color = Muted)
+                            }
+                        }
+                    }
+                    if (selectedTagIdx in tagList.indices) {
+                        val activeTone = toneAt(selectedTagIdx)
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(top = 2.dp).testTag("role-tag-tone-palette"),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RoleTagTone.entries.forEach { tone ->
+                                RoleTagToneBead(tone, selected = tone == activeTone) {
+                                    setToneAt(selectedTagIdx, tone)
+                                }
                             }
                         }
                     }

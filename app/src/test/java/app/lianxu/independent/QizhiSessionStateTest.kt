@@ -526,4 +526,44 @@ class QizhiSessionStateTest {
             cacheRoot.deleteRecursively()
         }
     }
+
+    @Test fun lastReportCachePersistsAcrossReentryWithoutClearingConversation() = runBlocking {
+        val env = env()
+        try {
+            assertNull(env.state.lastReport)
+            val report = QizhiHealthReport(
+                readiness = QizhiReadiness.READY,
+                configCount = 1,
+                chatCapableCount = 1,
+                embeddingCount = 0,
+                chatPurposeSelected = true,
+                chatKeyPresent = true,
+                vaultReadError = false,
+                purposes = emptyMap(),
+                protocols = emptyList(),
+                thinkingModes = emptyList(),
+                background = BackgroundAccessState(false, false),
+                messageChannelBlocked = false,
+                roles = 1,
+                activeMemories = 0,
+                indexedVectors = 0,
+                memoryRecall = true,
+                immediateWrite = true,
+                searchEnabled = false,
+                readEnabled = false,
+                browserEnabled = false,
+                voiceConfigured = false,
+                bilibiliLoggedIn = false,
+                recentErrors = emptyMap(),
+                processExits = emptyMap(),
+                items = emptyList(),
+                warningCount = 0,
+            )
+            env.state.lastReport = report
+            env.state.ensureLoaded()
+            assertEquals(report, env.state.lastReport)
+        } finally {
+            env.close()
+        }
+    }
 }

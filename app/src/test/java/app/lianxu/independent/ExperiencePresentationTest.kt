@@ -69,7 +69,11 @@ class ExperiencePresentationTest {
         assertFalse(body.contains("已读"));assertFalse(body.contains("未读"));assertFalse(text.contains("回复 56"))
         assertFalse(refs.contains("变化 habit-abc，版本 3"))
         val active=context.copy(learning=context.learning.map{it.copy(state="active")}).prompt(now,zone)
-        assertTrue(active.contains("先听完再建议"));assertTrue(active.substringAfter(ExperiencePresentation.REFS).contains("变化 habit-abc，版本 3；消息 12，版本 7"));assertEquals(before,Gson().toJson(context))
+        assertTrue(active.contains("先听完再建议"))
+        assertFalse(active.contains(ExperiencePresentation.REFS))
+        assertFalse(active.contains("habit-abc"))
+        assertFalse(active.contains("消息 12，版本 7"))
+        assertEquals(before,Gson().toJson(context))
     }
     @Test fun replyNotesKeepActionsAndExactToolReferencesWithoutRepeatingReadState(){
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=error("No model calls")}

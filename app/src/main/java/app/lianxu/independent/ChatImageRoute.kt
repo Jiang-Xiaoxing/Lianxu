@@ -219,9 +219,13 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
                 }
                 message.copy(imageRefs=emptyList(),content=prefix+raw,sourcePrefix=prefix.length)
             }
-            val ready=baseRequest.copy(messages=messages)
+            var ready=baseRequest.copy(messages=messages)
             LocalStep.REQUEST_CAPACITY.observe(turn, reportSuccess = false) {
-                if(!capacity(chat,ready))throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY,meta=chatFailureMeta(chatKey))
+                if(!capacity(chat,ready)){
+                    val stripped=WorldBookEngine.strip(ready)
+                    if(stripped!==ready && capacity(chat,stripped)) ready=stripped
+                    else throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY,meta=chatFailureMeta(chatKey))
+                }
             }
             requireCurrent()
             return send(ready)
@@ -303,6 +307,11 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
                 // 可选补带图超出容量/32 MiB 预算时优先退掉它，不阻断聊天。
                 reqForSend=windowed(must)
                 direct=buildDirect(reqForSend)
+            }
+            if(directProblem(direct)==ChatFailure.CONTEXT_CAPACITY){
+                // 附件计费后若仍超出上下文容量，再剥离独立世界书块，绝不因世界书阻断带图消息。
+                val stripped=WorldBookEngine.strip(direct)
+                if(stripped!==direct&&directProblem(stripped)==null)direct=stripped
             }
             LocalStep.REQUEST_CAPACITY.observe(turn) {
                 val issue=directProblem(direct)

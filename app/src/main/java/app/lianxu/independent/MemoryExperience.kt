@@ -65,7 +65,8 @@ internal class MemoryNavigation(
     val mode: MutableState<String>,
     val vectorsReturn: MutableState<String?>,
     val starMapReturn: MutableState<String>,
-    val directMaintenance: Boolean
+    val directMaintenance: Boolean,
+    val manageOpen: MutableState<Boolean> = mutableStateOf(false),
 ) {
     val atRoot get() = detailId.value == null && (mode.value == "browse" || (mode.value == "vectors" && vectorsReturn.value == null))
     val inDetail get() = !atRoot
@@ -80,14 +81,15 @@ internal class MemoryNavigation(
     val initialVectorsReturn = if (initialMode == "vectors-from-manage") "manage" else null
     val initialResolvedMode = when {
         initialMode == "vectors-from-manage" -> "vectors"
+        initialMode == "manage" -> "browse"
         initialMode != null -> initialMode
-        direct -> "manage"
         else -> "browse"
     }
     val mode = rememberSaveable(role) { mutableStateOf(initialResolvedMode) }
     val vectorsReturn = rememberSaveable(role) { mutableStateOf<String?>(initialVectorsReturn) }
     val starMapReturn = rememberSaveable(role) { mutableStateOf("browse") }
-    return remember(role) { MemoryNavigation(detail, mode, vectorsReturn, starMapReturn, direct) }
+    val manageOpen = rememberSaveable(role) { mutableStateOf(direct || initialMode == "manage") }
+    return remember(role) { MemoryNavigation(detail, mode, vectorsReturn, starMapReturn, direct, manageOpen) }
 }
 
 /** Standalone top-level Memory & Vector hub for a character. */
@@ -200,6 +202,7 @@ internal class MemoryNavigation(
 
     var detailId by navigation.detailId
     var mode by navigation.mode
+    var manageOpen by navigation.manageOpen
     var vectorsReturn by navigation.vectorsReturn
     var starMapReturn by navigation.starMapReturn
     var similarAnchorId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
@@ -281,10 +284,10 @@ internal class MemoryNavigation(
             }
             mode=="vectors"->{
                 val ret=vectorsReturn
-                if(ret!=null){vectorsReturn=null;mode=ret}
+                if(ret=="manage"){vectorsReturn=null;mode="browse";manageOpen=true}
+                else if(ret!=null){vectorsReturn=null;mode=ret}
                 else vm.back()
             }
-            mode=="manage"->{vectorsReturn=null;mode="browse";if(navigation.directMaintenance)vm.back()}
             mode!="browse"->mode="browse"
             else->vm.back()
         }
@@ -300,12 +303,12 @@ internal class MemoryNavigation(
     }
     val cosmicHost=mode=="starmap"
     Column(Modifier.fillMaxSize().background(if(cosmicHost)Color(0xFF030610) else Chrome)){
-        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="starmap"->"记忆星图";mode=="similar"->"意思相近的回忆";else->"记忆与向量"}
+        val topTitle=when{detail!=null->"记忆详情";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="starmap"->"记忆星图";mode=="similar"->"意思相近的回忆";else->"记忆与向量"}
         if(navigation.atRoot){
             val attention=reviews.any{!it.acknowledged}||budget?.overGoal==true||candidates.isNotEmpty()
             Column(Modifier.testTag("memory-hub-header")){
                 AppTopBar("${friend.name} · 记忆",{vm.back()}){
-                    SoftTextButton(onClick={mode="manage"},modifier=Modifier.testTag("memory-maintenance")){
+                    SoftTextButton(onClick={manageOpen=true},modifier=Modifier.testTag("memory-maintenance")){
                         Text(if(attention)"管理 •" else "管理")
                     }
                 }
@@ -345,7 +348,7 @@ internal class MemoryNavigation(
             }
         })
         if(summarizing)Text("正在总结记忆，暂不能修改。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("memory-summary-guard"),style=MaterialTheme.typography.bodySmall,color=if(cosmicHost)Color(0xFFB8CAE8) else Muted)
-        if(error.isNotEmpty()&&mode!="manage")Text(error,Modifier.padding(horizontal=UiSpace.page,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=if(cosmicHost)Color(0xFFF0A29A) else MaterialTheme.colorScheme.error)
+        if(error.isNotEmpty()&&!manageOpen)Text(error,Modifier.padding(horizontal=UiSpace.page,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=if(cosmicHost)Color(0xFFF0A29A) else MaterialTheme.colorScheme.error)
         SoftPage(mode to detail?.id,{from,to->if(to.second!=null || from.first=="browse"&&to.first!="browse" || from.first=="manage"&&to.first=="vectors" || from.first=="vectors"&&to.first=="starmap")1 else -1}){panel->
         val detail=memories.firstOrNull{it.id==panel.second}
         val shownMode=panel.first
@@ -408,15 +411,6 @@ internal class MemoryNavigation(
                 onCandidateIndex={candidateIndex=it},
                 onEvidence={evidence=it},
             )
-        }else if(shownMode=="manage"){
-            MemoryManageScreen(vm,friend.id,task,summarizing,failure,pendingOpCount,reviews,budget,busy,error,summaryProgress[friend.id],candidates,
-                vectorState=vectorState,
-                onVectors={vectorsReturn="manage";mode="vectors"},
-                onRules={vm.openMemoryRules(friend.id,navigation.directMaintenance)},
-                onCandidates={candidatesReturn="manage";mode="candidates"},
-                onSources={action{sourceRows=repo.sources(friend.id)}},
-                onGotoCore={memoryFilter=1;query="";vectorsReturn=null;mode="browse"},
-                action=::action)
         }else if(shownMode=="vectors"){
             VectorBackfillPage(vm,friend.id,vectorState,onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance,vectorsReturn=="manage")},
                 onStarMap={starMapReturn="vectors";starMapDirectoryOpen=false;starMapSelectedId=null;mode="starmap"})
@@ -476,7 +470,7 @@ internal class MemoryNavigation(
                 onTriggerSemanticSearch={triggerSemanticSearch()},
                 onAddMemory={openEditor(null)},
                 onOpenCandidates={candidatesReturn="browse";mode="candidates"},
-                onOpenManage={mode="manage"},
+                onOpenManage={manageOpen=true},
                 onOpenMemory={id->detailStack=emptyList();similarAnchorId=null;detailId=id},
                 onChooseCore={m->action{repo.chooseCore(friend.id,m.id,m.version,true)}},
                 onDemote={demote=it},
@@ -485,6 +479,18 @@ internal class MemoryNavigation(
         }
     }
 
+    if(manageOpen){
+        MemoryManageSheet(
+            vm=vm,role=friend.id,roleName=friend.name,task=task,summarizing=summarizing,
+            failure=failure,pendingOpCount=pendingOpCount,reviews=reviews,budget=budget,
+            busy=busy,error=error,progress=summaryProgress[friend.id],candidates=candidates,
+            onDismiss={manageOpen=false;if(navigation.directMaintenance)vm.back()},
+            onCandidates={manageOpen=false;candidatesReturn="browse";mode="candidates"},
+            onSources={manageOpen=false;action{sourceRows=repo.sources(friend.id)}},
+            onGotoCore={manageOpen=false;memoryFilter=1;query="";vectorsReturn=null;mode="browse"},
+            action=::action,
+        )
+    }
     deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后，她的记忆里就不会再有这条记录（聊天原话仍会保留）。")},confirmButton={SoftTextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null;detailStack=emptyList()}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={SoftTextButton({deleting=null}){Text("取消")}})}
     editorSession?.let { session ->
         val target=editorTarget
@@ -1158,23 +1164,17 @@ private fun MemoryBrowsePanel(
     }
 }
 
-@Composable private fun MemoryManageScreen(
-    vm: AppState, role: String, task: ProcessingRepository.TaskStatus?, summarizing: Boolean,
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun MemoryManageSheet(
+    vm: AppState, role: String, roleName: String, task: ProcessingRepository.TaskStatus?, summarizing: Boolean,
     failure: MemoryBatchRepository.Failure?, pendingOpCount: Int, reviews: List<MemoryBatchRepository.Review>,
     budget: CoreBudgetState?, busy: Boolean, error: String, progress: MemorySummaryGuard.Progress? = null,
     candidates: List<ProcessingRepository.Candidate>,
-    vectorState: VectorBackfillState?,
-    onVectors: () -> Unit,
-    onRules: () -> Unit, onCandidates: () -> Unit, onSources: () -> Unit, onGotoCore: () -> Unit,
+    onDismiss: () -> Unit,
+    onCandidates: () -> Unit, onSources: () -> Unit, onGotoCore: () -> Unit,
     action: (suspend () -> Unit) -> Unit
 ) {
     val repo = vm.processing
-    val rules by produceState<MemoryRules?>(null, repo, vm.processingRevision) { value = repo.memoryRules().first }
-    var goalDialog by rememberSaveable { mutableStateOf(false) }
-    var goalDraft by rememberSaveable { mutableStateOf<String?>(null) }
-    val goal = goalDraft ?: budget?.goal?.toString().orEmpty()
-    val policy = ProcessingPolicy(coreGoal = goal.toIntOrNull() ?: 0)
-    // A double tap on Retry must not cancel the same job when this button switches to Stop.
     var starting by remember { mutableStateOf(false) }
     val doubleTapTimeout = LocalViewConfiguration.current.doubleTapTimeoutMillis
     LaunchedEffect(starting) { if (starting) { delay(doubleTapTimeout); starting = false } }
@@ -1195,7 +1195,8 @@ private fun MemoryBrowsePanel(
     }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     fun tone(light: Long, night: Long) = Color(if (dark) night else light)
-    val paper = tone(0xFFFBF8F2, 0xFF231F1B)
+    val sheetBg = tone(0xFFF4EFE6, 0xFF1F1B17)
+    val paper = tone(0xFFFBF8F2, 0xFF28231E)
     val ink = tone(0xFF2D261F, 0xFFEFE7DC)
     val muted = tone(0xFF6E6355, 0xFFA19586)
     val line = tone(0xFFE4DACB, 0xFF342E28)
@@ -1211,169 +1212,125 @@ private fun MemoryBrowsePanel(
         else -> green to greenSoft
     }
     val detail = when {
-        !running && pendingOpCount > 0 && failure != null -> "已保存 $pendingOpCount 项操作，保留原批范围与回执，核对或续跑后补齐"
+        !running && pendingOpCount > 0 && failure != null -> "已保存 $pendingOpCount 项操作，核对或续跑后补齐"
         !running && task?.state == "FAILED" -> taskDescription(task)
         task?.state == "WAITING" -> taskDescription(task)
         else -> ""
     }
     val actionError = error.ifEmpty { vm.error }
-    val vectorStatusText=when{
-        vectorState==null->"…"
-        vectorState.running->"补建中 ${vectorPercent(vectorState.indexed,vectorState.indexable)}% ›"
-        !vectorState.configured->"未配置 ›"
-        vectorState.indexed>=vectorState.indexable->"已全部建档 ›"
-        else->"${vectorCount(vectorState.indexed)} / ${vectorCount(vectorState.indexable)} ›"
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = UiSpace.page)
-        .testTag("memory-manage"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("整理与容量", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = ink)
-            Row(Modifier.background(badgePaper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(Modifier.size(6.dp).background(badgeInk, CircleShape))
-                Text(status, Modifier.testTag("memory-task-status"), color = badgeInk, style = MaterialTheme.typography.labelMedium)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = sheetBg,
+        contentColor = ink,
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 18.dp, end = 18.dp, bottom = 22.dp)
+                .testTag("memory-manage"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(roleName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.background(badgePaper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(6.dp).background(badgeInk, CircleShape))
+                    Text(status, Modifier.testTag("memory-task-status"), color = badgeInk, style = MaterialTheme.typography.labelMedium)
+                }
             }
-        }
-        Surface(shape = RoundedCornerShape(16.dp), color = paper, contentColor = ink, border = BorderStroke(.5.dp, line)) {
-            Column {
-                val actionEnabled = !starting && (running || (task != null && !busy && !needsReview))
-                Row(Modifier.fillMaxWidth().clickable(enabled = actionEnabled, role = Role.Button) {
-                    if (running) vm.cancelProcessing(role) else {
-                        starting = true
-                        vm.retryMemory(role)
-                    }
-                }.testTag(if (running) "memory-stop" else "memory-retry").heightIn(min = 56.dp)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Surface(shape = RoundedCornerShape(18.dp), color = paper, contentColor = ink, border = BorderStroke(.5.dp, line)) {
+                Column {
+                    val actionEnabled = !starting && (running || (task != null && !busy && !needsReview))
+                    Row(Modifier.fillMaxWidth().clickable(enabled = actionEnabled, role = Role.Button) {
+                        if (running) vm.cancelProcessing(role) else {
+                            starting = true
+                            vm.retryMemory(role)
+                        }
+                    }.testTag(if (running) "memory-stop" else "memory-retry").heightIn(min = 52.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(if (running) "停止本次总结" else if (retry) (if (task?.error == "CANCELLED") "继续总结" else "重新总结") else "立即总结记忆",
-                            style = MaterialTheme.typography.bodyMedium, color = ink)
-                        Text(if (running) "正在后台整理较早的对话，现在照常聊天不受影响。" else "把最近的聊天整理成长期记忆，随时可停。",
-                            style = MaterialTheme.typography.labelSmall, color = muted)
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = ink)
+                        Text(if (running) "停止" else "开始 ›", color = if (running) red else green,
+                            style = MaterialTheme.typography.labelLarge)
                     }
-                    Text(if (running) "停止" else "开始 ›", color = if (running) red else green,
-                        style = MaterialTheme.typography.labelLarge)
-                }
-                if (running && progress != null) {
-                    val doneRounds = (progress.initialPendingRounds - progress.remainingAfterBatch - progress.batchRounds).coerceAtLeast(0)
-                    val fraction = (doneRounds.toFloat() / progress.initialPendingRounds.coerceAtLeast(1)).coerceIn(0.08f, 0.95f)
-                    Surface(shape = RoundedCornerShape(14.dp), color = tone(0xFFFFFFFF, 0xFF2B2621), contentColor = ink,
-                        border = BorderStroke(1.dp, line), modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
-                            .testTag("memory-summary-progress")) {
-                        Column(Modifier.padding(horizontal = 13.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (running && progress != null) {
+                        val doneRounds = (progress.initialPendingRounds - progress.remainingAfterBatch - progress.batchRounds).coerceAtLeast(0)
+                        val fraction = (doneRounds.toFloat() / progress.initialPendingRounds.coerceAtLeast(1)).coerceIn(0.08f, 0.95f)
+                        Surface(shape = RoundedCornerShape(14.dp), color = tone(0xFFFFFFFF, 0xFF2B2621), contentColor = ink,
+                            border = BorderStroke(1.dp, line), modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                                .testTag("memory-summary-progress")) {
+                            Column(Modifier.padding(horizontal = 13.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        if (progress.batchRounds > 0) "正在总结第 ${progress.batchIndex} 批（本批 ${progress.batchRounds} 轮）" else "正在准备第 ${progress.batchIndex} 批…",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = ink
+                                    )
+                                    if (progress.completedBatches > 0) Text(
+                                        "已落库 ${progress.completedBatches} 批",
+                                        Modifier.background(greenSoft, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
+                                        color = green, style = MaterialTheme.typography.labelSmall
+                                    ) else Text(
+                                        "第 ${progress.batchIndex} 批",
+                                        Modifier.background(badgePaper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
+                                        color = badgeInk, style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                LinearProgressIndicator(progress = { fraction },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                    color = badgeInk, trackColor = line)
                                 Text(
-                                    if (progress.batchRounds > 0) "正在总结第 ${progress.batchIndex} 批（本批 ${progress.batchRounds} 轮）" else "正在准备第 ${progress.batchIndex} 批…",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = ink
+                                    when {
+                                        progress.remainingAfterBatch > 0 && progress.completedBatches > 0 -> "前面 ${progress.completedBatches} 批记忆已写入列表 · 本批完成后剩余约 ${progress.remainingAfterBatch} 轮待整理"
+                                        progress.remainingAfterBatch > 0 -> "本批完成后剩余约 ${progress.remainingAfterBatch} 轮待整理"
+                                        else -> "本批完成后即可追平近期窗口"
+                                    },
+                                    color = muted, style = MaterialTheme.typography.bodySmall
                                 )
-                                if (progress.completedBatches > 0) Text(
-                                    "已落库 ${progress.completedBatches} 批",
-                                    Modifier.background(greenSoft, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
-                                    color = green, style = MaterialTheme.typography.labelSmall
-                                ) else Text(
-                                    "第 ${progress.batchIndex} 批",
-                                    Modifier.background(badgePaper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
-                                    color = badgeInk, style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            LinearProgressIndicator(progress = { fraction },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                                color = badgeInk, trackColor = line)
-                            Text(
-                                when {
-                                    progress.remainingAfterBatch > 0 && progress.completedBatches > 0 -> "前面 ${progress.completedBatches} 批记忆已写入列表 · 本批完成后剩余约 ${progress.remainingAfterBatch} 轮待整理"
-                                    progress.remainingAfterBatch > 0 -> "本批完成后剩余约 ${progress.remainingAfterBatch} 轮待整理 · 每完 1 批立刻更新记忆列表"
-                                    else -> "本批完成后即可追平近期窗口 · 完成后自动更新列表"
-                                },
-                                color = muted, style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-                if (failure != null && !summarizing) {
-                    HorizontalDivider(thickness = .5.dp, color = line)
-                    Text(memoryFailureText(failure), Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).testTag("memory-batch-failure")
-                        .background(redSoft, RoundedCornerShape(12.dp)).padding(12.dp), color = red, style = MaterialTheme.typography.bodySmall)
-                }
-                if (detail.isNotEmpty()) Text(detail, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("memory-task-detail"),
-                    color = muted, style = MaterialTheme.typography.bodySmall)
-                if (actionError.isNotEmpty() && actionError != detail) Text(actionError,
-                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = red, style = MaterialTheme.typography.bodySmall)
-                if (reviews.isNotEmpty()) {
-                    HorizontalDivider(thickness = .5.dp, color = line)
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        reviews.forEach { review ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("这条内容在总结记忆后被改动", style = MaterialTheme.typography.titleSmall, color = ink)
-                                Text(review.current.text, color = ink)
-                                Text("保留当前版本，不跳过来源检查或完整回执。", color = muted, style = MaterialTheme.typography.bodySmall)
-                                if (review.acknowledged) Text("已确认，重试后补齐回执。", color = green)
-                                else SoftTextButton(
-                                    onClick = { action { MemoryBatchRepository(repo).keepCurrent(role, review.batchId, review.current.id, review.current.version) } },
-                                    enabled = !running && !busy, modifier = Modifier.testTag("batch-keep-${review.current.id}")
-                                ) { Text("保留当前版本，允许本批继续", color = green) }
                             }
                         }
                     }
-                }
-                HorizontalDivider(thickness = .5.dp, color = line)
-                MaintenanceRow("记忆总结规则", rules?.let { if (it.adaptiveContext) "自适应 ›" else "${it.recentRounds} / ${it.summaryRounds} ›" } ?: "…",
-                    muted, Modifier.testTag("memory-rules-open"), onClick = onRules)
-            }
-        }
-        Surface(shape = RoundedCornerShape(16.dp), color = paper, contentColor = ink, border = BorderStroke(.5.dp, line)) {
-            Column {
-                Row(Modifier.fillMaxWidth().clickable(enabled = budget != null, role = Role.Button) {
-                    goalDraft = null
-                    goalDialog = true
-                }.testTag("core-budget-status").heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("核心记忆容量上限", style = MaterialTheme.typography.bodyMedium, color = ink)
-                        Text(budget?.let { "当前已用 ${it.used} / ${it.goal} Token" } ?: "当前读取中…",
-                            color = if (budget?.overGoal == true) gold else muted, style = MaterialTheme.typography.labelSmall)
+                    if (failure != null && !summarizing) {
+                        HorizontalDivider(thickness = .5.dp, color = line)
+                        Text(memoryFailureText(failure), Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).testTag("memory-batch-failure")
+                            .background(redSoft, RoundedCornerShape(12.dp)).padding(12.dp), color = red, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("调整 ›", color = muted, style = MaterialTheme.typography.bodySmall)
-                }
-                HorizontalDivider(thickness = .5.dp, color = line)
-                MaintenanceRow("向量建档", vectorStatusText, muted, Modifier.testTag("memory-vector-entry"),
-                    subtitle = "把记忆存入本地向量库，支持按意思搜索与相似回忆", onClick = onVectors)
-                HorizontalDivider(thickness = .5.dp, color = line)
-                MaintenanceRow("原始聊天来源记录", "查看 ›", muted, Modifier.testTag("processing-sources"), onClick = onSources)
-                if (candidates.isNotEmpty()) {
+                    if (detail.isNotEmpty()) Text(detail, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("memory-task-detail"),
+                        color = muted, style = MaterialTheme.typography.bodySmall)
+                    if (actionError.isNotEmpty() && actionError != detail) Text(actionError,
+                        Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = red, style = MaterialTheme.typography.bodySmall)
+                    if (reviews.isNotEmpty()) {
+                        HorizontalDivider(thickness = .5.dp, color = line)
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            reviews.forEach { review ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("这条内容在总结记忆后被改动", style = MaterialTheme.typography.titleSmall, color = ink)
+                                    Text(review.current.text, color = ink)
+                                    if (review.acknowledged) Text("已确认，重试后补齐回执。", color = green)
+                                    else SoftTextButton(
+                                        onClick = { action { MemoryBatchRepository(repo).keepCurrent(role, review.batchId, review.current.id, review.current.version) } },
+                                        enabled = !running && !busy, modifier = Modifier.testTag("batch-keep-${review.current.id}")
+                                    ) { Text("保留当前版本，允许本批继续", color = green) }
+                                }
+                            }
+                        }
+                    }
                     HorizontalDivider(thickness = .5.dp, color = line)
-                    MaintenanceRow("待确认提案", "${candidates.size} 条 ›", muted, Modifier.testTag("memory-candidates"), onClick = onCandidates)
+                    MaintenanceRow("原始聊天来源记录", "查看 ›", muted, Modifier.testTag("processing-sources"), onClick = onSources)
+                    if (candidates.isNotEmpty()) {
+                        HorizontalDivider(thickness = .5.dp, color = line)
+                        MaintenanceRow("待确认提案", "${candidates.size} 条 ›", muted, Modifier.testTag("memory-candidates"), onClick = onCandidates)
+                    }
+                }
+            }
+            if (budget?.overGoal == true) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(goldSoft).clickable(role = Role.Button, onClick = onGotoCore)
+                    .testTag("manage-goto-core").padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("去「★ 核心」查看并取消部分核心 ›", color = gold, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
-        if (budget?.overGoal == true) {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(goldSoft).clickable(role = Role.Button, onClick = onGotoCore)
-                .testTag("manage-goto-core").padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("去「★ 核心」查看并取消部分核心 ›", color = gold, style = MaterialTheme.typography.labelMedium)
-            }
-        }
-        Text("核心记忆不再塞在这里——回到记忆页点「★ 核心」即可直接浏览、搜索或取消核心。",
-            Modifier.padding(horizontal = 4.dp), color = muted, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(12.dp))
-    }
-    if (goalDialog) {
-        AlertDialog(onDismissRequest = { goalDialog = false }, title = { Text("核心记忆容量上限") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(goal, { goalDraft = it.take(5) }, Modifier.fillMaxWidth().testTag("memory-core-goal"),
-                    label = { Text("核心记忆维护目标（Token）", style = MaterialTheme.typography.bodySmall) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
-                    shape = RoundedCornerShape(11.dp), enabled = budget != null && !running)
-                if (budget != null && !policy.valid()) Text("请输入 100 到 10000 之间的整数。", color = red, style = MaterialTheme.typography.bodySmall)
-            }
-        }, confirmButton = {
-            SoftTextButton({
-                goalDialog = false
-                action {
-                    repo.savePolicy(role, repo.policy(role).first.copy(coreGoal = policy.coreGoal))
-                    repo.maintainCore(role)
-                }
-            }, enabled = policy.valid() && budget != null && !busy && !running, modifier = Modifier.testTag("memory-core-save")) { Text("保存") }
-        }, dismissButton = { SoftTextButton({ goalDialog = false }) { Text("取消") } })
     }
 }
 
@@ -1399,101 +1356,115 @@ private fun MemoryBrowsePanel(
     val greenSoft=tone(0xFFE5F0E7,0xFF283A2E)
     val red=tone(0xFFB04439,0xFFE2867B)
     val redSoft=tone(0xFFF7E4E1,0xFF3D2825)
-    val metric=tone(0xFFFFFFFF,0xFF2B2621)
+    val brownBtn=tone(0xFF4A3D31,0xFF6B5A49)
+    val brownBtnInk=Color(0xFFFAF6F0)
+    val pillNeutral=tone(0xFFF0EAE0,0xFF312B25)
     if(state==null){
         Box(Modifier.fillMaxSize().testTag("memory-vector-page"),contentAlignment=Alignment.Center){
             Text("正在读取本地向量进度…",color=muted,style=MaterialTheme.typography.bodyMedium)
         }
         return
     }
-    var meteredAccepted by rememberSaveable(role){mutableStateOf(false) }
-    var showMeteredDialog by rememberSaveable(role){mutableStateOf(false) }
+    var meteredAccepted by rememberSaveable(role){mutableStateOf(false)}
+    var showMeteredDialog by rememberSaveable(role){mutableStateOf(false)}
     val complete=state.configured&&state.indexed>=state.indexable
+    val pctText=when{
+        !state.configured->"未配置"
+        complete->"已全部建档"
+        state.indexed<=0->"0%"
+        else->String.format(java.util.Locale.US,"%.1f%%",state.fraction*100f)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=UiSpace.page)
-        .testTag("memory-vector-page"),verticalArrangement=Arrangement.spacedBy(16.dp)){
+        .testTag("memory-vector-page"),verticalArrangement=Arrangement.spacedBy(12.dp)){
         Spacer(Modifier.height(4.dp))
-        Surface(shape=RoundedCornerShape(24.dp),color=paper,contentColor=ink,border=BorderStroke(.5.dp,line)){
-            Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Text("${vectorCount(state.indexed)} / ${vectorCount(state.indexable)} 条",Modifier.testTag("vector-progress-count"),
-                    style=MaterialTheme.typography.headlineSmall,color=ink)
-                Text(if(complete)"已全部建档" else if(!state.configured)"尚未配置向量模型" else "已存入本地向量库",
-                    style=MaterialTheme.typography.labelMedium,color=muted)
+        Surface(shape=RoundedCornerShape(22.dp),color=paper,contentColor=ink,border=BorderStroke(.5.dp,line)){
+            Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text(
+                        "${vectorCount(state.indexed)} / ${vectorCount(state.indexable)} 条",
+                        Modifier.weight(1f).testTag("vector-progress-count"),
+                        style=MaterialTheme.typography.headlineSmall.copy(fontWeight=FontWeight.SemiBold,fontFeatureSettings="tnum"),
+                        color=ink,
+                        maxLines=1,
+                    )
+                    when{
+                        state.running->Row(
+                            Modifier.background(greenSoft,CircleShape).padding(horizontal=10.dp,vertical=4.dp),
+                            verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(5.dp),
+                        ){
+                            Box(Modifier.size(6.dp).background(green,CircleShape))
+                            Text("本轮 +${vectorCount(state.addedThisRun)}",Modifier.testTag("vector-added-this-run"),
+                                color=green,style=MaterialTheme.typography.labelMedium.copy(fontFeatureSettings="tnum"))
+                        }
+                        complete->Text(pctText,Modifier.background(greenSoft,CircleShape).padding(horizontal=10.dp,vertical=4.dp).testTag("vector-complete-state"),
+                            color=green,style=MaterialTheme.typography.labelMedium)
+                        else->Text(pctText,Modifier.background(pillNeutral,CircleShape).padding(horizontal=10.dp,vertical=4.dp),
+                            color=muted,style=MaterialTheme.typography.labelMedium.copy(fontFeatureSettings="tnum"))
+                    }
+                }
                 LinearProgressIndicator(progress={if(state.configured)state.fraction else 0f},
-                    modifier=Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                    modifier=Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                     color=if(state.configured)green else line,trackColor=line)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                    Surface(Modifier.weight(1f),shape=RoundedCornerShape(16.dp),color=metric,border=BorderStroke(.5.dp,line)){
-                        Column(Modifier.padding(horizontal=12.dp,vertical=11.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                            Text("本地占用",color=muted,style=MaterialTheme.typography.labelSmall)
-                            Text(if(state.configured)vectorStorageLabel(state.storageBytes) else "未配置",color=ink,
-                                style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        }
-                    }
-                    Surface(Modifier.weight(1f),shape=RoundedCornerShape(16.dp),color=metric,border=BorderStroke(.5.dp,line)){
-                        Column(Modifier.padding(horizontal=12.dp,vertical=11.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                            Text("当前模型",color=muted,style=MaterialTheme.typography.labelSmall)
-                            Text(if(state.configured)state.modelLabel.ifBlank{"已配置"} else "未配置",color=ink,
-                                style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                if(state.oversized>0) Text("另有 ${vectorCount(state.oversized)} 条内容过长已自动跳过，不计入总数",
+                if(state.oversized>0) Text("另有 ${vectorCount(state.oversized)} 条过长已跳过",
                     Modifier.testTag("vector-oversized-note"),color=muted,style=MaterialTheme.typography.labelSmall)
-            }
-        }
-        when{
-            !state.configured->{
-                Surface(shape=RoundedCornerShape(20.dp),color=paper,contentColor=ink,border=BorderStroke(.5.dp,line),modifier=Modifier.testTag("vector-empty-state")){
-                    Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                        Text("还没有配置向量模型",style=MaterialTheme.typography.titleMedium,color=ink)
-                        Text("配好向量模型后，就能把记忆存进本地向量库，按意思搜索并发现相近的回忆。",style=MaterialTheme.typography.bodySmall,color=muted)
-                        Spacer(Modifier.height(2.dp))
-                        SoftButton(onClick=onGotoConfig,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("vector-goto-config"),
-                            colors=ButtonDefaults.buttonColors(containerColor=greenSoft,contentColor=green)){
-                            Text("前往配置向量模型 ›",style=MaterialTheme.typography.labelLarge)
-                        }
+                HorizontalDivider(thickness=.5.dp,color=line)
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f).padding(end=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                        Text("本地占用",color=muted,style=MaterialTheme.typography.labelSmall)
+                        Text(if(state.configured)vectorStorageLabel(state.storageBytes) else "—",color=ink,
+                            style=MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings="tnum"),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                    Box(Modifier.width(.5.dp).fillMaxHeight().background(line))
+                    Column(
+                        Modifier.weight(1.4f).clickable(role=Role.Button,onClick=onGotoConfig)
+                            .testTag("vector-model-id").padding(start=12.dp),
+                        verticalArrangement=Arrangement.spacedBy(3.dp),
+                    ){
+                        Text("当前模型",color=muted,style=MaterialTheme.typography.labelSmall)
+                        Text(
+                            if(state.configured)"${state.modelLabel.ifBlank{"已配置"}} ›" else "前往配置 ›",
+                            color=if(state.configured)ink else green,
+                            style=MaterialTheme.typography.bodyMedium.copy(fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace),
+                            maxLines=1,overflow=TextOverflow.Ellipsis,
+                        )
                     }
                 }
-            }
-            state.running->{
-                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    SoftButton(onClick={vm.stopVectorBackfill(role)},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("vector-backfill-stop"),
-                        colors=ButtonDefaults.buttonColors(containerColor=redSoft,contentColor=red)){
-                        Text("停止补建",style=MaterialTheme.typography.labelLarge)
-                    }
-                    Text("本轮已补 ${vectorCount(state.addedThisRun)} 条",Modifier.testTag("vector-added-this-run"),color=ink,style=MaterialTheme.typography.bodyMedium)
-                    Text("离开本页也会继续，随时可停。",color=muted,style=MaterialTheme.typography.bodySmall)
-                    if(state.error.isNotBlank())Text(state.error,color=red,style=MaterialTheme.typography.bodySmall)
+                when{
+                    !state.configured->SoftButton(
+                        onClick=onGotoConfig,
+                        modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("vector-goto-config"),
+                        colors=ButtonDefaults.buttonColors(containerColor=greenSoft,contentColor=green),
+                    ){ Text("前往配置向量模型",style=MaterialTheme.typography.labelLarge) }
+                    state.running->SoftButton(
+                        onClick={vm.stopVectorBackfill(role)},
+                        modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("vector-backfill-stop"),
+                        colors=ButtonDefaults.buttonColors(containerColor=redSoft,contentColor=red),
+                    ){ Text("停止补建",style=MaterialTheme.typography.labelLarge) }
+                    complete->if(state.addedThisRun>0) Text(
+                        "本轮已补 ${vectorCount(state.addedThisRun)} 条",
+                        Modifier.testTag("vector-added-this-run"),color=green,style=MaterialTheme.typography.labelSmall,
+                    )
+                    else->SoftButton(
+                        onClick={if(!meteredAccepted&&vm.isVectorNetworkMetered())showMeteredDialog=true else vm.startVectorBackfill(role)},
+                        modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("vector-backfill-start"),
+                        colors=ButtonDefaults.buttonColors(containerColor=brownBtn,contentColor=brownBtnInk),
+                    ){ Text("开始补建剩余 ${vectorCount(state.pending)} 条",style=MaterialTheme.typography.labelLarge) }
                 }
-            }
-            complete->{
-                Surface(shape=RoundedCornerShape(18.dp),color=greenSoft,contentColor=green,border=BorderStroke(.5.dp,green.copy(alpha=.25f))){
-                    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                        Text("已完成 · 全部可建档记忆都已存入本地向量库",Modifier.testTag("vector-complete-state"),style=MaterialTheme.typography.bodyMedium,color=green)
-                        if(state.addedThisRun>0)Text("本轮已补 ${vectorCount(state.addedThisRun)} 条",Modifier.testTag("vector-added-this-run"),color=green.copy(alpha=.85f),style=MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-            else->{
-                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    SoftButton(onClick={
-                        if(!meteredAccepted&&vm.isVectorNetworkMetered())showMeteredDialog=true else vm.startVectorBackfill(role)
-                    },modifier=Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("vector-backfill-start")){
-                        Text("开始补建剩余 ${vectorCount(state.pending)} 条",style=MaterialTheme.typography.labelLarge)
-                    }
-                    if(state.addedThisRun>0)Text("本轮已补 ${vectorCount(state.addedThisRun)} 条",Modifier.testTag("vector-added-this-run"),color=muted,style=MaterialTheme.typography.bodySmall)
-                    if(state.error.isNotBlank())Text(state.error,Modifier.testTag("vector-backfill-error"),color=red,style=MaterialTheme.typography.bodySmall)
-                }
+                if(state.error.isNotBlank()) Text(
+                    state.error,
+                    Modifier.testTag("vector-backfill-error"),
+                    color=red,
+                    style=MaterialTheme.typography.bodySmall,
+                )
             }
         }
         MemoryStarMapEntryCard(state,onStarMap)
-        Text("向量只保存在本机，用于按意思搜索与相似回忆；不会改变原始记忆内容与数据库结构。",
-            Modifier.padding(horizontal=4.dp),color=muted,style=MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(10.dp))
     }
     if(showMeteredDialog){
         AlertDialog(onDismissRequest={showMeteredDialog=false},title={Text("正在使用移动网络")},
-            text={Text("补建需要把记忆正文发给你配置的向量模型。当前不是 Wi-Fi，继续可能消耗少量移动流量，随时可以停止，进度会保留。")},
+            text={Text("当前不是 Wi-Fi，继续补建可能消耗少量移动流量。")},
             confirmButton={SoftTextButton({showMeteredDialog=false;meteredAccepted=true;vm.startVectorBackfill(role)},modifier=Modifier.testTag("vector-metered-confirm")){Text("继续补建")}},
             dismissButton={SoftTextButton({showMeteredDialog=false}){Text("先不补建")}})
     }
@@ -1517,7 +1488,7 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
         } catch(_:IllegalArgumentException){ /* Keep invalid text editable; Save reports the rule. */ }
     };var due by rememberSaveable{mutableStateOf(old?.dueDate.orEmpty())};var life by rememberSaveable{mutableStateOf(old?.life?:MemoryLife.ACTIVE)}
     var birthday by rememberSaveable{mutableStateOf(old?.annualMonthDay.orEmpty())}
-    var core by rememberSaveable{mutableStateOf(old?.core?:false)};var lock by rememberSaveable{mutableStateOf(old?.locked?:true)};var menu by remember{mutableStateOf(false)};var lifeMenu by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
+    var core by rememberSaveable{mutableStateOf(old?.core?:false)};var lock by rememberSaveable{mutableStateOf(old?.locked?:false)};var menu by remember{mutableStateOf(false)};var lifeMenu by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
     val savedText = if (conflict != null && old != null) "当前保存的正文\n${old.text}" else ""
     BackupSheet(if(editing)"编辑记忆" else "记下一件小事",savedText,dismiss,footer={
         if (conflict != null) Text(conflict, color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)

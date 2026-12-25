@@ -26,10 +26,18 @@ internal class CompanionVectorIndex(private val core:CompanionRepository,private
             if(vector!=null&&MemoryVectorIndex.valid(vector)&&vector.size==c.getInt(3))put(SourceRef(role,c.getLong(0),c.getLong(1)),Cached(c.getString(2),c.getInt(3),vector))
         }}}
     }
+    private suspend fun claimExactStamp(role:String,oldStamp:String,spaceKey:String){
+        if(oldStamp.isBlank()||oldStamp==spaceKey||oldStamp.startsWith("v2:"))return
+        repo.tx{db->
+            db.execSQL("UPDATE companion_vectors SET config_stamp=? WHERE role=? AND config_stamp=?",arrayOf<Any>(spaceKey,role,oldStamp))
+        }
+    }
     suspend fun index(role:String){
         try{locks.getOrPut(role){Mutex()}.withLock{
             val credential=access.credential(ModelPurpose.EMBEDDING)?:return@withLock
-            val head=core.snapshot(role);val facts=core.experiences(role);val cache=cached(role,credential.stamp)
+            val spaceKey=embeddingSpaceKey(credential.config)
+            claimExactStamp(role,credential.stamp,spaceKey)
+            val head=core.snapshot(role);val facts=core.experiences(role);val cache=cached(role,spaceKey)
             // A bounded indexing batch is resumed by later chats/recovery. It is not a recall quota.
             val missing=facts.filter{cache[it.source]?.fingerprint!=it.fingerprint}.take(32)
             for(batch in missing.chunked(16)){
@@ -42,10 +50,10 @@ internal class CompanionVectorIndex(private val core:CompanionRepository,private
                 repo.tx{db->
                     if(!core.current(db,head)||!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx
                     val live=core.experiences(db,role).associateBy{it.source}
-                    db.execSQL("DELETE FROM companion_vectors WHERE role=? AND (config_stamp<>? OR dimension<>?)",arrayOf<Any>(role,credential.stamp,dimension))
+                    db.execSQL("DELETE FROM companion_vectors WHERE role=? AND (config_stamp<>? OR dimension<>?)",arrayOf<Any>(role,spaceKey,dimension))
                     batch.zip(vectors).forEach{(fact,vector)->if(live[fact.source]?.fingerprint==fact.fingerprint){
                         db.insertWithOnConflict("companion_vectors",null,ContentValues().apply{
-                            put("role",role);put("source_id",fact.source.turnId);put("revision",fact.source.version);put("config_stamp",credential.stamp)
+                            put("role",role);put("source_id",fact.source.turnId);put("revision",fact.source.version);put("config_stamp",spaceKey)
                             put("fingerprint",fact.fingerprint);put("dimension",dimension);put("vector",gson.toJson(vector))
                         },android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
                     }}
@@ -58,16 +66,17 @@ internal class CompanionVectorIndex(private val core:CompanionRepository,private
         if(query.isBlank())return emptyMap()
         try{
             val credential=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("companion.embedding.fallback",mapOf("reason" to "not_configured","character" to role));return emptyMap()}
-            val head=core.snapshot(role);val facts=core.experiences(role);val cache=cached(role,credential.stamp)
+            val spaceKey=embeddingSpaceKey(credential.config)
+            val head=core.snapshot(role);val facts=core.experiences(role);val cache=cached(role,spaceKey)
             val valid=facts.mapNotNull{f->cache[f.source]?.takeIf{it.fingerprint==f.fingerprint}?.let{f.source to it}}
             if(valid.isEmpty()){Diagnostics.event("companion.embedding.fallback",mapOf("reason" to "no_valid_cache","character" to role));return emptyMap()}
             val vector=queryCache?.vector(credential,query,5000,client)?:client.embed(credential,listOf(query),5000).single()
             currentCoroutineContext().ensureActive();require(MemoryVectorIndex.valid(vector))
             if(!core.current(head)||!access.current(ModelPurpose.EMBEDDING,credential.stamp))return emptyMap()
-            val latest=cached(role,credential.stamp)
+            val latest=cached(role,spaceKey)
             if(valid.any{(source,row)->latest[source]?.let{it.fingerprint==row.fingerprint&&it.dimension==row.dimension}!=true})return emptyMap()
             if(valid.any{it.second.dimension!=vector.size}){
-                repo.tx{db->if(access.current(ModelPurpose.EMBEDDING,credential.stamp))db.execSQL("DELETE FROM companion_vectors WHERE role=? AND config_stamp=?",arrayOf<Any>(role,credential.stamp))}
+                repo.tx{db->if(access.current(ModelPurpose.EMBEDDING,credential.stamp))db.execSQL("DELETE FROM companion_vectors WHERE role=? AND config_stamp=?",arrayOf<Any>(role,spaceKey))}
                 Diagnostics.event("companion.embedding.fallback",mapOf("reason" to "dimension_changed","character" to role));return emptyMap()
             }
             return valid.associate{(source,row)->source to MemoryVectorIndex.cosine(vector,row.vector).coerceIn(0.0,1.0)}

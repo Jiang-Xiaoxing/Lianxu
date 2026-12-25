@@ -25,8 +25,12 @@ internal object ReferenceStamp {
         if(parts.size!=4 || parts[0] !in setOf("v2","v3"))return false
         val now=System.currentTimeMillis()
         // Old v2 receipts keep their strict full-rules digest (including the two tool switches).
-        return now>= (parts[1].toLongOrNull()?:return false) && now<(parts[2].toLongOrNull()?:return false) &&
-            digest(repo,db,role,parts[0]=="v2")==parts[3]
+        if(now<(parts[1].toLongOrNull()?:return false) || now>=(parts[2].toLongOrNull()?:return false))return false
+        val strict=parts[0]=="v2"
+        val currentGoal=repo.policy(db,role).first.coreGoal
+        if(digest(repo,db,role,strict,currentGoal)==parts[3])return true
+        return !repo.hasExplicitCoreGoal(db,role) && currentGoal!=LEGACY_DEFAULT_CORE_GOAL &&
+            digest(repo,db,role,strict,LEGACY_DEFAULT_CORE_GOAL)==parts[3]
     }
 
     /** Explicit validity deadline carried by a v2/v3 receipt, without touching SQLite. */
@@ -46,28 +50,49 @@ internal object ReferenceStamp {
         fun <T> joined(values:List<T>,text:(T)->String){
             values.forEachIndexed{i,value->if(i>0)add(", ");add(text(value))}
         }
-        add(repo.memoryRules(db).toString());add(repo.policy(db,role).first.coreGoal.toString())
+        val ruleState=repo.memoryRules(db)
+        val currentGoal=repo.policy(db,role).first.coreGoal
+        val rulesCandidates=listOf(ruleState.toString(), formatRules(ruleState.first, ruleState.second, true, includeCoreGoal=false)).distinct()
+        val goalCandidates=if(!repo.hasExplicitCoreGoal(db,role) && currentGoal!=LEGACY_DEFAULT_CORE_GOAL) listOf(currentGoal,LEGACY_DEFAULT_CORE_GOAL) else listOf(currentGoal)
         val now=System.currentTimeMillis()
         val values=repo.memories(db,role);val pending=repo.candidates(db,role)
         val upgraded=read(repo,db,role,now,values,pending)
-        joined(values){it.json().toString()};joined(pending){it.id+it.proposed.json()}
-        joined(repo.usableMemories(db,role,values,pending)){it.id+"@"+it.version}
-        if(!preferenceChunks(db,MemoryAssociations.key(role)){hash.update(it)})add("[]")
-        var first=true
-        db.rawQuery("""SELECT t.user_message_id FROM chat_turns t ${ProcessingRepository.SOURCE_JOINS}
-            WHERE ${ProcessingRepository.VALID_SOURCE} AND t.user_message_id>0 ORDER BY t.user_message_id""",arrayOf(role)).use{c->
-            while(c.moveToNext()){
-                val id=c.getLong(0)
-                repo.sources(db,role,id-1,id).forEach{source->
-                    if(!first)add(", ");first=false;add(source.json().toString())
+        val tailBytes=buildString {
+            values.forEachIndexed{i,value->if(i>0)append(", ");append(value.json().toString())}
+            pending.forEachIndexed{i,value->if(i>0)append(", ");append(value.id+value.proposed.json())}
+            repo.usableMemories(db,role,values,pending).forEachIndexed{i,value->if(i>0)append(", ");append(value.id+"@"+value.version)}
+        }
+        val matched=rulesCandidates.any{rText->
+            goalCandidates.any{g->
+                val h=MessageDigest.getInstance("SHA-256")
+                h.update(rText.toByteArray());h.update(g.toString().toByteArray())
+                h.update(tailBytes.toByteArray())
+                if(!preferenceChunks(db,MemoryAssociations.key(role)){h.update(it)})h.update("[]".toByteArray())
+                var f=true
+                db.rawQuery("""SELECT t.user_message_id FROM chat_turns t ${ProcessingRepository.SOURCE_JOINS}
+                    WHERE ${ProcessingRepository.VALID_SOURCE} AND t.user_message_id>0 ORDER BY t.user_message_id""",arrayOf(role)).use{c->
+                    while(c.moveToNext()){
+                        val id=c.getLong(0)
+                        repo.sources(db,role,id-1,id).forEach{source->
+                            if(!f)h.update(", ".toByteArray());f=false;h.update(source.json().toString().toByteArray())
+                        }
+                    }
                 }
+                saved==h.digest().hexDigest()
             }
         }
-        val legacy=hash.digest().hexDigest()
-        return if(saved==legacy)upgraded else null
+        return if(matched)upgraded else null
     }
 
-    private fun digest(repo:ProcessingRepository,db:SQLiteDatabase,role:String,includeToolSwitches:Boolean):String {
+    private const val LEGACY_DEFAULT_CORE_GOAL=1000
+
+    private fun formatRules(rules:MemoryRules,version:Int,includeToolSwitches:Boolean,includeCoreGoal:Boolean):String {
+        val body=if(includeCoreGoal) rules.toString()
+            else "MemoryRules(recentRounds=${rules.recentRounds}, summaryRounds=${rules.summaryRounds}, relatedCount=${rules.relatedCount}, proactiveRecall=${rules.proactiveRecall}, immediateWrite=${rules.immediateWrite}, recallRounds=${rules.recallRounds}, recallTokens=${rules.recallTokens}, recallPerCall=${rules.recallPerCall}, adaptiveContext=${rules.adaptiveContext}, reviewRounds=${rules.reviewRounds}, reviewIdleMinutes=${rules.reviewIdleMinutes})"
+        return if(includeToolSwitches) "($body, $version)" else body
+    }
+
+    private fun digest(repo:ProcessingRepository,db:SQLiteDatabase,role:String,includeToolSwitches:Boolean,coreGoalOverride:Int?=null):String {
         val hash=MessageDigest.getInstance("SHA-256")
         val number=ByteBuffer.allocate(8)
         fun integer(n:Long){number.putLong(0,n);hash.update(number.array())}
@@ -94,10 +119,12 @@ internal object ReferenceStamp {
         }
         val ruleState=repo.memoryRules(db)
         // v2 hashed the original Pair.toString() (rules + rules version); v3 strips only the two switches.
-        val rulesText=if(includeToolSwitches) ruleState.toString()
-            else ruleState.first.copy(proactiveRecall=false,immediateWrite=false).toString()
+        // Omit coreGoal=0 from rulesText so existing pre-2.2.5 receipts stay byte-compatible.
+        val effectiveRules=if(includeToolSwitches) ruleState.first
+            else ruleState.first.copy(proactiveRecall=false,immediateWrite=false)
+        val rulesText=formatRules(effectiveRules,ruleState.second,includeToolSwitches,includeCoreGoal=ruleState.first.coreGoal>0)
         bytes(rulesText.toByteArray())
-        integer(repo.policy(db,role).first.coreGoal.toLong())
+        integer((coreGoalOverride?:repo.policy(db,role).first.coreGoal).toLong())
         // The ledger increments source_revision on edits to either side. Only eligible sources
         // enter the stamp, so persisting a prefix on the pending reply cannot invalidate itself.
         rows("""SELECT t.id,t.user_message_id,t.assistant_message_id,t.source_revision,t.source_zone,u.created,a.created,

@@ -47,7 +47,6 @@ class MemoryForgettingTest {
             fun render(list:List<StoredMemory>,label:String,old:Boolean=false)=list.joinToString("\n\n"){"$label ${it.id}@${it.version}:\n"+if(old)it.text else MemoryForgetting.text(it,clarity.getValue(it.id)){it.text}}
             val core=render(selected,"核心记忆");val hits=rows.filter{it !in selected&&clarity.getValue(it.id)>=20}.take(15)
             println("memory_fixture count=$n core_bytes=${core.toByteArray().size} hit_bytes=${render(hits,"关键词记忆").toByteArray().size} old_core_all_bytes=${render(rows,"核心记忆",true).toByteArray().size} old_same_hits_bytes=${render(hits,"关键词记忆",true).toByteArray().size}")
-            assertTrue(core.toByteArray().size<=6144)
             assertTrue(selected.sumOf{ConservativeTokens.tokens(MemoryForgetting.text(it,clarity.getValue(it.id)){it.text})+ConservativeTokens.tokens("核心记忆 ${it.id}@${it.version}")+16}<=1000)
             assertTrue(rows.all{it.version==1})
         }

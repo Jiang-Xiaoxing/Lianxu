@@ -60,7 +60,7 @@ internal object QizhiManual {
         QizhiManualTopic(
             "voice", "语音回复与音色", "语音回复需要先连接 BreezeBlue 并给角色绑定音色。",
             listOf(
-                QizhiManualSection("入口", "角色资料页 → 角色聊天设置 → 语音；或在聊天工具栏的语音开关按引导直达。"),
+                QizhiManualSection("入口", "角色资料页 → 语音设置；或在聊天工具栏的语音开关按引导直达。"),
                 QizhiManualSection("连接", "进入音色库连接 BreezeBlue，填写 API Key 并刷新可用音色。"),
                 QizhiManualSection("绑定", "为角色选择一个音色，并打开「允许发语音」；可继续开启语气导演并调节导演词与戏感力度。"),
                 QizhiManualSection("播放", "语音合成完成后会以气泡或语音条呈现；长按角色文字气泡也可手动朗读。"),

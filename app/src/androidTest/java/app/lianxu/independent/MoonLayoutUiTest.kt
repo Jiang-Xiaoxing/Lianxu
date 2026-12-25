@@ -39,8 +39,8 @@ class MoonLayoutUiTest {
         ui.onNodeWithTag("nickname").performTextReplacement("合成用户")
         ui.onNodeWithTag("persona-address").performScrollTo().performTextReplacement("小星")
         ui.onNodeWithTag("persona-introduction").performScrollTo().performTextReplacement("合成自我介绍")
-        ui.onNodeWithTag("profile-save").performClick()
-        ui.waitUntil(10000){!vm.busy&&vm.persona.address=="小星"}
+        ui.onNodeWithTag("profile-save").assertDoesNotExist()
+        ui.waitUntil(10000){!vm.busy&&vm.persona==UserPersona("合成用户","小星","合成自我介绍")}
         assertEquals(UserPersona("合成用户","小星","合成自我介绍"),runBlocking{vm.processing.store.persona()})
     }
     @Test fun creationStoresDefinitionExpressionAndOpening(){

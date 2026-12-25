@@ -22,14 +22,34 @@ import org.json.JSONObject
  * 100% 不作为提示词发给 AI，只在角色资料页与首页列表展示；
  * 用户亲手写的角色设定原文不受任何影响。
  */
-internal data class RoleCard(val identity: String = "", val tags: List<String> = emptyList(), val summary: String = "") {
+internal data class RoleCard(
+    val identity: String = "",
+    val tags: List<String> = emptyList(),
+    val summary: String = "",
+    val tagTones: List<String> = emptyList(),
+) {
     val isEmpty: Boolean get() = identity.isBlank() && tags.isEmpty() && summary.isBlank()
 
     fun normalized(): RoleCard {
         val flat = { s: String -> s.replace(Regex("[\\r\\n]+"), " ").trim() }
-        val cleanTags = tags.map { flat(it) }.filter { it.isNotEmpty() }
-            .map { it.safeTake(TAG_CHARS) }.distinct().take(MAX_TAGS)
-        return RoleCard(flat(identity).safeTake(IDENTITY_CHARS), cleanTags, summary.trim().safeTake(SUMMARY_CHARS))
+        val kept = mutableListOf<Pair<String, String>>()
+        val seen = HashSet<String>()
+        tags.forEachIndexed { idx, rawTag ->
+            val clean = flat(rawTag).safeTake(TAG_CHARS)
+            if (clean.isNotEmpty() && kept.size < MAX_TAGS && seen.add(clean)) {
+                val rawTone = tagTones.getOrNull(idx).orEmpty().trim().lowercase()
+                val validTone = if (rawTone in RoleTagTone.ids) rawTone else ""
+                kept += clean to validTone
+            }
+        }
+        val cleanTags = kept.map { it.first }
+        val cleanTones = kept.map { it.second }.let { list -> if (list.any { it.isNotEmpty() }) list else emptyList() }
+        return RoleCard(flat(identity).safeTake(IDENTITY_CHARS), cleanTags, summary.trim().safeTake(SUMMARY_CHARS), cleanTones)
+    }
+
+    fun resolvedTone(index: Int): RoleTagTone {
+        val raw = tagTones.getOrNull(index)
+        return RoleTagTone.byId(raw) ?: RoleTagTone.defaultFor(tags.getOrNull(index).orEmpty(), index)
     }
 
     companion object {
@@ -57,12 +77,19 @@ internal object RoleCardStore {
                 tagsRaw.get(it).let { item -> if (item !is String) return RoleCard() else item }
             }
             if (j.has("summary") && j.get("summary") !is String) return RoleCard()
-            RoleCard(j.optString("identity"), tags, j.optString("summary"))
+            val tonesRaw = if (!j.has("tagTones")) JSONArray()
+            else j.get("tagTones").let { if (it !is JSONArray) JSONArray() else it }
+            val tones = (0 until tonesRaw.length()).map { idx ->
+                (tonesRaw.opt(idx) as? String)?.trim()?.lowercase().orEmpty().let { if (it in RoleTagTone.ids) it else "" }
+            }
+            RoleCard(j.optString("identity"), tags, j.optString("summary"), tones)
         }.getOrElse { RoleCard() }
     }
 
     fun encode(card: RoleCard): String = JSONObject()
-        .put("identity", card.identity).put("tags", JSONArray(card.tags)).put("summary", card.summary).toString()
+        .put("identity", card.identity).put("tags", JSONArray(card.tags)).put("summary", card.summary)
+        .apply { if (card.tagTones.any { it.isNotBlank() }) put("tagTones", JSONArray(card.tagTones)) }
+        .toString()
 
     /**
      * 老角色提示词保护：首次保存名片时把旧 bio 与独立自写要求按原展示顺序完整迁入
@@ -83,12 +110,21 @@ internal object RoleCardStore {
     fun validateBackup(raw: String) {
         try {
             val j = JSONObject(raw)
-        require(j.keys().asSequence().toSet() == setOf("identity", "tags", "summary")) { "角色名片字段非法" }
+        require(j.keys().asSequence().all { it in setOf("identity", "tags", "summary", "tagTones") } &&
+            j.keys().asSequence().toSet().containsAll(setOf("identity", "tags", "summary"))) { "角色名片字段非法" }
         require(j.get("identity") is String && j.getString("identity").length <= RoleCard.IDENTITY_CHARS) { "角色名片身份过长" }
         val tags = j.get("tags")
         require(tags is JSONArray && tags.length() <= RoleCard.MAX_TAGS) { "角色名片标签过多" }
         repeat(tags.length()) {
             require(tags.get(it) is String && tags.getString(it).length <= RoleCard.TAG_CHARS) { "角色名片标签过长" }
+        }
+        if (j.has("tagTones")) {
+            val tones = j.get("tagTones")
+            require(tones is JSONArray && tones.length() <= RoleCard.MAX_TAGS) { "角色名片色系数量非法" }
+            repeat(tones.length()) {
+                val item = tones.get(it)
+                require(item is String && (item.isEmpty() || item in RoleTagTone.ids)) { "角色名片色系非法" }
+            }
         }
         require(j.get("summary") is String && j.getString("summary").length <= RoleCard.SUMMARY_CHARS) { "角色名片简介过长" }
         } catch (e: IllegalArgumentException) {
@@ -119,8 +155,8 @@ internal object RoleCardProtocol {
                     "system",
                     """
                     你是角色档案整理员，只依据用户已经填写的角色资料，把它提炼成一张简洁自然的中文「角色名片」，方便用户自己在资料页浏览。
-                    名片里写：identity（一行简短的身份定位，例如年龄、关系或小名，最多 40 字；原文没提就留空）、tags（3～5 个 2～8 字的印象短词，忠实提炼原文特点）、summary（2～4 句自然顺口的日常中文简介，40～220 字，概括性格、特征与相处氛围）。
-                    只写原文里有的内容，没写的细节就留白。严格返回 1 个 JSON 对象，只含 identity、tags、summary 三个键。
+                    名片里写：identity（一行简短的身份定位，例如年龄、关系或小名，最多 40 字；原文没提就留空）、tags（3～5 个 2～8 字的印象短词，忠实提炼原文特点）、tagTones（与 tags 一一对应的琉璃色系数组，每项从 rose/amber/azure/jade/iris/coral/teal/smoke 中按该标签的氛围逐颗挑选最搭的颜色，同一张名片里鼓励和谐搭配不同色系）、summary（2～4 句自然顺口的日常中文简介，40～220 字，概括性格、特征与相处氛围）。
+                    只写原文里有的内容，没写的细节就留白。严格返回 1 个 JSON 对象，只含 identity、tags、tagTones、summary 四个键。
                     """.trimIndent(),
                 ),
                 WireMessage(
@@ -155,7 +191,7 @@ internal object RoleCardProtocol {
                 text = text.dropLast(3).trim()
             }
             val j = JSONObject(text)
-            require(j.keys().asSequence().all { it in setOf("identity", "tags", "summary") })
+            require(j.keys().asSequence().all { it in setOf("identity", "tags", "tagTones", "summary") })
             val identityRaw = if (j.has("identity")) j.get("identity") else null
             val identity = if (identityRaw == null || identityRaw == JSONObject.NULL) "" else identityRaw as? String
                 ?: throw IllegalArgumentException("identity 非字符串")
@@ -166,7 +202,11 @@ internal object RoleCardProtocol {
             val tags = (0 until tagsRaw.length()).map {
                 tagsRaw.get(it) as? String ?: throw IllegalArgumentException("标签非字符串")
             }
-            val card = RoleCard(identity, tags, summary).normalized()
+            val tonesArr = j.optJSONArray("tagTones")
+            val tagTones = if (tonesArr == null) emptyList() else (0 until tonesArr.length()).map { idx ->
+                (tonesArr.opt(idx) as? String)?.trim()?.lowercase().orEmpty().let { if (it in RoleTagTone.ids) it else "" }
+            }
+            val card = RoleCard(identity, tags, summary, tagTones).normalized()
             require(card.summary.isNotBlank()) { "总结缺少名片简介" }
             (listOf(card.identity, card.summary) + card.tags).forEach { field ->
                 require(field.none { it.code < 32 && it != '\n' && it != '\t' }) { "总结含非法控制字符" }

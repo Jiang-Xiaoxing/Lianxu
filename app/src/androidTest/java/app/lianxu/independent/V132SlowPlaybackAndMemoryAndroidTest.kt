@@ -424,7 +424,10 @@ class V132SlowPlaybackAndMemoryAndroidTest {
         until(20_000){roleId !in r.sending&&ledger.all().size==2}
         val prompt2=turn2Prompt.lastOrNull()?:store.messages().joinToString{it.text}
         assertTrue("Turn 2 request must carry the freshly written memory: ${prompt2.take(500)}",prompt2.contains("喜欢喝乌龙茶"))
-        assertTrue("Turn 2 request should expose the M alias guide",prompt2.contains("[已有记忆编号]"))
+        assertFalse("Turn 2 request must not expose the M alias guide",prompt2.contains("[已有记忆编号]"))
+        assertFalse("Turn 2 request must not leak raw memory UUID",prompt2.contains(memory.id))
+        assertFalse("Turn 2 request must not leak version stamp",prompt2.contains("@1"))
+        assertFalse("Turn 2 request must not leak source line",prompt2.contains("来源："))
 
         backupRoundTrip(false)
         backupRoundTrip(true)

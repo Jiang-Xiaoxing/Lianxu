@@ -71,6 +71,7 @@ internal object ToolArgumentDiagnosis {
         // MemoryTools.stage state guards are not argument errors; never diagnose them as fields.
         if(base["error"] in setOf("SOURCE_CHANGED","TOOL_LIMIT","TOOLS_DISABLED","STALE"))return base+mapOf("detail" to "当前状态不允许这次操作，无需修改参数重试。")
         if(error is ProcessingRejected&&error.code=="DATE_EVIDENCE"&&error.detail.isNotBlank())return base+mapOf("detail" to "这次调用没有通过检查。${error.detail}")
+        if(base["error"]=="AMBIGUOUS_TARGET")return base
         if(base["error"] !in setOf("invalid_arguments","FORMAT","EVIDENCE","USER_EVIDENCE","DATE_EVIDENCE","UNKNOWN_TARGET"))return base
         return failure(base,error){when(name){CompanionRecord.NAME->diagnoseRecord(raw,input,false);else->diagnoseMemoryUpdate(org.json.JSONObject(raw),input,knownTargets,memoryEvidence)}}
     }
@@ -84,9 +85,16 @@ internal object ToolArgumentDiagnosis {
         // MemoryTools.stage op getString and FORMAT enum; org.json string coercion stays authoritative.
         val op=runCatching{args.getString("op")}.getOrNull()
         check("op","为 add、update、cancel、complete 或 retract",op in setOf("add","update","cancel","complete","retract"))
-        // MemoryTools.stage target: add requires empty; other operations resolve the registered reference.
-        if(op=="add")check("target","新增时为空",args.optString("target").isEmpty())
-        else if(op in setOf("update","cancel","complete","retract"))check("target","为已返回的有效目标编号",runCatching{args.getString("target") in knownTargets}.getOrDefault(false))
+        // MemoryTools.stage target / target_text: add requires both empty; other operations accept either.
+        if(op=="add"){
+            check("target","新增时为空",args.optString("target").isEmpty())
+            if(args.optString("target_text").isNotEmpty())check("target_text","新增时为空",false)
+        }else if(op in setOf("update","cancel","complete","retract")){
+            val ref=if(args.isNull("target"))"" else args.optString("target").trim()
+            val text=if(args.isNull("target_text"))"" else args.optString("target_text").trim()
+            if(ref.isNotEmpty())check("target","为已返回的有效目标编号",ref in knownTargets)
+            else check("target_text","为本轮上下文中能看到的那条记忆正文或大意片段，或填有效的 target 编号",text.isNotEmpty())
+        }
         // MemoryTools.stage content/category/about fall back to stored base on non-add operations.
         // Missing update fields are not provable errors without that base; only check supplied values.
         val content=if(args.isNull("content"))"" else args.optString("content")

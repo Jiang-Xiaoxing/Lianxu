@@ -157,7 +157,7 @@ class UserAvatarUiTest {
     @Test fun narrowProfileCanEditScrollAndSave() {
         show(narrow=true)
         ui.onNodeWithTag("persona-introduction").performScrollTo().performTextReplacement("窄屏合成介绍")
-        ui.onNodeWithTag("profile-save").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("profile-save").assertDoesNotExist()
         ui.waitUntil(15000){vm.persona.introduction=="窄屏合成介绍"}
         shot("profile-320dp")
     }

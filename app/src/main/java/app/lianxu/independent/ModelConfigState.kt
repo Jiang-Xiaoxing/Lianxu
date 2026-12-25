@@ -19,6 +19,7 @@ class ModelConfigState @JvmOverloads constructor(
     vaultNamespace:String=AppServices.vaultNamespace
 ):AndroidViewModel(application) {
     private val storage=Store(application,AppServices.databaseName)
+    internal val alertStore get()=storage
     private val vault=ModelVault(application,vaultNamespace,storage)
     private val diagnosticClient=LoggedModelDirectoryClient(client)
     private val statusStore=ModelStatusStore(storage,vault.statusNamespace)
@@ -95,6 +96,7 @@ class ModelConfigState @JvmOverloads constructor(
         // Persist and expose the result under the same gate as key rotation, with no provider call inside it.
         if(key.isEmpty()&&vault.list().any{it.probeTarget()==config.probeTarget()}){
             statusStore.saveTestNow(config.id,record);tests=tests+(config.id to record);connections=connections+(config.id to display)
+            if(ok)BackgroundModelAlerts.clearConfig(storage,config.id)
         }
         pendingTest=record;probe=display;probeStamp=stamp(config,credential.key)
     }}}catch(e:CancellationException){throw e}catch(_:Exception){AppMutationGate.read{
@@ -179,7 +181,7 @@ class ModelConfigState @JvmOverloads constructor(
                 }
                 val changedTarget=old?.probeTarget()!=config.probeTarget() || oldKey!=resolved
                 // A failed status invalidation must leave the old key in force, never attach its test to a new key.
-                if(changedTarget){statusStore.clearTestNow(config.id);tests=tests-config.id;connections=connections-config.id}
+                if(changedTarget){statusStore.clearTestNow(config.id);BackgroundModelAlerts.clearConfig(storage,config.id);tests=tests-config.id;connections=connections-config.id}
                 attempted=true
                 if(ModelKeyDraft.needsWrite(old,config,oldKey,resolved))vault.save(config,resolved)
                 configurationConfirmed=true
@@ -229,16 +231,26 @@ class ModelConfigState @JvmOverloads constructor(
         finally{if(version==requestVersion)testing=false}}
     }
     fun makeDefault(config:ModelConfig){if(busy)return;saving=true;viewModelScope.launch {try{withContext(Dispatchers.IO){vault.setDefault(config.id)};reload();message("已设为默认，没有发起网络请求。 ")}catch(_:Exception){message("默认配置保存失败。",true)}finally{saving=false}}}
+    internal suspend fun shouldPromptVectorModelSwitch(old:ModelConfig?,next:ModelConfig?):Boolean {
+        if(next==null)return false
+        if(old!=null&&embeddingSpaceKey(old)==embeddingSpaceKey(next))return false
+        return withContext(Dispatchers.IO){
+            val db=storage.readableDatabase
+            val hasVectors=db.rawQuery("SELECT 1 FROM memory_vectors LIMIT 1",null).use{it.moveToFirst()}
+            if(old==null)return@withContext hasVectors
+            hasVectors||db.rawQuery("SELECT 1 FROM memory_current WHERE valid=1 LIMIT 1",null).use{it.moveToFirst()}
+        }
+    }
     fun selectPurpose(purpose:ModelPurpose,id:String,onResult:(Boolean)->Unit={}){
         if(busy){onResult(false);return};saving=true
         viewModelScope.launch{
             var attempted=false;var confirmed=false
-            try{withContext(Dispatchers.IO){attempted=true;LocalStep.MODEL_PURPOSE.observe { vault.setPurpose(purpose,id) };confirmed=true};reload();message("用途选择已保存，没有发起网络请求。");onResult(true)}
+            try{withContext(Dispatchers.IO){attempted=true;LocalStep.MODEL_PURPOSE.observe { vault.setPurpose(purpose,id) };BackgroundModelAlerts.clearPurpose(storage,purpose);confirmed=true};reload();message("用途选择已保存，没有发起网络请求。");onResult(true)}
             catch(e:CancellationException){onResult(false);throw e}
             catch(_:Exception){message(if(confirmed)"用途选择已保存，但状态刷新未完成。返回后可重新读取。"else if(attempted)"用途写入未确认，可能已改变。请返回核对或重试。"else"用途保存失败，请重试。",true);onResult(false)}finally{saving=false}
         }
     }
-    fun delete(config:ModelConfig){if(busy)return;clearResult();saving=true;viewModelScope.launch {try{withContext(Dispatchers.IO){vault.delete(config.id)};statusStore.clearAll(config.id);reload();connections=connections-config.id;message("配置和关联密钥已删除。")}catch(_:Exception){message("删除未完成，请重试。",true)}finally{saving=false}}}
+    fun delete(config:ModelConfig){if(busy)return;clearResult();saving=true;viewModelScope.launch {try{withContext(Dispatchers.IO){vault.delete(config.id)};statusStore.clearAll(config.id);BackgroundModelAlerts.clearConfig(storage,config.id);reload();connections=connections-config.id;message("配置和关联密钥已删除。")}catch(_:Exception){message("删除未完成，请重试。",true)}finally{saving=false}}}
     /**
      * 连接测试的探针：真让模型回一句话。
      * 输出上限直接用这份配置的「聊天生成上限 Token」，不再固定 256；

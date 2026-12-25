@@ -179,8 +179,8 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
 
             if(includeTone)append(template.prompt(parameters)).append("\n")
             if(selected.isNotEmpty())append("[以前记下的经历，只在有关时参考；对方更正或要求忘掉时，以有效记录为准]\n")
-            selected.forEach{(ref,created,p)->append(ExperiencePresentation.experience(ref,created,p.first.memory,materialNow)).append('\n')}
-            if(latest!=null)append("${ExperiencePresentation.at(latest.second,materialNow)}，当时观察到对方看起来${ExperiencePresentation.emotion(latest.third.first.emotion)}；这是过去的观察，不能断言现在仍然如此。\n${ExperiencePresentation.REFS}\n这次心情观察：${ExperiencePresentation.reference(latest.first)}\n")
+            selected.forEach{(ref,created,p)->append("${ExperiencePresentation.at(created,materialNow)}记下的经历：\n${p.first.memory}").append('\n')}
+            if(latest!=null)append("${ExperiencePresentation.at(latest.second,materialNow)}，当时观察到对方看起来${ExperiencePresentation.emotion(latest.third.first.emotion)}；这是过去的观察，不能断言现在仍然如此。\n")
             append("用户表达记录：${support.size}条明确感谢；${boundary}条明确边界。这不是角色感受、亲密分或信任分；不能靠计数替代角色评价。未回复不扣信任，不能威胁或惩罚。\n")
             if(!repo.memoryRules(db).first.adaptiveContext)append(roleState.prompt(materialNow)).append('\n')
             append("$contactBoundary${ExperiencePresentation.READ_STATE_RULE}")
@@ -202,7 +202,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
             add(PromptReference("当前权限与交流边界","$contactBoundary${ExperiencePresentation.READ_STATE_RULE}未回复不扣信任，不能威胁或惩罚。",true))
             if(contactFacts.isNotBlank())add(PromptReference(ExperiencePresentation.MESSAGE_STATE_LABEL,contactFacts,true))
             add(PromptReference("本轮可用的角色状态","下面是过去的理解，以及仍有效的看法和习惯；没有提到的事不代表从未发生。\n"+stateView.prompt(materialNow),priority=1.1))
-            facts.forEach{(ref,created,p)->add(PromptReference("${ExperiencePresentation.at(created,materialNow)}记下的经历",p.first.memory+"\n${ExperiencePresentation.REFS}\n这段经历：${ExperiencePresentation.reference(ref)}",mandatory=p.first.relationship=="boundary",memoryId="experience:${ref.turnId}@${ref.version}",related=true,sources=setOf(ref),priority=maxOf(semantic[ref]?:0.0,MemoryRecall.relevance(query,p.first.memory))))}
+            facts.forEach{(ref,created,p)->add(PromptReference("${ExperiencePresentation.at(created,materialNow)}记下的经历",p.first.memory,mandatory=p.first.relationship=="boundary",memoryId="experience:${ref.turnId}@${ref.version}",related=true,sources=setOf(ref),priority=maxOf(semantic[ref]?:0.0,MemoryRecall.relevance(query,p.first.memory))))}
         }
         val prompt=if(adaptive)AdaptiveContext.references(query,contextRefs,viewBudget).joinToString("\n\n"){it.label+":\n"+it.text}else legacyPrompt
         // Same completed state as ordinary chat; the model interprets it alongside recent dialogue.
@@ -863,7 +863,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     }
     /** Reuse the existing visibility receipt and message clock; do not invent a separate read/reply state. */
     internal fun contactFacts(db:SQLiteDatabase,role:String,at:Long)=db.rawQuery("SELECT r.message_id,r.read_at,m.created FROM companion_receipts r JOIN messages m ON m.id=r.message_id AND m.friend_id=r.role LEFT JOIN message_state s ON s.message_id=m.id WHERE r.role=? AND COALESCE(s.deleted,0)=0 ORDER BY r.message_id DESC LIMIT 20",arrayOf(role)).use{c->buildList{
-        while(c.moveToNext())if(aiAllowed(db,role,c.getLong(0)))add(ExperiencePresentation.receipt(c.getLong(0),if(c.isNull(1))null else c.getLong(1),at,createdAt=c.getLong(2)))
+        while(c.moveToNext())if(aiAllowed(db,role,c.getLong(0)))add(ExperiencePresentation.receiptNatural(if(c.isNull(1))null else c.getLong(1),at,createdAt=c.getLong(2)))
     }.joinToString("\n")}
     suspend fun contactFacts(role:String,at:Long=clock())=repo.read{contactFacts(it,role,at)}
     suspend fun contactPaceDescription(role:String,at:Long)=repo.read{db->ContactPace.read(db,role,at).facts(at,ContactSchedule.setting(db,ContactSchedule.CAP,0))}

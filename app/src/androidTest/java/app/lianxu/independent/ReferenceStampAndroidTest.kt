@@ -17,8 +17,8 @@ class ReferenceStampAndroidTest {
             val db=store.readableDatabase
             val v3=repo.referenceStamp(db,"a")
             assertTrue(v3.startsWith("v3:"))
-            val digest=ReferenceStamp::class.java.declaredMethods.first{it.name=="digest"&&it.parameterTypes.size==4}.apply{isAccessible=true}
-            val legacyDigest=digest.invoke(ReferenceStamp,repo,db,"a",true) as String
+            val digest=ReferenceStamp::class.java.declaredMethods.first{it.name=="digest"&&it.parameterTypes.size==5}.apply{isAccessible=true}
+            val legacyDigest=digest.invoke(ReferenceStamp,repo,db,"a",true,null) as String
             val v2="v2:${Long.MIN_VALUE}:${Long.MAX_VALUE}:$legacyDigest"
             assertTrue(repo.tx{dbx->ReferenceStamp.current(repo,dbx,"a",v2)})
             assertTrue(repo.tx{dbx->ReferenceStamp.restore(repo,dbx,"a",v2)}!!.startsWith("v3:"))
@@ -60,10 +60,35 @@ class ReferenceStampAndroidTest {
             val beforeDelete=companion.snapshot("a")
             val beforeStamp=stamp()
             repo.tx{db->db.execSQL("INSERT OR REPLACE INTO message_state(message_id,revision,deleted) VALUES(?,2,1)",arrayOf(requireNotNull(revised.assistant).id))}
-            assertTrue(repo.recentSources("a").isEmpty());assertFalse(repo.referenceCurrent("a",beforeStamp))
+            assertNull(repo.recentSources("a").single().assistant);assertFalse(repo.referenceCurrent("a",beforeStamp))
             assertTrue(repo.tx{db->companion.current(db,beforeDelete)})
             repo.tx{db->db.execSQL("INSERT INTO companion_blocks VALUES(?,?)",arrayOf<Any>("a",source.user.id))}
             assertFalse(repo.tx{db->companion.current(db,beforeDelete)})
         } finally {store.close();context.deleteDatabase(name)}
+    }
+
+    @Test fun pre225ReceiptsWithNoPolicyRowAndDefault1000StayValid()=runBlocking {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="reference-compat-${System.nanoTime()}.db"
+        val store=Store(context,name)
+        try {
+            store.add(listOf(Friend("a","A","Synthetic")),false)
+            val repo=ProcessingRepository(store);val ledger=ChatLedger(store)
+            val turn=ledger.begin("a","hello","local");assertTrue(ledger.finish(turn.id,1,"world"))
+            val db=store.readableDatabase
+            assertFalse(repo.hasExplicitCoreGoal(db,"a"))
+            val digest=ReferenceStamp::class.java.declaredMethods.first{it.name=="digest"&&it.parameterTypes.size==5}.apply{isAccessible=true}
+            val v3Old1000=digest.invoke(ReferenceStamp,repo,db,"a",false,1000) as String
+            val v2Old1000=digest.invoke(ReferenceStamp,repo,db,"a",true,1000) as String
+            val oldV3="v3:${Long.MIN_VALUE}:${Long.MAX_VALUE}:$v3Old1000"
+            val oldV2="v2:${Long.MIN_VALUE}:${Long.MAX_VALUE}:$v2Old1000"
+            assertTrue("old v3 stamped with default 1000 must stay valid",repo.tx{dbx->ReferenceStamp.current(repo,dbx,"a",oldV3)})
+            assertTrue("old v2 stamped with default 1000 must stay valid",repo.tx{dbx->ReferenceStamp.current(repo,dbx,"a",oldV2)})
+            assertNotNull(repo.tx{dbx->ReferenceStamp.restore(repo,dbx,"a",oldV2)})
+            // Once user explicitly changes global coreGoal, old 1000 receipt must invalidate.
+            repo.saveGlobalCoreGoal(3000)
+            assertFalse(repo.tx{dbx->ReferenceStamp.current(repo,dbx,"a",oldV3)})
+            assertFalse(repo.tx{dbx->ReferenceStamp.current(repo,dbx,"a",oldV2)})
+        } finally { store.close();context.deleteDatabase(name) }
     }
 }

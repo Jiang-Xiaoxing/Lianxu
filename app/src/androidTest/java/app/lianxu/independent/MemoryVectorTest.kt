@@ -66,7 +66,7 @@ class MemoryVectorTest {
         val fake=Fake().apply{action={rows->rows.map{DoubleArray(1024){(it+1)/1025.0}}}}
         val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
         repeat(10){index.index("a")}
-        assertEquals(320,MemoryVectorStore.fingerprints(store.readableDatabase,"a",ModelAccess(vault).credential(ModelPurpose.EMBEDDING)!!.stamp).size)
+        assertEquals(320,MemoryVectorStore.fingerprints(store.readableDatabase,"a",embeddingSpaceKey(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)!!.config)).size)
         assertEquals(320,index.scores("a","query").size)
     }
     @Test fun oversizedDocumentDoesNotBlockShortDocuments()=runBlocking {
@@ -108,7 +108,12 @@ class MemoryVectorTest {
     }
     @Test fun changedSelectionInvalidatesCacheWithoutSendingDocumentsToFallback()=runBlocking{
         memory();vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake);index.index("a")
-        vault.save(config,"changed-synthetic-key");val count=fake.requests.size
+        // Same baseUrl + modelId keeps v2 space key across key rotation.
+        vault.save(config,"changed-synthetic-key");val afterRotate=fake.requests.size
+        assertEquals(1,index.scores("a","query").size)
+        assertEquals(afterRotate+1,fake.requests.size)
+        // Switching to a different modelId creates a new v2 space key and invalidates cached lookup.
+        vault.save(config.copy(modelId="other-embedding-v2"),"changed-synthetic-key");val count=fake.requests.size
         assertTrue(index.scores("a","query").isEmpty());assertEquals(count,fake.requests.size)
         vault.setPurpose(ModelPurpose.EMBEDDING,"");index.index("a");assertEquals(count,fake.requests.size)
     }
@@ -134,7 +139,7 @@ class MemoryVectorTest {
             assertTrue(s.headers.startsWith("POST /v1/embeddings "));assertEquals(2,JSONObject(s.body).getJSONArray("input").length())
         }
         TextTlsMock(status=302).use{s->
-            try{s.embeddingClient().embed(ModelCredential(config.copy(baseUrl=s.base),"synthetic-only","mock"),listOf("first"),3000);fail()}catch(_:IllegalArgumentException){}
+            try{s.embeddingClient().embed(ModelCredential(config.copy(baseUrl=s.base),"synthetic-only","mock"),listOf("first"),3000);fail()}catch(e:EmbeddingHttpException){assertEquals(302,e.statusCode)}
             assertEquals(1,s.calls.get())
         }
     }
@@ -169,19 +174,19 @@ class MemoryVectorTest {
         fake.action={rows->if(++calls==1)rows.map{doubleArrayOf(1.0,0.0)}else throw java.net.SocketTimeoutException("synthetic timeout")}
         MemoryVectorIndex(repo,ModelAccess(vault),fake).index("a")
         assertEquals(2,fake.requests.size);assertEquals(16,fake.requests[0].size);assertEquals(16,fake.requests[1].size)
-        val stamp=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).stamp
-        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",stamp).size)
+        val spaceKey=embeddingSpaceKey(requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).config)
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",spaceKey).size)
     }
     @Test fun revocationAfterFirstIndexBatchStopsBeforeSecondRequest()=runBlocking{
         repeat(40){memory("revoke garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
         val fake=Fake();var batches=0
-        val stamp=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).stamp
+        val spaceKey=embeddingSpaceKey(requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).config)
         val index=MemoryVectorIndex(repo,ModelAccess(vault),fake,afterIndexBatch={
             if(++batches==1)vault.setPurpose(ModelPurpose.EMBEDDING,"")
         })
         index.index("a")
         assertEquals(1,fake.requests.size);assertEquals(16,fake.requests.single().size)
-        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",stamp).size)
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",spaceKey).size)
     }
     @Test fun paginatedScoreScanStopsImmediatelyWhenCallerIsCancelled()=runBlocking{
         repeat(70){memory("cancel garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
@@ -244,14 +249,14 @@ class MemoryVectorTest {
         val ordered=repo.read{db->repo.usableMemories(db,"a")}
         val target=ordered[16]
         val fake=Fake();var first=true
-        val stamp=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).stamp
+        val spaceKey=embeddingSpaceKey(requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).config)
         val index=MemoryVectorIndex(repo,ModelAccess(vault),fake,afterIndexBatch={
             if(first){first=false;repo.deleteMemory("a",target.id)}
         })
         index.index("a")
         assertEquals(1,fake.requests.size)
         assertTrue("requests=${fake.requests} target=${target.id}:${target.text}",fake.requests.flatten().none{it.trim()==target.text})
-        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",stamp).size)
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",spaceKey).size)
         assertEquals(39,repo.memories("a").size)
     }
     @Test fun statusCountsIndexableDenominatorOversizedAndStorageBytes()=runBlocking{
@@ -269,7 +274,7 @@ class MemoryVectorTest {
         val status=index.status("a")
         assertTrue(status.configured)
         assertEquals(4,status.indexed);assertEquals(4,status.indexable);assertEquals(2,status.oversized)
-        assertEquals("合成向量",status.modelLabel)
+        assertEquals(embedding.modelId,status.modelLabel)
         assertEquals(4*24L,status.storageBytes)
         assertEquals(0,status.pending);assertEquals(1f,status.fraction)
         assertTrue(vectorStorageLabel(status.storageBytes).endsWith(" MB"))
@@ -302,17 +307,18 @@ class MemoryVectorTest {
         repo.tx{db->rows.forEach{repo.saveMemory(db,it)}}
         vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
         val credential=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING))
+        val spaceKey=embeddingSpaceKey(credential.config)
         val fingerprintIndex=MemoryVectorIndex(repo,ModelAccess(vault),Fake())
         repo.tx{db->rows.forEachIndexed{i,m->
-            MemoryVectorStore.put(db,"a",m.id,credential.stamp,fingerprintIndex.fingerprint(m),doubleArrayOf(cos(i*PI/180),sin(i*PI/180)))
+            MemoryVectorStore.put(db,"a",m.id,spaceKey,fingerprintIndex.fingerprint(m),doubleArrayOf(cos(i*PI/180),sin(i*PI/180)))
         }}
         val fake=Fake();var pages=0
         val index=MemoryVectorIndex(repo,ModelAccess(vault),fake,afterCachePage={reason->if(reason=="similar")pages++})
         val target=rows.first()
-        val raw=repo.read{db->MemoryVectorStore.get(db,"a",credential.stamp,target.id,fingerprintIndex.fingerprint(target))}
+        val raw=repo.read{db->MemoryVectorStore.get(db,"a",spaceKey,target.id,fingerprintIndex.fingerprint(target))}
         assertNotNull(raw)
-        assertNull(repo.read{db->MemoryVectorStore.get(db,"a",credential.stamp,target.id,"stale-fingerprint")})
-        assertNull(repo.read{db->MemoryVectorStore.get(db,"a",credential.stamp,"missing-id",fingerprintIndex.fingerprint(target))})
+        assertNull(repo.read{db->MemoryVectorStore.get(db,"a",spaceKey,target.id,"stale-fingerprint")})
+        assertNull(repo.read{db->MemoryVectorStore.get(db,"a",spaceKey,"missing-id",fingerprintIndex.fingerprint(target))})
         val hits=index.similarMemories("a",target,limit=5,minScore=0.55)
         assertEquals(listOf("sim-001","sim-002","sim-003","sim-004","sim-005"),hits.map{it.id})
         assertTrue(hits.all{it.score>=0.55&&it.memory.id!=target.id})
@@ -339,7 +345,7 @@ class MemoryVectorTest {
                 first=false
                 repo.deleteMemory("a",deleted.id)
                 repo.tx{db->repo.saveMemory(db,changed.copy(text="改写的正文",version=2))}
-                repo.tx{db->MemoryVectorStore.put(db,"a",preCached.id,credential.stamp,fingerprintIndex.fingerprint(preCached),doubleArrayOf(1.0,0.0))}
+                repo.tx{db->MemoryVectorStore.put(db,"a",preCached.id,embeddingSpaceKey(credential.config),fingerprintIndex.fingerprint(preCached),doubleArrayOf(1.0,0.0))}
             }
             inputs.map{doubleArrayOf(1.0,0.0)}
         }
@@ -352,7 +358,7 @@ class MemoryVectorTest {
         assertEquals(listOf(16,13,8),fake.requests.map{it.size})
         assertTrue(fake.requests.flatten().none{it==deleted.text||it==changed.text})
         assertEquals(37,added);assertEquals(37,progress?.indexed)
-        val saved=MemoryVectorStore.fingerprints(store.readableDatabase,"a",credential.stamp)
+        val saved=MemoryVectorStore.fingerprints(store.readableDatabase,"a",embeddingSpaceKey(credential.config))
         assertEquals(38,saved.size)
         assertEquals("改写的正文",repo.memories("a").first{it.id==changed.id}.text)
         assertTrue(repo.memories("a").none{it.id==deleted.id})
@@ -371,7 +377,7 @@ class MemoryVectorTest {
         val error=index.executeBackfill("a",credential,plan){_,count->added=count}
         assertEquals(3,calls);assertEquals(16,added)
         assertEquals("网络超时，已保存前 16 条，随时可继续",error)
-        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",credential.stamp).size)
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",embeddingSpaceKey(credential.config)).size)
     }
     @Test fun backgroundIndexYieldsImmediatelyWhenManualBackfillIsActive()=runBlocking{
         memory("yield garden")

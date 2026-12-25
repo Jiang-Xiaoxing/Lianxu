@@ -522,7 +522,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             arrayOf(ChatReplyQuote.PREFIX,t.friendId)).use { c -> buildMap {
                 while(c.moveToNext()) if(c.getLong(0) in visible) ChatReplyQuote.decode(c.getString(1))?.let(::forModel)?.let { put(c.getLong(0),it) }
             } }
-        val raw=listOf(friend.toString(),recent.joinToString("\u0000"),t.userMessageId.toString(),input,prompts,persona.encode(),openingEligible.toString(),image.toString(),if(image!=null||recent.any{it.image!=null})ChatImages.routeStamp(db)else "").joinToString("\u0001")
+        val worldBookStamp=WorldBookStore.stamp(db,t.friendId)
+        val raw=listOf(friend.toString(),recent.joinToString("\u0000"),t.userMessageId.toString(),input,prompts,persona.encode(),openingEligible.toString(),image.toString(),if(image!=null||recent.any{it.image!=null})ChatImages.routeStamp(db)else "",worldBookStamp).joinToString("\u0001")
         val signed=raw+(sticker?.let{it.toString()+ChatImages.routeStamp(db)}?:"")
         val withQuotes=if(quote==null && recentQuotes.isEmpty()) signed else signed+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
         val recentVoiceNotes=voiceHistoryNotes(db,t.friendId,recent)

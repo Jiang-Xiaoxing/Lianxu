@@ -223,6 +223,8 @@ internal fun QizhiArchPortrait() {
 internal fun QizhiTopBar(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onNewChat: (() -> Unit)? = null,
+    newChatEnabled: Boolean = false,
     onSettingsBounds: (Rect) -> Unit = {},
 ) {
     Row(
@@ -239,6 +241,47 @@ internal fun QizhiTopBar(
             style = MaterialTheme.typography.titleLarge,
             color = Ink,
         )
+        if (onNewChat != null) {
+            val iconInk = if (newChatEnabled) Ink else Ink.copy(alpha = 0.32f)
+            SoftIconButton(
+                onClick = onNewChat,
+                enabled = newChatEnabled,
+                modifier = Modifier.size(UiSpace.action).testTag("qizhi-new-chat")
+                    .semantics { contentDescription = "开启新对话" },
+            ) {
+                Canvas(Modifier.size(21.dp)) {
+                    val stroke = 1.65.dp.toPx()
+                    val w = size.width
+                    val h = size.height
+                    val bubble = androidx.compose.ui.graphics.Path().apply {
+                        val r = 4.dp.toPx()
+                        val left = 1.5.dp.toPx()
+                        val top = 2.dp.toPx()
+                        val right = w - 1.5.dp.toPx()
+                        val bottom = h - 5.dp.toPx()
+                        moveTo(left + r, top)
+                        lineTo(right - r, top)
+                        quadraticTo(right, top, right, top + r)
+                        lineTo(right, bottom - r)
+                        quadraticTo(right, bottom, right - r, bottom)
+                        lineTo(left + 7.5.dp.toPx(), bottom)
+                        lineTo(left + 3.dp.toPx(), h - 1.5.dp.toPx())
+                        lineTo(left + 3.8.dp.toPx(), bottom)
+                        lineTo(left + r, bottom)
+                        quadraticTo(left, bottom, left, bottom - r)
+                        lineTo(left, top + r)
+                        quadraticTo(left, top, left + r, top)
+                        close()
+                    }
+                    drawPath(bubble, iconInk, style = Stroke(stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                    val cx = w / 2f
+                    val cy = (2.dp.toPx() + (h - 5.dp.toPx())) / 2f
+                    val arm = 3.2.dp.toPx()
+                    drawLine(iconInk, Offset(cx - arm, cy), Offset(cx + arm, cy), stroke, cap = StrokeCap.Round)
+                    drawLine(iconInk, Offset(cx, cy - arm), Offset(cx, cy + arm), stroke, cap = StrokeCap.Round)
+                }
+            }
+        }
         BareDotsButton(
             onClick = onOpenSettings,
             description = "栖枝设置",

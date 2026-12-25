@@ -386,6 +386,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                     withContext(Diagnostics.linkedContext(mapOf("batch" to work.id,"attempt" to attempt,"attempt_id" to token.id))){consume(work,credentials,req,lease,accepted,token,{taskCurrent()},{remainingMs()},tracker)}
                     tracker?.let{publishProgress(it,it.completedBatches,work.targets.size,repo.recentSources(friendId))}
                     modelStatus.recordCall(credentials.config.id,"总结",true,"")
+                    BackgroundModelAlerts.clearPurposeAndConfig(repo.store,ModelPurpose.MEMORY,credentials.config.id)
                     batches.clearFailure(friendId)
                     result.finished=true;didChange=true;changed();break
                 }catch(e:CancellationException){throw e}
@@ -400,7 +401,15 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                     Diagnostics.failure("memory.batch.attempt_failed",e,mapOf("character" to friendId,"batch" to work.id,"attempt" to attempt,"attempt_id" to token.id,"detail" to (e as? ProcessingRejected)?.detail))
                     result.lastCode=if(e is ProcessingRejected)e.code else "FORMAT"
                     if(result.lastCode=="LATE_DISCARDED")discardLate(token)
-                    if(modelCalled(result.lastCode))modelStatus.recordCall(credentials.config.id,"总结",false,MemoryRepairFeedback.reason(result.lastCode))
+                    if(modelCalled(result.lastCode)){
+                        modelStatus.recordCall(credentials.config.id,"总结",false,MemoryRepairFeedback.reason(result.lastCode))
+                        when(result.lastCode){
+                            "MODEL_UNAUTHORIZED"->BackgroundModelAlerts.record(repo.store,ModelPurpose.MEMORY,credentials.config.id,ChatFailure.UNAUTHORIZED)
+                            "MODEL_PAYMENT"->BackgroundModelAlerts.record(repo.store,ModelPurpose.MEMORY,credentials.config.id,ChatFailure.PAYMENT)
+                            "MODEL_FORBIDDEN"->BackgroundModelAlerts.record(repo.store,ModelPurpose.MEMORY,credentials.config.id,ChatFailure.FORBIDDEN)
+                            "MODEL_RATE_LIMIT"->BackgroundModelAlerts.record(repo.store,ModelPurpose.MEMORY,credentials.config.id,ChatFailure.RATE_LIMIT)
+                        }
+                    }
                     // A cited round edited/withdrawn (or a captured memory changed) voids the whole batch.
                     if(result.lastCode=="SOURCE_CHANGED"){val why=batches.invalidation(work);if(why!=null){result.invalidated=why;result.lastCode=why;break}}
                     feedback=if(MemoryRepairFeedback.repairable(result.lastCode))MemoryRepairFeedback.decode((e as? ProcessingRejected)?.detail.orEmpty()).ifEmpty{listOf(MemoryRepairFeedback.Issue("response",result.lastCode,MemoryRepairFeedback.hint(result.lastCode,"","")))} else emptyList()

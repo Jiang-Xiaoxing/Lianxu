@@ -75,7 +75,7 @@ class V204MemorySemanticUiTest {
         vm.processing.tx{db->rows.forEach{vm.processing.saveMemory(db,it)}}
         val credential=requireNotNull(vm.modelAccess.credential(ModelPurpose.EMBEDDING))
         val index=MemoryVectorIndex(vm.processing,vm.modelAccess)
-        vm.processing.tx{db->rows.forEach{m->MemoryVectorStore.put(db,role,m.id,credential.stamp,index.fingerprint(m),vectors.getValue(m.id))}}
+        vm.processing.tx{db->rows.forEach{m->MemoryVectorStore.put(db,role,m.id,embeddingSpaceKey(credential.config),index.fingerprint(m),vectors.getValue(m.id))}}
         vm.refreshProcessing()
     }
     private fun openBrowse(){
