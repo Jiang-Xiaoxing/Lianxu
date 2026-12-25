@@ -41,7 +41,7 @@ class MemoryStagingReceiptAndroidTest {
     private fun add(content:String,quote:String=content,doubt:String?=null)=call("agent_memory_update",JSONObject().put("op","add").put("content",content)
         .put("quote",quote).put("evidence",JSONArray().put("S1")).put("category","PREFERENCE_BOUNDARY").put("about","USER")
         .let{if(doubt==null)it else it.put("doubt",doubt)})
-    private fun retract(target:String)=call("agent_memory_update",JSONObject().put("op","retract").put("target",target))
+    private fun retractText(targetText:String)=call("agent_memory_update",JSONObject().put("op","retract").put("target_text",targetText))
     private fun result(request:TextChatRequest,tool:String)=JSONObject(request.messages.last{it.role=="tool"&&it.name==tool}.content)
     /** 这一轮写给模型的编号表里，这条记忆的 M 编号。 */
     private fun alias(request:TextChatRequest,memoryId:String):String{
@@ -114,11 +114,9 @@ class MemoryStagingReceiptAndroidTest {
     // ── 3. 锁定记忆保持保护：人工锁定的内容不被模型改写 ──
     @Test fun aLockedMemoryKeepsItsProtectionAndItsContent()=runBlocking{
         val locked=repo.manualSave("a",null,fact,MemoryCategory.PREFERENCE_BOUNDARY,false,true,MemoryAbout.USER)
-        var target:String?=null
         respond={request->
             if(request.messages.none{it.role=="tool"}){
-                target=alias(request,locked.id)
-                call("agent_memory_update",JSONObject().put("op","update").put("target",target)
+                call("agent_memory_update",JSONObject().put("op","update").put("target_text",fact)
                     .put("content","我长期喜欢茉莉白茶").put("quote",fact).put("evidence",JSONArray().put("S1"))
                     .put("category","PREFERENCE_BOUNDARY").put("about","USER"))
             }else{
@@ -145,10 +143,9 @@ class MemoryStagingReceiptAndroidTest {
         assertEquals(TurnState.COMPLETED,seed.state)
         val memory=repo.memories("a").single{it.valid}
         val said="别再记着「$fact」这件事了，那条不算"
-        var target:String?=null
         respond={request->
             if(request.messages.none{it.role=="tool"}){
-                target=alias(request,memory.id);retract(requireNotNull(target))
+                retractText(fact)
             }else{
                 val out=result(request,"agent_memory_update")
                 assertTrue(out.getBoolean("success"))
@@ -164,15 +161,17 @@ class MemoryStagingReceiptAndroidTest {
         val receipt=writeReceipt(turn)
         assertEquals(ChatToolActivity.RETRACTED,receipt.state)
         assertEquals("这条不记了",receipt.label())
+        assertEquals(fact,receipt.detail)
         assertNull("撤回后没有可打开的旧记录",receipt.memoryId)
         assertFalse(receipt.canOpenMemory)
         // 不计作新写入。
         val strip=ReplyReceipt(emptyList(),listOf(receipt),emptyList(),emptyList())
         assertEquals("这条不记了",strip.summary);assertEquals(0,strip.saved)
-        // 现有历史回执与备份仍然合法。
+        // 现有历史回执与备份仍然合法，且备份强制清空已删记忆正文。
         val backup=ChatToolJournal.forBackup(Gson().toJson(turn.toolActivities),emptySet(),setOf(turn.userMessageId,turn.assistantMessageId?:0L))
         ChatToolJournal.validateBackup(backup,emptySet(),setOf(turn.userMessageId,turn.assistantMessageId?:0L))
         assertTrue(backup.contains(ChatToolActivity.RETRACTED))
+        assertFalse("备份绝不带出已删记忆正文",backup.contains(fact))
         // 上一轮写入的回执仍能读回当时那条（现在已删，读回会说是已删除）。
         assertEquals("这条记忆已删除",when(val peek=memoryPeekOf(repo.read{db->repo.memory(db,"a",memory.id)})){ChatMemoryPeek.Deleted->"这条记忆已删除";else->"?"})
     }

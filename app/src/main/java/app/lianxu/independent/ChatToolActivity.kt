@@ -61,6 +61,8 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
         const val RETRACTING="正在撤掉这条"
         const val RETRACTED_TEXT="这条不记了"
         const val RETRACT_FAILED="没撤掉"
+        const val LEGACY_RETRACTED_DETAIL="这条已经从记忆里撤掉，原来的聊天仍然保留"
+        const val RETRACTED_ONLY_RECALL="retracted-only-recall"
         /** Marks a failed write row paired with a later same-attempt corrected write that really landed. */
         const val RETRIED_WRITE_PREFIX="retry:"
         /** Marks an add/update write rejected with explicit field problems; hidden from the final receipt. */
@@ -128,7 +130,12 @@ internal object ChatToolJournal {
      */
     fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(bounded(rows(raw)).map{row->
         val settled=if(row.state=="running"||row.state=="staged")settleRows(listOf(row),row.attempt,committed=false,recordSaved=false,memorySaved=false).single() else row
-        settled.copy(operation=cleanedBackupOperation(settled),memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},recallRefs=settled.recallRefs?.map{ref->when{ref==null->null;ref.kind=="memory"->if(ref.id in memoryIds)ref else ref.copy(id=DELETED_MEMORY);else->ref.takeIf{it.id.toLongOrNull() in messageIds}}}?.takeIf{refs->refs.any{it!=null}})
+        settled.copy(
+            detail=if(settled.state==ChatToolActivity.RETRACTED)"" else settled.detail,
+            operation=cleanedBackupOperation(settled),
+            memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},
+            recallRefs=settled.recallRefs?.map{ref->when{ref==null->null;ref.kind=="memory"->if(ref.id in memoryIds)ref else ref.copy(id=DELETED_MEMORY);else->ref.takeIf{it.id.toLongOrNull() in messageIds}}}?.takeIf{refs->refs.any{it!=null}},
+        )
     })
     /** Strict format check for a backup value: only the fields and states a receipt really has, within their limits. */
     fun validateBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()){
@@ -246,23 +253,52 @@ internal object ChatToolJournal {
      * A staged retract deleted its row in this same transaction: its receipt says so and carries no
      * link, so nothing offers to open a record that no longer exists.
      */
-    fun linkMemory(db:SQLiteDatabase,turn:String,attempt:Int,written:Map<String,String>,retracted:Set<String> = emptySet(),recoveredWrites:Map<String,String> = emptyMap()){
-        if(written.isEmpty()&&retracted.isEmpty()&&recoveredWrites.isEmpty())return
+    fun linkMemory(
+        db:SQLiteDatabase,
+        turn:String,
+        attempt:Int,
+        written:Map<String,String>,
+        retracted:Set<String> = emptySet(),
+        recoveredWrites:Map<String,String> = emptyMap(),
+        retractedTexts:Map<String,String> = emptyMap(),
+        retractedMemoryIds:Set<String> = emptySet(),
+    ){
+        if(written.isEmpty()&&retracted.isEmpty()&&recoveredWrites.isEmpty()&&retractedMemoryIds.isEmpty())return
         val rows=read(db,turn)
         val linked=rows.map{row->
             val operation=row.operation
             when{
                 row.attempt!=attempt->row
+                row.tool in ChatToolActivity.RECALL_TOOLS&&!row.recallRefs.isNullOrEmpty()&&retractedMemoryIds.isNotEmpty()->{
+                    val remaining=row.recallRefs.filterNot{ref->ref!=null&&ref.kind=="memory"&&ref.id in retractedMemoryIds}
+                    when{
+                        remaining.size==row.recallRefs.size->row
+                        remaining.isNotEmpty()->row.copy(recallRefs=remaining)
+                        else->row.copy(recallRefs=null,operation=ChatToolActivity.RETRACTED_ONLY_RECALL)
+                    }
+                }
                 row.tool=="agent_memory_update"&&row.state=="failed"&&!row.retracts&&operation==null->{
                     val digest=recoveredWrites[row.id]
                     if(digest!=null&&digest in written&&digest !in retracted)row.copy(operation=ChatToolActivity.RETRIED_WRITE_PREFIX+digest) else row
                 }
                 row.state!="staged"||operation==null->row
-                operation in retracted->row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail="这条已经从记忆里撤掉，原来的聊天仍然保留")
+                operation in retracted->row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail=retractedTexts[operation].orEmpty().take(460))
                 else->written[operation]?.let{row.copy(memoryId=it)}?:row
             }
         }
         if(linked!=rows)save(db,turn,linked)
+    }
+    /** Scrub deleted-memory text snapshots from local receipts when their chat message or source is removed. */
+    fun scrubRetractedDetails(db:SQLiteDatabase,turnIds:Collection<String>){
+        for(turnId in turnIds.distinct()){
+            if(turnId.isBlank())continue
+            val rows=read(db,turnId)
+            if(rows.isEmpty())continue
+            val scrubbed=rows.map{row->
+                if(row.state==ChatToolActivity.RETRACTED&&row.detail.isNotBlank())row.copy(detail="") else row
+            }
+            if(scrubbed!=rows)save(db,turnId,scrubbed)
+        }
     }
     fun start(call:ChatToolCall,attempt:Int,before:String,recallGroup:String?=null):ChatToolActivity {
         // Gson keeps this display mapping readable on the JVM; the Android org.json stub is not available in unit tests.

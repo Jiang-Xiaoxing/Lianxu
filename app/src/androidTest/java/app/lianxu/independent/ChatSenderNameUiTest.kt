@@ -74,7 +74,7 @@ class ChatSenderNameUiTest {
         assertTrue("应有思考框", thinkCount > 0)
         assertTrue(turn.toolActivities.any { it.tool == "agent_recall_search" })
         ui.onNodeWithTag("reply-receipt-$id").performScrollTo().assertIsDisplayed().performClick()
-        ui.onNode(hasText("回想记录") or hasText("想起的回忆（", substring = true)).assertIsDisplayed()
+        ui.onNode(hasText("这条回复的记忆记录") or hasText("回想记录") or hasText("想起的回忆", substring = true)).assertIsDisplayed()
         ui.onNodeWithTag("receipt-close").performClick()
         val dir = requireNotNull(instrument.targetContext.getExternalFilesDir("names")).apply { mkdirs() }
         val bitmap = instrument.uiAutomation.takeScreenshot()

@@ -416,6 +416,7 @@ class SourceChanges(private val repo:ProcessingRepository){
             wholeTurnIds.forEach{
                 db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(it))
             }
+            if(wholeTurnIds.isNotEmpty())ChatToolJournal.scrubRetractedDetails(db,wholeTurnIds)
             wholeSourceIds.forEach{
                 db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))
             }
@@ -458,6 +459,7 @@ class SourceChanges(private val repo:ProcessingRepository){
             SELECT friend_id,source_user_id,source_version+1,batch_id FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?""",
             arrayOf<Any>(old.source.characterId,old.source.turnId,old.source.version))
         db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(old.requestId))
+        if(impact.retract)ChatToolJournal.scrubRetractedDetails(db,listOf(old.requestId))
         CompanionRepository.bump(db,old.source.characterId)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))
         impact.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}

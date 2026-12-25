@@ -130,5 +130,24 @@ class RecallReceiptGroupTest {
         val receipt=ReplyReceipt(emptyList(),listOf(withdrawn),emptyList(),emptyList())
         assertEquals("这条不记了",receipt.summary)
         assertEquals(0,receipt.saved)
+        assertTrue(receipt.hasDetails)
+    }
+    @Test fun blankRetractedHasDetailsAndSameAttemptDuplicateRetractsDeduplicate(){
+        val addedThenRetracted=ChatToolActivity("add1",1,"正在记住",ChatToolActivity.RETRACTED,detail="偏好 · 爱喝乌龙",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d-add",retracts=false)
+        val retract=ChatToolActivity("ret1",1,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="偏好 · 爱喝乌龙",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d-ret",retracts=true)
+        val dupRetract=ChatToolActivity("ret2",1,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="偏好 · 爱喝乌龙",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d-ret2",retracts=true)
+        val otherAttempt=ChatToolActivity("ret3",2,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="偏好 · 爱喝乌龙",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d-ret3",retracts=true)
+        val blank1=ChatToolActivity("b1",1,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d-b1",retracts=true)
+        val blank2=ChatToolActivity("b2",1,"正在撤掉这条",ChatToolActivity.RETRACTED,detail="",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="d-b2",retracts=true)
+        val writes=replyReceiptWrites(listOf(addedThenRetracted,retract,dupRetract,otherAttempt,blank1,blank2))
+        assertEquals(listOf("ret1","ret3","b1","b2"),writes.map{it.id})
+        val blankReceipt=ReplyReceipt(emptyList(),listOf(blank1),emptyList(),emptyList())
+        assertTrue(blankReceipt.hasDetails)
     }
 }
