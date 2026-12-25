@@ -4,6 +4,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release225(){
+        val latest=InstalledBuild("app.lianxu.independent","2.3.3",225)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.3.3"))
+        assertEquals(225L,note.code)
+        assertEquals("2.3.3",note.version)
+        assertEquals("恋叙 2.3.3",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(3,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(3,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(3,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"暖细横线页签" in it&&"空心暖玉珠" in it&&"展开全文 / 收起" in it})
+        assertTrue(note.changes.any{"统一暖纸卡" in it&&"已删除记忆" in it&&"苔绿标签" in it})
+        assertTrue(note.changes.any{"内容已删除" in it&&"导出备份" in it&&"自动擦净" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
+        assertTrue(note.limits.any{"这条不记了" in it})
+        assertEquals(224L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.3.2",LocalReleaseNotes.forVersion(224)?.version)
+        assertEquals(224L,LocalReleaseNotes.forRelease("2.3.2")?.code)
+    }
+
     @Test fun release224(){
         val latest=InstalledBuild("app.lianxu.independent","2.3.2",224)
         val note=requireNotNull(UpdatesPresentation.current(latest))
