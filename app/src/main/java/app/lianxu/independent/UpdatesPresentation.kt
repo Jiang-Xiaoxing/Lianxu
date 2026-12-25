@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        224L->listOf(
+            "向量读取自动零点击离线认领旧戳：升级后打开向量页、星图或聊天不再误显 0 条。",
+            "修复角色资料简介「展开全文 / 收起」高度卡死在 3 行的问题，恢复平滑幕布展开与上滑收起。"
+        )
         223L->listOf(
             "前台无编号纯净回忆：清除对话提示词里的数据库 ID、来源编号与记忆编号对照表，支持按回忆正文精准改删与预约绑定。",
             "锁定 / 核心记忆变动新增聊天顶栏轻悬浮确认信笺，配绿保红删清透水晶呼吸珠；普通手写记忆不再弹打扰。"
@@ -195,6 +199,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        224L->listOf(
+            "向量读取自动零点击离线认领旧戳：从老版本覆盖升到 2.3.1 后若未改动向量配置，打开「向量」页、记忆星图或聊天检索时会自动离线认领完全匹配的既有向量，不再误显 0 条（星图构建期间保持静默认领不中断加载）。",
+            "修复角色资料页简介「展开全文 / 收起」点击后高度卡死在 3 行的问题：展开期间改为无界测量全文并保持平滑幕布上下滑动，点击「展开全文」可完整展开、再点「收起」流畅回落。"
+        )
         223L->listOf(
             "前台无编号纯净回忆：彻底清除对话系统提示词里的数据库 UUID、版本号、来源编号与 [已有记忆编号] 对照表，同时移除记忆搜索结果里的裸 ID 与消息起点编号，角色思考与聊天更自然像真人；改删记忆与绑定预约现支持直接按可见正文片段定位，遇多条重名会自动返回精简消歧选项（低清晰残影自动转待确认保护）。",
             "锁定或核心记忆变动新增聊天顶栏轻悬浮确认信笺：仅在锁定或核心记忆面临修改/删除时在顶栏下方轻浮暖纸信笺（普通手写记忆不再弹打扰），配绿保红删（修改态为琥珀金）清透水晶呼吸珠，手动新建记忆默认改为不锁定。"
