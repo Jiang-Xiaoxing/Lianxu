@@ -382,7 +382,9 @@ internal class ResearchTasks(val store:Store) {
         }
         // A new published message changes ChatLedger's prompt stamp. Wait for any ordinary turn.
         if(exists(db,"SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",t.role))return@tx null
-        val changed=(t.state in setOf("ready","tool_offline","offline") || (t.state=="failed" && t.evidence!="[]")) && (!enabled(db,t.backend)||!current(t.stamp))
+        val wbExpected=ParsedResearchStamp.parse(t.stamp).worldBook
+        val wbChanged=wbExpected!=null && WorldBookStore.stamp(db,t.role)!=wbExpected
+        val changed=(t.state in setOf("ready","tool_offline","offline") || (t.state=="failed" && t.evidence!="[]")) && (!enabled(db,t.backend)||wbChanged||!current(t.stamp))
         val state=when {changed->"failed";t.state=="ready"->"done";else->t.state}
         val body=if(changed)"查资料的配置已变化，请重试" else t.answer
         val message=db.insertOrThrow("messages",null,ContentValues().apply {

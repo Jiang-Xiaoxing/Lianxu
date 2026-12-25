@@ -53,7 +53,7 @@ internal suspend fun researchReplyRequest(
     // Freeze one clock for the whole turn so the current-user time head and budgeted fallback agree.
     val now = java.time.Instant.now()
     val zone = java.time.ZoneId.systemDefault()
-    return ResearchReply.fit(
+    val fitted = ResearchReply.fit(
         // 这一轮手上只有表达方式的工具；资料以这次实际查到的为准。
         ResearchReply.withStepNote(block), input, recent, references, config.contextTokens, outputLimit,
         fallbackPersona = CompanionPrompt.profile(friend, prompts, persona),
@@ -75,6 +75,11 @@ internal suspend fun researchReplyRequest(
         // 并把没提供的翻记录提示整句收回，顺序、本轮时间与思考段都原样保留。
         if (built is PromptBuild.Ready) built.copy(request = CompanionPrompt.withCapabilities(built.request, emptyList())) else built
     }
+    val worldBooks = repository.read { db -> WorldBookStore.linkedBooks(db, friend.id) }
+    return WorldBookEngine.fitIntoRequest(
+        fitted, worldBooks, input, recent, friend.name, persona,
+        config.contextTokens, outputLimit, adaptive = rules.adaptiveContext,
+    )
 }
 
 internal fun extractReadPageUrl(review: String, evidence: List<ResearchEvidence>): String? =
@@ -129,6 +134,40 @@ internal class InlineResearchBinding(
     fun current()=runCatching(valid).getOrDefault(false)
 }
 
+internal data class ParsedResearchStamp(
+    val base: String,
+    val browserPermit: String = "",
+    val worldBook: String? = null,
+    val rendering: Boolean = false,
+) {
+    fun withRendering(): ParsedResearchStamp = copy(rendering = true)
+    fun format(): String = buildString {
+        append(base)
+        if (browserPermit.isNotEmpty()) append(BROWSER_PERMIT).append(browserPermit)
+        if (worldBook != null) append(WORLDBOOK_MARK).append(worldBook)
+        if (rendering) append(RENDERING)
+    }
+
+    companion object {
+        const val BROWSER_PERMIT = "|browser="
+        const val WORLDBOOK_MARK = "|wb="
+        const val RENDERING = "|rendering"
+
+        fun parse(raw: String): ParsedResearchStamp {
+            var rest = raw
+            val rendering = rest.endsWith(RENDERING)
+            if (rendering) rest = rest.removeSuffix(RENDERING)
+            val wbIdx = rest.indexOf(WORLDBOOK_MARK)
+            val worldBook = if (wbIdx >= 0) rest.substring(wbIdx + WORLDBOOK_MARK.length) else null
+            if (wbIdx >= 0) rest = rest.substring(0, wbIdx)
+            val brIdx = rest.indexOf(BROWSER_PERMIT)
+            val browserPermit = if (brIdx >= 0) rest.substring(brIdx + BROWSER_PERMIT.length) else ""
+            val base = if (brIdx >= 0) rest.substring(0, brIdx) else rest
+            return ParsedResearchStamp(base, browserPermit, worldBook, rendering)
+        }
+    }
+}
+
 internal object ResearchRuntime {
     const val TOOL="start_public_research"
     private const val STEP_UNAVAILABLE = "本次查询已取消或步骤已用完"
@@ -175,30 +214,31 @@ internal object ResearchRuntime {
         return ToolRegistry(store).targets()
     }
     private fun stamp(model:String,target:ResearchTarget)=if(target.revision.isEmpty()) model else model+"#"+target.revision
-    private const val BROWSER_PERMIT = "|browser="
-    private const val RENDERING = "|rendering"
     private fun browserPermit(targets:List<ResearchTarget>):String? =
         targets.firstOrNull { it.id=="browser" }?.let { it.revision+":"+process+":"+OnDemandBrowser.generation }
 
     // A static read is still valid after closing pages. Only work which actually rendered
     // a document rechecks its browser grant at model-send, database save and final delivery.
-    internal fun admissionStamp(store:Store, model:String,target:ResearchTarget):String {
+    internal fun admissionStamp(store:Store, model:String,target:ResearchTarget,role:String=""):String {
         val base=stamp(model,target)
-        if (target.id !in setOf("read","browser","search")) return base
-        return browserPermit(targets(store))?.let { base+BROWSER_PERMIT+it } ?: base
+        val permit=if(target.id !in setOf("read","browser","search")) "" else browserPermit(targets(store)).orEmpty()
+        val wb=if(role.isBlank()) null else WorldBookStore.stamp(store.readableDatabase,role)
+        return ParsedResearchStamp(base,permit,wb).format()
     }
-    private fun validStamp(store:Store,access:ModelAccess,backend:String,value:String):Boolean {
-        val base=value.substringBefore(BROWSER_PERMIT)
+    private fun validStamp(store:Store,access:ModelAccess,backend:String,value:String,role:String=""):Boolean {
+        val parsed=ParsedResearchStamp.parse(value)
         val current=targets(store)
-        val model=base.substringBefore('#')
-        if (!access.researchCurrent(model) || current.none { it.id==backend && stamp(model,it)==base }) return false
-        return !value.endsWith(RENDERING) || browserPermit(current)==value.substringAfter(BROWSER_PERMIT).removeSuffix(RENDERING)
+        val model=parsed.base.substringBefore('#')
+        if (!access.researchCurrent(model) || current.none { it.id==backend && stamp(model,it)==parsed.base }) return false
+        if (parsed.rendering && browserPermit(current)!=parsed.browserPermit) return false
+        if (parsed.worldBook!=null && role.isNotBlank() && WorldBookStore.stamp(store.readableDatabase,role)!=parsed.worldBook) return false
+        return true
     }
     private fun validBoundStamp(store:Store,binding:InlineResearchBinding,backend:String,value:String):Boolean {
-        val base=value.substringBefore(BROWSER_PERMIT)
+        val parsed=ParsedResearchStamp.parse(value)
         val current=targets(store)
-        if(!binding.current()||current.none{it.id==backend&&stamp(binding.token,it)==base})return false
-        return !value.endsWith(RENDERING) || browserPermit(current)==value.substringAfter(BROWSER_PERMIT).removeSuffix(RENDERING)
+        if(!binding.current()||current.none{it.id==backend&&stamp(binding.token,it)==parsed.base})return false
+        return !parsed.rendering || browserPermit(current)==parsed.browserPermit
     }
     /**
      * Bind the inline research reviewer at attempt start. A dedicated RESEARCH selection wins;
@@ -266,7 +306,7 @@ internal object ResearchRuntime {
 
     suspend fun submit(store:Store,vault:ModelVault,turn:ChatTurn,query:String,target:ResearchTarget,plan:ResearchReadPlan?=null,current:()->Boolean):Boolean {
         if(target !in targets(store)) return false
-        val stamp=admissionStamp(store,ModelAccess(vault).researchCredential()?.stamp.orEmpty(),target)
+        val stamp=admissionStamp(store,ModelAccess(vault).researchCredential()?.stamp.orEmpty(),target,turn.friendId)
         val tasks=ResearchTasks(store)
         val id=tasks.submit(turn,query,target.id,stamp){current() && target in targets(store)}
         // 阅读选择只留在本进程内存里；重启后按实际剩余材料退回自动读法。
@@ -291,7 +331,7 @@ internal object ResearchRuntime {
         if(old.steps>=ResearchTasks.budgetOf(old)) return "这次查询的步骤已用完，可以重新提问。"
         val target=targets(store).firstOrNull{it.id==old.backend}
             ?: return "原来的资料来源已不可用，请到扩展包确认后再查。"
-        val next=tasks.retry(id,admissionStamp(store,ModelAccess(vault).researchCredential()?.stamp.orEmpty(),target))
+        val next=tasks.retry(id,admissionStamp(store,ModelAccess(vault).researchCredential()?.stamp.orEmpty(),target,old.role))
             ?: return "这次查询已重试或原提问已变更，请查看最新对话。"
         start(store,vault,next)
         return null
@@ -430,7 +470,7 @@ internal object ResearchRuntime {
         val task=tasks.one(id) ?: return
         val target=targets(store).firstOrNull{it.id==task.backend} ?: error("资料来源已关闭")
         val source=AppServices.researchSource?.takeIf { it.id==target.id }
-        val helper=access.researchCredential()?.takeIf{stamp(it.stamp,target)==task.stamp.substringBefore(BROWSER_PERMIT)} ?: error("查资料模型未配置或已变化")
+        val helper=access.researchCredential()?.takeIf{stamp(it.stamp,target)==ParsedResearchStamp.parse(task.stamp).base} ?: error("查资料模型未配置或已变化")
         val primary=access.credential(ModelPurpose.CHAT) ?: error("聊天模型不可用")
         ExecuteSession(store,vault,tasks,access,id,task,target,source,helper,allowBrowser,primary).run()
     }
@@ -470,7 +510,7 @@ internal object ResearchRuntime {
         private var analysis=""
         private var freshAfterReview:ResearchEvidence?=null
 
-        fun current()=validStamp(store,access,task.backend,currentStamp)
+        fun current()=validStamp(store,access,task.backend,currentStamp,task.role)
         fun callsLeft()=ResearchTasks.budgetOf(task)-spent
         suspend fun debit(follow:Boolean=false) {
             check(current()){"查资料模型已变化"}
@@ -517,7 +557,7 @@ internal object ResearchRuntime {
         }
         fun usable(material:ResearchMaterial)=
             ResearchTasks.enabled(store.readableDatabase,material.backend) &&
-                (material.stamp.isEmpty() || material.stamp==task.stamp.substringBefore(BROWSER_PERMIT)) &&
+                (material.stamp.isEmpty() || material.stamp==ParsedResearchStamp.parse(task.stamp).base) &&
                 ResearchTasks.materialValid(store.readableDatabase,task.role,material.sourceId,material.revision)
         /** 资料块只认这一问留下的材料：同一角色别的提问留在临时资料夹里的正文不混进来。 */
         fun own(material:ResearchMaterial)=
@@ -526,17 +566,18 @@ internal object ResearchRuntime {
         suspend fun retain(items:List<ResearchEvidence>)=ResearchDepot.register(
             database,task.role,task.backend,task.source,task.revision,task.question,
             items.filter{it.body.isNotBlank() && it.layer!="搜索结果"},
-            stamp=task.stamp.substringBefore(BROWSER_PERMIT),
+            stamp=ParsedResearchStamp.parse(task.stamp).base,
             taskId=id,
         )
         suspend fun render(url:String):ResearchEvidence {
-            val grant=task.stamp.substringAfter(BROWSER_PERMIT,"")
+            val parsed=ParsedResearchStamp.parse(currentStamp)
+            val grant=parsed.browserPermit
             if (grant.isEmpty()) throw BrowserReadUnavailable("这个网页需要动态加载，本次查询未开启按需浏览器。")
             if (!allowBrowser) throw BrowserReadUnavailable("这个网页需要动态加载。请回到恋叙前台重新查询，本次未读取正文。")
             if (grant != browserPermit(registry.targets())) throw BrowserPageClosed()
-            if (!currentStamp.endsWith(RENDERING)) {
-                val rendering=currentStamp+RENDERING
-                if (!tasks.markBrowser(id,currentStamp,rendering){ validStamp(store,access,task.backend,rendering) }) throw BrowserPageClosed()
+            if (!parsed.rendering) {
+                val rendering=parsed.withRendering().format()
+                if (!tasks.markBrowser(id,currentStamp,rendering){ validStamp(store,access,task.backend,rendering,task.role) }) throw BrowserPageClosed()
                 currentStamp=rendering
             }
             val settings=registry.snapshot()
@@ -1115,7 +1156,7 @@ internal object ResearchRuntime {
         private var analysis=""
         private var freshAfterReview:ResearchEvidence?=null
 
-        fun valid()=current()&&if(binding!=null)validBoundStamp(store,binding,target.id,currentStamp)else validStamp(store,access,target.id,currentStamp)
+        fun valid()=current()&&if(binding!=null)validBoundStamp(store,binding,target.id,currentStamp)else validStamp(store,access,target.id,currentStamp,turn.friendId)
         fun callsLeft()=ResearchTasks.INLINE_CALLS-spent
         suspend fun debit(follow:Boolean=false) {
             check(valid()){"查资料模型已变化"}
@@ -1138,7 +1179,7 @@ internal object ResearchRuntime {
         }
         fun usable(material:ResearchMaterial)=
             ResearchTasks.enabled(store.readableDatabase,material.backend) &&
-                (material.stamp.isEmpty() || material.stamp==currentStamp.substringBefore(BROWSER_PERMIT)) &&
+                (material.stamp.isEmpty() || material.stamp==ParsedResearchStamp.parse(currentStamp).base) &&
                 ResearchTasks.materialValid(store.readableDatabase,turn.friendId,material.sourceId,material.revision)
         /** 这一问自己留下的材料，和更早的提问里可复用的材料。跨轮复用只认已成功完成、
          * 仍可见的原任务资料，避免拿到半截或已失效的内容。 */
@@ -1149,7 +1190,7 @@ internal object ResearchRuntime {
         suspend fun retain(items:List<ResearchEvidence>)=ResearchDepot.register(
             database,turn.friendId,target.id,task.source,task.revision,query,
             items.filter{it.body.isNotBlank() && it.layer!="搜索结果"},
-            stamp=currentStamp.substringBefore(BROWSER_PERMIT),taskId=id,
+            stamp=ParsedResearchStamp.parse(currentStamp).base,taskId=id,
         ).also{list->list.forEach{registered[it.id]=it}}
         suspend fun mark(next:ResearchProgress) {
             progress=next
@@ -1161,12 +1202,13 @@ internal object ResearchRuntime {
         suspend fun settled(detail:String?=null,count:Int=-1)=mark(progress.finish(detail,count))
         suspend fun dropped()=mark(progress.abandon())
         suspend fun render(url:String):ResearchEvidence {
-            val grant=currentStamp.substringAfter(BROWSER_PERMIT,"")
+            val parsed=ParsedResearchStamp.parse(currentStamp)
+            val grant=parsed.browserPermit
             if(grant.isEmpty())throw BrowserReadUnavailable("这个网页需要动态加载，本次查询没有开启按需浏览器。")
             if(grant!=browserPermit(registry.targets()))throw BrowserPageClosed()
-            if(!currentStamp.endsWith(RENDERING)) {
-                val rendering=currentStamp+RENDERING
-                if(!tasks.markBrowser(id,currentStamp,rendering){ validStamp(store,access,target.id,rendering) })throw BrowserPageClosed()
+            if(!parsed.rendering) {
+                val rendering=parsed.withRendering().format()
+                if(!tasks.markBrowser(id,currentStamp,rendering){ validStamp(store,access,target.id,rendering,turn.friendId) })throw BrowserPageClosed()
                 currentStamp=rendering
             }
             val settings=registry.snapshot()
@@ -1274,7 +1316,7 @@ internal object ResearchRuntime {
         private suspend fun reviewAndReadInline() {
                 // 需要读原文、补搜时，用查资料模型挑页和提炼要点，不把整页网页塞给主模型。
                 val helper=if(binding!=null)binding.credential?.let{ModelCredential(it.config,it.key,binding.token)}
-                    else access.researchCredential()?.takeIf{stamp(it.stamp,target)==currentStamp.substringBefore(BROWSER_PERMIT)}
+                    else access.researchCredential()?.takeIf{stamp(it.stamp,target)==ParsedResearchStamp.parse(currentStamp).base}
                 // 每次调用只使用自己拿到的候选池；上一问的证据绝不回退给这一问。
                 val pool=poolAll.distinctBy{it.url}
                 // 点开核对过的那一页，摘要里还没有：和历史路径一样，把它补进要点，回复者才能看见带层标记的正文摘录。
@@ -1547,7 +1589,7 @@ internal object ResearchRuntime {
                 val t=tasks.one(id) ?: return true
                 if(t.state=="working" || t.state=="queued")return false
                 val newlyPersisted=t.message<=0
-                val deliveredMessage=tasks.deliver(id,rendered=t.stamp.endsWith(RENDERING)){validStamp(store,access,t.backend,it)}
+                val deliveredMessage=tasks.deliver(id,rendered=ParsedResearchStamp.parse(t.stamp).rendering){validStamp(store,access,t.backend,it,t.role)}
                 message=deliveredMessage
                 if(deliveredMessage!=null){
                     val delivered=requireNotNull(tasks.one(id))

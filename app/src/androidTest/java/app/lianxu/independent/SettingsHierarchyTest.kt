@@ -282,7 +282,7 @@ class SettingsHierarchyTest {
         ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
         ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
         ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
-        ui.onNodeWithTag("back").performClick()
+        systemBack()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-hub-tab-list").assertIsSelected()
         ui.onNodeWithTag("back").performClick()
