@@ -87,17 +87,23 @@ class V131FinalCounterexampleAndroidTest {
                 return when(++step){
                     1->TextChatResult.Success("",listOf(
                         ChatToolCall("recall","agent_recall_search",JSONObject().put("query","蓝色雨伞").toString()),
-                        ChatToolCall("retract","agent_memory_update",JSONObject().put("op","retract").put("target","M1")
+                        ChatToolCall("retract-text","agent_memory_update",JSONObject().put("op","retract").put("target_text","蓝色雨伞")
+                            .put("quote",input).put("category","PREFERENCE_BOUNDARY").put("about","USER").toString()),
+                        ChatToolCall("retract-alias","agent_memory_update",JSONObject().put("op","retract").put("target","M1")
                             .put("quote",input).put("category","PREFERENCE_BOUNDARY").put("about","USER").toString()),
                     ))
                     2->{
                         val outputs=request.messages.filter{it.role=="tool"}.map{JSONObject(it.content)}
-                        assertEquals(2,outputs.size)
+                        assertEquals(3,outputs.size)
                         assertTrue(outputs[0].optBoolean("success"))
-                        assertEquals("M1",outputs[0].getJSONArray("results").getJSONObject(0).optString("memory_ref"))
+                        val firstRow=outputs[0].getJSONArray("results").getJSONObject(0)
+                        assertFalse("recall output must not include memory_ref",firstRow.has("memory_ref"))
+                        assertFalse("recall output must not include raw id",firstRow.has("id"))
+                        assertFalse("recall output must not mention memory_ref",outputs[0].toString().contains("memory_ref"))
                         assertEquals("UNKNOWN_TARGET",outputs[1].optString("error"))
+                        assertEquals("UNKNOWN_TARGET",outputs[2].optString("error"))
                         TextChatResult.Success("",listOf(
-                            ChatToolCall("update","agent_memory_update",JSONObject().put("op","update").put("target","M1")
+                            ChatToolCall("update","agent_memory_update",JSONObject().put("op","update").put("target_text","蓝色雨伞")
                                 .put("quote",input).put("content","蓝色雨伞常备").put("category","PREFERENCE_BOUNDARY").put("about","USER").toString()),
                         ))
                     }
@@ -297,23 +303,37 @@ class V131FinalCounterexampleAndroidTest {
         val turn=ledger.begin("a",input,configA.id)
         val write=ChatToolCall("w1","agent_memory_update",JSONObject().put("op","add").put("category","PREFERENCE_BOUNDARY")
             .put("about","USER").put("content","喜欢喝乌龙茶").put("quote",input).toString())
-        val appointment=ChatToolCall("a1",AppointmentTool.NAME,JSONObject().put("action","set").put("mode","remind")
-            .put("repeat","none").put("content","提醒喝茶").put("when","10分钟后").put("memory_id","M1").toString())
         val tools=MemoryTools(repo,turn,input,repo.references("a",input,turn.userMessageId),contactChanged={},
             contactTime=now,contactScheduling=true,contactPolicyVersion=policyVersion){true}
         var step=0
         var toggled=false
+        var boundBeforeRevoke=false
         val transport=object:TextChatClient {
             override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
                 syntheticCompanionStage(request)?.let{return it}
-                return if(++step==1)TextChatResult.Success("",listOf(write,appointment))
-                else TextChatResult.Success("记下了")
+                return when(++step){
+                    1->TextChatResult.Success("",listOf(write))
+                    2->{
+                        val memoryId=JSONObject(request.messages.last{it.role=="tool"}.content).getString("memory_id")
+                        val appointment=ChatToolCall("a1",AppointmentTool.NAME,JSONObject().put("action","set").put("mode","remind")
+                            .put("repeat","none").put("content","提醒喝茶").put("when","10分钟后").put("memory_id",memoryId).toString())
+                        TextChatResult.Success("",listOf(appointment))
+                    }
+                    else->{
+                        assertTrue("appointment should bind staged memory_id before revoke",boundBeforeRevoke)
+                        TextChatResult.Success("记下了")
+                    }
+                }
             }
         }
         val result=tools.run(configA,"synthetic",request(input),transport,onToolActivity={activity->
-            if(!toggled&&activity.tool=="agent_memory_update"&&activity.state=="staged"){
+            if(!toggled&&activity.tool==AppointmentTool.NAME&&activity.state=="success"){
+                boundBeforeRevoke=store.readableDatabase.rawQuery(
+                    "SELECT memory_id FROM companion_opportunities WHERE role='a' AND kind='remind'",null).use{
+                    it.moveToFirst()&&!it.isNull(0)
+                }
                 toggled=true
-                // Close and reopen the switch before the next request; the old stage must stay dead.
+                // Close and reopen the switch before the next request; the old stage and link must stay dead.
                 repo.saveMemoryTools(true,false)
                 repo.saveMemoryTools(true,true)
             }

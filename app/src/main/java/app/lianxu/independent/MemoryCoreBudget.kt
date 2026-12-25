@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 data class CoreBudgetState(val goal:Int,val used:Int,val protected:Int,val entries:List<StoredMemory>,val protectedIds:Set<String> = emptySet()){val overGoal get()=used>goal}
 // Capacity is not evidence that an older fact, boundary or unfinished commitment stopped mattering.
 private fun StoredMemory.releasableCore()=!manual&&!locked&&category in setOf(MemoryCategory.EXPERIENCE_MEMORY,MemoryCategory.EXPERIENCE)
-private fun ProcessingRepository.coreCost(m:StoredMemory)=ConservativeTokens.tokens(describe(m))+ConservativeTokens.tokens("核心记忆 ${m.id}@${m.version}")+16
+private fun ProcessingRepository.coreCost(m:StoredMemory)=ConservativeTokens.tokens(describeNatural(m))+ConservativeTokens.tokens("核心记忆")+16
 internal fun ProcessingRepository.coreBudget(db:SQLiteDatabase,friendId:String):CoreBudgetState {
     // Match the actual prompt: expired, disputed or unusable sources must not evict valid core.
     val entries=usableMemories(db,friendId).filter{it.manual&&it.core}

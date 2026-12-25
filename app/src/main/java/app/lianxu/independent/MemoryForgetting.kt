@@ -112,15 +112,15 @@ internal object MemoryForgetting:MemoryRecallSink {
         val key="memory-core-set:$role"
         val previous=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key)).use{if(it.moveToFirst())runCatching{org.json.JSONArray(it.getString(0))}.getOrNull()else null}
         val ids=previous?.let{a->(0 until a.length()).map{a.optString(it)}.toSet()}.orEmpty()
-        return selectCore(values,clarity,ids,repo.policy(db,role).first.coreGoal){repo.describe(it)}
+        return selectCore(values,clarity,ids,repo.policy(db,role).first.coreGoal){repo.describeNatural(it)}
     }
     fun selectCore(values:List<StoredMemory>,clarity:Map<String,Double>,ids:Set<String>,goal:Int,describe:(StoredMemory)->String):List<StoredMemory>{
         val pinned=values.filter{it.manual&&it.core&&text(it,clarity.getValue(it.id)){describe(it)}.isNotBlank()};val chosen=pinned.toMutableList()
         fun body(m:StoredMemory)=text(m,clarity.getValue(m.id)){describe(m)}
-        var tokens=pinned.sumOf{ConservativeTokens.tokens(body(it))+ConservativeTokens.tokens("核心记忆 ${it.id}@${it.version}")+16}
+        var tokens=pinned.sumOf{ConservativeTokens.tokens(body(it))+ConservativeTokens.tokens("核心记忆")+16}
         values.filter{it !in pinned&&body(it).isNotBlank()&&(clarity.getValue(it.id)>=60||it.id in ids&&clarity.getValue(it.id)>=50)}
             .sortedWith(compareByDescending<StoredMemory>{clarity.getValue(it.id)*importance(it).weight}.thenBy{it.id}).forEach{m->
-                val t=ConservativeTokens.tokens(body(m))+ConservativeTokens.tokens("核心记忆 ${m.id}@${m.version}")+16
+                val t=ConservativeTokens.tokens(body(m))+ConservativeTokens.tokens("核心记忆")+16
                 if(tokens+t<=goal){chosen.add(m);tokens+=t}
             }
         return chosen

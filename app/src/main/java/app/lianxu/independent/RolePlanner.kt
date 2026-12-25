@@ -92,8 +92,12 @@ internal class RolePlanner(client:TextChatClient) {
             if(recordEnabled) instruction(accounting,setOf(CompanionRecord.NAME))
             instruction("要翻更早的旧事、解释或弥补时，先用 relation_event_search 按线索查；查到编号再引用。",setOf(RelationshipRecall.NAME))
             if(readAllowed) instruction(recall,CompanionRecallBudget.readNames) else appendLine(recall)
-            appendLine("笔记中最近关系变化旁的消息编号可以直接用。")
-        }.trimEnd()
+            if(recordEnabled) appendLine("笔记中最近关系变化旁的消息编号可以直接用。")
+        }.let{raw->
+            val end=hints?.maxOfOrNull{it.start-offset+it.text.length}?:0
+            val trimmed=raw.trimEnd()
+            if(end>trimmed.length)raw.take(end) else trimmed
+        }
     }
     private fun emptyContext(context:RoleContext)=context.copy(knownSources=mapOf(context.current.turnId to context.current),entries=emptyList(),actions=emptyList(),learning=emptyList(),facts=emptyList(),relationInputs=emptyList())
 
@@ -109,64 +113,74 @@ internal class RolePlanner(client:TextChatClient) {
      *  message, earlier replies, learning candidates, relation events), each said in words.
      *  Old entries stay in [RoleContext] for source/version validation; she looks them up with
      *  relation_event_search when she actually needs to explain, make up for, or revisit something. */
-    internal fun replyNotes(facts:ExperienceProposal,view:RoleContext,persona:UserPersona,now:Long,recordEnabled:Boolean=true):String = buildString {
+    internal fun replyNotes(facts:ExperienceProposal,view:RoleContext,persona:UserPersona,now:Long,recordEnabled:Boolean=true):String {
         val name=persona.addressee()
-        append("[这一轮的笔记，只给你参考，不是${name}说的话]\n")
-        val originSuffix=if(recordEnabled)"，记账时就用它当来源。" else "。"
-        append("${name}这条消息的编号是 ${view.current.turnId}，版本 ${view.current.version}${originSuffix}材料旁的编号只在调用工具时使用。\n")
-        // Earlier numbers she may still cite as evidence: exactly the sources the program will accept
-        // (view.knownSources), including sources whose material was trimmed. Do not repeat excerpts.
-        val citable=view.knownSources.filterKeys{it!=view.current.turnId}.toSortedMap().values.map{
-            ExperiencePresentation.reference(it)
-        }
-        if(citable.isNotEmpty())append("还能引用的消息编号：${citable.joinToString("；")}。\n")
-        val happened=buildList{
-            facts.memory.takeIf{it.isNotBlank()}?.let{add("值得记住的是：${clip(it,200)}")}
-            emotions[facts.emotion]?.let{add("${name}看起来${it}")}
-            when(facts.relationship){"appreciation"->add("${name}在明确表达感谢");"boundary"->add("${name}在明确划边界")}
-            claims[facts.claimKind]?.let{add("${name}这次是$it")}
-        }
-        if(happened.isNotEmpty())append("这一轮发生的事：${happened.joinToString("；")}。\n")
-        val control=controls[facts.controlIntent]?:controls[facts.control]
-        if(control!=null)append("${name}想让你${control}${facts.requestQuote.takeIf{it.isNotBlank()}?.let{"（原话：「${clip(it,80)}」）"}.orEmpty()}。\n")
-        facts.reconsider?.reason?.takeIf{it.isNotBlank()}?.let{append("之后可以回头再聊：${clip(it,120)}。\n")}
-        if(view.actions.isNotEmpty()){
-            append("你之前的回应（引用行动时，来源用消息编号，message 用回复编号）：\n")
-            view.actions.forEach{a->
-                append("- [回复 ${a.replyId}；来源${ExperiencePresentation.reference(a.source)}] 你${actions[a.action]?.let{"选择$it，"}.orEmpty()}回了「${clip(a.reply,80)}」\n")
-            }
-        }
-        val currentLearning=view.learning.filter{it.eligible}
-        if(currentLearning.isNotEmpty()){
-            append("你心里正在形成的看法和习惯：\n")
-            currentLearning.forEach{l->
-                append("- [变化 ${l.id}，版本 ${l.version}；来源${ExperiencePresentation.reference(l.source)}] ${learningKinds[l.kind]?:"想法"}：${clip(l.content,120)}${l.scope.takeIf{it.isNotBlank()}?.let{"（适用：${clip(it,40)}）"}.orEmpty()}，${l.familiarity}，${learningStates[l.state]?:"进展还不明确"}\n")
-            }
-        }
-        if(view.facts.isNotEmpty()){
-            append("你记得的经历：\n")
-            view.facts.forEach{f->
-                append("- [经历；来源${ExperiencePresentation.reference(f.source)}] ${clip(f.text,160)}${f.quote.takeIf{it.isNotBlank()}?.let{"（${name}当时说「${clip(it,60)}」）"}.orEmpty()}\n")
-            }
-        }
-        if(view.relationRecent.isNotEmpty()){
-            append("最近的关系变化：\n")
-            view.relationRecent.forEach{e->
-                val marks=buildList{
-                    if(e["可解释"]==true)add("还没说开")
-                    if(e["可道歉和好"]==true)add("可以道歉和好")
-                    if(e["可修复心结"]==true)add("可以弥补心结")
-                    if(e["未兑现约定"]==true)add("约好了还没兑现")
+        val body=buildString {
+            if(recordEnabled){
+                append("${name}这条消息的编号是 ${view.current.turnId}，版本 ${view.current.version}，记账时就用它当来源。材料旁的编号只在调用工具时使用。\n")
+                // Earlier numbers she may still cite as evidence: exactly the sources the program will accept
+                // (view.knownSources), including sources whose material was trimmed. Do not repeat excerpts.
+                val citable=view.knownSources.filterKeys{it!=view.current.turnId}.toSortedMap().values.map{
+                    ExperiencePresentation.reference(it)
                 }
-                append("- [关系变化；消息 ${e["消息"]}] ${e["时间"]?.let{"$it "}.orEmpty()}${e["内容"]?.toString()?.let{clip(it,120)}.orEmpty()}${if(marks.isNotEmpty())"（${marks.joinToString("，")}）" else ""}\n")
+                if(citable.isNotEmpty())append("还能引用的消息编号：${citable.joinToString("；")}。\n")
+            }
+            val happened=buildList{
+                facts.memory.takeIf{it.isNotBlank()}?.let{add("值得记住的是：${clip(it,200)}")}
+                emotions[facts.emotion]?.let{add("${name}看起来${it}")}
+                when(facts.relationship){"appreciation"->add("${name}在明确表达感谢");"boundary"->add("${name}在明确划边界")}
+                claims[facts.claimKind]?.let{add("${name}这次是$it")}
+            }
+            if(happened.isNotEmpty())append("这一轮发生的事：${happened.joinToString("；")}。\n")
+            val control=controls[facts.controlIntent]?:controls[facts.control]
+            if(control!=null)append("${name}想让你${control}${facts.requestQuote.takeIf{it.isNotBlank()}?.let{"（原话：「${clip(it,80)}」）"}.orEmpty()}。\n")
+            facts.reconsider?.reason?.takeIf{it.isNotBlank()}?.let{append("之后可以回头再聊：${clip(it,120)}。\n")}
+            if(view.actions.isNotEmpty()){
+                append(if(recordEnabled)"你之前的回应（引用行动时，来源用消息编号，message 用回复编号）：\n" else "你之前的回应：\n")
+                view.actions.forEach{a->
+                    val prefix=if(recordEnabled)"[回复 ${a.replyId}；来源${ExperiencePresentation.reference(a.source)}] " else ""
+                    append("- ${prefix}你${actions[a.action]?.let{"选择$it，"}.orEmpty()}回了「${clip(a.reply,80)}」\n")
+                }
+            }
+            val currentLearning=view.learning.filter{it.eligible}
+            if(currentLearning.isNotEmpty()){
+                append("你心里正在形成的看法和习惯：\n")
+                currentLearning.forEach{l->
+                    val prefix=if(recordEnabled)"[变化 ${l.id}，版本 ${l.version}；来源${ExperiencePresentation.reference(l.source)}] " else ""
+                    append("- ${prefix}${learningKinds[l.kind]?:"想法"}：${clip(l.content,120)}${l.scope.takeIf{it.isNotBlank()}?.let{"（适用：${clip(it,40)}）"}.orEmpty()}，${l.familiarity}，${learningStates[l.state]?:"进展还不明确"}\n")
+                }
+            }
+            if(view.facts.isNotEmpty()){
+                append("你记得的经历：\n")
+                view.facts.forEach{f->
+                    val prefix=if(recordEnabled)"[经历；来源${ExperiencePresentation.reference(f.source)}] " else ""
+                    append("- ${prefix}${clip(f.text,160)}${f.quote.takeIf{it.isNotBlank()}?.let{"（${name}当时说「${clip(it,60)}」）"}.orEmpty()}\n")
+                }
+            }
+            if(view.relationRecent.isNotEmpty()){
+                append("最近的关系变化：\n")
+                view.relationRecent.forEach{e->
+                    val marks=buildList{
+                        if(e["可解释"]==true)add("还没说开")
+                        if(e["可道歉和好"]==true)add("可以道歉和好")
+                        if(e["可修复心结"]==true)add("可以弥补心结")
+                        if(e["未兑现约定"]==true)add("约好了还没兑现")
+                    }
+                    val prefix=if(recordEnabled)"[关系变化；消息 ${e["消息"]}] " else ""
+                    append("- ${prefix}${e["时间"]?.let{"$it "}.orEmpty()}${e["内容"]?.toString()?.let{clip(it,120)}.orEmpty()}${if(marks.isNotEmpty())"（${marks.joinToString("，")}）" else ""}\n")
+                }
             }
         }
-    }.trimEnd()
+        if(body.isBlank())return ""
+        return "[这一轮的笔记，只给你参考，不是${name}说的话]\n$body".trimEnd()
+    }
     /** Shared with history planning so a long contract does not trigger repeated under-sized summaries.
      *  Exactly what [prepareReply] adds: the contract joins the opening system message (no new message),
      *  the notes travel as one more message (+8, the same per-message overhead used everywhere). */
-    fun replyFixedTokens(facts:ExperienceProposal,context:RoleContext,now:Long,readAllowed:Boolean,recordEnabled:Boolean=true,persona:UserPersona=UserPersona())=
-        ConservativeTokens.tokens("\n\n"+replyContract(readAllowed,recordEnabled,persona))+ConservativeTokens.tokens(replyNotes(facts,emptyContext(context),persona,now,recordEnabled))+8
+    fun replyFixedTokens(facts:ExperienceProposal,context:RoleContext,now:Long,readAllowed:Boolean,recordEnabled:Boolean=true,persona:UserPersona=UserPersona()):Int {
+        val notes=replyNotes(facts,emptyContext(context),persona,now,recordEnabled)
+        return ConservativeTokens.tokens("\n\n"+replyContract(readAllowed,recordEnabled,persona))+(if(notes.isNotBlank())ConservativeTokens.tokens(notes)+8 else 0)
+    }
     /** One plain-text reply request; accounting is optional and rides the same tool loop.
      *  Order the model sees: persona + these rules, history, references, this turn's notes, then the
      *  user's words, the time reference and the independent thinking system last. */
@@ -190,10 +204,10 @@ internal class RolePlanner(client:TextChatClient) {
         check(head.role=="system"){"reply prompt must open with the persona system message"}
         val current=base.request.messages.indexOfLast{it.role=="user"}
         check(current>0){"reply prompt must carry the user's message"}
-        val notes=WireMessage("system",replyNotes(facts,view,persona,now,recordEnabled))
+        val notesText=replyNotes(facts,view,persona,now,recordEnabled)
         val messages=base.request.messages.toMutableList()
         messages[0]=head.copy(content=head.content+"\n\n"+contract,toolInstructions=head.toolInstructions+hints)
-        messages.add(CompanionPrompt.dynamicInsertIndex(messages),notes)
+        if(notesText.isNotBlank())messages.add(CompanionPrompt.dynamicInsertIndex(messages),WireMessage("system",notesText))
         val cost=messages.sumOf{ConservativeTokens.tokens(it.content)+8}
         if(cost>limit)return PromptBuild.Blocked(overflow)
         return base.copy(request=base.request.copy(messages=messages,jsonObject=false),estimatedInputTokens=cost)

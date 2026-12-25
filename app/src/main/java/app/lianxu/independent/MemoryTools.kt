@@ -62,12 +62,12 @@ internal enum class MemoryStagePlan(val note:String){
     RETRACT("最终回复保存时从记忆里撤掉这条，原聊天保留；失败或取消不会改动原记忆"),
     UPDATE("最终回复保存时更新这条状态；失败或取消不会改动原记忆")
 }
-/** 回复事务会不会把这条暂存直接写成记忆：锁定、人工保护、带疑点和已失效的旧记忆都先交给人确认。 */
-internal fun memoryStageWritesDirectly(op:String,locked:Boolean,manual:Boolean,doubt:String,life:MemoryLife?)=
-    op in setOf("add","update")&&!locked&&!manual&&doubt.isBlank()&&(life==null||life==MemoryLife.ACTIVE)
-internal fun memoryStagePlan(op:String,locked:Boolean,manual:Boolean,doubt:String,life:MemoryLife?):MemoryStagePlan=when{
-    memoryStageWritesDirectly(op,locked,manual,doubt,life)->MemoryStagePlan.WRITE
-    op in setOf("add","update")||locked||manual||doubt.isNotBlank()->MemoryStagePlan.PENDING
+/** 回复事务会不会把这条暂存直接写成记忆：锁定、核心、带疑点和已失效的旧记忆都先交给人确认。 */
+internal fun memoryStageWritesDirectly(op:String,locked:Boolean,core:Boolean,doubt:String,life:MemoryLife?)=
+    op in setOf("add","update")&&!locked&&!core&&doubt.isBlank()&&(life==null||life==MemoryLife.ACTIVE)
+internal fun memoryStagePlan(op:String,locked:Boolean,core:Boolean,doubt:String,life:MemoryLife?):MemoryStagePlan=when{
+    memoryStageWritesDirectly(op,locked,core,doubt,life)->MemoryStagePlan.WRITE
+    op in setOf("add","update")||locked||core||doubt.isNotBlank()->MemoryStagePlan.PENDING
     op=="retract"->MemoryStagePlan.RETRACT
     else->MemoryStagePlan.UPDATE
 }
@@ -80,13 +80,15 @@ internal fun successfulStickerSideEffect(name:String,output:Map<String,Any>):Boo
 /** The memory-write tool schema; the recall hint is only useful when a recall tool is actually offered. */
 internal fun memoryWriteToolDefinition(includeRecallHint:Boolean=true):Map<String,Any> {
     fun field(type:String,description:String)=mapOf("type" to type,"description" to description)
-    val base="依据可见的用户原话写记忆，随回复提交，保留人工保护。先对照已有记忆和 M 编号，相同就跳过，有变化用原编号 update，新增事实用 add。"
+    val base="依据可见的用户原话写记忆，随回复提交，保留锁定或核心记忆保护。先对照已有记忆，相同就跳过，新增事实用 add；修改、删除或改状态时，在 target_text 里填写本轮能看到的那条记忆正文或大意；仅当返回多条重名候选时，按候选提供的临时 target 重试。发现旧记忆明确错误、过期作废，或两条记忆冲突重复需删掉多余旧条时，用 retract 删除（可与 update 同轮配合解决两条冲突记忆；锁定或核心记忆会转为待确认，不直接改删）。"
     val hint=if(includeRecallHint)"拿不准是否记过，先查记忆。" else ""
     val tail="把要记住的用户原话逐字填进 quote（当前句或前面可见的用户原话均可），系统会自动匹配来源并按该句发送时间与时区计算相对日期。"
     return mapOf("type" to "function","function" to mapOf("name" to "agent_memory_update","description" to base+hint+tail,
         "parameters" to mapOf("type" to "object","properties" to mapOf(
-            "op" to mapOf("type" to "string","enum" to listOf("add","update","cancel","complete","retract")),
-            "target" to field("string","已有记忆或待确认的M编号；add不填"),"content" to field("string","仅概括所引用户事实"),
+            "op" to mapOf("type" to "string","enum" to listOf("add","update","cancel","complete","retract"),"description" to "add新增；update修改已有记忆；retract删除明确错误、过期作废或冲突重复的旧记忆（可与update同轮使用）；cancel/complete更新约定状态"),
+            "target_text" to field("string","修改、删除或改状态时，填写本轮上下文中能看到的那条旧记忆正文或大意片段；add 不填"),
+            "target" to field("string","仅在返回多条重名候选时，填写候选里的临时定位键；平时用 target_text，add 不填"),
+            "content" to field("string","仅概括所引用户事实"),
             "quote" to field("string","逐字引用要记住的用户原话（当前句或前面可见的用户原话），默认当前整句；日期事实须含完整时间词，不绑定无关日期"),
             "category" to mapOf("type" to "string","enum" to MemoryCategory.entries.filter{it.modern}.map{it.name},
                 "description" to "STATE_FACT：现状事实与日常习惯；PREFERENCE_BOUNDARY：偏好与边界；EXPERIENCE_MEMORY：经历与回忆；COMMITMENT_OPEN：约定与未竟事项"),
@@ -125,7 +127,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private val recallContent=RecallContentCapture(repo,turn.friendId)
     private fun remembered(db:SQLiteDatabase,m:StoredMemory):String {
         val clarity=clarities.getOrPut(m.id){MemoryForgetting.state(db,m,recallAt).clarity(recallAt)}
-        return MemoryForgetting.text(m,clarity){repo.describe(m)}
+        return MemoryForgetting.text(m,clarity){repo.describeNatural(m)}
     }
     private suspend fun searchRelation(args:JSONObject):Map<String,Any> {
         if(!relationQueries.add(canonicalJson(args)))return mapOf("success" to true,"status" to "duplicate_query","query_duplicate" to true,
@@ -157,6 +159,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     internal var completedReads:Int=0;private set
     private data class Target(val id:String,val version:Int,val candidate:String?=null)
     private val stagedMemories=mutableMapOf<String,String>()
+    private val stagedMemoryTexts=mutableMapOf<String,String>()
+    private val visibleTargets=mutableListOf<VisibleMemoryTarget>()
     private var nextAlias=1
     private val targets=linkedMapOf<String,Target>()
     private val gson=Gson()
@@ -268,7 +272,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         if(noTools())return null
         val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
         val outgoing=CompanionPrompt.forSend(request.copy(messages=initialMessages),offered)
-        return if(requestCost(outgoing,offered)>=config.contextTokens)ChatFailure.CONTEXT_CAPACITY else null
+        if(requestCost(outgoing,offered)<config.contextTokens)return null
+        val stripped=WorldBookEngine.strip(request)
+        if(stripped!==request){
+            val strippedOut=CompanionPrompt.forSend(stripped.copy(messages=initialMessages(stripped)),offered)
+            if(requestCost(strippedOut,offered)<config.contextTokens)return null
+        }
+        return ChatFailure.CONTEXT_CAPACITY
     }
     internal var writeLead:MemoryWriteLead?=null
         private set
@@ -320,8 +330,28 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private fun requestCost(request:TextChatRequest,offered:List<Map<String,Any>>)=
         estimateLocalMessagesTokens(messageMaps(request.messages).map(::cleanRecallMessage))+request.messages.sumOf{it.continuation?.tokenCost?:0}+ConservativeTokens.tokens(gson.toJson(offered))+request.outputLimit
     private suspend fun initialMessages(request:TextChatRequest,references:ProcessingRepository.References=initial):List<WireMessage> {
+        if(writeCurrent()||contactScheduling) prepareVisibleTargets(request)
         val write=if(writeCurrent()) writeGuide(request,references) else null
         return initialToolMessages(request,turn.userMessageId,stickerGuide,write)
+    }
+
+    private suspend fun prepareVisibleTargets(request:TextChatRequest) {
+        repo.read{db->
+            visibleTargets.clear()
+            val visibleMemIds=request.messages.flatMap{it.memoryIds}.toSet()
+            visibleMemIds.forEach{id->
+                val m=repo.memory(db,turn.friendId,id)?:return@forEach
+                if(!m.valid)return@forEach
+                val clarity=MemoryForgetting.state(db,m,recallAt).clarity(recallAt)
+                val shown=MemoryForgetting.text(m,clarity){repo.describeNatural(m)}
+                if(shown.isNotBlank())visibleTargets+=VisibleMemoryTarget(m.id,m.version,null,shown,clarity)
+            }
+            val visibleCandIds=request.messages.flatMap{it.candidateIds}.toSet()
+            repo.candidates(db,turn.friendId).filter{it.valid&&it.id in visibleCandIds}.forEach{c->
+                val shown=repo.describeNatural(c.proposed)
+                if(shown.isNotBlank())visibleTargets+=VisibleMemoryTarget(c.targetId?:c.proposed.id,c.targetVersion?:0,c.id,shown,100.0)
+            }
+        }
     }
 
     private suspend fun writeGuide(request:TextChatRequest,references:ProcessingRepository.References):WireMessage? {
@@ -331,15 +361,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if (!writeSourceAllowed) return@read
             val evidence=validWriteEvidence(db)
             writeEvidence=ImmediateMemoryEvidence.aliases(evidence.first(),evidence.drop(1),request.messages)
-            val visible=if(rules.adaptiveContext) request.messages.flatMap{it.memoryIds}.toSet() else references.valid.map{it.memoryId}.toSet()
-            references.valid.map{it.memoryId}.filter{it.isNotBlank()&&it in visible}.distinct().forEach{id->repo.memory(db,turn.friendId,id)?.let{register(it.id,it.version)}}
-            repo.candidates(db,turn.friendId).filter{it.valid&&references.pending.any{p->p.startsWith("候选 ${it.id}（")}}.forEach{c->register(c.targetId?:c.proposed.id,c.targetVersion?:0,c.id)}
         }
-        if (!writeSourceAllowed) return null
-        val mapping=targets.entries.joinToString("\n"){(ref,t)->"$ref -> ${t.candidate?:t.id}@${t.version}"}
-        if(targets.isEmpty()) return null
-        val guide="[已有记忆编号]\n$mapping"
-        return guardedGuide(guide,setOf("agent_memory_update"))
+        return null
     }
     private fun trace(target:VoiceTarget?)=VoiceTrace(turn.id,turn.attempt,target?.provider ?: VoiceVendor.UNKNOWN)
     private suspend fun send(value:TextChatRequest, eligibility: VoiceEligibility, fallback: Boolean = false): TextChatResult =
@@ -493,7 +516,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(body.length>16_000||OrderedChatReply.decode(body,OrderedChatReply.encode(parts))==null)return null
             return OrderedChatReply.Parsed(parts,minutes)
         }
-    private suspend fun handleSuccessHop(result:TextChatResult.Success,eligibility:VoiceEligibility,sources:List<ResearchTarget>,offered:List<Map<String,Any>>,offeredVoice:VoiceTarget?,availableWriteEvidence:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,actor:String):TextChatResult? {
+    private suspend fun handleSuccessHop(result:TextChatResult.Success,eligibility:VoiceEligibility,sources:List<ResearchTarget>,offered:List<Map<String,Any>>,offeredVoice:VoiceTarget?,availableWriteEvidence:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>,stepStagedMemories:Map<String,String>,stepStagedTexts:Map<String,String>,actor:String):TextChatResult? {
             val pureSilentHop=result.toolCalls.isNotEmpty()&&result.toolCalls.all(::isPureSilentWriteCall)
             if(lockedSilentWrite!=null && !pureSilentHop){
                 lockedSilentWrite=null
@@ -685,11 +708,12 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 runOnToolActivity?.invoke(activity)
                 Diagnostics.event("tool.call",mapOf("character" to turn.friendId,"turn" to turn.id,"step" to step,"call_id" to call.id,"name" to call.name,"arguments" to Diagnostics.raw(call.arguments)))
                 if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-                val executed=executeRawTool(call,progress,offered.any{toolNameOf(it)=="agent_memory_update"},availableWriteEvidence,stepTargets,actor)
+                val executed=executeRawTool(call,progress,availableWriteEvidence,stepTargets,stepVisibleTargets,stepStagedMemories,stepStagedTexts,actor)
                 val output=when(executed){
                     is RawToolResult.ContextCapacity->return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
-                    is RawToolResult.Output->ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,executed.value)
+                    is RawToolResult.Output->ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,executed.internal)
                 }
+                val outbound=if(executed is RawToolResult.Output)executed.outbound else output
                 val rawRecallRows=executed.recallRows
                 val rawRecallOrigins=executed.recallOrigins
                 if(pureSilentHop && output["pending_confirmation"]==true)pendingConfirmation=true
@@ -716,7 +740,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     messages.removeAt(messages.lastIndex)          // the assistant tool_calls payload
                     if(result.text.isNotBlank())messages+=WireMessage("assistant",result.text,continuation=result.continuation)
                     messages+=WireMessage("system",CompanionRecord.receiptNote(output))
-                }else messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+                }else messages+=WireMessage("tool",gson.toJson(outbound),toolCallId=call.id,name=call.name)
                 @Suppress("UNCHECKED_CAST")
                 val returned=((output["results"]?:output["messages"]) as? List<Map<String,Any>>).orEmpty()
                 if(call.name==RelationshipRecall.NAME){
@@ -728,7 +752,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                         if(active())ReplyAccountingQueue.rememberReads(db,turn.id,CompanionRepository(repo.store).relationshipInputs(db,turn.friendId).filter{it.source.turnId in ids}.map{it.source})
                     }
                 }
-                if(call.name in setOf("agent_recall_search","agent_memory_read"))returned.mapNotNull{it["id"]?.toString()}.forEach{recalled[it]=RecallSource.TOOL_HIT}
+                if(call.name in setOf("agent_recall_search","agent_memory_read"))(rawRecallRows?:returned).mapNotNull{it["id"]?.toString()}.forEach{recalled[it]=RecallSource.TOOL_HIT}
                 if(call.name in setOf("agent_history_search","agent_history_read")){
                     val ids=returned.mapNotNull{(it["message_id"]?:it["id"])?.toString()?.toLongOrNull()}.toSet()
                     repo.read{db->val sources=repo.sources(db,turn.friendId).filter{it.user.id in ids||it.assistant?.id in ids}.map{it.source}.toSet()
@@ -816,6 +840,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         sameHopLead=null
         lockedSilentWrite=null
         silentWriteActivityIds.clear()
+        stagedMemoryTexts.clear()
         deliveredMemories.clear();deliveredMemories.addAll(request.messages.flatMap{it.memoryIds})
         requestNumber=0L;writeBatches=0;step=0L;displayReasoning="";parallelStickerRetries=0
         deferredSticker=null;deferredFollowMinutes=null
@@ -834,6 +859,9 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(!writeCurrent()&&pref(stageKey)!=null){repo.tx{db->discardStaged(db)};writeRevoked=true}
             // Aliases registered by this hop's own recall calls stay invisible until the next request.
             val stepTargets=targets.toMap()
+            val stepVisibleTargets=visibleTargets.toList()
+            val stepStagedMemories=stagedMemories.toMap()
+            val stepStagedTexts=stagedMemoryTexts.toMap()
             val eligibility=voiceEligibility()
             val offeredVoice=eligibility.target
             if(offeredVoice!=null)voiceWasOffered=true
@@ -851,14 +879,26 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val maps=messageMaps(preparedMessages)
             val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
             if(continuationCost>=config.contextTokens-request.outputLimit)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
-            val prepared=try{budget.prepare(actor,maps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}
+            var prepared=try{budget.prepare(actor,maps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){
+                if(messages.any{it.worldBook}){
+                    messages.removeAll{it.worldBook}
+                    val retryMaps=messageMaps(CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages)
+                    try{budget.prepare(actor,retryMaps,stepDefinitions,config.contextTokens-continuationCost,request.outputLimit)}catch(_:RecallContextCapacity){return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)}
+                } else return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            }
             val preparedTools=prepared.tools
             val offered=if(preparedTools.any{toolNameOf(it)=="agent_memory_update"}&&preparedTools.none{toolNameOf(it) in ChatToolActivity.RECALL_TOOLS})
                 preparedTools.map{tool->if(toolNameOf(tool)=="agent_memory_update")writeDefinition(includeRecallHint=false) else tool}
             else preparedTools
-            val outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+            var outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
             val availableWriteEvidence=writeEvidence.filter{(alias,proof)->ImmediateMemoryEvidence.visible(proof,outgoing.messages,alias=="S1")}
-            if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            if(requestCost(outgoing,offered)>config.contextTokens){
+                if(messages.any{it.worldBook}){
+                    messages.removeAll{it.worldBook}
+                    outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+                }
+                if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+            }
             // One batch span per model request so its reasoning, tool calls and reply can be tied
             // back to the same turn even when the tool loop runs several requests.
             val result=Diagnostics.span("model.batch",mapOf("turn" to turn.id,"attempt" to turn.attempt,"step" to step,"offered_tools" to offered.map(::toolNameOf))){send(outgoing,eligibility)}
@@ -880,52 +920,94 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 return TextChatResult.Success("",displayReasoning=displayReasoning)
             }
             if(result !is TextChatResult.Success)return result
-            val handled=handleSuccessHop(result,eligibility,sources,offered,offeredVoice,availableWriteEvidence,stepTargets,actor)
+            val handled=handleSuccessHop(result,eligibility,sources,offered,offeredVoice,availableWriteEvidence,stepTargets,stepVisibleTargets,stepStagedMemories,stepStagedTexts,actor)
             if(handled!=null)return handled
             step++
         }
     }
     private sealed interface RawToolResult {
-        data class Output(val value:Map<String,Any>,val recallRows:List<Map<String,Any>>?=null,val recallOrigins:List<RecallContentOrigin> = emptyList()):RawToolResult
+        data class Output(val internal:Map<String,Any>,val outbound:Map<String,Any> = internal,val recallRows:List<Map<String,Any>>?=null,val recallOrigins:List<RecallContentOrigin> = emptyList()):RawToolResult
         data object ContextCapacity:RawToolResult
     }
-    private suspend fun executeRawTool(call:ChatToolCall,progress:RecallProgress,writeOffered:Boolean,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,actor:String):RawToolResult {
+    private suspend fun projectRecallAfterBudget(callName:String,internal:Map<String,Any>):Map<String,Any> {
+        if(callName !in setOf("agent_memory_read","agent_recall_search","agent_history_search","agent_history_read"))return internal
+        val isMemory=callName in setOf("agent_memory_read","agent_recall_search")
+        val out=internal.toMutableMap()
+        suspend fun projectField(key:String) {
+            @Suppress("UNCHECKED_CAST")
+            val rows=internal[key] as? List<Map<String,Any>> ?: return
+            out[key]=rows.map{row->
+                val cleaned=if(isMemory)row-"id"-"start_message_id"-"source_session_id" else row-"source_session_id"
+                if(isMemory&&row["in_reference"]!=true){
+                    val id=row["id"] as? String
+                    val found=id?.let{repo.read{db->repo.memory(db,turn.friendId,it)?.takeIf{r->r.valid}?.let{r->r to MemoryForgetting.state(db,r,recallAt).clarity(recallAt)}}}
+                    if(found!=null){
+                        val (m,clarity)=found
+                        val shown=(row["content"] as? String).orEmpty()
+                        if(shown.isNotBlank()&&visibleTargets.none{it.candidateId==null&&it.id==m.id&&it.shownText==shown}){
+                            visibleTargets+=VisibleMemoryTarget(m.id,m.version,null,shown,clarity)
+                        }
+                    }
+                    cleaned
+                }else if(isMemory&&row["in_reference"]==true){
+                    val body=(row["content"] as? String).orEmpty()
+                    cleaned+("content" to body.substringAfter('：',body))
+                }else cleaned
+            }
+        }
+        projectField("results")
+        projectField("messages")
+        return out
+    }
+    private fun resolveAppointmentMemoryText(query:String,stepVisibleTargets:List<VisibleMemoryTarget>,stepStagedMemories:Map<String,String>,stepStagedTexts:Map<String,String>):MemoryTextResolution {
+        val staged=stepStagedTexts.map{(id,text)->VisibleMemoryTarget(id,1,null,text,100.0)}
+        val pool=stepVisibleTargets.filter{it.candidateId==null}+staged
+        val matches=MemoryTargetMatcher.match(query,pool)
+        return when{
+            matches.isEmpty()->MemoryTextResolution.None
+            matches.size==1->MemoryTextResolution.Unique(matches.single().id)
+            else->MemoryTextResolution.Ambiguous(matches.take(5).map{m->
+                val ref=stepStagedMemories.entries.firstOrNull{it.value==m.id}?.key?:register(m.id,m.version)
+                mapOf("memory_id" to ref,"text" to MemoryTargetMatcher.snippet(m.shownText))
+            })
+        }
+    }
+    private suspend fun executeRawTool(call:ChatToolCall,progress:RecallProgress,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>,stepStagedMemories:Map<String,String>,stepStagedTexts:Map<String,String>,actor:String):RawToolResult {
         if(call.name==AppointmentTool.NAME)contactAttempts++
         var recallRows:List<Map<String,Any>>?=null
         var recallOrigins:List<RecallContentOrigin> = emptyList()
+        var outboundOverride:Map<String,Any>?=null
         val output=try {
             val args=JSONObject(call.arguments)
             when(call.name){
                 AppointmentTool.NAME->{
                     if(!contactScheduling || contactChanged==null)throw RoleContractViolation("SCHEDULING_DISABLED")
-                    AppointmentTool.run(repo,turn,args,contactTime,{stagedMemories[it]?:stepTargets[it]?.takeIf{t->t.candidate==null}?.id},stagedMemories.values,policyVersion=contactPolicyVersion,active=active).also{contactChanged.invoke()}
+                    AppointmentTool.run(repo,turn,args,contactTime,{stepStagedMemories[it]?:stepTargets[it]?.takeIf{t->t.candidate==null}?.id},stepStagedMemories.values,policyVersion=contactPolicyVersion,active=active,resolveText={resolveAppointmentMemoryText(it,stepVisibleTargets,stepStagedMemories,stepStagedTexts)}).also{contactChanged.invoke()}
                 }
                 CompanionRecord.NAME->{recordAttempts++;recordTool!!.invoke(call.arguments)}
                 RelationshipRecall.NAME->budget.read(actor){searchRelation(args).also{if(it["status"]=="quota_exhausted")relationCalls++}}
-                "agent_memory_update"->stage(call,args,available,stepTargets)
+                "agent_memory_update"->stage(call,args,available,stepTargets,stepVisibleTargets)
                 else->{
                     rejectUnless(authorized(),"TOOLS_DISABLED")
                     if(!progress.begin(call.name+":"+canonicalJson(args)))progress.blockedResult()
-                    else budget.read(actor){
-                        val converted=gson.fromJson(call.arguments,Map::class.java).entries.filter{it.value!=null}.associate{it.key.toString() to it.value!!}
-                        val name=if(call.name=="agent_memory_read")"agent_recall_search" else call.name
-                        val raw=recall.execute(name,converted)
-                        if(!recallCurrent())mapOf("success" to false,"error" to "TOOLS_DISABLED","note" to "记忆回查已在本轮撤回，本次结果不使用。")
-                        else {
-                            completedReads++
-                            @Suppress("UNCHECKED_CAST")
-                            if(call.name in ChatToolActivity.RECALL_TOOLS){
-                                recallRows=((raw["results"]?:raw["messages"]) as? List<Map<String,Any>>)
+                    else {
+                        val finalInternal=budget.read(actor){
+                            val converted=gson.fromJson(call.arguments,Map::class.java).entries.filter{it.value!=null}.associate{it.key.toString() to it.value!!}
+                            val name=if(call.name=="agent_memory_read")"agent_recall_search" else call.name
+                            val raw=recall.execute(name,converted)
+                            if(!recallCurrent())mapOf("success" to false,"error" to "TOOLS_DISABLED","note" to "记忆回查已在本轮撤回，本次结果不使用。")
+                            else {
+                                completedReads++
                                 recallOrigins=recall.displayOrigins
+                                raw
                             }
-                            @Suppress("UNCHECKED_CAST")
-                            val rows=(raw["results"] as? List<Map<String,Any>>)?.map{row->
-                                val id=row["id"] as? String
-                                val m=id?.takeIf { writeOffered }?.let{repo.read{db->repo.memory(db,turn.friendId,it)}}
-                                if(m!=null)row+("memory_ref" to register(m.id,m.version)) else row
-                            }
-                            if(rows==null)raw else raw+("results" to rows)
                         }
+                        @Suppress("UNCHECKED_CAST")
+                        if(call.name in ChatToolActivity.RECALL_TOOLS){
+                            recallRows=((finalInternal["results"]?:finalInternal["messages"]) as? List<Map<String,Any>>)
+                        }
+                        outboundOverride=projectRecallAfterBudget(call.name,finalInternal)
+                        finalInternal
                     }
                 }
             }
@@ -935,33 +1017,53 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }catch(e:Exception){
             ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,available,turn.userMessageId)
         }
-        return RawToolResult.Output(output,recallRows,recallOrigins)
+        return RawToolResult.Output(output,outboundOverride?:output,recallRows,recallOrigins)
     }
-    private suspend fun stage(call:ChatToolCall,args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>):Map<String,Any> = repo.tx{db->
+    private suspend fun stage(call:ChatToolCall,args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>):Map<String,Any> = repo.tx{db->
         // A forget request remains visible for this reply, but is not a new memory source.
         rejectUnless(writeCurrent(),"TOOLS_DISABLED")
         rejectUnless(pending(db)&&CompanionRepository.aiAllowed(db,turn.friendId,turn.userMessageId),"SOURCE_CHANGED")
         val proof=ImmediateMemoryEvidence.select(args,available)
         rejectUnless(proof in validWriteEvidence(db),"SOURCE_CHANGED")
         val op=args.getString("op");rejectUnless(op in setOf("add","update","cancel","complete","retract"))
-        val target=if(op=="add"){rejectUnless(args.optString("target").isEmpty());null}else stepTargets[args.getString("target")]?:throw ProcessingRejected("UNKNOWN_TARGET")
+        fun text(key:String)=if(args.isNull(key))"" else args.optString(key)
+        val rawTarget=text("target").trim()
+        val rawTargetText=text("target_text").trim()
+        val target:Target?=if(op=="add"){
+            rejectUnless(rawTarget.isEmpty()&&rawTargetText.isEmpty());null
+        }else if(rawTarget.isNotEmpty()){
+            stepTargets[rawTarget]?:throw ProcessingRejected("UNKNOWN_TARGET")
+        }else if(rawTargetText.isNotEmpty()){
+            val matches=MemoryTargetMatcher.match(rawTargetText,stepVisibleTargets)
+            if(matches.isEmpty())throw ProcessingRejected("UNKNOWN_TARGET")
+            if(matches.size>1){
+                val options=matches.take(5).map{m->
+                    val ref=register(m.id,m.version,m.candidateId)
+                    mapOf("target" to ref,"text" to MemoryTargetMatcher.snippet(m.shownText))
+                }
+                return@tx mapOf("success" to false,"error" to "AMBIGUOUS_TARGET","note" to "匹配到多条回忆，请用下列对应的 target 编号重试","candidates" to options)
+            }
+            val hit=matches.single()
+            Target(hit.id,hit.version,hit.candidateId)
+        }else throw ProcessingRejected("UNKNOWN_TARGET")
         val old=target?.let{repo.memory(db,turn.friendId,it.id)}
+        val lowClarity=old!=null&&MemoryForgetting.state(db,old,recallAt).clarity(recallAt)<20.0
         if(target!=null&&target.candidate==null)rejectUnless(old!=null&&old.version==target.version&&old.valid,"SOURCE_CHANGED")
         val proposed=target?.candidate?.let{id->repo.candidates(db,turn.friendId).firstOrNull{it.id==id&&it.valid}?:throw ProcessingRejected("SOURCE_CHANGED")}
         val base=ImmediateMemoryEvidence.base(old,proposed?.proposed)
-        fun text(key:String)=if(args.isNull(key))"" else args.optString(key)
         val content=text("content").ifBlank{base?.text.orEmpty()};rejectUnless(content.isNotBlank()&&content.length<=4000)
-        val category=text("category").ifBlank{base?.category?.name.orEmpty()};rejectUnless(MemoryCategory.valueOf(category).modern)
-        val about=text("about").ifBlank{base?.about?.name.orEmpty()};MemoryAbout.valueOf(about)
+        val category=text("category").ifBlank{base?.category?.name.orEmpty()};val parsedCategory=MemoryCategory.valueOf(category);if(op!="retract")rejectUnless(parsedCategory.modern)
+        val about=text("about").ifBlank{base?.about?.name.orEmpty()};if(op!="retract"||about.isNotBlank())MemoryAbout.valueOf(about)
         val evidence=ImmediateMemoryEvidence.quote(proof,args)
         val dateArgs=ImmediateMemoryEvidence.withDateType(args,base?.dateType)
         ImmediateMemoryEvidence.dates(dateArgs,evidence)
         rejectUnless(dateArgs.optString("date_type","day") in setOf("day","habit","birthday"))
         val data=ImmediateMemoryEvidence.stamp(evidence,dateArgs).put("content_supplied",text("content").isNotBlank()).put("category_supplied",text("category").isNotBlank()).put("about_supplied",text("about").isNotBlank()).put("content",content).put("category",category).put("about",about).put("target_id",target?.id?:JSONObject.NULL).put("target_version",target?.version?:0).put("candidate",target?.candidate?:JSONObject.NULL)
+        if(lowClarity)data.put("low_clarity",true)
         val digest=stableDigest(canonicalJson(data));data.put("digest",digest)
         val stages=JSONArray(pref(stageKey)?:"[]");rejectUnless(stages.length()<16,"TOOL_LIMIT")
         val doubt=text("doubt")
-        val plan=memoryStagePlan(op,old?.locked==true,old?.manual==true,doubt,old?.life)
+        val plan=memoryStagePlan(op,old?.locked==true||lowClarity,old?.core==true,doubt,old?.life)
         val result=mutableMapOf<String,Any>("success" to true,"status" to "staged_until_reply_commit","operation" to digest,"note" to plan.note)
         if(plan==MemoryStagePlan.PENDING)result["pending_confirmation"]=true
         if(plan==MemoryStagePlan.WRITE){
@@ -969,6 +1071,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val ref=stepTargets.entries.firstOrNull{it.value.id==id && it.value.candidate==null}?.key
                 ?:stagedMemories.entries.firstOrNull{it.value==id}?.key?:"M${nextAlias++}"
             stagedMemories[ref]=id
+            stagedMemoryTexts[id]=content
             if(old==null)data.put("staged_id",id)
             result["memory_id"]=ref
             result["note"]="最终回复保存时写入；同轮设提醒可直接传此 memory_id"
@@ -981,7 +1084,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     /** Invoked inside ChatLedger's final reply transaction, after its ownership/context/config guards. */
     fun receivedEffects():ReceivedMemoryEffects {
         val hits=recalled.toMutableMap()
-        initial.valid.filter{it.memoryId in deliveredMemories&&!it.mandatory&&(it.label.startsWith("关键词记忆")||it.label.startsWith("关联记忆"))}.forEach{hits.putIfAbsent(it.memoryId,RecallSource.CUE_HIT)}
+        initial.freshMemoryIds.filter{it in deliveredMemories}.forEach{hits.putIfAbsent(it,RecallSource.CUE_HIT)}
         return ReceivedMemoryEffects(hits,recallAt,rulesCoreDigest(rules))
     }
     fun commit(db:SQLiteDatabase)=commit(db,receivedEffects())
@@ -1030,7 +1133,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val dates=if(!hasTime&&!hasDateType)base?.eventDate to base?.annualMonthDay else ImmediateMemoryEvidence.dates(op,evidence)
             val eventDate=dates.first
             val category=if(!op.optBoolean("category_supplied")&&base!=null)base.category else MemoryCategory.valueOf(op.getString("category"))
-            val about=if(!op.optBoolean("about_supplied")&&base!=null)base.about else MemoryAbout.valueOf(op.getString("about"))
+            val about=if(!op.optBoolean("about_supplied")&&base!=null)base.about else op.optString("about").takeIf{it.isNotBlank()}?.let(MemoryAbout::valueOf)
             val id=old?.id?:candidate?.proposed?.id?:stagedId(op.getString("digest"))
             val tags=op.optJSONArray("tags")?.let{a->MemoryFacets.tags((0 until a.length()).map{a.getString(it)})}?:old?.tags?:emptyList()
             var value=StoredMemory(id,turn.friendId,category,content,when(kind){"cancel"->MemoryLife.CANCELLED;"complete"->MemoryLife.COMPLETED;"retract"->MemoryLife.RETRACTED;else->old?.life?:MemoryLife.ACTIVE},old?.core?:false,old?.locked?:false,false,(old?.version?:0)+1,true,expression,eventDate,MemoryEvidenceRules.merge(base?.evidence.orEmpty(),listOf(evidence)),about,tags,old?.dueExpression,old?.dueDate,old?.expiresAt,dateType,dates.second)
@@ -1041,13 +1144,15 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             val digest=op.getString("digest")
             val doubt=if(op.isNull("doubt"))"" else op.optString("doubt")
-            val protected=old?.locked==true||old?.manual==true||doubt.isNotBlank()
+            val lowClarity=op.optBoolean("low_clarity",false)||(old!=null&&MemoryForgetting.state(db,old,recallAt).clarity(recallAt)<20.0)
+            val protected=old?.locked==true||old?.core==true||lowClarity||doubt.isNotBlank()
             // 已失效或非进行中的旧记忆不再直接改写，先交给人确认；暂存时的说明与此一致。
-            val keepsProtection=protected||(kind in setOf("add","update")&&!memoryStageWritesDirectly(kind,old?.locked==true,old?.manual==true,doubt,old?.life))
+            val keepsProtection=protected||(kind in setOf("add","update")&&!memoryStageWritesDirectly(kind,old?.locked==true||lowClarity,old?.core==true,doubt,old?.life))
             if(kind!="retract"&&candidate==null&&doubt.isBlank()&&old!=null&&MemoryEvidenceRules.repeated(old,value,listOf(evidence))){
                 written[old.id]=old.version;linked[digest]=old.id
             }else if(keepsProtection){
-                repo.candidate(db,turn.friendId,target,value,"本轮澄清建议，人工或锁定内容保持保护；$doubt","tool-candidate-"+stableDigest(turn.id+digest).take(40))
+                val reason=if(lowClarity)"锁定、核心或低清晰残影记忆受保护；$doubt".trimEnd('；') else "锁定或核心记忆受保护；$doubt".trimEnd('；')
+                repo.candidate(db,turn.friendId,target,value,reason,"tool-candidate-"+stableDigest(turn.id+digest).take(40))
             }else{
                 if(kind=="retract"){
                     // 真正撤回只删除记忆行，原聊天保留；同批指向这一行的回执一并改成已撤回。

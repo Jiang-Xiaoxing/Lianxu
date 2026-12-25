@@ -71,15 +71,20 @@ class ToolArgumentMemoryTest {
         val longFn=long["function"] as Map<String,Any>
         @Suppress("UNCHECKED_CAST")
         val shortFn=short["function"] as Map<String,Any>
-        val base="依据可见的用户原话写记忆，随回复提交，保留人工保护。先对照已有记忆和 M 编号，相同就跳过，有变化用原编号 update，新增事实用 add。"
+        val base="依据可见的用户原话写记忆，随回复提交，保留锁定或核心记忆保护。先对照已有记忆，相同就跳过，新增事实用 add；修改、删除或改状态时，在 target_text 里填写本轮能看到的那条记忆正文或大意；仅当返回多条重名候选时，按候选提供的临时 target 重试。发现旧记忆明确错误、过期作废，或两条记忆冲突重复需删掉多余旧条时，用 retract 删除（可与 update 同轮配合解决两条冲突记忆；锁定或核心记忆会转为待确认，不直接改删）。"
         val hint="拿不准是否记过，先查记忆。"
         val tail="把要记住的用户原话逐字填进 quote（当前句或前面可见的用户原话均可），系统会自动匹配来源并按该句发送时间与时区计算相对日期。"
         assertEquals("agent_memory_update",longFn["name"])
         assertEquals(base+hint+tail,longFn["description"])
         assertEquals(base+tail,shortFn["description"])
         assertTrue(hint !in shortFn["description"].toString())
+        assertTrue("M1" !in longFn["description"].toString())
+        assertTrue("M1" !in shortFn["description"].toString())
         @Suppress("UNCHECKED_CAST")
         val props=(longFn["parameters"] as Map<String,Any>)["properties"] as Map<String,Any>
+        val targetDesc=((props["target"] as Map<String,Any>)["description"]).toString()
+        assertEquals("仅在返回多条重名候选时，填写候选里的临时定位键；平时用 target_text，add 不填",targetDesc)
+        assertTrue("M1" !in targetDesc)
         @Suppress("UNCHECKED_CAST")
         val category=props["category"] as Map<String,Any>
         assertEquals("STATE_FACT：现状事实与日常习惯；PREFERENCE_BOUNDARY：偏好与边界；EXPERIENCE_MEMORY：经历与回忆；COMMITMENT_OPEN：约定与未竟事项",category["description"])

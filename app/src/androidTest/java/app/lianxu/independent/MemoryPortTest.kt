@@ -78,9 +78,12 @@ class MemoryPortTest {
         assertTrue(result is TextChatResult.Success)
     }
     private suspend fun runtime(turn:ChatTurn)=MemoryTools(repo,turn,ChatLedger(store).context(turn.id).input,repo.references(turn.friendId,ChatLedger(store).context(turn.id).input,turn.userMessageId)){true}
-    private suspend fun write(tools:MemoryTools,turn:ChatTurn,arguments:JSONObject,fail:Boolean=false):TextChatResult{
+    private suspend fun write(tools:MemoryTools,turn:ChatTurn,arguments:JSONObject,fail:Boolean=false,memoryIds:List<String> = emptyList(),candidateIds:List<String> = emptyList()):TextChatResult{
         var n=0
-        return tools.run(config,"synthetic-only",request(ChatLedger(store).context(turn.id).input),client{r->
+        val baseReq=request(ChatLedger(store).context(turn.id).input).let{r->
+            if(memoryIds.isEmpty()&&candidateIds.isEmpty())r else r.copy(messages=listOf(r.messages.first(),WireMessage("system","参考资料",memoryIds=memoryIds,candidateIds=candidateIds))+r.messages.drop(1))
+        }
+        return tools.run(config,"synthetic-only",baseReq,client{r->
             if(n++==0)TextChatResult.Success("",listOf(ChatToolCall("call-1","agent_memory_update",arguments.toString())))
             else {assertTrue(r.messages.any{it.role=="tool"});if(fail)TextChatResult.Failure(ChatFailure.NETWORK) else TextChatResult.Success("Synthetic final reply")}
         })
@@ -257,12 +260,12 @@ class MemoryPortTest {
         suspend fun retract(doubt:String=""){
             val turn=ChatLedger(store).begin("a","忘掉 garden preference",config.id)
             val tools=runtime(turn)
-            write(tools,turn,JSONObject().put("op","retract").put("target","M1").put("doubt",doubt))
+            write(tools,turn,JSONObject().put("op","retract").put("target_text","garden preference").put("doubt",doubt),memoryIds=listOf(original.id))
             assertTrue(commit(turn,tools))
         }
         retract()
         assertNull(repo.read{repo.memory(it,"a",original.id)})
-        for(protected in listOf(original.copy(locked=true),original.copy(manual=true),original)){
+        for(protected in listOf(original.copy(locked=true),original.copy(core=true),original)){
             repo.tx{repo.saveMemory(it,protected)}
             retract(if(protected==original)"需要本人确认" else "")
             assertEquals(protected,repo.read{repo.memory(it,"a",protected.id)})
@@ -275,9 +278,9 @@ class MemoryPortTest {
 
     @Test fun failedOrCancelledToolReplyCannotChangeExistingMemory()=runBlocking{
         val old=automatic();val l=ChatLedger(store);val t=l.begin("a","garden changed",config.id);val tools=runtime(t)
-        assertTrue(write(tools,t,args("update","M1"),true) is TextChatResult.Failure);l.fail(t.id,1,ChatFailure.NETWORK)
+        assertTrue(write(tools,t,JSONObject().put("op","update").put("target_text","garden preference").put("category","PREFERENCE_BOUNDARY").put("about","USER").put("content","我记得对方喜欢花园。"),fail=true,memoryIds=listOf(old.id)) is TextChatResult.Failure);l.fail(t.id,1,ChatFailure.NETWORK)
         assertFalse(commit(t,tools));assertEquals(old,repo.memories("a").single())
-        val next=l.retry(t.id,config.id)!!;val second=runtime(next);write(second,next,args("update","M1"));val lease=ChatAttemptLease();lease.cancel()
+        val next=l.retry(t.id,config.id)!!;val second=runtime(next);write(second,next,JSONObject().put("op","update").put("target_text","garden preference").put("category","PREFERENCE_BOUNDARY").put("about","USER").put("content","我记得对方喜欢花园。"),memoryIds=listOf(old.id));val lease=ChatAttemptLease();lease.cancel()
         assertFalse(l.finishWithMemory(next.id,next.attempt,"late",lease,onCompleted={second.commit(it)}));assertEquals(old,repo.memories("a").single())
     }
     @Test fun toolVersionMismatchRollsBackReplyAndMemoryTogether()=runBlocking{
@@ -288,21 +291,23 @@ class MemoryPortTest {
     }
     @Test fun unresolvedCandidateCanBeClarifiedWithoutTouchingManualOrLockedMemory()=runBlocking{
         val old=automatic();repo.tx{db->repo.candidate(db,"a",old.id,old.copy(text="maybe ocean",version=2),"uncertain","candidate-one")}
-        val l=ChatLedger(store);val t=l.begin("a","我确认喜欢花园",config.id);val tools=runtime(t);write(tools,t,args("update","M1"));assertTrue(commit(t,tools))
+        val l=ChatLedger(store);val t=l.begin("a","我确认喜欢花园",config.id);val tools=runtime(t)
+        write(tools,t,JSONObject().put("op","update").put("target_text","maybe ocean").put("category","PREFERENCE_BOUNDARY").put("about","USER").put("content","我记得对方喜欢花园。"),candidateIds=listOf("candidate-one"));assertTrue(commit(t,tools))
         assertTrue(repo.candidates("a").isEmpty());assertEquals(2,repo.memories("a").single().version)
         val manual=repo.manualSave("a",null,"manual ocean",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
         val t2=l.begin("a","manual ocean changed",config.id);val refs=repo.references("a","manual ocean changed",t2.userMessageId)
-        val index=refs.valid.map{it.memoryId}.filter{it.isNotBlank()}.distinct().indexOf(manual.id)+1
-        val protected=MemoryTools(repo,t2,"manual ocean changed",refs){true};write(protected,t2,args("update","M$index"));assertTrue(commit(t2,protected))
+        val protected=MemoryTools(repo,t2,"manual ocean changed",refs){true}
+        write(protected,t2,JSONObject().put("op","update").put("target_text","manual ocean").put("category","PREFERENCE_BOUNDARY").put("about","USER").put("content","我记得对方喜欢花园。"),memoryIds=refs.valid.map{it.memoryId}.filter{it.isNotBlank()});assertTrue(commit(t2,protected))
         assertEquals(manual,repo.memories("a").first{it.id==manual.id});assertTrue(repo.candidates("a").any{it.targetId==manual.id})
     }
     @Test fun sequentialClarificationThenCompletionKeepsLatestTextAndResolvesOnce()=runBlocking{
         val old=automatic();repo.tx{db->repo.candidate(db,"a",old.id,old.copy(text="maybe ocean",version=2),"uncertain","candidate-one")}
         val input="我确认喜欢花园并已完成约定"
         val t=ChatLedger(store).begin("a",input,config.id);val tools=runtime(t);var count=0
-        val last=JSONObject().put("op","complete").put("target","M1")
-        val result=tools.run(config,"synthetic-only",request(input),client{if(count++==0)TextChatResult.Success("",listOf(
-            ChatToolCall("first","agent_memory_update",args("update","M1","我确认对方喜欢花园。").toString()),ChatToolCall("second","agent_memory_update",last.toString()))) else TextChatResult.Success("final")})
+        val last=JSONObject().put("op","complete").put("target_text","maybe ocean")
+        val reqWithCand=request(input).let{r->r.copy(messages=listOf(r.messages.first(),WireMessage("system","待确认",candidateIds=listOf("candidate-one")))+r.messages.drop(1))}
+        val result=tools.run(config,"synthetic-only",reqWithCand,client{if(count++==0)TextChatResult.Success("",listOf(
+            ChatToolCall("first","agent_memory_update",JSONObject().put("op","update").put("target_text","maybe ocean").put("category","PREFERENCE_BOUNDARY").put("about","USER").put("content","我确认对方喜欢花园。").toString()),ChatToolCall("second","agent_memory_update",last.toString()))) else TextChatResult.Success("final")})
         assertTrue(result is TextChatResult.Success);assertTrue(commit(t,tools));assertTrue(repo.candidates("a").isEmpty())
         val m=repo.memories("a").single();assertEquals("我确认对方喜欢花园。",m.text);assertEquals(MemoryLife.COMPLETED,m.life);assertEquals(3,m.version)
     }
@@ -316,8 +321,11 @@ class MemoryPortTest {
         val tools=MemoryTools(repo,turn,input,refs){true}
         val result=tools.run(config,"synthetic-only",request,client{outgoing->
             if(outgoing.messages.none{it.role=="tool"}){
-                assertTrue(outgoing.messages.any{"[已有记忆编号]\nM1 -> ${old.id}@${old.version}" in it.content})
-                TextChatResult.Success("",listOf(ChatToolCall("cancel","agent_memory_update","""{"op":"cancel","target":"M1"}""")))
+                val wire=outgoing.messages.joinToString("\n"){it.content}
+                assertFalse(wire.contains("[已有记忆编号]"))
+                assertFalse(wire.contains(old.id))
+                assertFalse(wire.contains("来源："))
+                TextChatResult.Success("",listOf(ChatToolCall("cancel","agent_memory_update","""{"op":"cancel","target_text":"garden preference"}""")))
             } else TextChatResult.Success("好")
         })
         assertTrue(result is TextChatResult.Success);assertTrue(commit(turn,tools))

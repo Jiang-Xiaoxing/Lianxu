@@ -130,9 +130,9 @@ class RelationshipV3AndroidTest {
                 val state=core.relationship("r").state;assertEquals(.5,state.trust,0.0);assertEquals(0.0,state.disappointment,0.0)
                 assertEquals(0.0,state.hurt,0.0);assertEquals(0.0,state.low,0.0)
                 assertTrue(ProcessingRepository(store).read{RelationStorage.read(it,"r").programInputs.isEmpty()})
-                val unseen=core.contactFacts("r");assertTrue(unseen.contains("回复 $message：未读"));assertTrue(unseen.contains("距现在约 1 天"))
+                val unseen=core.contactFacts("r");assertTrue(unseen.contains("：未读"));assertFalse(unseen.contains("回复 $message"));assertTrue(unseen.contains("距现在约 1 天"))
                 core.markRead("r",message)
-                val appeared=core.contactFacts("r");assertTrue(appeared.contains("回复 $message：已读"));assertFalse(appeared.contains("不代表对方读过"))
+                val appeared=core.contactFacts("r");assertTrue(appeared.contains("：已读"));assertFalse(appeared.contains("回复 $message"));assertFalse(appeared.contains("不代表对方读过"))
                 for(adaptive in listOf(false,true)){
                     ProcessingRepository(store).saveMemoryRules(MemoryRules(adaptiveContext=adaptive))
                     val snapshot=core.snapshot("r")

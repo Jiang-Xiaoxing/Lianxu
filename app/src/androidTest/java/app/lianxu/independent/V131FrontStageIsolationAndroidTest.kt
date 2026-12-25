@@ -335,7 +335,7 @@ class V131FrontStageIsolationAndroidTest {
         val oldVersion=companion.snapshot("a").policyVersion
         val turn=ChatLedger(store).begin("a","约定合成原话",configA.id)
         val setArgs=JSONObject().put("action","set").put("mode","remind").put("repeat","none").put("content","旧约会").put("when","10分钟后")
-        AppointmentTool.run(repo,turn,setArgs,now,{null},emptySet(),oldVersion,{true})
+        AppointmentTool.run(repo,turn,setArgs,now,{null},emptySet(),oldVersion,active={true})
         fun state(id:String)=store.readableDatabase.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getString(0)}
         val queued=store.readableDatabase.rawQuery("SELECT id FROM companion_opportunities WHERE role='a' AND kind='remind' AND state='queued'",null).use{check(it.moveToFirst());it.getString(0)}
         companion.setPolicy("a",false,"test")
@@ -347,12 +347,12 @@ class V131FrontStageIsolationAndroidTest {
         // Old version snapshot must never create appointments or followups after off->on.
         val staleArgs=JSONObject().put("action","set").put("mode","remind").put("repeat","none").put("content","迟到约会").put("when","15分钟后")
         var staleRejected=false
-        try{AppointmentTool.run(repo,turn,staleArgs,now,{null},emptySet(),oldVersion,{true})}catch(_:Exception){staleRejected=true}
+        try{AppointmentTool.run(repo,turn,staleArgs,now,{null},emptySet(),oldVersion,active={true})}catch(_:Exception){staleRejected=true}
         assertTrue("stale policyVersion must reject old appointment",staleRejected)
         repo.tx{db->ContactSchedule.followup(db,turn,25,now,oldVersion)}
         assertEquals(1,store.readableDatabase.rawQuery("SELECT count(*) FROM companion_opportunities WHERE role='a'",null).use{it.moveToFirst();it.getInt(0)})
         // Current version still schedules normally.
-        AppointmentTool.run(repo,turn,staleArgs,now,{null},emptySet(),newVersion,{true})
+        AppointmentTool.run(repo,turn,staleArgs,now,{null},emptySet(),newVersion,active={true})
         repo.tx{db->ContactSchedule.followup(db,turn,25,now,newVersion)}
         assertEquals(1,store.readableDatabase.rawQuery("SELECT count(*) FROM companion_opportunities WHERE role='a' AND kind='followup'",null).use{it.moveToFirst();it.getInt(0)})
         assertEquals(2,store.readableDatabase.rawQuery("SELECT count(*) FROM companion_opportunities WHERE role='a' AND kind='remind'",null).use{it.moveToFirst();it.getInt(0)})

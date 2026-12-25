@@ -8,10 +8,12 @@ internal object AppointmentTool {
     const val NAME="contact_appointment"
     private fun field(vararg options:String)=mapOf("type" to "string","enum" to options.toList())
     val definition=mapOf("type" to "function","function" to mapOf("name" to NAME,
-        "description" to "remind 自然提醒，可每日重复。若同时要记住并提醒，先写记忆，收到 M 编号后用它作 memory_id 建 remind；改已有约定先 list，再按 R 编号 update。say 单次必发原话，repeat 必须为 none，不可绑定记忆。"+ContactTime.GUIDE,
+        "description" to "remind 自然提醒，可每日重复。若同时要记住并提醒，先写记忆，再用返回的 memory_id 或本轮可见的回忆正文 memory_text 建 remind；改已有约定先 list，再按 R 编号 update。say 单次必发原话，repeat 必须为 none，不可绑定记忆。"+ContactTime.GUIDE,
         "parameters" to mapOf("type" to "object","additionalProperties" to false,"required" to listOf("action"),
             "properties" to mapOf("action" to field("set","list","update","cancel"),"mode" to field("say","remind"),"repeat" to field("none","daily"),
-                "when" to mapOf("type" to "string"),"content" to mapOf("type" to "string"),"id" to mapOf("type" to "string","pattern" to "^R[1-9][0-9]*$"),"memory_id" to mapOf("type" to "string","description" to "本轮可见的 M 编号")))))
+                "when" to mapOf("type" to "string"),"content" to mapOf("type" to "string"),"id" to mapOf("type" to "string","pattern" to "^R[1-9][0-9]*$"),
+                "memory_id" to mapOf("type" to "string","description" to "可选，本轮返回的临时编号（如 M1）"),
+                "memory_text" to mapOf("type" to "string","description" to "可选，绑定本轮可见的一条回忆正文或大意片段")))))
     private fun invalid(detail:String):Nothing = throw ProcessingRejected("INVALID_APPOINTMENT",detail)
 
     internal fun validateMode(mode:String,repeat:String,bound:Boolean){
@@ -30,7 +32,7 @@ internal object AppointmentTool {
         invalid(if(e.message=="CONTACT_TIME_IN_PAST") "when 不能早于当前时间" else "when 格式无效，请填写明确的未来时间，如 10分钟后")
     }
 
-    suspend fun run(repo:ProcessingRepository,turn:ChatTurn,args:JSONObject,time:Long,resolve:(String)->String?,stagedIds:Collection<String> = emptySet(),policyVersion:Long?=null,active:()->Boolean):Map<String,Any> =repo.tx{db->
+    suspend fun run(repo:ProcessingRepository,turn:ChatTurn,args:JSONObject,time:Long,resolve:(String)->String?,stagedIds:Collection<String> = emptySet(),policyVersion:Long?=null,resolveText:((String)->MemoryTextResolution)?=null,active:()->Boolean):Map<String,Any> =repo.tx{db->
         check(active())
         val role=turn.friendId
         if(policyVersion==null)check(db.rawQuery("SELECT 1 FROM companion_state WHERE role=? AND policy='enabled'",arrayOf(role)).use{it.moveToFirst()})
@@ -43,7 +45,32 @@ internal object AppointmentTool {
         }
         if(action !in setOf("set","update","cancel"))invalid("action 请填 set、list、update 或 cancel")
         fun optional(key:String)=if(args.isNull(key)) null else args.optString(key).takeIf{it.isNotBlank()}
-        val key=stableDigest(turn.id+"|"+args.keys().asSequence().sorted().joinToString("|"){k->"$k="+(if(args.isNull(k)) "null" else JSONObject.quote(args.optString(k)))})
+        val hasMemoryArg=args.has("memory_id")||args.has("memory_text")
+        val alias=optional("memory_id")?.trim()
+        val memText=optional("memory_text")?.trim()
+        val resolvedMemoryId:String?=if(action=="cancel")null else when{
+            alias!=null->resolveMemory(alias,resolve)
+            memText!=null->{
+                val matcher=resolveText?:invalid("当前上下文没有可匹配的回忆，请先翻记忆或先写记忆")
+                when(val hit=matcher(memText)){
+                    is MemoryTextResolution.Unique->hit.id
+                    is MemoryTextResolution.Ambiguous->return@tx mapOf(
+                        "success" to false,
+                        "error" to "AMBIGUOUS_TARGET",
+                        "note" to "匹配到多条回忆，请用下列对应的 memory_id 重试",
+                        "candidates" to hit.options,
+                    )
+                    MemoryTextResolution.None->invalid("未在本轮可见回忆中找到匹配项，请核对正文或先翻记忆")
+                }
+            }
+            else->null
+        }
+        val canonical=args.keys().asSequence()
+            .filterNot{it=="memory_id"||it=="memory_text"}
+            .sorted()
+            .joinToString("|"){k->"$k="+(if(args.isNull(k)) "null" else JSONObject.quote(args.optString(k)))}+
+            (if(hasMemoryArg)"|resolved_memory="+(resolvedMemoryId?.let(JSONObject::quote)?:"null") else "")
+        val key=stableDigest(turn.id+"|"+canonical)
         val prior=db.rawQuery("SELECT r_number,not_before,reason,repeats FROM companion_opportunities WHERE role=? AND request_key=?",arrayOf(role,key)).use{c->
             if(!c.moveToFirst()) null else buildMap<String,Any>{
                 put("success",true)
@@ -58,7 +85,7 @@ internal object AppointmentTool {
         }
         if(prior!=null){
             // A retried turn can stage the same memory again after failure cleared its provisional binding.
-            optional("memory_id")?.let{resolve(it.trim())}?.takeIf{it in stagedIds}?.let{id->
+            resolvedMemoryId?.takeIf{it in stagedIds}?.let{id->
                 db.execSQL("UPDATE companion_opportunities SET memory_id=? WHERE role=? AND request_key=? AND kind='remind' AND state='queued' AND memory_id IS NULL",arrayOf(id,role,key))
             }
             return@tx prior
@@ -85,11 +112,10 @@ internal object AppointmentTool {
             optional("when")?.let{due=parseTime(it,time)}
             val frequency=optional("repeat")?:if(repeat)"daily" else "none"
             finalRepeat=frequency=="daily"
-            val alias=optional("memory_id")?.trim()
-            validateMode(kind,frequency,if(args.has("memory_id"))alias!=null else memory!=null)
+            validateMode(kind,frequency,if(hasMemoryArg)resolvedMemoryId!=null else memory!=null)
             if(due<time || due==0L)invalid("when 不能为空或早于当前时间")
             if(body.isBlank() || body.length>2000)invalid("content 不能为空，且最多 2000 字")
-            if(args.has("memory_id"))memory=alias?.let{resolveMemory(it,resolve)}
+            if(hasMemoryArg)memory=resolvedMemoryId
             memory?.let{id->
                 val m=repo.memory(db,role,id)
                 if(if(m==null) id !in stagedIds else !m.valid || m.life!=MemoryLife.ACTIVE)

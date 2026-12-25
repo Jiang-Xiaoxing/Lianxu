@@ -146,17 +146,13 @@ internal fun RoleContext.visibleLearning():RoleContext {
 }
 
 internal fun RoleContext.prompt(now:Long=System.currentTimeMillis(),zone:java.time.ZoneId=java.time.ZoneId.systemDefault()):String=buildString{
-    val refs=mutableListOf<String>()
     append("[相处中留下的看法、习惯与主动交流]\n")
     learning.filter{it.eligible}.forEachIndexed{i,item->val label="看法和习惯${i+1}"
         append("$label（${when(item.kind){"interest"->"兴趣";"habit"->"习惯";"viewpoint"->"看法";else->"其他学习"}}）：${item.content}；${item.familiarity}，适用于${item.scope}；${when(item.state){"candidate"->"只是刚形成的想法";"developing"->"还在尝试，可以修正";"active"->"目前已经确定";else->"还不确定能否沿用"}}；${item.reason}。当前明确请求优先，不需要对方批准才能形成看法。\n")
-        refs+="$label：变化 ${item.id}，版本 ${item.version}；${ExperiencePresentation.reference(item.source)}"
     }
     val ordinary=entries.mapNotNull{it.action?.replyId}.toSet()
     actions.filter{it.replyId !in ordinary&&it.situation.startsWith("proactive_")}.forEachIndexed{i,a->val label="主动交流${i+1}"
         append("$label（${when(a.situation){"proactive_interest_share"->"分享兴趣";"proactive_shared_continuation"->"接着共同的话题";"proactive_follow_up"->"回访";"proactive_actual_result"->"了解实际结果";else->"主动联系"}}）：你确实主动说过「${a.reply}」。\n")
-        refs+="$label：回复 ${a.replyId}；${ExperiencePresentation.reference(a.source)}"+if(a.usedLearningIds.isEmpty())""else"；当时使用的变化 ${a.usedLearningIds.joinToString()}"
     }
     append("这些是相处中自然长出的看法与习惯，供你聊天参考；稳定身份与核心原则不变，可以有你自己的判断和脾气。")
-    if(refs.isNotEmpty())append("\n${ExperiencePresentation.REFS}\n").append(refs.joinToString("\n"))
 }

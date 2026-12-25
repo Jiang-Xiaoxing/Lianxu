@@ -255,7 +255,8 @@ class ProcessingRepository(val store:Store) {
         return ReferenceStamp.read(this,db,friendId)
     }
     internal fun referenceCurrent(friendId:String,stamp:String)=ReferenceStamp.current(this,store.readableDatabase,friendId,stamp)
-    data class References(val valid:List<PromptReference>,val pending:List<String>,val stamp:String,val at:Long=AppServices.companionClock(),val freshMemoryIds:Set<String> = emptySet())
+    data class References(val valid:List<PromptReference>,val pending:List<String>,val stamp:String,val at:Long=AppServices.companionClock(),val freshMemoryIds:Set<String> = emptySet(),val pendingIds:List<String> = emptyList())
+    private data class ReferenceBundle(val valid:List<PromptReference>,val pending:List<String>,val freshMemoryIds:Set<String>,val pendingIds:List<String>)
     suspend fun references(friendId:String,input:String,userMessageId:Long,vectors:Map<String,Double> = emptyMap()):References=tx{db->
         // Expiry can advance while ranking references. Capture the guard first so a
         // reference that expires during assembly cannot inherit an already-expired stamp.
@@ -263,7 +264,7 @@ class ProcessingRepository(val store:Store) {
         val values=memories(db,friendId);val pending=candidates(db,friendId)
         val stamp=ReferenceStamp.read(this,db,friendId,now,values,pending)
         val at=AppServices.companionClock();val memory=reference(db,friendId,input,userMessageId,vectors,at,values,pending)
-        References(memory.first,memory.second,stamp,at,memory.third)
+        References(memory.valid,memory.pending,stamp,at,memory.freshMemoryIds,memory.pendingIds)
     }
     suspend fun resolveCandidate(friendId:String,id:String,accept:Boolean,expectedTargetVersion:Int?=null)=tx{db->
         store.memorySummary.requireEditable(friendId)
@@ -273,14 +274,14 @@ class ProcessingRepository(val store:Store) {
             rejectUnless(value.valid&&value.proposed.evidence.all{it.source.characterId==friendId&&evidenceValid(db,it)},"CANDIDATE_SOURCE_INVALID")
             val old=value.targetId?.let{memory(db,friendId,it)}
             rejectUnless(value.targetId==null||old!=null&&old.version==(expectedTargetVersion?:value.targetVersion),"SOURCE_CHANGED")
-            val accepted=value.proposed.copy(id=old?.id?:"manual-${UUID.randomUUID()}",version=(old?.version?:0)+1,manual=true,locked=old?.locked?:true,valid=true)
+            val accepted=value.proposed.copy(id=old?.id?:"manual-${UUID.randomUUID()}",version=(old?.version?:0)+1,manual=true,core=old?.core?:value.proposed.core,locked=old?.locked?:value.proposed.locked,valid=true)
             if(accepted.life==MemoryLife.RETRACTED){
                 if(old!=null)deleteMemory(db,old)
             }else saveMemory(db,accepted)
         }
         db.update("memory_candidates",ContentValues().apply{put("resolved",1)},"id=? AND friend_id=?",arrayOf(id,friendId))
     }
-    suspend fun reference(friendId:String,input:String,userMessageId:Long):Pair<List<PromptReference>,List<String>> = tx{db->reference(db,friendId,input,userMessageId).let{it.first to it.second}}
+    suspend fun reference(friendId:String,input:String,userMessageId:Long):Pair<List<PromptReference>,List<String>> = tx{db->reference(db,friendId,input,userMessageId).let{it.valid to it.pending}}
     /**
      * Read-only proactive retrieval: same usable/core/recall/association/retained selection as chat,
      * but never creates recall-state rows, reference-history snapshots or candidate injections.
@@ -289,23 +290,23 @@ class ProcessingRepository(val store:Store) {
         val values=usableMemories(db,friendId,memories(db,friendId))
         val meta=MemoryForgetting.recallMeta(db,friendId,values,at,ensure=false)
         val clarity=meta.clarities;val lastRecalledAt=meta.lastRecalledAt
-        fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describe(m)}
+        fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describeNatural(m)}
         fun available(m:StoredMemory)=clarity.getValue(m.id)>=20 && body(m).isNotBlank()
         val bound=boundMemoryId?.let{id->values.firstOrNull{it.id==id}}
         val core=MemoryForgetting.coreReadOnly(this,db,friendId,values,clarity).mapNotNull{m->
             val text=if(m.id==boundMemoryId)body(m).ifBlank{m.text} else body(m)
-            if(text.isBlank())null else PromptReference("核心记忆 ${m.id}@${m.version}",text,
+            if(text.isBlank())null else PromptReference("核心记忆",text,
                 mandatory=m.id==boundMemoryId||m.manual&&m.core,memoryId=m.id,related=false,
                 sources=m.evidence.map{it.source}.toSet(),priority=if(m.id==boundMemoryId||m.manual&&m.core)3.0 else 2.0)
         }
         val rules=memoryRules(db).first
-        val limit=if(rules.adaptiveContext)minOf(rules.relatedCount,AdaptiveContext.MAX_AUTO_REFERENCES)else rules.relatedCount
+        val limit=rules.relatedCount
         val graph=MemoryAssociations(this)
         val coreIds=core.map{it.memoryId}.toSet()
         val recalled=MemoryRecall.select(friendId,query,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors,
             minDirect=AdaptiveContext.MIN_RELEVANCE,lastRecalledAt=lastRecalledAt,now=at,associationSlots=MemoryRecall.ASSOCIATION_SLOTS,available=::available).map{hit->
             val m=hit.memory
-            PromptReference("${if(hit.via==null)"关键词记忆" else "关联记忆"} ${m.id}@${m.version}",body(m),m.id==boundMemoryId,m.id,true,m.evidence.map{it.source}.toSet(),hit.score,associated=hit.via!=null)
+            PromptReference(if(hit.via==null)"相关回忆" else "关联回忆",body(m),m.id==boundMemoryId,m.id,true,m.evidence.map{it.source}.toSet(),hit.score,associated=hit.via!=null)
         }
         val categorized=MemoryReferenceHistory.retainCategorized(db,friendId,recentMessageIds(db,friendId))
         val eligibleWritten=categorized.writtenIds.mapNotNull{id->values.firstOrNull{it.id==id&&available(it)}}.distinctBy{it.id}
@@ -314,21 +315,21 @@ class ProcessingRepository(val store:Store) {
         val alreadyNow=(core+adjustedRecalled).map{it.memoryId}.toSet()
         fun pick(ids:List<String>,excluded:Set<String> = emptySet())=ids.mapNotNull{id->values.firstOrNull{it.id==id&&it.id !in alreadyNow&&it.id !in excluded&&available(it)}}.distinctBy{it.id}
         val written=pick(eligibleWritten.map{it.id}).take(slots).map{
-            PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),it.id==boundMemoryId,it.id,true,it.evidence.map{e->e.source}.toSet(),0.25,recentWritten=true)
+            PromptReference("近期提到的回忆",body(it),it.id==boundMemoryId,it.id,true,it.evidence.map{e->e.source}.toSet(),0.25,recentWritten=true)
         }
         val selectedWritten=written.map{it.memoryId}.toSet()
         val retained=pick(categorized.recalledIds,selectedWritten).take((slots-written.size).coerceAtLeast(0)).map{
-            PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),it.id==boundMemoryId,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)
+            PromptReference("近期提到的回忆",body(it),it.id==boundMemoryId,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)
         }
         var related=(adjustedRecalled+written+retained).distinctBy{it.memoryId}
         if(rules.adaptiveContext){
-            var room=AdaptiveContext.MAX_AUTO_REFERENCE_TOKENS
+            var room=maxOf(AdaptiveContext.MAX_AUTO_REFERENCE_TOKENS,rules.relatedCount*260)
             related=related.filter{ref->val cost=AdaptiveContext.cost(ref);if(cost<=room){room-=cost;true}else false}
         }
         val result=(core+related).toMutableList()
         if(bound!=null && result.none{it.memoryId==bound.id}){
             val text=body(bound).ifBlank{bound.text}
-            if(text.isNotBlank())result.add(0,PromptReference("核心记忆 ${bound.id}@${bound.version}",text,true,bound.id,false,bound.evidence.map{it.source}.toSet(),3.0))
+            if(text.isNotBlank())result.add(0,PromptReference("核心记忆",text,true,bound.id,false,bound.evidence.map{it.source}.toSet(),3.0))
         }
         return result
     }
@@ -336,24 +337,24 @@ class ProcessingRepository(val store:Store) {
     suspend fun recordReferences(friendId:String,userMessageId:Long,ids:List<String>) = tx{db->
         if(ids.isNotEmpty())MemoryReferenceHistory.snapshot(db,friendId,userMessageId,ids)
     }
-    private fun reference(db:SQLiteDatabase,friendId:String,input:String,userMessageId:Long,vectors:Map<String,Double> = emptyMap(),at:Long=AppServices.companionClock(),all:List<StoredMemory> = memories(db,friendId),pending:List<Candidate> = candidates(db,friendId)):Triple<List<PromptReference>,List<String>,Set<String>> {
+    private fun reference(db:SQLiteDatabase,friendId:String,input:String,userMessageId:Long,vectors:Map<String,Double> = emptyMap(),at:Long=AppServices.companionClock(),all:List<StoredMemory> = memories(db,friendId),pending:List<Candidate> = candidates(db,friendId)):ReferenceBundle {
         val values=usableMemories(db,friendId,all,pending)
         val (clarity,lastRecalledAt)=MemoryForgetting.recallMeta(db,friendId,values,at,ensure=true)
-        fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describe(m)}
+        fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describeNatural(m)}
         fun available(m:StoredMemory)=clarity.getValue(m.id)>=20 && body(m).isNotBlank()
         val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{
             val pinned=it.manual&&it.core
-            PromptReference("核心记忆 ${it.id}@${it.version}",body(it),mandatory=pinned,memoryId=it.id,related=false,
+            PromptReference("核心记忆",body(it),mandatory=pinned,memoryId=it.id,related=false,
                 sources=it.evidence.map{e->e.source}.toSet(),priority=if(pinned)3.0 else 2.0)
         }
         val rules=memoryRules(db).first
-        val limit=if(rules.adaptiveContext)minOf(rules.relatedCount,AdaptiveContext.MAX_AUTO_REFERENCES)else rules.relatedCount
+        val limit=rules.relatedCount
         val graph=MemoryAssociations(this)
         val coreIds=core.map{it.memoryId}.toSet()
         val recalled=MemoryRecall.select(friendId,input,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors,
             minDirect=AdaptiveContext.MIN_RELEVANCE,lastRecalledAt=lastRecalledAt,now=at,associationSlots=MemoryRecall.ASSOCIATION_SLOTS,available=::available).map{hit->
             val m=hit.memory
-            PromptReference("${if(hit.via==null)"关键词记忆" else "关联记忆"} ${m.id}@${m.version}",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score,associated=hit.via!=null)
+            PromptReference(if(hit.via==null)"相关回忆" else "关联回忆",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score,associated=hit.via!=null)
         }
         val categorized=MemoryReferenceHistory.retainCategorized(db,friendId,recentMessageIds(db,friendId))
         val eligibleWritten=categorized.writtenIds.mapNotNull{id->values.firstOrNull{it.id==id&&available(it)}}.distinctBy{it.id}
@@ -362,11 +363,11 @@ class ProcessingRepository(val store:Store) {
         val alreadyNow=(core+adjustedRecalled).map{it.memoryId}.toSet()
         fun pick(ids:List<String>,excluded:Set<String> = emptySet())=ids.mapNotNull{id->values.firstOrNull{it.id==id&&it.id !in alreadyNow&&it.id !in excluded&&available(it)}}.distinctBy{it.id}
         val written=pick(eligibleWritten.map{it.id}).take(slots).map{
-            PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.25,recentWritten=true)
+            PromptReference("近期提到的回忆",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.25,recentWritten=true)
         }
         val selectedWritten=written.map{it.memoryId}.toSet()
         val retained=pick(categorized.recalledIds,selectedWritten).take((slots-written.size).coerceAtLeast(0)).map{
-            PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)
+            PromptReference("近期提到的回忆",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)
         }
         // 自适应模式下只记录最终选中的有效引用（由调用方在 AdaptiveContext.references 之后补记），不把未入选条目算进近期引用历史。
         if(!rules.adaptiveContext)MemoryReferenceHistory.snapshot(db,friendId,userMessageId,adjustedRecalled.map{it.memoryId})
@@ -377,9 +378,16 @@ class ProcessingRepository(val store:Store) {
         var remaining=500
         val selected=choices.filter{val cost=ConservativeTokens.tokens(it.proposed.text)+32;if(cost<=remaining){remaining-=cost;true}else false}
         selected.forEach{c->db.insertWithOnConflict("candidate_injections",null,ContentValues().apply{put("candidate_id",c.id);put("user_message_id",userMessageId);put("friend_id",friendId)},SQLiteDatabase.CONFLICT_IGNORE)}
-        return Triple(core+adjustedRecalled+written+retained,selected.map{"候选 ${it.id}（${it.reason}）：${describe(it.proposed)}"},adjustedRecalled.map{it.memoryId}.toSet())
+        return ReferenceBundle(
+            core+adjustedRecalled+written+retained,
+            selected.map{"待确认印象（${it.reason}）：${describeNatural(it.proposed)}"},
+            adjustedRecalled.map{it.memoryId}.toSet(),
+            selected.map{it.id},
+        )
     }
-    internal fun describe(m:StoredMemory)=buildString{append(MemoryFacets.categoryLabel(m)+"：${MemoryDates.display(m.text,m.eventDate)}");m.annualMonthDay?.let{append("\n年度生日：$it（不推测出生年份）")};if(m.tags.isNotEmpty())append("\n主题："+m.tags.joinToString("、"));m.dueDate?.let{append("\n到期提醒：$it；到期不等于已完成，当前状态${m.life}。")} ;m.eventDate?.let{append("\n明确事件日期：$it")};if(m.eventDate==null&&m.dateExpression!=null)append("\n事件日期未明确，原表达：${m.dateExpression}");if(m.manual)append("\n用户手动确认。") else append("\n来源："+m.evidence.joinToString{ "${it.source.turnId}@${it.source.version}(${it.side})" })}
+    /** 前台模型可见的自然记忆描述：无数据库来源编号与手动标记，避免工程噪声干扰角色。 */
+    internal fun describeNatural(m:StoredMemory)=buildString{append(MemoryFacets.categoryLabel(m)+"：${MemoryDates.display(m.text,m.eventDate)}");m.annualMonthDay?.let{append("\n年度生日：$it（不推测出生年份）")};if(m.tags.isNotEmpty())append("\n主题："+m.tags.joinToString("、"));m.dueDate?.let{append("\n到期提醒：$it；到期不等于已完成，当前状态${m.life}。")} ;m.eventDate?.let{append("\n明确事件日期：$it")};if(m.eventDate==null&&m.dateExpression!=null)append("\n事件日期未明确，原表达：${m.dateExpression}")}
+    internal fun describe(m:StoredMemory)=buildString{append(describeNatural(m));if(m.manual)append("\n用户手动确认。") else append("\n来源："+m.evidence.joinToString{ "${it.source.turnId}@${it.source.version}(${it.side})" })}
     companion object {
         private val sharedRevokes=java.util.concurrent.ConcurrentHashMap<String,RevokeEpochs>()
         private fun revokeEpochsFor(database:String)=sharedRevokes.getOrPut(database){RevokeEpochs()}

@@ -33,7 +33,7 @@ class RelationshipAndroidTest {
                 for(text in listOf(reply,s.proactivePrompt)){
                     assertFalse("关系状态已退役，不再进入提示词",text.contains(RelationshipPrompt.LABEL))
                     assertFalse(text.contains("状态依据"))
-                    assertTrue(text.contains(words));assertTrue(text.contains(ExperiencePresentation.reference(ref)))
+                    assertTrue(text.contains(words));assertFalse(text.contains(ExperiencePresentation.reference(ref)))
                     assertFalse(text.contains("当前关系小结"));assertFalse(text.contains("主动交流语气："))
                 }
                 assertEquals(before,core.relationship("r").state)
