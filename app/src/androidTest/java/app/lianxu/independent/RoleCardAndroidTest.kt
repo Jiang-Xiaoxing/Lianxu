@@ -201,7 +201,7 @@ class RoleCardAndroidTest {
         shot("role-card-detail-before")
         ui.onNodeWithTag("role-card-organize").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithTag("role-card-summary").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("名片只用来在角色主页和列表里展示给你自己看", substring = true).assertExists()
+        ui.onNodeWithText("名片只用来在角色主页和列表里展示给你自己看", substring = true).assertDoesNotExist()
         ui.onNodeWithTag("role-card-summarize").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("已按设定填入草稿", substring = true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("role-card-identity").assertTextContains("合成身份", substring = true)

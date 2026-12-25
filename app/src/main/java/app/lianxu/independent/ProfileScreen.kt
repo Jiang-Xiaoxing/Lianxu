@@ -34,21 +34,78 @@ import androidx.compose.ui.unit.dp
         onAlbum = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
         onReset = vm::clearUserAvatar
     )
-    val focus = LocalFocusManager.current
     val window = androidx.compose.ui.platform.LocalWindowInfo.current
     val compact = with(androidx.compose.ui.platform.LocalDensity.current) { window.containerSize.height.toDp() < 780.dp }
-    var name by rememberSaveable(vm.persona) { mutableStateOf(vm.persona.name) }
-    var address by rememberSaveable(vm.persona) { mutableStateOf(vm.persona.address) }
-    var intro by rememberSaveable(vm.persona) { mutableStateOf(vm.persona.introduction) }
+    var name by rememberSaveable { mutableStateOf(vm.persona.name) }
+    var address by rememberSaveable { mutableStateOf(vm.persona.address) }
+    var intro by rememberSaveable { mutableStateOf(vm.persona.introduction) }
+    var savedPulse by remember { mutableIntStateOf(0) }
+    var showSaved by remember { mutableStateOf(false) }
+    var initialized by remember { mutableStateOf(false) }
+    var dirty by remember { mutableStateOf(false) }
+    var editGen by remember { mutableLongStateOf(0L) }
+    var lastDispatched by remember { mutableStateOf(vm.persona) }
+    LaunchedEffect(vm.persona) {
+        if (!dirty && editGen == 0L) {
+            name = vm.persona.name; address = vm.persona.address; intro = vm.persona.introduction
+            lastDispatched = vm.persona
+        }
+        initialized = true
+    }
+    val currentDraft by rememberUpdatedState(UserPersona(name, address, intro))
+    fun markEdited() {
+        dirty = true
+        editGen = vm.nextPersonaDraftGeneration()
+    }
+    fun flushIfDirty() {
+        val candidate = currentDraft
+        if (dirty && candidate.valid()) {
+            val gen = editGen
+            lastDispatched = candidate
+            dirty = false
+            vm.savePersonaQuiet(candidate, gen)
+        }
+    }
+    LaunchedEffect(name, address, intro, editGen) {
+        if (!initialized || editGen == 0L) return@LaunchedEffect
+        val candidate = UserPersona(name, address, intro)
+        if (!dirty && candidate == lastDispatched) return@LaunchedEffect
+        kotlinx.coroutines.delay(450)
+        if (candidate.valid()) {
+            val gen = editGen
+            lastDispatched = candidate
+            dirty = false
+            vm.savePersonaQuiet(candidate, gen) { savedPulse++ }
+        }
+    }
+    LaunchedEffect(savedPulse) {
+        if (savedPulse > 0) {
+            showSaved = true
+            kotlinx.coroutines.delay(1200)
+            showSaved = false
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { flushIfDirty() }
+    }
     Column(Modifier.fillMaxSize().background(Chrome)) {
-        Row(Modifier.fillMaxWidth().heightIn(min=64.dp).padding(start=24.dp,end=16.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min=64.dp).padding(start=24.dp,end=20.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("我的",Modifier.weight(1f).testTag("home-title"),style=BrandStyle)
-            CompactSaveAction(!vm.busy,"profile-save","保存资料") {
-                focus.clearFocus()
-                vm.savePersona(UserPersona(name,address,intro))
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showSaved,
+                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)),
+                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(240)),
+            ) {
+                Text("已保存", Modifier.testTag("profile-autosaved"), style = MaterialTheme.typography.bodySmall, color = Muted)
             }
         }
-        ProfileBody(vm,compact,name,address,intro,{name=it.take(80)},{address=it.take(80)},{intro=it.take(4000)},pickAvatar)
+        ProfileBody(
+            vm, compact, name, address, intro,
+            { val next = it.replace(Regex("[\\r\\n]+"), "").take(80); if (next != name) { name = next; markEdited() } },
+            { val next = it.replace(Regex("[\\r\\n]+"), "").take(80); if (next != address) { address = next; markEdited() } },
+            { val next = it.take(4000); if (next != intro) { intro = next; markEdited() } },
+            pickAvatar,
+        )
     }
 }
 

@@ -99,7 +99,18 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val similarMemoryCache=SimilarMemoryCache(SimilarMemoryCache.CAPACITY)
     var vectorWriteGeneration by mutableIntStateOf(0);private set
     private val vectorWriteListener:(String)->Unit = { role -> vectorWriteGeneration++;similarMemoryCache.clear();invalidateStarMap(role) }
-    private val vectorVaultListener:()->Unit = { cancelAllVectorBackfills("向量模型配置已变更，补建已停止");vectorWriteGeneration++;similarMemoryCache.clear();invalidateAllStarMaps() }
+    internal var lastEmbeddingStamp:String=modelVault.selectionStamp(ModelPurpose.EMBEDDING)
+    internal fun handleVectorVaultChange():Boolean{
+        val now=modelVault.selectionStamp(ModelPurpose.EMBEDDING)
+        if(now==lastEmbeddingStamp)return false
+        lastEmbeddingStamp=now
+        cancelAllVectorBackfills("向量模型配置已变更，补建已停止")
+        vectorWriteGeneration++
+        similarMemoryCache.clear()
+        invalidateAllStarMaps()
+        return true
+    }
+    private val vectorVaultListener:()->Unit = { handleVectorVaultChange() }
     init {
         ModelVaultCache.addListener(vaultNamespaceKey,vectorVaultListener)
         MemoryVectorIndex.addVectorWriteListener(vectorWriteListener)
@@ -132,16 +143,24 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
                 if(credential==null){
                     finalStatus=VectorIndexStatus(configured=false)
                 }else{
-                    val plan=index.planBackfill(role,credential)
-                    finalStatus=plan.status
-                    updateVectorState(role){it.fromStatus(plan.status).copy(running=true,addedThisRun=0,error="")}
-                    finalError=index.executeBackfill(role,credential,plan){status,added->
-                        finalStatus=status
-                        updateVectorState(role){old->old.withStatus(status).copy(running=true,addedThisRun=added,error="")}
-                    }
-                    if(modelAccess.current(ModelPurpose.EMBEDDING,credential.stamp)){
-                        val fresh=runCatching{index.status(role)}.getOrNull()
-                        if(fresh!=null)finalStatus=fresh
+                    val rescueError=index.rescueOldVectors(role,credential)
+                    if(rescueError!=null){
+                        finalError=rescueError
+                        if(modelAccess.current(ModelPurpose.EMBEDDING,credential.stamp)){
+                            finalStatus=runCatching{index.status(role)}.getOrNull()
+                        }
+                    }else{
+                        val plan=index.planBackfill(role,credential)
+                        finalStatus=plan.status
+                        updateVectorState(role){it.fromStatus(plan.status).copy(running=true,addedThisRun=0,error="")}
+                        finalError=index.executeBackfill(role,credential,plan){status,added->
+                            finalStatus=status
+                            updateVectorState(role){old->old.withStatus(status).copy(running=true,addedThisRun=added,error="")}
+                        }
+                        if(modelAccess.current(ModelPurpose.EMBEDDING,credential.stamp)){
+                            val fresh=runCatching{index.status(role)}.getOrNull()
+                            if(fresh!=null)finalStatus=fresh
+                        }
                     }
                 }
             }catch(e:CancellationException){throw e}
@@ -387,6 +406,28 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val creationPolisher=RoleCreationPolish(viewModelScope,diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
     internal val roleCardSummarizer=RoleCardSummarizer(viewModelScope,diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
     internal val processing=ProcessingRepository(store)
+    internal val worldBooks=WorldBookRepository(store)
+    internal var worldBookRevision by mutableIntStateOf(0);private set
+    internal fun bumpWorldBookRevision(){worldBookRevision++;processingRevision++}
+    internal var worldBookReturn = "home"
+    internal var worldBookReturnRoleId = ""
+    internal var worldBookDetailReturn = "worldbook-list"
+    internal var worldBookDetailReturnRoleId = ""
+    internal var worldBookEntryReturn = "worldbook-detail"
+    internal var editingWorldBookEntry:WorldBookEntry? = null
+    internal var pendingCardImport by mutableStateOf<ParsedCharacterCard?>(null)
+    internal fun openWorldBookEntry(bookId:String,entry:WorldBookEntry?){
+        editingWorldBookEntry=entry
+        worldBookEntryReturn=page
+        open("worldbook-entry",bookId)
+    }
+    internal suspend fun commitCharacterCardImport(name:String,prompts:RolePrompts,tags:List<String>,avatarPng:ByteArray?,worldBook:WorldBook?):Friend {
+        val friend=Friend(java.util.UUID.randomUUID().toString(),name,characterSummary(prompts.characterDefinition))
+        val created=store.importCharacterCard(friend,prompts,tags,avatarPng,worldBook)
+        bumpWorldBookRevision()
+        reload()
+        return created
+    }
     internal val theater=TheaterRepository(processing)
     internal val theaterModel=TheaterModel(theater,modelAccess,diagnosticClient)
     private val roleAssets=RoleAssets(processing)
@@ -989,6 +1030,14 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page in setOf("role-learning", "role-relationship")) processingReturn = "detail"
         if (page == "role-voice" && previous != "role-voice") roleVoiceReturn = if (previous == "chat") "chat" else "detail"
         if (page == "role-companion" && previous != "role-companion") companionReturn = companionReturnFor(previous)
+        if (page == "worldbook-list" && previous !in setOf("worldbook-list","worldbook-detail","worldbook-entry")) {
+            worldBookReturn = if (previous == "role-worldbooks") "role-worldbooks" else "home"
+            worldBookReturnRoleId = if (previous == "role-worldbooks") activeId else ""
+        }
+        if (page == "worldbook-detail" && previous != "worldbook-detail" && previous != "worldbook-entry") {
+            worldBookDetailReturn = if (previous == "role-worldbooks") "role-worldbooks" else "worldbook-list"
+            worldBookDetailReturnRoleId = if (previous == "role-worldbooks") activeId else ""
+        }
         maintenanceTarget = null
         voiceGuideNotice = null
         modelsReturnChatId = null
@@ -1013,6 +1062,22 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page == "chat") leaveChat(activeId)
         goingBack = true
         if (page == "theater") { page = "chat"; return }
+        if (page == "worldbook-entry") { editingWorldBookEntry = null; page = "worldbook-detail"; error = ""; return }
+        if (page == "worldbook-detail") {
+            if (worldBookDetailReturn == "role-worldbooks" && worldBookDetailReturnRoleId.isNotBlank()) {
+                activeId = worldBookDetailReturnRoleId; page = "role-worldbooks"
+            } else { activeId = ""; page = "worldbook-list" }
+            error = ""; return
+        }
+        if (page == "worldbook-list") {
+            if (worldBookReturn == "role-worldbooks" && worldBookReturnRoleId.isNotBlank()) {
+                activeId = worldBookReturnRoleId; page = "role-worldbooks"
+            } else { activeId = ""; page = "home" }
+            error = ""; return
+        }
+        if (page == "role-worldbooks") { page = "detail"; error = ""; return }
+        if (page == "card-import") { pendingCardImport = null; page = "home"; error = ""; return }
+        if (page == "card-export") { page = "detail"; error = ""; return }
         if (page == "role-keepsake") { page = "detail"; error = ""; return }
         if (page == "role-card") { page = "detail"; roleCardSummarizer.cancel(); error = ""; return }
         if (page == "role-voice") {
@@ -1236,6 +1301,37 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     fun saveProfile(name:String){if(name.isBlank()){error="昵称不能为空。";return};savePersona(persona.copy(name=name))}
     fun savePersona(value:UserPersona){if(!value.valid()){error="请检查名字、称呼及自我介绍的长度；名字和称呼不要换行。";return};save{store.savePersona(value);persona=store.persona()}}
+    private val personaQuietMutex=Mutex()
+    private val personaDraftLock=Any()
+    private var nextPersonaGeneration=0L
+    private var latestPersonaDraft:Pair<Long,UserPersona>?=null
+    private var settledPersonaGeneration=0L
+    internal fun nextPersonaDraftGeneration():Long=synchronized(personaDraftLock){++nextPersonaGeneration}
+    internal fun savePersonaQuiet(value:UserPersona,generation:Long=nextPersonaDraftGeneration(),onSaved:()->Unit={}){
+        if(!value.valid()){error="请检查名字、称呼及自我介绍的长度；名字和称呼不要换行。";return}
+        synchronized(personaDraftLock){
+            val current=latestPersonaDraft
+            if(current==null||generation>=current.first)latestPersonaDraft=generation to value
+        }
+        viewModelScope.launch{
+            personaQuietMutex.withLock{
+                val target=synchronized(personaDraftLock){latestPersonaDraft}?:return@withLock
+                if(target.first<=settledPersonaGeneration)return@withLock
+                try{
+                    store.savePersona(target.second)
+                    val isLatest=synchronized(personaDraftLock){
+                        settledPersonaGeneration=maxOf(settledPersonaGeneration,target.first)
+                        target.first>=(latestPersonaDraft?.first?:0L)
+                    }
+                    if(isLatest){
+                        persona=target.second
+                        onSaved()
+                    }
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){error="个人资料自动保存失败，请重试。"}
+            }
+        }
+    }
     internal var savedCreationId by mutableStateOf<String?>(null);private set
     fun createCompanion(name:String,definition:String,expression:String,opening:String,extra:String="",initialRelationship:String="",creationId:String?=null){
         if(busy)return

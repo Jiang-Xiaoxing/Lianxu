@@ -134,4 +134,14 @@ class AdaptiveContextTest {
         assertTrue(selected.facts.any{it.source==source(1)});assertEquals("paused",selected.learning.single().state)
         assertEquals(300,full.facts.size);assertEquals(301,full.knownSources.size)
     }
+
+    @Test fun customMaxReferencesRaisesAdaptiveRelatedCapAndBudget() {
+        val refs = (1..20).map {
+            PromptReference("记忆$it", "garden " + "x".repeat(220), memoryId = "m$it", related = true, priority = 0.85)
+        }
+        val selected = AdaptiveContext.references("garden", refs, 12000, maxReferences = 20)
+        assertEquals(20, selected.size)
+        val built = CompanionPrompt.build(friend, RolePrompts(), emptyList(), "garden", refs, capacity = 32000, adaptive = true, relatedLimit = 20) as PromptBuild.Ready
+        assertEquals(20, built.selectedReferences.size)
+    }
 }

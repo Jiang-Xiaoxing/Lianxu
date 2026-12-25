@@ -42,7 +42,7 @@ class V204VectorBackfillAndroidTest {
     private fun cacheVectors(rows:List<StoredMemory>)=runBlocking{
         val credential=requireNotNull(vm.modelAccess.credential(ModelPurpose.EMBEDDING))
         val index=MemoryVectorIndex(vm.processing,vm.modelAccess)
-        vm.processing.tx{db->rows.forEach{m->MemoryVectorStore.put(db,role,m.id,credential.stamp,index.fingerprint(m),doubleArrayOf(1.0,0.0))}}
+        vm.processing.tx{db->rows.forEach{m->MemoryVectorStore.put(db,role,m.id,embeddingSpaceKey(credential.config),index.fingerprint(m),doubleArrayOf(1.0,0.0))}}
     }
     private fun openMaintenance(){
         ui.runOnIdle{vm.openMaintenance(role)}
@@ -108,13 +108,13 @@ class V204VectorBackfillAndroidTest {
         ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
         waitTag("memory-vector-page")
         ui.onNodeWithText("2 / 4 条").assertIsDisplayed()
-        ui.onNodeWithText("合成向量").assertIsDisplayed()
-        ui.onNodeWithTag("vector-oversized-note").assert(hasText("另有 1 条内容过长已自动跳过，不计入总数"))
+        ui.onNodeWithText("embedding-v1 ›").assertIsDisplayed()
+        ui.onNodeWithTag("vector-oversized-note").assert(hasText("另有 1 条过长已跳过"))
         ui.onNodeWithTag("vector-backfill-start").assert(hasText("开始补建剩余 2 条",substring=true)).performClick()
         ui.waitUntil(8000){state?.let{it.indexed==4&&!it.running&&it.addedThisRun==2}==true}
         waitTag("vector-complete-state")
         assertTrue(fake.requests.isNotEmpty())
-        assertEquals(4,MemoryVectorStore.fingerprints(vm.processing.store.readableDatabase,role,runBlocking{vm.modelAccess.credential(ModelPurpose.EMBEDDING)!!.stamp}).size)
+        assertEquals(4,MemoryVectorStore.fingerprints(vm.processing.store.readableDatabase,role,embeddingSpaceKey(runBlocking{vm.modelAccess.credential(ModelPurpose.EMBEDDING)!!.config})).size)
     }
 
     @Test fun meteredNetworkAsksFirstAndNonMeteredStartsImmediatelyWithImmediateStop(){

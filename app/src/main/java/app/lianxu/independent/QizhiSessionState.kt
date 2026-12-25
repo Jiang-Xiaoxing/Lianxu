@@ -64,6 +64,9 @@ internal class QizhiSessionState(
         private set
     var busy by mutableStateOf(false)
         private set
+    /** Cross-page cached health snapshot so re-entering Qizhi opens immediately with zero white spinner. */
+    var lastReport by mutableStateOf<QizhiHealthReport?>(null)
+        internal set
     var liveStage by mutableStateOf(QizhiLiveStage.THINKING)
         private set
     var liveSteps by mutableStateOf<List<QizhiLiveStep>>(emptyList())

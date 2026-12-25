@@ -165,7 +165,7 @@ class InteriorPagesUiTest {
         ui.onNodeWithText("第三方致谢").performScrollTo();shot("30-about-details")
         open("settings-updates");shot("31-updates")
         ui.runOnIdle{vm.home();vm.tab=3};shot("32-my-profile")
-        ui.onNodeWithTag("profile-save").assertIsDisplayed().assertHasClickAction();shot("33-my-profile-fields")
+        ui.onNodeWithTag("profile-save").assertDoesNotExist();shot("33-my-profile-fields")
         ui.runOnIdle{vm.home();vm.tab=0}
         repeat(4){ui.onNodeWithTag("add-menu").performClick();ui.onNodeWithText("创建角色").performClick();ui.onNodeWithTag("back").performClick()}
         ui.onNodeWithTag("home-title").assertTextEquals("恋叙")

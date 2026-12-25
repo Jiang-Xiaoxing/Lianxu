@@ -170,4 +170,32 @@ class RoleCardTest {
         assertFalse(migrated.contains("名片专属"))
         assertTrue(legacy.contains("旧版 bio"))
     }
+
+    @Test fun tagTonesRoundTripOmitValidationAndProtocolParse() {
+        val card = RoleCard("20岁", listOf("温柔", "爱笑", "清醒"), "两句简介。", listOf("rose", "amber", "azure")).normalized()
+        assertEquals(listOf("rose", "amber", "azure"), card.tagTones)
+        val encoded = RoleCardStore.encode(card)
+        assertTrue(JSONObject(encoded).has("tagTones"))
+        assertEquals(card, RoleCardStore.decode(encoded))
+        RoleCardStore.validateBackup(encoded)
+
+        val plain = RoleCard("20岁", listOf("温柔"), "简介。").normalized()
+        assertFalse(JSONObject(RoleCardStore.encode(plain)).has("tagTones"))
+        assertEquals(RoleTagTone.defaultFor("温柔", 0), plain.resolvedTone(0))
+
+        // 未知色值在 decode / parse 中宽容回落，不报错；backup 校验严格拒绝未知色值与超长数组。
+        val parsed = RoleCardProtocol.parse("""{"identity":"20岁","tags":["温柔","爱笑"],"tagTones":["jade","unknown_tone"],"summary":"简介。"}""")
+        assertEquals(listOf("jade", ""), parsed.tagTones)
+        assertEquals(RoleTagTone.JADE, parsed.resolvedTone(0))
+        listOf(
+            """{"identity":"x","tags":["a"],"tagTones":["neon"],"summary":""}""",
+            """{"identity":"x","tags":["a"],"tagTones":["rose","amber","azure","jade","iris","coral"],"summary":""}""",
+        ).forEach { bad ->
+            try {
+                RoleCardStore.validateBackup(bad)
+                fail("应拒收：$bad")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+    }
 }

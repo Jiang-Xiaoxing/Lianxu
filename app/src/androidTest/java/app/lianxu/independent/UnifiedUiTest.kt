@@ -93,7 +93,8 @@ class UnifiedUiTest {
         ready();val store=Store(context);val original=runBlocking{store.preference("nickname","__absent__")}
         try{
             ui.onNodeWithTag("tab-3").performClick();ui.onNodeWithTag("nickname").performTextReplacement("合成体验者")
-            hideKeyboard();ui.onNodeWithTag("profile-save").performClick();ui.waitUntil(10000){!app().busy&&app().nickname=="合成体验者"}
+            hideKeyboard();ui.onNodeWithTag("profile-save").assertDoesNotExist()
+            ui.waitUntil(10000){!app().busy&&app().nickname=="合成体验者"}
             ui.activityRule.scenario.recreate();ui.onNodeWithTag("nickname").assertTextContains("合成体验者")
             assertEquals("合成体验者",runBlocking{store.preference("nickname","")})
         }finally{if(original=="__absent__")store.writableDatabase.delete("preferences","key=?",arrayOf("nickname")) else runBlocking{store.setPreference("nickname",original)};store.close()}

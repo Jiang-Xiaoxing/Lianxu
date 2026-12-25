@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -75,7 +76,7 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
             val status=c.responseCode;Diagnostics.event("embedding.http.status",mapOf("status" to status),secrets=listOf(credential.key))
             diagnosticRequest?.phase("read_response_body",mapOf("http_status" to status))
             failureStage="status"
-            require(status in 200..299){"embedding_response"}
+            if(status !in 200..299)throw EmbeddingHttpException(status,BackgroundModelAlerts.fromHttpStatus(status))
             failureStage="read"
             val raw=(diagnosticRequest?.count(c.inputStream)?:c.inputStream).use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(out.size()<=16*1024*1024){val n=input.read(buffer,0,minOf(buffer.size,16*1024*1024+1-out.size()));if(n<0)break;out.write(buffer,0,n)};out.toByteArray()}
             failureStage="response_size";require(raw.size<=16*1024*1024)
@@ -94,6 +95,19 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
     }
 }
 
+internal fun normalizedEmbeddingBaseUrl(raw:String):String {
+    val trimmed=raw.trim().trimEnd('/')
+    val uri=runCatching{java.net.URI(trimmed)}.getOrNull()?:return trimmed
+    val scheme=uri.scheme?.lowercase(java.util.Locale.ROOT)?:return trimmed
+    val host=uri.host?.lowercase(java.util.Locale.ROOT)?:return trimmed
+    val port=if(uri.port>0)":${uri.port}" else ""
+    val path=uri.rawPath.orEmpty().trimEnd('/')
+    val query=uri.rawQuery?.let{"?$it"}.orEmpty()
+    return "$scheme://$host$port$path$query"
+}
+internal fun embeddingSpaceKey(config:ModelConfig):String =
+    "v2:"+stableDigest(normalizedEmbeddingBaseUrl(config.baseUrl)+"\u0000"+config.modelId.trim())
+
 internal data class SemanticVectorResult(val byText:Map<String,DoubleArray>,val matchedOld:List<Pair<SemanticFact,DoubleArray>>,val oldCapExceeded:Boolean=false)
 internal data class SimilarMemoryHit(val memory:StoredMemory,val score:Double) {
     val id get()=memory.id
@@ -101,6 +115,14 @@ internal data class SimilarMemoryHit(val memory:StoredMemory,val score:Double) {
 /** Port of our CompanionHybridSearch cache policy; target storage/client/cosine are independently adapted. */
 internal class MemoryVectorIndex(private val repo:ProcessingRepository,private val access:ModelAccess,private val client:MemoryEmbeddingClient=HttpsMemoryEmbeddingClient(),
     private val afterIndexBatch:suspend ()->Unit={},private val afterCachePage:suspend (String)->Unit={}) {
+    private suspend fun embedTracked(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray> = try {
+        val result=client.embed(credential,texts,timeout)
+        if(credential.stamp!="configuration-probe")BackgroundModelAlerts.clearPurposeAndConfig(repo.store,ModelPurpose.EMBEDDING,credential.config.id)
+        result
+    }catch(e:EmbeddingHttpException){
+        if(credential.stamp!="configuration-probe")e.failure?.let{BackgroundModelAlerts.record(repo.store,ModelPurpose.EMBEDDING,credential.config.id,it)}
+        throw e
+    }
     internal fun fingerprint(m:StoredMemory)=SimilarMemoryCache.anchorFingerprint(m)
     private fun text(m:StoredMemory)=(m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty()).take(8000)
     internal fun semanticText(m:StoredMemory)=text(m)
@@ -132,15 +154,26 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             after=page.nextAfter?:return
         }
     }
+    private fun claimExactStamp(db:SQLiteDatabase,friend:String,oldStamp:String,spaceKey:String):Int {
+        if(oldStamp.isBlank()||oldStamp==spaceKey||oldStamp.startsWith("v2:"))return 0
+        return db.update("memory_vectors",ContentValues().apply{put("model",spaceKey)},"friend_id=? AND model=?",arrayOf(friend,oldStamp))
+    }
+    private fun hasPendingLegacyRows(db:SQLiteDatabase,friend:String,spaceKey:String):Boolean =
+        db.rawQuery("SELECT 1 FROM memory_vectors WHERE friend_id=? AND model<>? AND model NOT LIKE 'v2:%' LIMIT 1",arrayOf(friend,spaceKey)).use{it.moveToFirst()}
+    private fun allVectorIds(db:SQLiteDatabase,friend:String):Set<String> =
+        db.rawQuery("SELECT memory_id FROM memory_vectors WHERE friend_id=?",arrayOf(friend)).use{c->
+            buildSet{while(c.moveToNext())add(c.getString(0))}
+        }
     /** Legacy direct lookup retained for focused index tests; short-lock paginated cache + bounded sub-batches. */
     internal suspend fun semanticVectors(friend:String,facts:List<SemanticFact>,credential:ModelCredential,taskCurrent:()->Boolean):Map<String,DoubleArray>{
+        val spaceKey=embeddingSpaceKey(credential.config)
         val limits=MemoryEmbeddingLimits.of(credential.config)
         val memories=facts.map{it.memory}.distinctBy{it.id}
         val byId=memories.associateBy{it.id}
-        val saved=repo.read{db->MemoryVectorStore.fingerprints(db,friend,credential.stamp)}
+        val saved=repo.read{db->MemoryVectorStore.fingerprints(db,friend,spaceKey)}
         val cached=linkedMapOf<String,DoubleArray>()
         val expected=memories.filter{saved[it.id]==fingerprint(it)}.associate{it.id to fingerprint(it)}
-        cachedPages(friend,credential.stamp,expected,"semantic-legacy",check={semanticCurrent(taskCurrent,credential)}){rows->
+        cachedPages(friend,spaceKey,expected,"semantic-legacy",check={semanticCurrent(taskCurrent,credential)}){rows->
             for((id,raw) in rows){
                 semanticCurrent(taskCurrent,credential)
                 val m=byId[id]?:continue
@@ -157,7 +190,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         val groups=embeddingBatches(credential.config,limits,allowed)
         for(batch in groups){
             semanticCurrent(taskCurrent,credential)
-            val vectors=client.embed(credential,batch,15000)
+            val vectors=embedTracked(credential,batch,15000)
             require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
             batch.zip(vectors).forEach{(input,vector)->cached[input]=vector}
         }
@@ -180,16 +213,17 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         onVectors:(Map<String,DoubleArray>)->Unit = {}
     ):SemanticVectorResult {
         val config=credential.config
+        val spaceKey=embeddingSpaceKey(config)
         val limits=MemoryEmbeddingLimits.of(config)
         val byText=linkedMapOf<String,DoubleArray>()
         fun publish(){onVectors(byText.toMap())}
         val cacheMemories=(cachePool+old.map{it.memory}).distinctBy{it.id}
         val cacheById=cacheMemories.associateBy{it.id}
-        val saved=repo.read{db->MemoryVectorStore.fingerprints(db,friend,credential.stamp)}
+        val saved=repo.read{db->MemoryVectorStore.fingerprints(db,friend,spaceKey)}
         val freshTexts=fresh.map{text(it.memory)}.distinct()
         val freshTextSet=freshTexts.toSet()
         val expectedFresh=cacheMemories.filter{saved[it.id]==fingerprint(it)&&text(it) in freshTextSet}.associate{it.id to fingerprint(it)}
-        if(expectedFresh.isNotEmpty())cachedPages(friend,credential.stamp,expectedFresh,"semantic-fresh",check={semanticCurrent(taskCurrent,credential)}){rows->
+        if(expectedFresh.isNotEmpty())cachedPages(friend,spaceKey,expectedFresh,"semantic-fresh",check={semanticCurrent(taskCurrent,credential)}){rows->
             for((id,raw) in rows){
                 semanticCurrent(taskCurrent,credential)
                 val m=cacheById[id]?:continue
@@ -219,7 +253,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 val batchOld=old.map{it.memory}.distinctBy{it.id}.filter{text(it) in batch}
                 rejectUnless(memoriesCurrent(friend,batchOld),"SOURCE_CHANGED")
             }
-            val vectors=client.embed(credential,batch,15000)
+            val vectors=embedTracked(credential,batch,15000)
             require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
             batch.zip(vectors).forEach{(input,vector)->byText[input]=vector}
             publish()
@@ -255,7 +289,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             }
             if(!capExceeded){
                 val expectedOld=cacheMemories.filter{saved[it.id]==fingerprint(it)&&text(it) in oldByText&&text(it) !in evaluatedOldTexts}.associate{it.id to fingerprint(it)}
-                cachedPages(friend,credential.stamp,expectedOld,"semantic-old",check={semanticCurrent(taskCurrent,credential)}){rows->
+                cachedPages(friend,spaceKey,expectedOld,"semantic-old",check={semanticCurrent(taskCurrent,credential)}){rows->
                     for((id,raw) in rows){
                         semanticCurrent(taskCurrent,credential)
                         val m=cacheById[id]?:continue
@@ -274,34 +308,197 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         return SemanticVectorResult(byText.toMap(),matchedOld,capExceeded)
     }
     internal suspend fun rememberSemantic(friend:String,snapshots:List<StoredMemory>,byText:Map<String,DoubleArray>,credential:ModelCredential,taskCurrent:()->Boolean){
+        val spaceKey=embeddingSpaceKey(credential.config)
         var wrote=false
         repo.tx{db->
             if(!taskCurrent()||!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx
             val latest=repo.usableMemories(db,friend).associateBy{it.id}
-            val saved=MemoryVectorStore.fingerprints(db,friend,credential.stamp)
+            val saved=MemoryVectorStore.fingerprints(db,friend,spaceKey)
             for(m in snapshots){
                 val vector=byText[text(m)]?:continue
                 val stamp=fingerprint(m)
                 if(saved[m.id]!=stamp && latest[m.id]?.let(::fingerprint)==stamp){
-                    MemoryVectorStore.put(db,friend,m.id,credential.stamp,stamp,vector)
+                    MemoryVectorStore.put(db,friend,m.id,spaceKey,stamp,vector)
                     wrote=true
                 }
             }
         }
         if(wrote)notifyVectorWritten(friend)
     }
+    /**
+     * Manual backfill preflight: exact-stamp offline claim first, then 2-probe (>= 0.995) rescue per
+     * legacy non-v2 group outside DB transactions. Network/401/402/403/429 failures abort without
+     * overwriting existing legacy rows.
+     */
+    internal suspend fun rescueOldVectors(friend:String,credential:ModelCredential):String? {
+        val config=credential.config
+        val spaceKey=embeddingSpaceKey(config)
+        val limits=MemoryEmbeddingLimits.of(config)
+        return mutexes.getOrPut(friend){Mutex()}.withLock{
+            currentCoroutineContext().ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@withLock "向量模型配置已变化，补建已停止"
+            val claimedExact=repo.tx{db->
+                if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))0
+                else claimExactStamp(db,friend,credential.stamp,spaceKey)
+            }
+            if(claimedExact>0)notifyVectorWritten(friend)
+            data class LegacyMeta(val memory:StoredMemory,val oldModel:String,val fp:String)
+            val legacyGroups=repo.read{db->
+                val usable=repo.usableMemories(db,friend).associateBy{it.id}
+                val grouped=linkedMapOf<String,MutableList<LegacyMeta>>()
+                db.rawQuery("SELECT memory_id,model,fingerprint FROM memory_vectors WHERE friend_id=? AND model<>? AND model NOT LIKE 'v2:%' ORDER BY model,memory_id",arrayOf(friend,spaceKey)).use{c->
+                    while(c.moveToNext()){
+                        val id=c.getString(0);val oldModel=c.getString(1);val fp=c.getString(2)
+                        val m=usable[id]?:continue
+                        if(fingerprint(m)!=fp||!limits.accepts(config,text(m)))continue
+                        grouped.getOrPut(oldModel){mutableListOf()}+=LegacyMeta(m,oldModel,fp)
+                    }
+                }
+                grouped
+            }
+            for((oldModel,rows) in legacyGroups){
+                currentCoroutineContext().ensureActive()
+                if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@withLock "向量模型配置已变化，补建已停止"
+                val probes=mutableListOf<Triple<StoredMemory,String,DoubleArray>>()
+                val seenTexts=mutableSetOf<String>()
+                for(meta in rows){
+                    if(probes.size>=2)break
+                    val sampleText=text(meta.memory)
+                    if(sampleText in seenTexts)continue
+                    val raw=repo.read{db->MemoryVectorStore.get(db,friend,oldModel,meta.memory.id,meta.fp)}?:continue
+                    val vec=MemoryVectorStore.decodeVector(raw)?:continue
+                    seenTexts+=sampleText
+                    probes+=Triple(meta.memory,meta.fp,vec)
+                }
+                if(probes.isEmpty())continue
+                val probeTexts=probes.map{text(it.first)}
+                val probeBatches=embeddingBatches(config,limits,probeTexts)
+                val collected=mutableListOf<DoubleArray>()
+                val newVectors=try{
+                    for(batch in probeBatches){
+                        currentCoroutineContext().ensureActive()
+                        if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@withLock "向量模型配置已变化，补建已停止"
+                        val vectors=embedTracked(credential,batch,15000)
+                        require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
+                        collected+=vectors
+                    }
+                    require(collected.size==probes.size&&collected.map{it.size}.distinct().size==1)
+                    collected
+                }catch(e:CancellationException){throw e}
+                catch(e:EmbeddingHttpException){
+                    val label=e.failure?.let(BackgroundModelAlerts::shortLabel)?:"HTTP ${e.statusCode}"
+                    return@withLock "向量模型校验未通过（$label），旧向量已保留"
+                }catch(e:Exception){
+                    return@withLock if(isBackfillTimeout(e))"网络超时，暂未能核验旧向量（旧向量已保留），请稍后重试"
+                        else "网络异常，暂未能核验旧向量（旧向量已保留），请稍后重试"
+                }
+                val probeDim=newVectors.first().size
+                val matchGroup=probes.size==2 && probes.indices.all{i->
+                    val oldVec=probes[i].third;val newVec=newVectors[i]
+                    newVec.size==oldVec.size && cosine(newVec,oldVec)>=0.995
+                }
+                var wrote=false
+                var stale=false
+                if(matchGroup){
+                    val probesStillValid=repo.read{db->
+                        val latest=repo.usableMemoriesByIds(db,friend,probes.map{it.first.id})
+                        probes.all{(m,fp,_)->latest[m.id]?.let(::fingerprint)==fp}
+                    }
+                    if(probesStillValid){
+                        val validById=rows.associate{it.memory.id to it.fp}
+                        var after=""
+                        var checkedProbesInTx=false
+                        while(true){
+                            currentCoroutineContext().ensureActive()
+                            if(!access.current(ModelPurpose.EMBEDDING,credential.stamp)){stale=true;break}
+                            var lastId=""
+                            var rowCount=0
+                            val page=repo.read{db->
+                                val items=ArrayList<Triple<String,String,String>>()
+                                db.rawQuery(
+                                    "SELECT memory_id,fingerprint,vector FROM memory_vectors WHERE friend_id=? AND model=? AND memory_id>? ORDER BY memory_id LIMIT 32",
+                                    arrayOf(friend,oldModel,after),
+                                ).use{c->
+                                    while(c.moveToNext()){
+                                        rowCount++
+                                        val id=c.getString(0);val fp=c.getString(1);val raw=c.getString(2)
+                                        lastId=id
+                                        if(validById[id]==fp)items+=Triple(id,fp,raw)
+                                    }
+                                }
+                                items
+                            }
+                            if(rowCount==0)break
+                            after=lastId
+                            val matchingIds=page.mapNotNull{(id,fp,raw)->
+                                val vec=MemoryVectorStore.decodeVector(raw)?:return@mapNotNull null
+                                if(vec.size==probeDim)id to fp else null
+                            }
+                            if(matchingIds.isNotEmpty()){
+                                val txStale=repo.tx{db->
+                                    if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx true
+                                    if(!checkedProbesInTx){
+                                        val latestProbes=repo.usableMemoriesByIds(db,friend,probes.map{it.first.id})
+                                        if(!probes.all{(m,fp,_)->latestProbes[m.id]?.let(::fingerprint)==fp})return@tx false
+                                        checkedProbesInTx=true
+                                    }
+                                    val latestPage=repo.usableMemoriesByIds(db,friend,matchingIds.map{it.first})
+                                    for((id,fp) in matchingIds){
+                                        if(latestPage[id]?.let(::fingerprint)!=fp)continue
+                                        val updated=db.update("memory_vectors",ContentValues().apply{put("model",spaceKey)},
+                                            "friend_id=? AND memory_id=? AND model=? AND fingerprint=?",arrayOf(friend,id,oldModel,fp))
+                                        if(updated>0)wrote=true
+                                    }
+                                    false
+                                }
+                                if(txStale){stale=true;break}
+                            }
+                            if(rowCount<32)break
+                        }
+                    }
+                }else{
+                    stale=repo.tx{db->
+                        if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx true
+                        val latest=repo.usableMemoriesByIds(db,friend,probes.map{it.first.id})
+                        probes.zip(newVectors).forEach{(entry,vec)->
+                            val (m,fp,_)=entry
+                            if(latest[m.id]?.let(::fingerprint)==fp){
+                                MemoryVectorStore.put(db,friend,m.id,spaceKey,fp,vec)
+                                wrote=true
+                            }
+                        }
+                        false
+                    }
+                }
+                if(wrote)notifyVectorWritten(friend)
+                if(stale)return@withLock "向量模型配置已变化，补建已停止"
+            }
+            null
+        }
+    }
     suspend fun index(friend:String){
         if(VectorBackfillCoordinator.isActive(friend))return
         try{withTimeoutOrNull(60000){mutexes.getOrPut(friend){Mutex()}.withLock{
             if(VectorBackfillCoordinator.isActive(friend))return@withLock
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.index.skipped",mapOf("character" to friend,"reason" to "not_configured"));return@withLock}
-            val (memories,saved)=repo.read{db->repo.usableMemories(db,friend) to MemoryVectorStore.fingerprints(db,friend,credentials.stamp)}
+            val spaceKey=embeddingSpaceKey(credentials.config)
+            val claimedExact=repo.tx{db->
+                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))0
+                else claimExactStamp(db,friend,credentials.stamp,spaceKey)
+            }
+            if(claimedExact>0)notifyVectorWritten(friend)
+            val (memories,saved,protectedIds)=repo.read{db->
+                val usable=repo.usableMemories(db,friend)
+                val cached=MemoryVectorStore.fingerprints(db,friend,spaceKey)
+                val protected=if(hasPendingLegacyRows(db,friend,spaceKey))allVectorIds(db,friend) else emptySet()
+                Triple(usable,cached,protected)
+            }
             val limits=MemoryEmbeddingLimits.of(credentials.config)
             var skipped=0
-            val missing=memories.asSequence().filter{saved[it.id]!=fingerprint(it)}.filter { m ->
+            val missing=memories.asSequence().filter{saved[it.id]!=fingerprint(it)&&it.id !in protectedIds}.filter { m ->
                 limits.accepts(credentials.config,text(m)).also{if(!it)skipped++}
             }.take(64).toList()
-            Diagnostics.event("embedding.index.batch",mapOf("character" to friend,"missing_count" to missing.size,"cached_count" to saved.size,"oversized_count" to skipped))
+            Diagnostics.event("embedding.index.batch",mapOf("character" to friend,"missing_count" to missing.size,"cached_count" to saved.size,"oversized_count" to skipped,"protected_legacy_count" to protectedIds.size))
             val batches=embeddingBatches(credentials.config,limits,missing.map(::text))
             var offset=0
             for(inputs in batches){
@@ -311,14 +508,15 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@withLock
                 if(!memoriesCurrent(friend,batch))return@withLock
-                val vectors=client.embed(credentials,inputs,15000);require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
+                val vectors=embedTracked(credentials,inputs,15000);require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
                 var wrote=false
                 repo.tx{db->if(access.current(ModelPurpose.EMBEDDING,credentials.stamp)&&db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(friend)).use{it.moveToFirst()}){
                     val latest=repo.usableMemories(db,friend).associateBy{it.id}
+                    val existingLegacy=if(hasPendingLegacyRows(db,friend,spaceKey))allVectorIds(db,friend) else emptySet()
                     batch.zip(vectors).forEach{(m,v)->
                         val stamp=fingerprint(m)
-                        if(latest[m.id]?.let(::fingerprint)==stamp){
-                            MemoryVectorStore.put(db,friend,m.id,credentials.stamp,stamp,v)
+                        if(m.id !in existingLegacy&&latest[m.id]?.let(::fingerprint)==stamp){
+                            MemoryVectorStore.put(db,friend,m.id,spaceKey,stamp,v)
                             wrote=true
                         }
                     }
@@ -333,12 +531,13 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         if(query.isBlank())return emptyMap()
         return try{withTimeoutOrNull(3000){cancellableIndexRead {
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "not_configured"));return@cancellableIndexRead emptyMap()}
+            val spaceKey=embeddingSpaceKey(credentials.config)
             val queryContext=kotlinx.coroutines.currentCoroutineContext()
             val (expected,versions,hasValidCache)=repo.read{db->
                 queryContext.ensureActive()
                 val usable=repo.usableMemories(db,friend)
                 val expected=usable.associate{it.id to fingerprint(it)}
-                val saved=MemoryVectorStore.fingerprints(db,friend,credentials.stamp)
+                val saved=MemoryVectorStore.fingerprints(db,friend,spaceKey)
                 Triple(expected,usable.associate{it.id to it.version},saved.any{(id,fp)->expected[id]==fp})
             }
             if(expected.isEmpty()||!hasValidCache){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@cancellableIndexRead emptyMap()}
@@ -348,14 +547,14 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             if(!canEmbed()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "query_invalid"));return@cancellableIndexRead emptyMap()}
             // One query embedding, generated outside the read-only cache scan below.
             val text=query.take(8000)
-            val q=queryCache?.vector(credentials,text,2000,client)?:client.embed(credentials,listOf(text),2000).single();require(valid(q))
+            val q=try{queryCache?.vector(credentials,text,2000,client)?:client.embed(credentials,listOf(text),2000).single()}catch(e:EmbeddingHttpException){e.failure?.let{BackgroundModelAlerts.record(repo.store,ModelPurpose.EMBEDDING,credentials.config.id,it)};throw e};BackgroundModelAlerts.clearPurposeAndConfig(repo.store,ModelPurpose.EMBEDDING,credentials.config.id);require(valid(q))
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
             val scores=linkedMapOf<String,Double>()
             var after:String?=null
             while(true){
                 queryContext.ensureActive()
                 if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-                val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,credentials.stamp,after,expected,32)}
+                val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,spaceKey,after,expected,32)}
                 afterCachePage("score")
                 for((id,raw) in page.rows){
                     queryContext.ensureActive()
@@ -374,19 +573,20 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         if(query.isBlank())return emptyMap()
         return try{withTimeoutOrNull(totalTimeoutMs){cancellableIndexRead {
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:return@cancellableIndexRead emptyMap()
+            val spaceKey=embeddingSpaceKey(credentials.config)
             val queryContext=currentCoroutineContext()
             val (expected,versions,hasValidCache)=repo.read{db->
                 queryContext.ensureActive()
                 val usable=repo.usableMemories(db,friend)
                 val expected=usable.associate{it.id to fingerprint(it)}
-                val saved=MemoryVectorStore.fingerprints(db,friend,credentials.stamp)
+                val saved=MemoryVectorStore.fingerprints(db,friend,spaceKey)
                 Triple(expected,usable.associate{it.id to it.version},saved.any{(id,fp)->expected[id]==fp})
             }
             if(expected.isEmpty()||!hasValidCache)return@cancellableIndexRead emptyMap()
             queryContext.ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
             val text=query.take(8000)
-            val q=queryCache?.vector(credentials,text,embedTimeoutMs,client)?:client.embed(credentials,listOf(text),embedTimeoutMs).single();require(valid(q))
+            val q=try{queryCache?.vector(credentials,text,embedTimeoutMs,client)?:client.embed(credentials,listOf(text),embedTimeoutMs).single()}catch(e:EmbeddingHttpException){e.failure?.let{BackgroundModelAlerts.record(repo.store,ModelPurpose.EMBEDDING,credentials.config.id,it)};throw e};BackgroundModelAlerts.clearPurposeAndConfig(repo.store,ModelPurpose.EMBEDDING,credentials.config.id);require(valid(q))
             queryContext.ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
             val scores=linkedMapOf<String,Double>()
@@ -394,7 +594,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             while(true){
                 queryContext.ensureActive()
                 if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-                val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,credentials.stamp,after,expected,32)}
+                val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,spaceKey,after,expected,32)}
                 afterCachePage("search")
                 for((id,raw) in page.rows){
                     queryContext.ensureActive()
@@ -413,6 +613,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         if(limit<=0||target.friendId!=friend)return emptyList()
         return try{
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:return emptyList()
+            val spaceKey=embeddingSpaceKey(credentials.config)
             val context=currentCoroutineContext()
             context.ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return emptyList()
@@ -422,7 +623,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 val current=usable.firstOrNull{it.id==target.id}?:return@read emptyMap<String,StoredMemory>() to null
                 val expectedFingerprint=fingerprint(current)
                 if(current.version!=target.version||expectedFingerprint!=fingerprint(target))return@read emptyMap<String,StoredMemory>() to null
-                val raw=MemoryVectorStore.get(db,friend,credentials.stamp,target.id,expectedFingerprint)
+                val raw=MemoryVectorStore.get(db,friend,spaceKey,target.id,expectedFingerprint)
                 if(raw==null)return@read emptyMap<String,StoredMemory>() to null
                 usable.associateBy{it.id} to raw
             }
@@ -436,7 +637,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             while(true){
                 context.ensureActive()
                 if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return emptyList()
-                val page=repo.read{db->context.ensureActive();MemoryVectorStore.page(db,friend,credentials.stamp,after,expected,32)}
+                val page=repo.read{db->context.ensureActive();MemoryVectorStore.page(db,friend,spaceKey,after,expected,32)}
                 afterCachePage("similar")
                 for((id,raw) in page.rows){
                     context.ensureActive()
@@ -456,7 +657,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             hits.sortedWith(compareByDescending<SimilarMemoryHit>{it.score}.thenBy{it.memory.id}).take(limit)
         }catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.similar.fallback",e,mapOf("character" to friend));emptyList()}
     }
-    private fun modelLabel(config:ModelConfig)=config.name.ifBlank{config.modelId}
+    private fun modelLabel(config:ModelConfig)=config.modelId.ifBlank{config.name}
     private fun statusRows(db:SQLiteDatabase,friend:String,model:String):Map<String,Pair<String,Long>> =
         db.rawQuery("SELECT memory_id,fingerprint,LENGTH(vector) FROM memory_vectors WHERE friend_id=? AND model=?",arrayOf(friend,model)).use{c->
             buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1) to c.getLong(2))}
@@ -464,10 +665,10 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     /** Fast local counters; never decodes Base64 vectors. */
     suspend fun status(friend:String):VectorIndexStatus {
         val credential=access.credential(ModelPurpose.EMBEDDING)?:return VectorIndexStatus(configured=false)
-        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config)
         return repo.read{db->
             val usable=repo.usableMemories(db,friend)
-            val rows=statusRows(db,friend,credential.stamp)
+            val rows=statusRows(db,friend,spaceKey)
             var indexed=0;var oversized=0;var bytes=0L
             for(m in usable){
                 if(!limits.accepts(config,text(m))){oversized++;continue}
@@ -479,10 +680,10 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     }
     /** One short initial scan builds a bounded lightweight queue of indexable, missing memories. */
     internal suspend fun planBackfill(friend:String,credential:ModelCredential):BackfillPlan {
-        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config)
         return repo.read{db->
             val usable=repo.usableMemories(db,friend)
-            val rows=statusRows(db,friend,credential.stamp)
+            val rows=statusRows(db,friend,spaceKey)
             var indexed=0;var oversized=0;var bytes=0L
             val queue=mutableListOf<BackfillItem>()
             for(m in usable){
@@ -500,7 +701,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
      * Two consecutive failed batches stop gently with the saved count preserved.
      */
     internal suspend fun executeBackfill(friend:String,credential:ModelCredential,plan:BackfillPlan,onProgress:suspend (VectorIndexStatus,Int)->Unit):String? {
-        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config)
         var current=plan.status
         var addedThisRun=0;var failures=0;var lastTimeout=false
         var cursor=0;var pending=mutableListOf<BackfillItem>()
@@ -516,7 +717,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@withLock BackfillBatchOutcome(emptyList(),stopped=true)
                 val ids=pending.map{it.id}
-                val (usable,cached)=repo.read{db->repo.usableMemoriesByIds(db,friend,ids) to MemoryVectorStore.fingerprints(db,friend,credential.stamp,ids)}
+                val (usable,cached)=repo.read{db->repo.usableMemoriesByIds(db,friend,ids) to MemoryVectorStore.fingerprints(db,friend,spaceKey,ids)}
                 val valid=mutableListOf<Pair<BackfillItem,StoredMemory>>()
                 for(item in pending){
                     val m=usable[item.id]
@@ -529,18 +730,18 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 val inputs=texts.take(firstSize)
                 val remaining=valid.drop(firstSize).map{it.first}
                 try{
-                    val vectors=client.embed(credential,inputs,15000)
+                    val vectors=embedTracked(credential,inputs,15000)
                     require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
                     val (added,addedBytes)=repo.tx{db->
                         if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx 0 to 0L
                         val latest=repo.usableMemoriesByIds(db,friend,batch.map{it.first.id})
-                        val nowCached=MemoryVectorStore.fingerprints(db,friend,credential.stamp,batch.map{it.first.id})
+                        val nowCached=MemoryVectorStore.fingerprints(db,friend,spaceKey,batch.map{it.first.id})
                         var count=0;var totalBytes=0L
                         batch.zip(vectors).forEach{(pair,v)->
                             val (item,_)=pair
                             val latestMemory=latest[item.id]
                             if(latestMemory!=null&&latestMemory.version==item.version&&fingerprint(latestMemory)==item.fingerprint&&nowCached[item.id]!=item.fingerprint){
-                                MemoryVectorStore.put(db,friend,item.id,credential.stamp,item.fingerprint,v)
+                                MemoryVectorStore.put(db,friend,item.id,spaceKey,item.fingerprint,v)
                                 count++;totalBytes+=encodedVectorBytes(v.size)
                             }
                         }
@@ -578,12 +779,12 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     /** Lightweight cache check: usable indexable memories + fingerprint map, never decodes vectors or networks. */
     internal suspend fun starMapSignatureInfo(friend:String):StarMapSignatureInfo? {
         val credential=access.credential(ModelPurpose.EMBEDDING)?:return null
-        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config)
         return repo.read{db->
             val usable=repo.usableMemories(db,friend)
             val indexable=usable.filter{limits.accepts(config,text(it))}
             val expected=indexable.associate{it.id to fingerprint(it)}
-            val saved=MemoryVectorStore.fingerprints(db,friend,credential.stamp)
+            val saved=MemoryVectorStore.fingerprints(db,friend,spaceKey)
             val matched=indexable.filter{saved[it.id]==expected[it.id]}
             StarMapSignatureInfo(
                 credential.stamp,
@@ -601,12 +802,12 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
      */
     internal suspend fun buildStarMap(friend:String):StarMapLoadResult {
         val credential=access.credential(ModelPurpose.EMBEDDING)?:return StarMapLoadResult.NotConfigured
-        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config);val stamp=credential.stamp
+        val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config);val stamp=credential.stamp
         val (indexable,expected,signature)=repo.read{db->
             val usable=repo.usableMemories(db,friend)
             val indexable=usable.filter{limits.accepts(config,text(it))}
             val expected=indexable.associate{it.id to fingerprint(it)}
-            val saved=MemoryVectorStore.fingerprints(db,friend,stamp)
+            val saved=MemoryVectorStore.fingerprints(db,friend,spaceKey)
             val matched=indexable.filter{saved[it.id]==expected[it.id]}
             Triple(indexable,expected,starMapSignature(starMapSignatureRows(matched)))
         }
@@ -616,7 +817,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         while(true){
             currentCoroutineContext().ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,stamp))return StarMapLoadResult.Cancelled
-            val page=repo.read{db->MemoryVectorStore.page(db,friend,stamp,after,expected,32)}
+            val page=repo.read{db->MemoryVectorStore.page(db,friend,spaceKey,after,expected,32)}
             afterCachePage("starmap")
             for((id,raw) in page.rows){
                 currentCoroutineContext().ensureActive()
@@ -636,7 +837,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 if(!access.current(ModelPurpose.EMBEDDING,stamp))throw StarMapStale()
                 val rawByNode=repo.read{db->
                     pageNodes.associate{node->
-                        node.id to MemoryVectorStore.get(db,friend,stamp,node.id,expected[node.id]?:fingerprint(node.memory))
+                        node.id to MemoryVectorStore.get(db,friend,spaceKey,node.id,expected[node.id]?:fingerprint(node.memory))
                     }
                 }
                 if(!access.current(ModelPurpose.EMBEDDING,stamp))throw StarMapStale()

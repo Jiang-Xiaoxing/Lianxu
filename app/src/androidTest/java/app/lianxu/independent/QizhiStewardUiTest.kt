@@ -229,7 +229,7 @@ class QizhiStewardUiTest {
             requests.first().tools.map { toolNameOf(it) }.toSet(),
         )
         ui.onNodeWithTag("qizhi-settings-open").assertIsDisplayed()
-        ui.onNodeWithTag("qizhi-new-chat").assertDoesNotExist()
+        ui.onNodeWithTag("qizhi-new-chat").assertIsDisplayed()
         ui.onNodeWithTag("qizhi-trace-2").assertDoesNotExist()
         ui.onNodeWithTag("qizhi-receipt-2").assertIsDisplayed().assertTextContains("核对了 1 项记录", substring = true)
         ui.onNodeWithTag("qizhi-receipt-2").performClick()

@@ -152,13 +152,7 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                 RulePaper{
                     CountRow(CountField.Core,r,effectiveCoreGoal,!busy){failure="";editor=it}
                     RuleDivider()
-                    if (r.adaptiveContext) {
-                        Row(Modifier.fillMaxWidth().heightIn(min=52.dp).padding(horizontal=15.dp),
-                            verticalAlignment=Alignment.CenterVertically) {
-                            Text(CountField.Related.title, Modifier.weight(1f), color=colors.onSurface, fontSize=15.sp)
-                            Text("最多自动带入 15 条相关记忆", color=colors.onSurfaceVariant, fontSize=13.sp)
-                        }
-                    } else CountRow(CountField.Related,r,effectiveCoreGoal,!busy){failure="";editor=it}
+                    CountRow(CountField.Related,r,effectiveCoreGoal,!busy){failure="";editor=it}
                     RuleDivider()
                     CountRow(CountField.Review,r,effectiveCoreGoal,!busy){failure="";editor=it}
                 }
@@ -185,7 +179,7 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                         Text("所有角色共用这套规则，各自的记忆独立保存。修改立即生效，无需联网。",color=colors.onSurfaceVariant)
                         Text("总结只将原话移出近期上下文，聊天记录随时可看。",color=colors.onSurfaceVariant)
                         Text("固定轮数按你设定的轮数分批总结。容量不足时会提示，核心记忆会完整保留。",color=colors.onSurfaceVariant)
-                        Text("切换为「自适应容量」后，短消息能保留更多轮。自适应最多自动带入 15 条相关记忆；近期对话达到约 64 轮或活跃上限 80% 时，后台会自动整理回约 48 轮、60%，模型其余空间留给长文与查资料。",color=colors.onSurfaceVariant)
+                        Text("切换为「自适应容量」后，短消息能保留更多轮。相关记忆上限可自由调整（默认 15 条）；近期对话达到约 64 轮或活跃上限 80% 时，后台会自动整理回约 48 轮、60%，模型其余空间留给长文与查资料。",color=colors.onSurfaceVariant)
                         Text("心情与关系回顾按停聊时间和对话份量自动整理，也可以设为仅手动，在心情页点「现在整理」。",color=colors.onSurfaceVariant)
                         RuleButton("知道了",true,Modifier.testTag("rules-info-done")){close()}
                     } else if(field!=null && rules!=null) CountEditor(field,rules,effectiveCoreGoal,busy,failure,::save)

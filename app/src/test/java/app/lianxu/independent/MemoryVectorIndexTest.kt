@@ -66,4 +66,17 @@ class MemoryVectorIndexTest {
         assertFalse(fake.headers.containsKey("x-opencode-session"))
         assertFalse(fake.headers["User-Agent"] == ProviderRequestMetadata.USER_AGENT)
     }
+
+    @Test fun embeddingSpaceKeyNormalizesOriginPreservesCaseAndKeepsPlaintextV2Prefix() {
+        val a = ModelConfig("cfg-1", "名称一", "custom", "https://API.Example.INVALID/v1/Embed/", "Qwen3-Embedding-8B", 64000, 2048, embedding = true)
+        val b = ModelConfig("cfg-2", "名称二", "silicon-cn", "https://api.example.invalid/v1/Embed", " Qwen3-Embedding-8B ", 32000, 1024, embedding = true)
+        val differentPathCase = b.copy(baseUrl = "https://api.example.invalid/v1/embed")
+        val differentModelCase = b.copy(modelId = "qwen3-embedding-8b")
+
+        val keyA = embeddingSpaceKey(a)
+        assertTrue(keyA.startsWith("v2:"))
+        assertEquals(keyA, embeddingSpaceKey(b))
+        assertNotEquals(keyA, embeddingSpaceKey(differentPathCase))
+        assertNotEquals(keyA, embeddingSpaceKey(differentModelCase))
+    }
 }

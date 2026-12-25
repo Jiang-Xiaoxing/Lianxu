@@ -81,7 +81,7 @@ class V209MemoryPolishAndroidTest {
         val credential = requireNotNull(vm.modelAccess.credential(ModelPurpose.EMBEDDING))
         val index = MemoryVectorIndex(vm.processing, vm.modelAccess)
         vm.processing.tx { db ->
-            rows.forEach { memory -> MemoryVectorStore.put(db, role, memory.id, credential.stamp, index.fingerprint(memory), vectors.getValue(memory.id)) }
+            rows.forEach { memory -> MemoryVectorStore.put(db, role, memory.id, embeddingSpaceKey(credential.config), index.fingerprint(memory), vectors.getValue(memory.id)) }
         }
         vm.refreshProcessing()
     }

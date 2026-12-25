@@ -72,7 +72,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val DEMO_THOUGHT = "外面起风下雨了，提醒一下出门带伞，别着凉。"
+private const val DEMO_THOUGHT = "窗外风一下子大起来了，乌云压得很低，看样子待会儿这场雨会下挺急。记得他早上出门只穿了件薄外套，包里好像也没带折叠伞，要是淋湿着凉就不好了。先轻声提醒一下记得带伞，别念叨太长显得啰嗦，语气暖一点就好。"
 private const val DEMO_REPLY = "刚看窗外飘雨了，出门记得带把伞呀。"
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -182,7 +182,7 @@ private fun ThinkingDemoCard(mode: ThinkingDisplay) {
         phase = 0
         if (reduced || mode == ThinkingDisplay.HIDDEN) return@LaunchedEffect
         while (true) {
-            delay(if (mode == ThinkingDisplay.EXPAND) 2200 else 1700)
+            delay(if (mode == ThinkingDisplay.EXPAND) 2800 else 1700)
             phase = 1
             delay(2200)
             phase = 0
@@ -196,7 +196,7 @@ private fun ThinkingDemoCard(mode: ThinkingDisplay) {
         ).value
     } else 1f
     Column(
-        Modifier.fillMaxWidth().height(188.dp).clip(RoundedCornerShape(22.dp)).background(Chrome)
+        Modifier.fillMaxWidth().height(232.dp).clip(RoundedCornerShape(22.dp)).background(Chrome)
             .padding(horizontal = 16.dp, vertical = 14.dp).testTag("thinking-demo-card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

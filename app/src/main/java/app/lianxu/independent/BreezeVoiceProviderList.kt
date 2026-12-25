@@ -82,7 +82,7 @@ internal data class VoiceProviderSummary(
                 if (index < providers.lastIndex) HorizontalDivider(color = Line, thickness = .5.dp)
             }
         }
-        Text(if (connected) "用于角色发语音；去角色聊天设置里打开开关即可生效。" else "首次使用点「连接」，内附 BreezeBlue 官网与密钥获取指引。",
+        Text(if (connected) "用于角色发语音；去角色资料页的语音设置里打开开关即可生效。" else "首次使用点「连接」，内附 BreezeBlue 官网与密钥获取指引。",
             style = MaterialTheme.typography.bodySmall, color = Muted)
         Spacer(Modifier.height(UiSpace.small))
         SectionLabel("音色管理")

@@ -222,7 +222,10 @@ import kotlinx.coroutines.launch
                                             manualGuidance=account.directorGuidanceManual(role.id)
                                         }
                                     )
-                                    if(guidanceMode=="manual"){
+                                    if(guidanceMode!="manual"){
+                                        Text("每次发语音由 AI 在 1.0–3.0 间按情绪自动定档（默认约 2.0）；1.0 最贴近原音色，数值越高越按导演词放开演。",
+                                            style=MaterialTheme.typography.bodySmall,color=Muted)
+                                    } else {
                                         JournalGuidanceSlider(manualGuidance){ next ->
                                             manualGuidance=next
                                             account.setDirectorGuidanceManual(role.id,next)
@@ -233,6 +236,8 @@ import kotlinx.coroutines.launch
                                         }
                                         Text(String.format(Locale.US,"%.1f",manualGuidance)+" · "+guidanceLevelLabel(manualGuidance),
                                             Modifier.testTag("voice-director-guidance-readout"),style=MaterialTheme.typography.bodySmall,color=Muted)
+                                        Text("1.0 保留原音色最稳，越高戏感越强但略减原音色还原度，日常建议 1.8–2.2。",
+                                            style=MaterialTheme.typography.bodySmall,color=Muted)
                                     }
                                 }
                             }
