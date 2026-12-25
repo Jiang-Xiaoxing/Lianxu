@@ -217,6 +217,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         }
         val ids=setOfNotNull(target.source,target.id)
         ids.forEach{db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))}
+        target.source?.let{ChatToolJournal.scrubRetractedBySources(db,role,listOf(it))}
         target.source?.takeIf{it !in wholeSourceIds}?.let { id ->
             db.execSQL("""INSERT OR IGNORE INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
                 SELECT friend_id,source_user_id,source_version+1,batch_id FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?""",
@@ -372,6 +373,8 @@ class SourceChanges(private val repo:ProcessingRepository){
         }
         val removedKeys=listOf(OrderedChatReply.PREFIX+turn.id,ChatToolJournal.key(turn.id),ChatLedger.PARTIAL_REASONING_PREFIX+turn.id,ChatLedger.ERROR_PREFIX+turn.id,ChatLedger.ERROR_META_PREFIX+turn.id)
         removedKeys.chunked(400).forEach{part->db.delete("preferences","key IN (${part.joinToString(","){"?"}})",part.toTypedArray())}
+        ChatToolJournal.scrubRetractedBySources(db,role,fresh.batchUserMessageIds)
+        ChatToolJournal.scrubRetractedDetails(db,listOf(turn.id),role)
         (fresh.batchTurnIds+turn.id).distinct().forEach{id->db.delete("preferences","key=?",arrayOf(ReplyAccountingQueue.readsKey(id)))}
         fresh.candidates.forEach{repo.invalidateCandidate(db,role,it.id)}
         val choice=if(retractMemories)SourceMemoryChoice.INVALIDATE else SourceMemoryChoice.KEEP
@@ -416,7 +419,7 @@ class SourceChanges(private val repo:ProcessingRepository){
             wholeTurnIds.forEach{
                 db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(it))
             }
-            if(wholeTurnIds.isNotEmpty())ChatToolJournal.scrubRetractedDetails(db,wholeTurnIds)
+            if(wholeTurnIds.isNotEmpty())ChatToolJournal.scrubRetractedDetails(db,wholeTurnIds,role)
             wholeSourceIds.forEach{
                 db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))
             }
@@ -428,6 +431,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         for(entry in current.edits){
             if(applyBubbleEdit(db,role,entry,userSources[entry.snapshot.target.id],wholeTurnIds,wholeSourceIds)) removedSticker=true
         }
+        if(wholeSourceIds.isNotEmpty())ChatToolJournal.scrubRetractedBySources(db,role,wholeSourceIds)
         CompanionRepository.bump(db,role)
         CompanionRepository(repo.store).relationship(db,role)
         removedSticker
@@ -459,7 +463,8 @@ class SourceChanges(private val repo:ProcessingRepository){
             SELECT friend_id,source_user_id,source_version+1,batch_id FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?""",
             arrayOf<Any>(old.source.characterId,old.source.turnId,old.source.version))
         db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(old.requestId))
-        if(impact.retract)ChatToolJournal.scrubRetractedDetails(db,listOf(old.requestId))
+        if(impact.retract)ChatToolJournal.scrubRetractedDetails(db,listOf(old.requestId),old.source.characterId)
+        ChatToolJournal.scrubRetractedBySources(db,old.source.characterId,listOf(old.source.turnId))
         CompanionRepository.bump(db,old.source.characterId)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))
         impact.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}

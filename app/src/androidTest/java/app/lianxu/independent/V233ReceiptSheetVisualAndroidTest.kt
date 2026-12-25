@@ -246,4 +246,114 @@ class V233ReceiptSheetVisualAndroidTest {
         ui.onNodeWithTag("recall-toggle-1").assertIsDisplayed()
         shot("receipt-recall-dark")
     }
+
+    @Test fun crossTurnDeletingSourceTurnScrubsRetractedDetailAndRoleDeletionClearsIndex() {
+        val dbName = "v233-xturn-${System.nanoTime()}.db"
+        val vaultName = "v233-xturn-${System.nanoTime()}"
+        val store = Store(context, dbName)
+        val vault = ModelVault(context, vaultName, store)
+        val cfg = ModelConfig("c-x", "合成", "custom", "https://example.invalid/v1", "mock", 64000, 2048)
+        val role = "r-xturn"
+        val fact = "周三傍晚总在南街旧茶馆下棋"
+        val scrubbedActivities = mutableListOf<ChatToolActivity>()
+        try {
+            runBlocking {
+                store.addConfigured(Friend(role, "晚星", "温和"), RolePrompts(characterDefinition = "合成角色"))
+                vault.save(cfg, "synthetic-only")
+                val repo = ProcessingRepository(store)
+                repo.saveMemoryRules(MemoryRules(immediateWrite = true, proactiveRecall = false))
+                val ledger = ChatLedger(store)
+
+                // Turn A adds an ordinary memory referencing Turn A's userMessageId.
+                val turnA = ledger.begin(role, fact, cfg.id)
+                val refsA = repo.references(role, fact, turnA.userMessageId)
+                val reqA = TextChatRequest(listOf(WireMessage("system", "rules"), WireMessage("user", fact, sourceMessageId = turnA.userMessageId.toString())))
+                val toolsA = MemoryTools(repo, turnA, fact, refsA, allowWrite = true) { true }
+                var stepA = 0
+                val resA = toolsA.run(cfg, "synthetic-only", reqA, object : TextChatClient {
+                    override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult =
+                        if (stepA++ == 0) TextChatResult.Success("", listOf(
+                            ChatToolCall("add-a", "agent_memory_update", """{"op":"add","content":"$fact","quote":"$fact","category":"STATE_FACT","about":"USER"}"""),
+                        )) else TextChatResult.Success("记下啦。")
+                })
+                assertTrue(resA is TextChatResult.Success)
+                assertTrue(ledger.finishWithMemory(turnA.id, turnA.attempt, "记下啦。", onCompleted = { toolsA.commit(it) }))
+                assertEquals(1, repo.memories(role).count { it.valid && it.text == fact })
+
+                // Turn B retracts that memory via target_text.
+                val inputB = "把南街旧茶馆下棋那条删掉"
+                val turnB = ledger.begin(role, inputB, cfg.id)
+                val refsB = repo.references(role, inputB, turnB.userMessageId)
+                val reqB = TextChatRequest(listOf(
+                    WireMessage("system", "rules"),
+                    WireMessage("system", "核心记忆:\n现状与事实 · 用户：$fact", memoryIds = repo.memories(role).map { it.id }),
+                    WireMessage("user", inputB, sourceMessageId = turnB.userMessageId.toString()),
+                ))
+                val toolsB = MemoryTools(repo, turnB, inputB, refsB, allowWrite = true) { true }
+                var stepB = 0
+                val resB = toolsB.run(cfg, "synthetic-only", reqB, object : TextChatClient {
+                    override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult =
+                        if (stepB++ == 0) TextChatResult.Success("", listOf(
+                            ChatToolCall("ret-b", "agent_memory_update", """{"op":"retract","target_text":"$fact","quote":""}"""),
+                        )) else TextChatResult.Success("好，这条我不记着了。")
+                }, onToolActivity = { act -> repo.tx { db -> ChatToolJournal.put(db, turnB.id, act) } })
+                assertTrue(resB is TextChatResult.Success)
+                assertTrue(ledger.finishWithMemory(turnB.id, turnB.attempt, "好，这条我不记着了。", onCompleted = { toolsB.commit(it) }))
+                assertTrue(repo.memories(role).isEmpty())
+
+                val beforeRetract = repo.read { db -> ChatToolJournal.read(db, turnB.id) }.single { it.state == ChatToolActivity.RETRACTED }
+                assertEquals(fact, beforeRetract.detail)
+                val indexKey = ChatToolJournal.retractedSourceKey(role)
+                val indexBefore = store.preference(indexKey, "")
+                assertTrue("retracted source index must record Turn A userMessageId", indexBefore.contains(turnA.userMessageId.toString()))
+
+                // Backup must exclude the local source index and scrub RETRACTED detail.
+                val backup = BackupRepository(store, vault)
+                val exported = backup.export(role).use { e -> e.root.toString() }
+                assertFalse("backup must exclude retracted-receipt-sources index", exported.contains(ChatToolJournal.RETRACTED_SOURCE_PREFIX))
+                val turnBExport = backup.export(role).use { e ->
+                    e.root.getAsJsonArray("roles")[0].asJsonObject.getAsJsonObject("preferences")?.get(ChatToolJournal.key(turnB.id))?.asString.orEmpty()
+                }
+                assertFalse("backup receipt must not leak deleted memory body", turnBExport.contains(fact))
+                assertTrue("backup receipt must keep retracted state", turnBExport.contains(ChatToolActivity.RETRACTED))
+
+                // Delete Turn A: Turn B's RETRACTED detail and local index must be scrubbed atomically.
+                val srcChanges = SourceChanges(repo)
+                val assistantAId = requireNotNull(ledger.all().single { it.id == turnA.id }.assistantMessageId)
+                val delPlan = srcChanges.previewChatDeletion(role, setOf(turnA.userMessageId, assistantAId))
+                srcChanges.confirmChatDeletion(delPlan, deleteMemories = false)
+
+                val afterRows = repo.read { db -> ChatToolJournal.read(db, turnB.id) }
+                val afterRetract = afterRows.single { it.state == ChatToolActivity.RETRACTED }
+                assertEquals("deleting Turn A must scrub Turn B retracted detail", "", afterRetract.detail)
+                assertEquals("deleting Turn A must remove drained local index", "", store.preference(indexKey, ""))
+                scrubbedActivities.addAll(afterRows)
+
+                // Re-seed an index entry and verify deleteRole wipes it cleanly.
+                repo.tx { db ->
+                    ChatToolJournal.recordRetractedSources(db, role, turnB.id, turnB.attempt, mapOf("op-keep" to listOf(999L)))
+                }
+                assertTrue(store.preference(indexKey, "").isNotBlank())
+                backup.deleteRole(backup.previewRoleDeletion(role), true)
+                assertEquals("deleting role must wipe retracted-receipt-sources key", "", store.preference(indexKey, ""))
+            }
+
+            // UI check: scrubbed Turn B receipt still opens and shows "已删除记忆" + "这条不记了" without original text.
+            ui.setContent {
+                LianxuTheme {
+                    val receipt = rememberReplyReceipt(scrubbedActivities, null, emptyList())
+                    assertTrue(receipt.hasDetails)
+                    ReplyReceiptSheet(receipt, { emptyList() }, { null }, { MemoryPillDetails.Unavailable }) {}
+                }
+            }
+            ui.onNodeWithText("已删除记忆").assertIsDisplayed()
+            ui.onNodeWithText("这条不记了").assertIsDisplayed()
+            ui.onNodeWithText(fact, substring = true).assertDoesNotExist()
+        } finally {
+            runCatching { vault.list().forEach { vault.delete(it.id) } }
+            store.close()
+            context.deleteDatabase(dbName)
+            File(context.noBackupFilesDir, vaultName).deleteRecursively()
+        }
+    }
 }

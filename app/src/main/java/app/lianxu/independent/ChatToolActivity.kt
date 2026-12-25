@@ -100,7 +100,11 @@ internal fun placedReceipts(activities:List<ChatToolActivity>,attempt:Int?)=acti
 internal object ChatToolJournal {
     const val DELETED_MEMORY=":deleted-memory:"
     const val PREFIX="chat_tool_display:"
+    const val RETRACTED_SOURCE_PREFIX="retracted-receipt-sources:"
+    private const val MAX_RETRACTED_SOURCE_LINKS=500
     fun key(turn:String)=PREFIX+turn
+    fun retractedSourceKey(role:String)=RETRACTED_SOURCE_PREFIX+role
+    private data class RetractedSourceLink(val turn:String,val attempt:Int,val operation:String,val sources:List<Long>)
     /** One turn never shows more pills than this; a backup carrying more is not one of ours. */
     private const val MAX_BACKUP_ROWS=200
     private fun bounded(rows:List<ChatToolActivity>):List<ChatToolActivity>{
@@ -289,9 +293,9 @@ internal object ChatToolJournal {
         if(linked!=rows)save(db,turn,linked)
     }
     /** Scrub deleted-memory text snapshots from local receipts when their chat message or source is removed. */
-    fun scrubRetractedDetails(db:SQLiteDatabase,turnIds:Collection<String>){
-        for(turnId in turnIds.distinct()){
-            if(turnId.isBlank())continue
+    fun scrubRetractedDetails(db:SQLiteDatabase,turnIds:Collection<String>,role:String?=null){
+        val cleanedTurns=turnIds.filter{it.isNotBlank()}.distinct()
+        for(turnId in cleanedTurns){
             val rows=read(db,turnId)
             if(rows.isEmpty())continue
             val scrubbed=rows.map{row->
@@ -299,6 +303,58 @@ internal object ChatToolJournal {
             }
             if(scrubbed!=rows)save(db,turnId,scrubbed)
         }
+        if(!role.isNullOrBlank()&&cleanedTurns.isNotEmpty())dropRetractedSourceLinksForTurns(db,role,cleanedTurns)
+    }
+    private fun readRetractedSourceLinks(db:SQLiteDatabase,role:String):List<RetractedSourceLink> {
+        val raw=preferenceText(db,retractedSourceKey(role))?:return emptyList()
+        return runCatching{Gson().fromJson<List<RetractedSourceLink>>(raw,object:TypeToken<List<RetractedSourceLink>>(){}.type).orEmpty()}.getOrDefault(emptyList())
+    }
+    private fun saveRetractedSourceLinks(db:SQLiteDatabase,role:String,links:List<RetractedSourceLink>){
+        val k=retractedSourceKey(role)
+        if(links.isEmpty())db.delete("preferences","key=?",arrayOf(k))
+        else db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",k);put("value",Gson().toJson(links.takeLast(MAX_RETRACTED_SOURCE_LINKS)))},SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    /** Record local-only source-message -> retracted-receipt links so deleting an earlier source turn scrubs later turns. */
+    fun recordRetractedSources(db:SQLiteDatabase,role:String,turn:String,attempt:Int,sourcesByOperation:Map<String,List<Long>>){
+        val incoming=sourcesByOperation.mapNotNull{(op,src)->src.distinct().takeIf{it.isNotEmpty()}?.let{op to it}}
+        if(incoming.isEmpty())return
+        val merged=linkedMapOf<Triple<String,Int,String>,RetractedSourceLink>()
+        for(link in readRetractedSourceLinks(db,role))merged[Triple(link.turn,link.attempt,link.operation)]=link
+        for((op,src) in incoming){
+            val k=Triple(turn,attempt,op)
+            val prev=merged.remove(k)
+            merged[k]=RetractedSourceLink(turn,attempt,op,(prev?.sources.orEmpty()+src).distinct())
+        }
+        saveRetractedSourceLinks(db,role,merged.values.toList())
+    }
+    /** Scrub local retracted-memory text snapshots across all turns linked to any of [sourceIds]. */
+    fun scrubRetractedBySources(db:SQLiteDatabase,role:String,sourceIds:Collection<Long>){
+        val targets=sourceIds.toSet()
+        if(targets.isEmpty())return
+        val links=readRetractedSourceLinks(db,role)
+        if(links.isEmpty())return
+        val (hits,kept)=links.partition{entry->entry.sources.any{it in targets}}
+        if(hits.isEmpty())return
+        for((turnId,entries) in hits.groupBy{it.turn}){
+            val rows=read(db,turnId)
+            if(rows.isEmpty())continue
+            val updated=rows.map{row->
+                if(row.state==ChatToolActivity.RETRACTED&&row.detail.isNotBlank()&&
+                    entries.any{e->row.attempt==e.attempt&&(e.operation.isEmpty()||row.operation==e.operation)}
+                )row.copy(detail="") else row
+            }
+            if(updated!=rows)save(db,turnId,updated)
+        }
+        saveRetractedSourceLinks(db,role,kept)
+    }
+    /** Remove local retracted-source index entries belonging to [turnIds]. */
+    fun dropRetractedSourceLinksForTurns(db:SQLiteDatabase,role:String,turnIds:Collection<String>){
+        val dropped=turnIds.toSet()
+        if(dropped.isEmpty())return
+        val links=readRetractedSourceLinks(db,role)
+        if(links.isEmpty())return
+        val kept=links.filterNot{it.turn in dropped}
+        if(kept.size!=links.size)saveRetractedSourceLinks(db,role,kept)
     }
     fun start(call:ChatToolCall,attempt:Int,before:String,recallGroup:String?=null):ChatToolActivity {
         // Gson keeps this display mapping readable on the JVM; the Android org.json stub is not available in unit tests.
