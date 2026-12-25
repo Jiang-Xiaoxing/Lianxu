@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        226L->listOf(
+            "修复角色历史表情包与语音备注偶尔被误认成用户发送的问题，补齐角色本名主语并兼容三类协议。",
+            "栖枝对话新增实时流式思考与分气泡弹性弹入：同步全局思考显示设置，答完自动收起、多段气泡依次弹出且历史不重播。"
+        )
         225L->listOf(
             "回复底部记忆抽屉焕新：暖细横线页签带计数，想起的回忆改用无框连续竖向暖细线串珠。",
             "记忆变动页收束为统一暖纸卡，新增赭红「已删除记忆」标签与被删原文，苔绿「已更新旧记忆」更柔和。",
@@ -204,6 +208,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        226L->listOf(
+            "修复角色历史表情包与语音备注偶尔被认成用户发送的问题：发往模型前为角色历史表情包与语音备注补上角色本名主语，兼容 OpenAI、Anthropic 与 Responses 三类协议，不再误归属说话人。",
+            "栖枝对话升级实时流式思考与分气泡弹性弹入：同步全局「思考显示」设置，思考时实时展开、答完自动折回「思考内容 ›」；回复按自然节奏拆成多段独立气泡并沿用角色聊天同款弹性动画依次弹出，旧记录退出重进绝不重播。"
+        )
         225L->listOf(
             "回复底部记忆抽屉全新排版：顶部换用恋叙原生暖细横线页签并带精简计数，想起的回忆改用无框连续竖向暖细线与空心暖玉珠串起，长文紧贴轻字「展开全文 / 收起」折角，彻底告别杂乱碎框。",
             "记忆变动页收束为一张统一暖纸卡，并新增柔和赭红「已删除记忆」标签与被删原文展示，同轮已更新旧记忆同步换用柔和苔绿标签，删改了哪条一目了然。",

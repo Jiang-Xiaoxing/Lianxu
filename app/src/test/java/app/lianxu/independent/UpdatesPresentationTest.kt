@@ -4,6 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release226(){
+        val latest=InstalledBuild("app.lianxu.independent","2.3.4",226)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.3.4"))
+        assertEquals(226L,note.code)
+        assertEquals("2.3.4",note.version)
+        assertEquals("恋叙 2.3.4",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"角色本名主语" in it&&"OpenAI" in it&&"Anthropic" in it&&"Responses" in it})
+        assertTrue(note.changes.any{"实时流式思考" in it&&"思考内容 ›" in it&&"旧记录退出重进绝不重播" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
+        assertTrue(note.limits.any{"本机私有记录" in it&&"优先裁剪最旧思考" in it})
+        assertEquals(225L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.3.3",LocalReleaseNotes.forVersion(225)?.version)
+        assertEquals(225L,LocalReleaseNotes.forRelease("2.3.3")?.code)
+    }
+
     @Test fun release225(){
         val latest=InstalledBuild("app.lianxu.independent","2.3.3",225)
         val note=requireNotNull(UpdatesPresentation.current(latest))

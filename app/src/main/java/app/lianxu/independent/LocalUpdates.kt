@@ -7,6 +7,13 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(226,"2.3.4","恋叙 2.3.4",listOf(
+            "修复角色历史表情包与语音备注偶尔被认成用户发送的问题：发往模型前为角色历史表情包与语音备注补上角色本名主语，兼容 OpenAI、Anthropic 与 Responses 三类协议，不再误归属说话人。",
+            "栖枝对话升级实时流式思考与分气泡弹性弹入：同步全局「思考显示」设置，思考时实时展开、答完自动折回「思考内容 ›」；回复按自然节奏拆成多段独立气泡并沿用角色聊天同款弹性动画依次弹出，旧记录退出重进绝不重播。"
+        ),listOf(
+            "沿用既有 SQLite v28 结构，支持从 2.3.3 或更早正式版直接覆盖升级，无须卸载重装。",
+            "栖枝历史思考脱敏后仅保存在本机私有记录中，不进入整库备份，也不回喂模型上下文；超出容量时优先裁剪最旧思考以保住完整对话轮次。"
+        )),
         LocalReleaseNote(225,"2.3.3","恋叙 2.3.3",listOf(
             "回复底部记忆抽屉全新排版：顶部换用恋叙原生暖细横线页签并带精简计数，想起的回忆改用无框连续竖向暖细线与空心暖玉珠串起，长文紧贴轻字「展开全文 / 收起」折角，彻底告别杂乱碎框。",
             "记忆变动页收束为一张统一暖纸卡，并新增柔和赭红「已删除记忆」标签与被删原文展示，同轮已更新旧记忆同步换用柔和苔绿标签，删改了哪条一目了然。",
