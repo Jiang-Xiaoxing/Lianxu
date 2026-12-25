@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -429,11 +430,37 @@ internal fun QizhiChatList(
     onPreviewImage: (File) -> Unit = {},
     store: Store? = null,
     onOpenMemory: () -> Unit = {},
+    liveReasoning: String = "",
+    sessionGeneration: Int = 0,
+    requestGeneration: Int = 0,
+    claimBubbleEntrance: (Long, Int) -> Boolean = { _, _ -> false },
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.lastOrNull()?.key, busy, liveStage) {
-        val lastIndex = messages.lastIndex + if (busy) 1 else 0
-        if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
+    val lastUserKey = messages.lastOrNull { it is QizhiChatMessage.User }?.key
+    val nearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) true
+            else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= total - 2
+        }
+    }
+    var autoFollow by remember(sessionGeneration) { mutableStateOf(true) }
+    LaunchedEffect(nearBottom, listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) autoFollow = nearBottom
+    }
+    LaunchedEffect(lastUserKey) {
+        if (lastUserKey != null) {
+            autoFollow = true
+            val lastIndex = messages.lastIndex + if (busy) 1 else 0
+            if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
+        }
+    }
+    LaunchedEffect(messages.lastOrNull()?.key, busy, liveStage, liveReasoning.length / 40) {
+        if (autoFollow && !listState.isScrollInProgress) {
+            val lastIndex = messages.lastIndex + if (busy) 1 else 0
+            if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
+        }
     }
     LazyColumn(
         modifier.fillMaxSize().testTag("qizhi-chat-active"),
@@ -444,12 +471,29 @@ internal fun QizhiChatList(
         itemsIndexed(messages, key = { _, item -> item.key }) { _, message ->
             when (message) {
                 is QizhiChatMessage.User -> QizhiUserBubble(message, imagePreviews[message.key].orEmpty(), onPreviewImage, store)
-                is QizhiChatMessage.Assistant -> QizhiAssistantBubble(message, onAction, onEvidence, onOpenMemory)
+                is QizhiChatMessage.Assistant -> QizhiAssistantBubble(
+                    message = message,
+                    onAction = onAction,
+                    onEvidence = onEvidence,
+                    onOpenMemory = onOpenMemory,
+                    sessionGeneration = sessionGeneration,
+                    claimBubbleEntrance = claimBubbleEntrance,
+                )
             }
         }
         if (busy) {
             item(key = "qizhi-typing-indicator") {
-                QizhiTypingBubble(stageText = liveStage.label, reduced = reducedMotion)
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    if (liveReasoning.isNotBlank() && LocalThinkingDisplay.current != ThinkingDisplay.HIDDEN) {
+                        ChatReasoningPanel(
+                            owner = "qizhi-live-$sessionGeneration-$requestGeneration",
+                            text = liveReasoning,
+                            inProgress = true,
+                            modifier = Modifier.fillMaxWidth().padding(start = 42.dp),
+                        )
+                    }
+                    QizhiTypingBubble(stageText = liveStage.label, reduced = reducedMotion)
+                }
             }
         }
     }
@@ -603,29 +647,59 @@ private fun QizhiAssistantBubble(
     onAction: (QizhiAction) -> Unit,
     onEvidence: (QizhiChatMessage.Assistant) -> Unit,
     onOpenMemory: () -> Unit = {},
+    sessionGeneration: Int = 0,
+    claimBubbleEntrance: (Long, Int) -> Boolean = { _, _ -> false },
 ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
-        QizhiAvatar(34.dp)
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Box(
-                Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
-                    .background(Paper).testTag("qizhi-assistant-bubble-${message.key}").padding(horizontal = 13.dp, vertical = 10.dp),
-            ) { Text(message.text, style = MaterialTheme.typography.bodyMedium, color = Ink) }
-            if (message.memoryUpdated) {
-                QizhiMemoryReceiptChip(onOpenMemory)
+    val segments = remember(message.key, message.text) {
+        ChatBubbleSegments.split(message.text).ifEmpty { listOf(message.text) }
+    }
+    val visibleActions = remember(message.actions) { message.actions.filter { it in QizhiAction.CHAT_NAV_ACTIONS } }
+    val hasFooter = message.memoryUpdated || message.evidence.isNotEmpty() || visibleActions.isNotEmpty()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        if (message.reasoning.isNotBlank()) {
+            ChatReasoningPanel(
+                owner = "qizhi-msg-$sessionGeneration-${message.key}",
+                text = message.reasoning,
+                inProgress = false,
+                modifier = Modifier.fillMaxWidth().padding(start = 42.dp),
+            )
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            segments.forEachIndexed { index, segment ->
+                val entrance = bubbleEntrance(
+                    owner = "qizhi-$sessionGeneration-${message.key}",
+                    index = index,
+                ) { claimBubbleEntrance(message.key, index) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
+                    QizhiAvatar(34.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.widthIn(max = 300.dp)
+                            .then(entrance)
+                            .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
+                            .background(Paper)
+                            .testTag(if (index == 0) "qizhi-assistant-bubble-${message.key}" else "qizhi-assistant-bubble-${message.key}-$index")
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                    ) { Text(segment, style = MaterialTheme.typography.bodyMedium, color = Ink) }
+                }
             }
-            if (message.evidence.isNotEmpty()) {
-                QizhiReceiptChip(message) { onEvidence(message) }
-            }
-            val visibleActions = message.actions.filter { it in QizhiAction.CHAT_NAV_ACTIONS }
-            if (visibleActions.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    visibleActions.forEach { action ->
-                        QizhiActionChip(action) { onAction(action) }
+        }
+        if (hasFooter) {
+            Column(Modifier.fillMaxWidth().padding(start = 42.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (message.memoryUpdated) {
+                    QizhiMemoryReceiptChip(onOpenMemory)
+                }
+                if (message.evidence.isNotEmpty()) {
+                    QizhiReceiptChip(message) { onEvidence(message) }
+                }
+                if (visibleActions.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        visibleActions.forEach { action ->
+                            QizhiActionChip(action) { onAction(action) }
+                        }
                     }
                 }
             }

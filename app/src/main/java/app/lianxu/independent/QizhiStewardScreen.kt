@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -156,6 +157,7 @@ internal fun QizhiStewardScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
+    CompositionLocalProvider(LocalThinkingDisplay provides thinkingCurrent) {
     Box(Modifier.fillMaxSize().background(Chrome)) {
         Column(Modifier.fillMaxSize()) {
             QizhiTopBar(
@@ -201,6 +203,10 @@ internal fun QizhiStewardScreen(
                                 onPreviewImage = { file -> if (file.isFile) imagePreview = file },
                                 store = store,
                                 onOpenMemory = { vm.open("qizhi-memory") },
+                                liveReasoning = session.liveReasoning,
+                                sessionGeneration = session.sessionGeneration,
+                                requestGeneration = session.requestGeneration,
+                                claimBubbleEntrance = { key, idx -> session.claimAssistantBubbleEntrance(key, idx) },
                             )
                             if (liveVisible && liveSteps.isNotEmpty()) {
                                 QizhiLiveOverlay(
@@ -277,5 +283,6 @@ internal fun QizhiStewardScreen(
                 thinkingOpen = false
             }
         }
+    }
     }
 }

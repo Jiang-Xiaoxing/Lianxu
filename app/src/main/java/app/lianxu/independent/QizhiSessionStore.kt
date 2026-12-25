@@ -76,11 +76,13 @@ internal class QizhiSessionStore(
                                 if (action !in actions) actions += action
                             }
                         }
+                        val reasoning = limitChars(item.optString("reasoning", ""), MAX_REASONING_CHARS)
                         messages += QizhiChatMessage.Assistant(
                             key, text, actions = actions,
                             usedPrivateTurns = item.optBoolean("privateTurns", false),
                             memoryUpdated = item.optBoolean("memoryUpdated", false),
                             usedLongTermMemory = item.optBoolean("usedLongTermMemory", false),
+                            reasoning = reasoning,
                         )
                     }
                 }
@@ -138,11 +140,25 @@ internal class QizhiSessionStore(
                             privateTurns = message.usedPrivateTurns,
                             memoryUpdated = message.memoryUpdated,
                             usedLongTermMemory = message.usedLongTermMemory,
+                            reasoning = limitChars(QizhiRedaction.sanitize(message.reasoning).trim(), MAX_REASONING_CHARS),
                         )
                     }
                 }
                 .filterNot { it.role == "user" && it.text.isBlank() && it.imageCount == 0 && it.stickerHash.isEmpty() }
             var bytes = encode(currentGeneration, session, entries)
+            if (bytes.size > MAX_BYTES) {
+                // Evict oldest assistant reasoning fields first so completed dialogue turns survive.
+                val mutable = entries.toMutableList()
+                for (index in mutable.indices) {
+                    if (bytes.size <= MAX_BYTES) break
+                    val entry = mutable[index]
+                    if (entry.role == "assistant" && entry.reasoning.isNotEmpty()) {
+                        mutable[index] = entry.copy(reasoning = "")
+                        bytes = encode(currentGeneration, session, mutable)
+                    }
+                }
+                entries = mutable
+            }
             while (bytes.size > MAX_BYTES && entries.isNotEmpty()) {
                 // Drop oldest whole turns first so the surviving transcript stays paired.
                 entries = entries.drop(if (entries.size >= 2) 2 else 1)
@@ -166,6 +182,7 @@ internal class QizhiSessionStore(
         val stickerLabel: String = "",
         val memoryUpdated: Boolean = false,
         val usedLongTermMemory: Boolean = false,
+        val reasoning: String = "",
     )
 
     private fun encode(generation: String, session: QizhiStoredSession, entries: List<StoredEntry>): ByteArray {
@@ -185,6 +202,7 @@ internal class QizhiSessionStore(
                 if (entry.privateTurns) item.put("privateTurns", true)
                 if (entry.memoryUpdated) item.put("memoryUpdated", true)
                 if (entry.usedLongTermMemory) item.put("usedLongTermMemory", true)
+                if (entry.reasoning.isNotEmpty()) item.put("reasoning", entry.reasoning)
             } else {
                 if (entry.imageCount > 0) item.put("imageCount", entry.imageCount)
                 if (entry.stickerHash.isNotEmpty()) {
@@ -231,6 +249,7 @@ internal class QizhiSessionStore(
         const val SCHEMA_VERSION = 1
         const val MAX_MESSAGES = 40
         const val MAX_TEXT_CHARS = 4000
+        const val MAX_REASONING_CHARS = 2000
         const val MAX_BYTES = 65_536
 
         fun generationKeyFor(vaultNamespace: String): String = "model-vault-generation:$vaultNamespace"
