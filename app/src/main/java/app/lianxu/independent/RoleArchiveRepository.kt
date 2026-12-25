@@ -121,6 +121,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         TheaterRepository.clear(db,id)
         db.delete("message_stickers","friend_id=?",arrayOf(id))
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
+        MemoryVectorRamCache.invalidateFriend(id)
         db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,ReplyDelay.WAIT_PREFIX+id))
         val view=CompanionRepository(store).relationship(db,id,readOnly=true)
         val turns=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
