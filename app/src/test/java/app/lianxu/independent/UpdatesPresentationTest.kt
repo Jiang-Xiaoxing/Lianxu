@@ -4,6 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release227(){
+        val latest=InstalledBuild("app.lianxu.independent","2.3.5",227)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.3.5"))
+        assertEquals(227L,note.code)
+        assertEquals("2.3.5",note.version)
+        assertEquals("恋叙 2.3.5",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"瘦身内存缓存" in it&&"自动增量同步" in it&&"系统内存紧张" in it})
+        assertTrue(note.changes.any{"本地准备链路" in it&&"冗余提示词试拼" in it&&"并发执行" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
+        assertTrue(note.limits.any{"48 MiB" in it&&"软引用" in it&&"分页参与全部打分" in it})
+        assertEquals(226L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.3.4",LocalReleaseNotes.forVersion(226)?.version)
+        assertEquals(226L,LocalReleaseNotes.forRelease("2.3.4")?.code)
+    }
+
     @Test fun release226(){
         val latest=InstalledBuild("app.lianxu.independent","2.3.4",226)
         val note=requireNotNull(UpdatesPresentation.current(latest))

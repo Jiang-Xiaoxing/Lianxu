@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        227L->listOf(
+            "活跃角色记忆向量升级常驻轻量内存缓存（上限 48 MiB，软引用防 OOM），按指纹增量同步大幅缩短检索耗时。",
+            "优化发送前准备链路：保留全部安全与核心上限校验，去重查库与冗余试拼，并让向量联网与本地读取并发执行。"
+        )
         226L->listOf(
             "修复角色历史表情包与语音备注偶尔被误认成用户发送的问题，补齐角色本名主语并兼容三类协议。",
             "栖枝对话新增实时流式思考与分气泡弹性弹入：同步全局思考显示设置，答完自动收起、多段气泡依次弹出且历史不重播。"
@@ -208,6 +212,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        227L->listOf(
+            "当前活跃角色记忆向量升级瘦身内存缓存：聊天与记忆检索优先复用常驻内存的归一化轻量向量并按记忆指纹自动增量同步，大幅缩短上千条记忆下的本地检索耗时；切角色、删改记忆、全库恢复或系统内存紧张时自动更新释放。",
+            "优化发送消息前的本地准备链路：保留全部人设变动、最新聊天快照与核心记忆上限校验，移除重复查库与冗余提示词试拼，并让向量联网查询与本地上下文读取并发执行，显著加快发出消息的速度。"
+        )
         226L->listOf(
             "修复角色历史表情包与语音备注偶尔被认成用户发送的问题：发往模型前为角色历史表情包与语音备注补上角色本名主语，兼容 OpenAI、Anthropic 与 Responses 三类协议，不再误归属说话人。",
             "栖枝对话升级实时流式思考与分气泡弹性弹入：同步全局「思考显示」设置，思考时实时展开、答完自动折回「思考内容 ›」；回复按自然节奏拆成多段独立气泡并沿用角色聊天同款弹性动画依次弹出，旧记录退出重进绝不重播。"

@@ -854,6 +854,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         private var nextReasoningCheckpoint:Long?=null
         private lateinit var originalInput:String
         private lateinit var queryCache:QueryEmbeddingCache
+        private var scoresJob:Deferred<Map<String,Double>>?=null
         private lateinit var memoryScores:Map<String,Double>
         private lateinit var initialRules:MemoryRules
         private var stateBudget=0
@@ -884,9 +885,19 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         private var followMinutes=0
 
         suspend fun run() {
-            if(!setup()) return
-            loadContext()
-            val ready=preparePromptOrFail() ?: return
+            val ready=try{
+                coroutineScope {
+                    if(!setup(this)){
+                        scoresJob?.cancel()
+                        return@coroutineScope null
+                    }
+                    loadContext()
+                    preparePromptOrFail()
+                }
+            }finally{
+                scoresJob?.cancel()
+                scoresJob=null
+            } ?: return
             val result=callModel(ready)
             when(result){
                 is TextChatResult.Success->deliverSuccess(result)
@@ -901,7 +912,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             if(it.roleProfile!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         }
 
-        private suspend fun setup():Boolean {
+        private suspend fun setup(scope:CoroutineScope):Boolean {
         roleLock.lock(lease);st.locked=true
         ReplyGate.enter(friendId);st.gated=true
         currentCoroutineContext().ensureActive()
@@ -924,9 +935,12 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         imageRoute=ChatImageRoute(store,vault,client,current,credentials.config,st.epoch,batchFirst){lease.isActive()}
         st.sourceValid=::modelSourceValid
         st.current=::modelCurrent
-            originalInput=ledger.context(current.id).input
+            originalInput=ledger.inputText(current.id)
             queryCache=QueryEmbeddingCache()
-            memoryScores=vectors.scores(friendId,originalInput,queryCache)
+            memoryScores=emptyMap()
+            scoresJob=scope.async(Dispatchers.IO) {
+                vectors.scores(friendId,originalInput,queryCache){lease.isActive()&&modelSourceValid()}
+            }
             initialRules=processing.memoryRules().first
             stateBudget=((credentials.config.contextTokens-credentials.config.outputTokens)*(if(initialRules.adaptiveContext)0.35 else 1.0)).toInt().coerceAtLeast(0)
             historyCache=RoleReplayCache()
@@ -948,12 +962,19 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
 
         private suspend fun loadContext() {
-            companionState=replySnapshot()
             settled()
             processing.maintainCore(friendId)
             var ctx=ledger.context(current.id)
             var pr=RolePromptStore.decode(ctx.rawPrompts)
             var rl=processing.memoryRules().first
+            voiceAccount=BreezeVoiceAccount(store.applicationContext)
+            // A retry continues the same assistant message. A sticker already displayed
+            // belongs to that prefix and occupies this message's single attachment slot.
+            priorSticker = current.assistantMessageId?.let { store.message(it) }
+                ?.takeIf { !it.deleted && it.sticker != null }?.stickerPosition
+            stickerOffer=if (priorSticker == null) withContext(Dispatchers.IO){StickerCandidates.load(store)} else null
+            memoryScores=scoresJob?.await().orEmpty()
+            scoresJob=null
             var rf=processing.references(friendId,ctx.input,current.userMessageId,memoryScores)
             companionState=replySnapshot()
             context=ctx;prompts=pr;rules=rl;refs=rf
@@ -967,12 +988,6 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 flow.selectedChoice()?.let{append("回应方式：${it.action}")}
             },true))}.orEmpty()
         contactScheduling=companionState.policy=="enabled"
-        voiceAccount=BreezeVoiceAccount(store.applicationContext)
-        // A retry continues the same assistant message. A sticker already displayed
-        // belongs to that prefix and occupies this message's single attachment slot.
-        priorSticker = current.assistantMessageId?.let { store.message(it) }
-            ?.takeIf { !it.deleted && it.sticker != null }?.stickerPosition
-        stickerOffer=if (priorSticker == null) withContext(Dispatchers.IO){StickerCandidates.load(store)} else null
             followEnabled=contactScheduling && processing.read{ContactSchedule.setting(it,ContactSchedule.FOLLOW,1)!=0}
         }
 
@@ -1180,20 +1195,22 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             if(rules.adaptiveContext)processing.recordReferences(friendId,current.userMessageId,withBooks.selectedReferences.mapNotNull{it.memoryId.ifBlank{null}}.filter{it in refs.freshMemoryIds})
             return withBooks
     }
-    private suspend fun fitExperiences(){
+    private suspend fun fitExperiences(refreshAdaptive:Boolean=false){
             if(needsPlan)return
-            if(rules.adaptiveContext){companionState=replySnapshot();return}
+            if(rules.adaptiveContext){if(refreshAdaptive)companionState=replySnapshot();return}
             val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds)
             val empty=replySnapshot(0)
             val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-ConservativeTokens.tokens(empty.prompt)-8 else 0
             companionState=replySnapshot(available.coerceAtLeast(0))
         }
     private suspend fun preparePromptOrFail():PromptBuild.Ready? {
-        fitExperiences()
+        fitExperiences(refreshAdaptive=false)
         var built=buildPrompt()
         Diagnostics.event("prompt.assembled",mapOf("character" to friendId,"turn" to current.id,"recent_rounds" to context.recent.size,"reference_count" to refs.valid.size,"pending_count" to refs.pending.size,"result" to built.javaClass.simpleName))
-        val fixedOnly=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,refs.valid.filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
-        if(fixedOnly is PromptBuild.Blocked&&processing.coreBudget(friendId).overGoal){ledger.fail(current.id,current.attempt,ChatFailure.CORE_CAPACITY);changed();return null}
+        if(built is PromptBuild.Blocked){
+            val fixedOnly=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,refs.valid.filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
+            if(fixedOnly is PromptBuild.Blocked&&processing.coreBudget(friendId).overGoal){ledger.fail(current.id,current.attempt,ChatFailure.CORE_CAPACITY);changed();return null}
+        }
         // 本次等待共享一个 300 秒单调截止，避免等后台与再总结两层各等 300 秒叠成 600 秒。
         val waitDeadlineNs=System.nanoTime()+300_000L*1_000_000L
         while(built.waitsForSummary()&&context.recent.isNotEmpty()){
@@ -1203,7 +1220,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             ReplyGate.leave(friendId);st.gated=false
             suspend fun refresh(){
                 context=ledger.context(current.id);prompts=RolePromptStore.decode(context.rawPrompts);rules=processing.memoryRules().first
-                refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source,historyCache,learningOnly=true);fitExperiences();built=buildPrompt()
+                refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source,historyCache,learningOnly=true);fitExperiences(refreshAdaptive=true);built=buildPrompt()
             }
             // 与后台总结共享同一个 300 秒单调截止：等锁、重算、再总结都在同一预算内，超时直接按 SUMMARY_TIMEOUT 失败。
             val waitRemainingMs=((waitDeadlineNs-System.nanoTime())/1_000_000L).coerceAtLeast(0L)

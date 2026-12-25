@@ -532,6 +532,14 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val stamp=if(recentVoiceNotes.isEmpty())legacyStamp else sha(withQuotes+recentVoiceNotes.entries.sortedBy{it.key}.joinToString { (mid, note) -> "$mid:$note" })
         return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds)
     }
+    suspend fun inputText(id:String):String=withContext(Dispatchers.IO){
+        atomic{db->
+            db.rawQuery(
+                "SELECT m.body FROM chat_turns t JOIN messages m ON m.id=t.user_message_id WHERE t.id=?",
+                arrayOf(id),
+            ).use{c->check(c.moveToFirst());c.getString(0)}
+        }
+    }
     suspend fun context(id:String):Context=withContext(Dispatchers.IO){atomic{snapshot(it,id)}}
     internal fun completedWithOrphans(db:SQLiteDatabase,friendId:String,omittingSource:Long?=null):Pair<List<Message>,Set<Long>> {
         val orphanAssistantIds=hashSetOf<Long>()

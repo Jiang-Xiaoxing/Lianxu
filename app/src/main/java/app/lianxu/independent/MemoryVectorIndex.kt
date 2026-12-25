@@ -544,6 +544,102 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             }
         }}.also{if(it==null)Diagnostics.event("embedding.index.timeout",mapOf("character" to friend))}}catch(e:CancellationException){Diagnostics.event("embedding.index.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.index.fallback",e,mapOf("character" to friend))/* Rebuildable cache. Raw dialogue and memory transactions are unaffected. */}
     }
+    private suspend fun scoreWithRamCache(
+        friend:String,
+        spaceKey:String,
+        dbKey:String,
+        epoch:Long,
+        credential:ModelCredential,
+        matchedExpected:Map<String,String>,
+        unitQuery:FloatArray,
+        scanReason:String,
+    ):Pair<Map<String,Double>,Boolean>? {
+        val queryContext=currentCoroutineContext()
+        val scope=MemoryVectorRamCache.CacheScope(dbKey,friend,spaceKey,epoch)
+        val cached=MemoryVectorRamCache.get(scope)
+        val scores=linkedMapOf<String,Double>()
+        if(cached!=null){
+            val missingIds=ArrayList<String>()
+            val surviving=LinkedHashMap<String,MemoryVectorRamCache.CachedUnitVector>(matchedExpected.size)
+            var survivingBytes=0L
+            for((id,fp) in matchedExpected){
+                queryContext.ensureActive()
+                val entry=cached.entries[id]
+                if(entry!=null&&entry.fingerprint==fp){
+                    MemoryVectorRamCache.unitDot(unitQuery,entry.unit)?.let{scores[id]=it}
+                    val b=MemoryVectorRamCache.entryBytes(entry.unit.size)
+                    if(survivingBytes+b<=MemoryVectorRamCache.MAX_CACHE_BYTES){
+                        surviving[id]=entry
+                        survivingBytes+=b
+                    }
+                }else{
+                    missingIds+=id
+                }
+            }
+            if(missingIds.isNotEmpty()){
+                for(chunk in missingIds.chunked(200)){
+                    queryContext.ensureActive()
+                    if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return null
+                    val rows=repo.read{db->
+                        queryContext.ensureActive()
+                        MemoryVectorStore.rowsByIds(db,friend,spaceKey,chunk,matchedExpected)
+                    }
+                    for((id,raw) in rows){
+                        queryContext.ensureActive()
+                        val fp=matchedExpected[id]?:continue
+                        val vector=MemoryVectorStore.decodeVector(raw)?:continue
+                        val unit=MemoryVectorRamCache.normalizeToFloat(vector)?:continue
+                        MemoryVectorRamCache.unitDot(unitQuery,unit)?.let{scores[id]=it}
+                        val b=MemoryVectorRamCache.entryBytes(unit.size)
+                        if(survivingBytes+b<=MemoryVectorRamCache.MAX_CACHE_BYTES){
+                            surviving[id]=MemoryVectorRamCache.CachedUnitVector(fp,unit)
+                            survivingBytes+=b
+                        }
+                    }
+                }
+                if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return null
+                if(surviving.isNotEmpty()&&AppMutationGate.dataEpoch()==epoch){
+                    MemoryVectorRamCache.put(MemoryVectorRamCache.Snapshot(scope,surviving,survivingBytes))
+                }
+            }else if(cached.entries.size>matchedExpected.size){
+                if(surviving.isEmpty())MemoryVectorRamCache.invalidateFriend(friend)
+                else if(AppMutationGate.dataEpoch()==epoch){
+                    MemoryVectorRamCache.put(MemoryVectorRamCache.Snapshot(scope,surviving,survivingBytes))
+                }
+            }
+            return scores to true
+        }
+        val built=LinkedHashMap<String,MemoryVectorRamCache.CachedUnitVector>(matchedExpected.size)
+        var builtBytes=0L
+        var after:String?=null
+        while(true){
+            queryContext.ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return null
+            val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,spaceKey,after,matchedExpected,32)}
+            afterCachePage(scanReason)
+            for((id,raw) in page.rows){
+                queryContext.ensureActive()
+                val fp=matchedExpected[id]?:continue
+                val vector=MemoryVectorStore.decodeVector(raw)?:continue
+                val unit=MemoryVectorRamCache.normalizeToFloat(vector)?:continue
+                MemoryVectorRamCache.unitDot(unitQuery,unit)?.let{scores[id]=it}
+                val b=MemoryVectorRamCache.entryBytes(unit.size)
+                if(builtBytes+b<=MemoryVectorRamCache.MAX_CACHE_BYTES){
+                    built[id]=MemoryVectorRamCache.CachedUnitVector(fp,unit)
+                    builtBytes+=b
+                }
+            }
+            if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return null
+            after=page.nextAfter?:break
+        }
+        queryContext.ensureActive()
+        if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return null
+        if(built.isNotEmpty()&&AppMutationGate.dataEpoch()==epoch){
+            MemoryVectorRamCache.put(MemoryVectorRamCache.Snapshot(scope,built,builtBytes))
+        }
+        return scores to false
+    }
+
     /** Foreground: cached documents only; one query embedding at most; no fallback provider. */
     suspend fun scores(friend:String,query:String,queryCache:QueryEmbeddingCache?=null,canEmbed:suspend()->Boolean={true}):Map<String,Double> {
         if(query.isBlank())return emptyMap()
@@ -552,14 +648,17 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             val spaceKey=embeddingSpaceKey(credentials.config)
             ensureExactClaimed(friend,credentials,spaceKey,notify=true)
             val queryContext=kotlinx.coroutines.currentCoroutineContext()
-            val (expected,versions,hasValidCache)=repo.read{db->
+            val epoch=AppMutationGate.dataEpoch()
+            val (dbKey,matchedExpected,versions)=repo.read{db->
                 queryContext.ensureActive()
                 val usable=repo.usableMemories(db,friend)
                 val expected=usable.associate{it.id to fingerprint(it)}
                 val saved=MemoryVectorStore.fingerprints(db,friend,spaceKey)
-                Triple(expected,usable.associate{it.id to it.version},saved.any{(id,fp)->expected[id]==fp})
+                val matched=expected.filter{(id,fp)->saved[id]==fp}
+                val key=db.path.orEmpty().ifBlank{repo.store.databaseFileName}
+                Triple(key,matched,usable.associate{it.id to it.version})
             }
-            if(expected.isEmpty()||!hasValidCache){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@cancellableIndexRead emptyMap()}
+            if(matchedExpected.isEmpty()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@cancellableIndexRead emptyMap()}
             queryContext.ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
             // Re-check the query's source snapshot immediately before any query embedding can leave the device.
@@ -568,23 +667,9 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             val text=query.take(8000)
             val q=try{queryCache?.vector(credentials,text,2000,client)?:client.embed(credentials,listOf(text),2000).single()}catch(e:EmbeddingHttpException){e.failure?.let{BackgroundModelAlerts.record(repo.store,ModelPurpose.EMBEDDING,credentials.config.id,it)};throw e};BackgroundModelAlerts.clearPurposeAndConfig(repo.store,ModelPurpose.EMBEDDING,credentials.config.id);require(valid(q))
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-            val scores=linkedMapOf<String,Double>()
-            var after:String?=null
-            while(true){
-                queryContext.ensureActive()
-                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-                val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,spaceKey,after,expected,32)}
-                afterCachePage("score")
-                for((id,raw) in page.rows){
-                    queryContext.ensureActive()
-                    val vector=MemoryVectorStore.decodeVector(raw)?:continue
-                    val score=safeScore(q,vector)?:continue
-                    scores[id]=score
-                }
-                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-                after=page.nextAfter?:break
-            }
-            scores.mapNotNull{(id,score)->versions[id]?.let{"$id@$it" to score}}.toMap().also{Diagnostics.event("embedding.query.scored",mapOf("character" to friend,"score_count" to it.size))}
+            val unitQ=MemoryVectorRamCache.normalizeToFloat(q)?:return@cancellableIndexRead emptyMap()
+            val (scores,hitCache)=scoreWithRamCache(friend,spaceKey,dbKey,epoch,credentials,matchedExpected,unitQ,"score")?:return@cancellableIndexRead emptyMap()
+            scores.mapNotNull{(id,score)->versions[id]?.let{"$id@$it" to score}}.toMap().also{Diagnostics.event("embedding.query.scored",mapOf("character" to friend,"score_count" to it.size,"ram_cache_hit" to hitCache))}
         }}.also{if(it==null)Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "timeout"))}?:emptyMap()}catch(e:CancellationException){Diagnostics.event("embedding.query.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.query.fallback",e,mapOf("character" to friend));emptyMap()}
     }
     /** Short-lock foreground semantic search for the memory page; at most one query embedding. */
@@ -595,36 +680,25 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             val spaceKey=embeddingSpaceKey(credentials.config)
             ensureExactClaimed(friend,credentials,spaceKey,notify=true)
             val queryContext=currentCoroutineContext()
-            val (expected,versions,hasValidCache)=repo.read{db->
+            val epoch=AppMutationGate.dataEpoch()
+            val (dbKey,matchedExpected,versions)=repo.read{db->
                 queryContext.ensureActive()
                 val usable=repo.usableMemories(db,friend)
                 val expected=usable.associate{it.id to fingerprint(it)}
                 val saved=MemoryVectorStore.fingerprints(db,friend,spaceKey)
-                Triple(expected,usable.associate{it.id to it.version},saved.any{(id,fp)->expected[id]==fp})
+                val matched=expected.filter{(id,fp)->saved[id]==fp}
+                val key=db.path.orEmpty().ifBlank{repo.store.databaseFileName}
+                Triple(key,matched,usable.associate{it.id to it.version})
             }
-            if(expected.isEmpty()||!hasValidCache)return@cancellableIndexRead emptyMap()
+            if(matchedExpected.isEmpty())return@cancellableIndexRead emptyMap()
             queryContext.ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
             val text=query.take(8000)
             val q=try{queryCache?.vector(credentials,text,embedTimeoutMs,client)?:client.embed(credentials,listOf(text),embedTimeoutMs).single()}catch(e:EmbeddingHttpException){e.failure?.let{BackgroundModelAlerts.record(repo.store,ModelPurpose.EMBEDDING,credentials.config.id,it)};throw e};BackgroundModelAlerts.clearPurposeAndConfig(repo.store,ModelPurpose.EMBEDDING,credentials.config.id);require(valid(q))
             queryContext.ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-            val scores=linkedMapOf<String,Double>()
-            var after:String?=null
-            while(true){
-                queryContext.ensureActive()
-                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-                val page=repo.read{db->queryContext.ensureActive();MemoryVectorStore.page(db,friend,spaceKey,after,expected,32)}
-                afterCachePage("search")
-                for((id,raw) in page.rows){
-                    queryContext.ensureActive()
-                    val vector=MemoryVectorStore.decodeVector(raw)?:continue
-                    val score=safeScore(q,vector)?:continue
-                    scores[id]=score
-                }
-                if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
-                after=page.nextAfter?:break
-            }
+            val unitQ=MemoryVectorRamCache.normalizeToFloat(q)?:return@cancellableIndexRead emptyMap()
+            val (scores,_)=scoreWithRamCache(friend,spaceKey,dbKey,epoch,credentials,matchedExpected,unitQ,"search")?:return@cancellableIndexRead emptyMap()
             scores.mapNotNull{(id,score)->versions[id]?.let{"$id@$it" to score}}.toMap()
         }}?:emptyMap()}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("embedding.search.fallback",e,mapOf("character" to friend));emptyMap()}
     }

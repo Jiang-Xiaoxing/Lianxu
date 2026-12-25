@@ -66,6 +66,7 @@ internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemor
     detach(id)
     db.delete("memory_recall_state","friend_id=? AND memory_id=?",arrayOf(friend,id))
     db.delete("memory_vectors","friend_id=? AND memory_id=?",arrayOf(friend,id))
+    MemoryVectorRamCache.invalidateEntry(friend,id)
     val kept=deletionEdges(MemoryAssociations(this).raw(db,friend),id)
     db.update("preferences",ContentValues().apply{put("value",kept)},"key=?",arrayOf(MemoryAssociations.key(friend)))
     val pending=candidates(db,friend).filter{it.targetId==id||it.proposed.id==id}

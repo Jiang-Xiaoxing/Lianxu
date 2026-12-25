@@ -65,6 +65,39 @@ internal object MemoryVectorStore {
         return VectorPage(rows,if(count>=limit)last else null)
     }
 
+    /** Chunked lookup by IDs (200 per batch, well under SQLite's 999 bind limit) filtered by expected fingerprints. */
+    fun rowsByIds(
+        db:SQLiteDatabase,
+        role:String,
+        model:String,
+        ids:Collection<String>,
+        expected:Map<String,String>,
+    ):List<Pair<String,String>> {
+        val wanted=ids.distinct().filter{it in expected}
+        if(wanted.isEmpty())return emptyList()
+        val out=ArrayList<Pair<String,String>>(wanted.size)
+        for(chunk in wanted.chunked(200)){
+            val placeholders=chunk.joinToString(","){"?"}
+            val args=Array(chunk.size+2){idx->
+                when(idx){
+                    0->role
+                    1->model
+                    else->chunk[idx-2]
+                }
+            }
+            db.rawQuery(
+                "SELECT memory_id,fingerprint,vector FROM memory_vectors WHERE friend_id=? AND model=? AND memory_id IN ($placeholders)",
+                args,
+            ).use{c->
+                while(c.moveToNext()){
+                    val id=c.getString(0)
+                    if(expected[id]==c.getString(1))out+=id to c.getString(2)
+                }
+            }
+        }
+        return out
+    }
+
     fun decodeVector(raw:String):DoubleArray? {
         val bytes=runCatching{Base64.getDecoder().decode(raw)}.getOrNull()?:return null
         if(bytes.isEmpty()||bytes.size%8!=0)return null

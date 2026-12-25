@@ -396,6 +396,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             else replaced.forEach(OnDemandBrowser::closeRole)
             finishRestoreStep { Stickers.collect(store) }
             if (plan.mode=="REPLACE" && pack.all) finishRestoreStep {
+                MemoryVectorRamCache.clear()
                 QizhiSessionStore.clearForNamespace(store.applicationContext, store.databaseFileName, vault.statusNamespace)
                 QizhiMemoryStore.clearForNamespace(store.applicationContext, store.databaseFileName, vault.statusNamespace)
             }
@@ -448,6 +449,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         WorldBookStore.deleteLinksInTx(db,id)
         TheaterRepository.clear(db,id)
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
+        MemoryVectorRamCache.invalidateFriend(id)
         db.delete("preferences","key IN (?,?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id,ReplyDelay.WAIT_PREFIX+id))
         db.delete("preferences","key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
             arrayOf(ContactFailures.ERROR_PREFIX,id))
@@ -465,6 +467,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun clearAll(db:SQLiteDatabase){
         TheaterRepository.clear(db)
         ImageDisk.clearReadCache()
+        MemoryVectorRamCache.clear()
         // Foreign key order also removes in-flight rows; none are imported or restarted.
         (companionTables.reversed()+listOf("memory_vectors","image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends")).forEach{db.delete(it,null,null)}
         db.delete("preferences","key<>?",arrayOf(ToolRegistry.PREF))
