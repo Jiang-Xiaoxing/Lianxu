@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release229(){
+        val latest=InstalledBuild("app.lianxu.independent","2.3.7",229)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.3.7"))
+        assertEquals(229L,note.code)
+        assertEquals("2.3.7",note.version)
+        assertEquals("恋叙 2.3.7",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(5,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(5,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(5,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"50/50 暖细横线风格切换卡" in it&&"划线实时对比" in it})
+        assertTrue(note.changes.any{"默认日常表达提示词" in it&&"真实关系" in it&&"平时闲聊利落简短" in it})
+        assertTrue(note.changes.any{"思考强度" in it&&"回复方式" in it&&"闪影" in it})
+        assertTrue(note.changes.any{"分层回查引导" in it&&"停用词表" in it})
+        assertTrue(note.changes.any{"真 3D 四元数星球" in it&&"直达传送胶囊" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
+        assertTrue(note.limits.any{"角色编辑页" in it&&"保留原卡提示词" in it})
+        assertEquals(228L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.3.6",LocalReleaseNotes.forVersion(228)?.version)
+        assertEquals(228L,LocalReleaseNotes.forRelease("2.3.6")?.code)
+    }
+
     @Test fun release228(){
         val latest=InstalledBuild("app.lianxu.independent","2.3.6",228)
         val note=requireNotNull(UpdatesPresentation.current(latest))
