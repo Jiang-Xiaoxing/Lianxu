@@ -77,6 +77,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -423,7 +424,15 @@ private fun DrawScope.drawSpiralGalaxy(
 private data class StarMapFlight(
     val fromPage: Int,
     val toPage: Int,
-    val targetStarId: String?
+    val targetStarId: String?,
+    val fromSelectedId: String?,
+    val dirX: Float,
+    val dirY: Float,
+    val fromOrient: StarQuat,
+    val toOrient: StarQuat,
+    val startSkyOrient: StarQuat,
+    val travelDist: Float,
+    val arrivingSpiral: List<SpiralDot>,
 )
 
 @Composable internal fun MemoryStarMapScreen(
@@ -449,9 +458,37 @@ private data class StarMapFlight(
     val selectionProgress = remember { Animatable(1f) }
     var activeFlight by remember { mutableStateOf<StarMapFlight?>(null) }
     var flightJob by remember { mutableStateOf<Job?>(null) }
-    val flightProgress = remember { Animatable(1f) }
+    val flightProgress = remember { Animatable(0f) }
+    var stageSize by remember { mutableStateOf(IntSize.Zero) }
+    var orient by remember(motion) { mutableStateOf(if (motion) INITIAL_STAR_ORIENT else IDENTITY_STAR_QUAT) }
+    var skyOrient by remember { mutableStateOf(IDENTITY_STAR_QUAT) }
+    var angVelX by remember { mutableFloatStateOf(0f) }
+    var angVelY by remember(motion) { mutableFloatStateOf(if (motion) STAR_IDLE_DRIFT_RAD else 0f) }
+    var dragging by remember { mutableStateOf(false) }
     var enteredRole by remember(friend.id) { mutableStateOf<String?>(null) }
     val entranceProgress = remember(friend.id) { Animatable(if (motion) 0f else 1f) }
+
+    LaunchedEffect(motion) {
+        if (!motion) return@LaunchedEffect
+        var prevNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val dt = if (prevNanos == 0L) 1f else ((now - prevNanos) / 16_666_667f).coerceIn(0.25f, 2.5f)
+                prevNanos = now
+                if (!dragging && activeFlight == null) {
+                    orient = applyTrackballDelta(orient, angVelY * dt, angVelX * dt)
+                    skyOrient = applyTrackballDelta(
+                        skyOrient,
+                        angVelY * dt * STAR_SKY_PARALLAX,
+                        angVelX * dt * STAR_SKY_PARALLAX,
+                    )
+                    val decay = 0.95f.pow(dt)
+                    angVelY = angVelY * decay + STAR_IDLE_DRIFT_RAD * (1f - decay)
+                    angVelX *= decay
+                }
+            }
+        }
+    }
 
     LaunchedEffect(selectedId, motion) {
         if (selectedId != null && motion) {
@@ -489,11 +526,11 @@ private data class StarMapFlight(
             flightJob?.cancel()
             flightJob = null
             activeFlight = null
-            flightProgress.snapTo(1f)
+            flightProgress.snapTo(0f)
         }
     }
 
-    fun travelToPage(targetPage: Int, targetStarId: String? = null) {
+    fun travelToPage(targetPage: Int, targetStarId: String? = null, fromPos: Offset? = null) {
         if (pages.isEmpty()) return
         val clamped = targetPage.coerceIn(0, pages.lastIndex)
         if (clamped == safePageIndex) {
@@ -513,12 +550,46 @@ private data class StarMapFlight(
             return
         }
         if (activeFlight != null) return
-        val flight = StarMapFlight(safePageIndex, clamped, targetStarId)
+        val w = stageSize.width.toFloat().coerceAtLeast(380f)
+        val h = stageSize.height.toFloat().coerceAtLeast(480f)
+        val cx = w * 0.5f
+        val cy = h * 0.49f
+        val (dirX, dirY) = if (fromPos != null) {
+            val vx = fromPos.x - cx
+            val vy = fromPos.y - cy
+            val mag = hypot(vx, vy)
+            if (mag < 12f) 1f to 0f else (vx / mag) to (vy / mag)
+        } else if (clamped > safePageIndex) {
+            1f to 0f
+        } else {
+            -1f to 0f
+        }
+        val travelDist = maxOf(w * 1.18f, 420f)
+        val flight = StarMapFlight(
+            fromPage = safePageIndex,
+            toPage = clamped,
+            targetStarId = targetStarId,
+            fromSelectedId = selectedId,
+            dirX = dirX,
+            dirY = dirY,
+            fromOrient = orient,
+            toOrient = ARRIVE_STAR_ORIENT,
+            startSkyOrient = skyOrient,
+            travelDist = travelDist,
+            arrivingSpiral = makeSpiralDots(clamped * 101 + 37, 18),
+        )
         activeFlight = flight
+        angVelX = 0f
+        angVelY = 0f
         flightJob = scope.launch {
             try {
                 flightProgress.snapTo(0f)
-                flightProgress.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
+                // Strictly LinearEasing: S-curve easing comes solely from easeInOutQuart/speedInOutQuart.
+                flightProgress.animateTo(1f, tween(960, easing = LinearEasing))
+                skyOrient = flightSkyOrientation(flight.startSkyOrient, flight.dirX, flight.dirY, 1f)
+                orient = flight.toOrient
+                angVelY = STAR_IDLE_DRIFT_RAD
+                angVelX = 0f
                 if (flight.targetStarId != null) {
                     onLocatePage(flight.toPage)
                     onSelectedIdChange(flight.targetStarId)
@@ -529,7 +600,7 @@ private data class StarMapFlight(
                 if (activeFlight === flight) {
                     activeFlight = null
                     flightJob = null
-                    flightProgress.snapTo(1f)
+                    flightProgress.snapTo(0f)
                 }
             }
         }
@@ -624,14 +695,30 @@ private data class StarMapFlight(
                             memoryById = memoryById,
                             selectedId = if (flying) null else selectedId,
                             selectedStar = if (flying) null else selectedStar,
+                            orient = orient,
+                            skyOrient = skyOrient,
                             flight = activeFlight,
                             flightProgress = flightProgress.value,
                             entranceProgress = entranceProgress.value,
                             motion = motion,
                             ambientPhase = ambientPhase,
                             selectionProgress = selectionProgress.value,
+                            onSizeChanged = { stageSize = it },
+                            onDragStateChange = { dragging = it },
+                            onRotateDelta = { dxRad, dyRad, setVelocity ->
+                                orient = applyTrackballDelta(orient, dxRad, dyRad)
+                                skyOrient = applyTrackballDelta(skyOrient, dxRad * STAR_SKY_PARALLAX, dyRad * STAR_SKY_PARALLAX)
+                                if (setVelocity) {
+                                    angVelY = dxRad * 0.85f
+                                    angVelX = dyRad * 0.85f
+                                }
+                            },
+                            onStopVelocity = {
+                                angVelX = 0f
+                                angVelY = 0f
+                            },
                             onSelectedIdChange = onSelectedIdChange,
-                            onFlyToPage = { target, star -> travelToPage(target, star) }
+                            onFlyToPage = { target, star, fromPos -> travelToPage(target, star, fromPos) }
                         )
                         activeFlight?.let { fl ->
                             val destTitle = activeBook.pages.getOrNull(fl.toPage)?.title.orEmpty()
@@ -665,10 +752,8 @@ private data class StarMapFlight(
                             StarMapFloatingInscription(
                                 memory = selectedMemory,
                                 neighborCount = selectedStar.neighborIds.size,
-                                bridge = selectedStar.bridge,
                                 onClose = { onSelectedIdChange(null) },
-                                onOpenDetail = { onOpenDetail(selectedMemory) },
-                                onFollowBridge = { br -> travelToPage(br.targetPageIndex, br.targetMemoryId) }
+                                onOpenDetail = { onOpenDetail(selectedMemory) }
                             )
                         }
                         StarMapBorderlessPager(
@@ -893,54 +978,6 @@ private data class StarMapFlight(
     }
 }
 
-private data class Vec3(val x: Float, val y: Float, val z: Float)
-
-private data class CameraBasis(
-    val cx: Float, val cy: Float, val cz: Float,
-    val fx: Float, val fy: Float, val fz: Float,
-    val rx: Float, val ry: Float, val rz: Float,
-    val ux: Float, val uy: Float, val uz: Float
-)
-
-private data class Projected3D(val x: Float, val y: Float, val scale: Float, val zCam: Float)
-
-private fun buildCameraBasis(cx: Float, cy: Float, cz: Float, lx: Float, ly: Float, lz: Float): CameraBasis {
-    var fx = lx - cx
-    var fy = ly - cy
-    var fz = lz - cz
-    val fl = sqrt(fx * fx + fy * fy + fz * fz).coerceAtLeast(1e-4f)
-    fx /= fl; fy /= fl; fz /= fl
-    var rx = fz
-    var rz = -fx
-    val rl = sqrt(rx * rx + rz * rz).coerceAtLeast(1e-4f)
-    rx /= rl; rz /= rl
-    val ux = -(-rz * fy)
-    val uy = -(rz * fx - rx * fz)
-    val uz = -(rx * fy)
-    return CameraBasis(cx, cy, cz, fx, fy, fz, rx, 0f, rz, ux, uy, uz)
-}
-
-private fun project3D(
-    wx: Float, wy: Float, wz: Float,
-    basis: CameraBasis,
-    centerX: Float, centerY: Float, fov: Float
-): Projected3D? {
-    val dx = wx - basis.cx
-    val dy = wy - basis.cy
-    val dz = wz - basis.cz
-    val zCam = dx * basis.fx + dy * basis.fy + dz * basis.fz
-    if (zCam < 22f) return null
-    val xCam = dx * basis.rx + dy * basis.ry + dz * basis.rz
-    val yCam = dx * basis.ux + dy * basis.uy + dz * basis.uz
-    val s = fov / zCam
-    return Projected3D(centerX + xCam * s, centerY + yCam * s, s, zCam)
-}
-
-private fun easeInOutQuart(t: Float): Float {
-    val c = t.coerceIn(0f, 1f)
-    return if (c < .5f) 8f * c * c * c * c else 1f - (-2f * c + 2f).pow(4) / 2f
-}
-
 private fun quadPoint(start: Offset, control: Offset, end: Offset, t: Float): Offset {
     val u = 1f - t
     return Offset(
@@ -949,235 +986,179 @@ private fun quadPoint(start: Offset, control: Offset, end: Offset, t: Float): Of
     )
 }
 
-private data class HorizonBeacon(
-    val pageIndex: Int,
-    val title: String,
-    val offset: Offset,
-    val spiralRadiusPx: Float,
-    val bridgedStarId: String?,
-    val isLeft: Boolean
-)
-
 @Composable private fun StarMap3DCanvasArea(
     pages: List<StarMapPage>,
     pageIndex: Int,
     memoryById: Map<String, StoredMemory>,
     selectedId: String?,
     selectedStar: StarMapStar?,
+    orient: StarQuat,
+    skyOrient: StarQuat,
     flight: StarMapFlight?,
     flightProgress: Float,
     entranceProgress: Float,
     motion: Boolean,
     ambientPhase: Float,
     selectionProgress: Float,
+    onSizeChanged: (IntSize) -> Unit,
+    onDragStateChange: (Boolean) -> Unit,
+    onRotateDelta: (Float, Float, Boolean) -> Unit,
+    onStopVelocity: () -> Unit,
     onSelectedIdChange: (String?) -> Unit,
-    onFlyToPage: (Int, String?) -> Unit
+    onFlyToPage: (Int, String?, Offset?) -> Unit,
 ) {
     if (pages.isEmpty()) return
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
     val safeFlight = flight?.takeIf { it.fromPage in pages.indices && it.toPage in pages.indices }
     val anchorPage = (safeFlight?.fromPage ?: pageIndex).coerceIn(0, pages.lastIndex)
     val currentPage = pages[anchorPage]
     var areaSize by remember { mutableStateOf(IntSize.Zero) }
-    val orbitYaw = remember { Animatable(0f) }
-    val orbitPitch = remember { Animatable(0f) }
-    val padX = with(density) { 16.dp.toPx() }
-    val padY = with(density) { 14.dp.toPx() }
+    val skyDust = remember { makeSkyDust(52) }
+    val streaks = remember { makeSlipStreaks(26) }
     val markerHalf = with(density) { 6.dp.toPx() }
-    val minNebR = with(density) { 28.dp.toPx() }
-    val camDist = 380f
+    val minStagePx = with(density) { 160.dp.toPx() }
+    val portalPadX = with(density) { 66.dp.toPx() }
+    val portalPadTop = with(density) { 44.dp.toPx() }
+    val portalPadBottom = with(density) { 46.dp.toPx() }
 
     val width = areaSize.width.toFloat().coerceAtLeast(1f)
     val height = areaSize.height.toFloat().coerceAtLeast(1f)
-    val innerW = (width - padX * 2f).coerceAtLeast(1f)
-    val innerH = (height - padY * 2f).coerceAtLeast(1f)
-    val cxScreen = width * .5f
-    val cyScreen = height * .5f
-    val bloom = if (safeFlight == null) entranceProgress.coerceIn(0f, 1f) else 1f
-    val bloomSpread = .78f + .22f * bloom
+    val centerX = width * 0.5f
+    val centerY = height * 0.49f
+    val radius = min(width, height) * 0.36f
+    val camDist = radius * 2.55f
+    val fov = radius * 2.45f
+    val tinyCanvas = width < minStagePx || height < minStagePx
 
-    fun galaxyWorldCenter(targetIdx: Int): Vec3 {
-        val d = targetIdx - anchorPage
-        if (d == 0) return Vec3(0f, 0f, 0f)
-        val dir = if (d > 0) 1f else -1f
-        val steps = abs(d).coerceAtMost(2)
-        return Vec3(dir * innerW * .96f * steps, -innerH * .78f * steps, 540f * steps)
-    }
-
-    // Compute live 3D camera basis (either in 3D warp flight or gently orbiting current galaxy)
-    val warpStrength: Float
-    val basis: CameraBasis
-    val fov: Float
-    if (safeFlight != null && motion) {
-        val rawT = flightProgress.coerceIn(0f, 1f)
-        val t = easeInOutQuart(rawT)
-        val swoop = sin(rawT * PI).toFloat()
-        warpStrength = swoop.pow(1.3f)
-        val toCenter = galaxyWorldCenter(safeFlight.toPage)
-        val camX = toCenter.x * t
-        val camY = toCenter.y * t - 64f * swoop
-        val camZ = (-camDist) + toCenter.z * t - 115f * swoop
-        val lt = easeInOutQuart((rawT * 1.18f).coerceAtMost(1f))
-        basis = buildCameraBasis(camX, camY, camZ, toCenter.x * lt, toCenter.y * lt, toCenter.z * lt)
-        fov = camDist - warpStrength * 88f
+    val rawT = if (safeFlight != null) flightProgress.coerceIn(0f, 1f) else 0f
+    val fEase = if (safeFlight != null) easeInOutQuart(rawT) else 0f
+    val fSpeed = if (safeFlight != null) speedInOutQuart(rawT) else 0f
+    val activeSkyOrient = if (safeFlight != null) {
+        flightSkyOrientation(safeFlight.startSkyOrient, safeFlight.dirX, safeFlight.dirY, fEase)
     } else {
-        warpStrength = 0f
-        val idleYaw = if (motion) sin(2 * PI * ambientPhase).toFloat() * .055f else 0f
-        val idlePitch = if (motion) cos(2 * PI * ambientPhase * .8f).toFloat() * .032f else 0f
-        val yaw = if (motion) orbitYaw.value + idleYaw else 0f
-        val pitch = if (motion) orbitPitch.value + idlePitch else 0f
-        val camX = sin(yaw) * cos(pitch) * camDist
-        val camY = sin(pitch) * camDist
-        val camZ = -cos(yaw) * cos(pitch) * camDist
-        basis = buildCameraBasis(camX, camY, camZ, 0f, 0f, 0f)
-        fov = camDist
+        skyOrient
+    }
+    val bloom = if (safeFlight == null) entranceProgress.coerceIn(0f, 1f) else 1f
+    val bloomRadius = radius * (0.78f + 0.22f * bloom)
+
+    val excludedPages = remember(safeFlight, anchorPage) {
+        if (safeFlight != null) setOf(safeFlight.fromPage, safeFlight.toPage) else setOf(anchorPage)
+    }
+    val activeBridge = if (safeFlight == null) selectedStar?.bridge?.takeIf { it.targetPageIndex in pages.indices && it.targetPageIndex != anchorPage } else null
+    val bgSlots = remember(pages, anchorPage, excludedPages, activeBridge?.targetPageIndex) {
+        selectBackgroundGalaxies(pages, anchorPage, excludedPages, activeBridge?.targetPageIndex, MAX_BACKGROUND_GALAXIES)
+    }
+    val placedBg = remember(areaSize, bgSlots, activeSkyOrient, radius, camDist, fov, centerX, centerY, density.density) {
+        if (areaSize == IntSize.Zero) emptyList()
+        else projectBackgroundGalaxies(bgSlots, activeSkyOrient, radius, camDist, fov, centerX, centerY, density.density)
     }
 
-    // Project active galaxy + immediate neighbor galaxies (strictly filtered to valid page indices)
-    val visiblePageIndices = remember(pages.size, anchorPage, safeFlight) {
-        buildList {
-            if (anchorPage > 0) add(anchorPage - 1)
-            add(anchorPage)
-            if (anchorPage < pages.lastIndex) add(anchorPage + 1)
-            safeFlight?.toPage?.let { dest -> if (dest in pages.indices && dest !in this) add(dest) }
-        }.filter { it in pages.indices }
+    val currentProjected = remember(areaSize, currentPage, orient, bloomRadius, camDist, fov, centerX, centerY, safeFlight) {
+        if (areaSize == IntSize.Zero || safeFlight != null) emptyList()
+        else projectForegroundSphere(currentPage.stars, orient, bloomRadius, camDist, fov, centerX, centerY)
     }
-
-    val projectedByPage = remember(areaSize, pages, anchorPage, basis, fov, motion, safeFlight, flightProgress, bloomSpread) {
-        if (areaSize == IntSize.Zero) emptyMap()
-        else visiblePageIndices.associateWith { pIdx ->
-            val gCenter = galaxyWorldCenter(pIdx)
-            val p = pages[pIdx]
-            val spread = when {
-                pIdx == anchorPage -> bloomSpread
-                safeFlight?.toPage == pIdx -> .22f + .78f * easeInOutQuart(flightProgress)
-                else -> .22f
-            }
-            p.stars.associate { star ->
-                val wx = gCenter.x + (star.x - .5f) * innerW * spread
-                val wy = gCenter.y + (star.y - .5f) * innerH * spread
-                val wz = gCenter.z + if (motion) star.z * 58f * spread else 0f
-                star.memoryId to project3D(wx, wy, wz, basis, cxScreen, cyScreen, fov)
-            }
+    val projectedFrontToBack = remember(currentProjected) {
+        currentProjected.sortedBy { it.proj.depth }
+    }
+    val selectedProj = remember(currentProjected, selectedId) {
+        selectedId?.let { id -> currentProjected.firstOrNull { it.star.memoryId == id }?.proj }
+    }
+    val bridgedBg = remember(placedBg, activeBridge) {
+        activeBridge?.let { br -> placedBg.firstOrNull { it.slot.pageIndex == br.targetPageIndex } }
+    }
+    val bridgeEndpoint = remember(bridgedBg, activeBridge, width, height, portalPadX, portalPadTop, portalPadBottom) {
+        if (activeBridge == null) null
+        else if (bridgedBg != null) {
+            Offset(
+                bridgedBg.drawX.coerceIn(portalPadX, (width - portalPadX).coerceAtLeast(portalPadX)),
+                bridgedBg.drawY.coerceIn(portalPadTop, (height - portalPadBottom).coerceAtLeast(portalPadTop)),
+            )
+        } else {
+            Offset(width * 0.76f, height * 0.22f)
         }
     }
 
-    val currentCenters = remember(projectedByPage, anchorPage) {
-        projectedByPage[anchorPage].orEmpty().mapNotNull { (id, p) -> p?.let { id to Offset(it.x, it.y) } }.toMap()
+    val labeledBg = remember(placedBg, tinyCanvas, safeFlight, width, height, radius, centerX, centerY, bridgeEndpoint, density.density) {
+        if (tinyCanvas || safeFlight != null) emptyList()
+        else selectLabeledBackgroundGalaxies(placedBg, width, height, radius, centerX, centerY, bridgeEndpoint, 96f * density.density)
     }
 
-    val horizonBeacons = remember(areaSize, pages, anchorPage, basis, fov, safeFlight, selectedStar, minNebR) {
-        val minBeaconW = padX * 4f + 8f
-        val minBeaconH = padY * 5f + 8f
-        if (areaSize == IntSize.Zero || safeFlight != null || width < minBeaconW || height < minBeaconH) emptyList()
-        else buildList {
-            for (nIdx in listOf(anchorPage - 1, anchorPage + 1)) {
-                if (nIdx !in pages.indices) continue
-                val wc = galaxyWorldCenter(nIdx)
-                val pc = project3D(wc.x, wc.y, wc.z, basis, cxScreen, cyScreen, fov) ?: continue
-                val bridgedStar = selectedStar?.bridge?.takeIf { it.targetPageIndex == nIdx }?.targetMemoryId
-                val nebMax = maxOf(minNebR, width * .72f)
-                val spiralR = (160f * pc.scale).coerceIn(minNebR, nebMax) * .58f
-                add(
-                    HorizonBeacon(
-                        pageIndex = nIdx,
-                        title = pages[nIdx].title,
-                        offset = Offset(pc.x.coerceIn(padX * 2f, width - padX * 2f), pc.y.coerceIn(padY * 2f, height - padY * 3f)),
-                        spiralRadiusPx = spiralR,
-                        bridgedStarId = bridgedStar,
-                        isLeft = nIdx < anchorPage
-                    )
-                )
-            }
-        }
-    }
-
-    val neighborIds = selectedStar?.neighborIds?.toSet().orEmpty()
-    val latestPages by rememberUpdatedState(pages)
-    val latestAnchorPage by rememberUpdatedState(anchorPage)
-    val latestCenters by rememberUpdatedState(currentCenters)
-    val latestHorizonBeacons by rememberUpdatedState(horizonBeacons)
+    val latestFrontToBack by rememberUpdatedState(projectedFrontToBack)
+    val latestPlacedBg by rememberUpdatedState(placedBg)
+    val latestBridge by rememberUpdatedState(activeBridge)
     val latestFlight by rememberUpdatedState(safeFlight)
-    val latestMotion by rememberUpdatedState(motion)
+    val latestOnDragStateChange by rememberUpdatedState(onDragStateChange)
+    val latestOnRotateDelta by rememberUpdatedState(onRotateDelta)
+    val latestOnStopVelocity by rememberUpdatedState(onStopVelocity)
     val latestOnSelectedIdChange by rememberUpdatedState(onSelectedIdChange)
     val latestOnFlyToPage by rememberUpdatedState(onFlyToPage)
 
     Box(
         Modifier.fillMaxSize().testTag("starmap-star-canvas")
-            .onSizeChanged { areaSize = it }
+            .onSizeChanged {
+                areaSize = it
+                onSizeChanged(it)
+            }
             .pointerInput(pages.size, anchorPage, safeFlight != null) {
-                val hitRadius = 32.dp.toPx()
-                val horizonRadius = 42.dp.toPx()
-                val pageThreshold = 56.dp.toPx()
-                fun hitStarAt(position: Offset): String? = latestCenters.entries
-                    .map { it.key to (it.value - position).getDistance() }
-                    .filter { it.second <= hitRadius }
-                    .minByOrNull { it.second }?.first
+                val hitStarRadius = 28.dp.toPx()
                 awaitEachGesture {
+                    val minDim = min(size.width, size.height).coerceAtLeast(1).toFloat()
+                    val radPerPx = 3.1f / minDim
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (down.isConsumed || latestFlight != null) return@awaitEachGesture
-                    val pressedStar = hitStarAt(down.position)
-                    val pressedBeacon = latestHorizonBeacons.firstOrNull { (it.offset - down.position).getDistance() <= horizonRadius }
+                    latestOnStopVelocity()
                     var lastPos = down.position
                     var totalDx = 0f
                     var totalDy = 0f
                     var dragging = false
                     var liftedCleanly = false
                     var consumedByChild = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                lastPos = change.position
+                                liftedCleanly = true
+                                consumedByChild = consumedByChild || change.isConsumed
+                                break
+                            }
+                            if (change.isConsumed && !dragging) {
+                                consumedByChild = true
+                            }
+                            val dx = change.position.x - lastPos.x
+                            val dy = change.position.y - lastPos.y
                             lastPos = change.position
-                            liftedCleanly = true
-                            consumedByChild = consumedByChild || change.isConsumed
-                            break
-                        }
-                        if (change.isConsumed && !dragging) {
-                            consumedByChild = true
-                        }
-                        val dx = change.position.x - lastPos.x
-                        val dy = change.position.y - lastPos.y
-                        lastPos = change.position
-                        totalDx += dx
-                        totalDy += dy
-                        if (!dragging && sqrt(totalDx * totalDx + totalDy * totalDy) > viewConfiguration.touchSlop) {
-                            dragging = true
-                        }
-                        if (dragging) {
-                            change.consume()
-                            if (latestMotion) {
-                                val nextYaw = (orbitYaw.value - dx * 0.0045f).coerceIn(-0.62f, 0.62f)
-                                val nextPitch = (orbitPitch.value + dy * 0.0040f).coerceIn(-0.42f, 0.42f)
-                                scope.launch {
-                                    orbitYaw.snapTo(nextYaw)
-                                    orbitPitch.snapTo(nextPitch)
-                                }
+                            totalDx += dx
+                            totalDy += dy
+                            if (!dragging && hypot(totalDx, totalDy) > viewConfiguration.touchSlop) {
+                                dragging = true
+                                latestOnDragStateChange(true)
+                            }
+                            if (dragging) {
+                                change.consume()
+                                latestOnRotateDelta(dx * radPerPx, dy * radPerPx, true)
                             }
                         }
+                    } finally {
+                        if (dragging) latestOnDragStateChange(false)
                     }
-                    if (latestMotion && (orbitYaw.value != 0f || orbitPitch.value != 0f)) {
-                        scope.launch { orbitYaw.animateTo(0f, spring(stiffness = Spring.StiffnessLow)) }
-                        scope.launch { orbitPitch.animateTo(0f, spring(stiffness = Spring.StiffnessLow)) }
-                    }
-                    if (dragging) {
-                        val decisiveHorizontal = abs(totalDx) >= pageThreshold && abs(totalDx) >= abs(totalDy) * 1.05f
-                        if (decisiveHorizontal) {
-                            if (totalDx <= -pageThreshold && latestAnchorPage < latestPages.lastIndex) {
-                                latestOnFlyToPage(latestAnchorPage + 1, null)
-                            } else if (totalDx >= pageThreshold && latestAnchorPage > 0) {
-                                latestOnFlyToPage(latestAnchorPage - 1, null)
-                            }
+                    if (!dragging && liftedCleanly && !consumedByChild && latestFlight == null) {
+                        val starHit = latestFrontToBack.firstOrNull { item ->
+                            hypot(item.proj.sx - lastPos.x, item.proj.sy - lastPos.y) <= hitStarRadius
                         }
-                    } else if (liftedCleanly && !consumedByChild && latestFlight == null) {
-                        val starHit = pressedStar ?: hitStarAt(lastPos)
                         if (starHit != null) {
-                            latestOnSelectedIdChange(starHit)
+                            latestOnSelectedIdChange(starHit.star.memoryId)
                         } else {
-                            val portalHit = pressedBeacon ?: latestHorizonBeacons.firstOrNull { (it.offset - lastPos).getDistance() <= horizonRadius }
-                            if (portalHit != null) {
-                                latestOnFlyToPage(portalHit.pageIndex, portalHit.bridgedStarId)
+                            val bgHit = latestPlacedBg.asReversed().firstOrNull { g ->
+                                g.vis > 0.35f &&
+                                    g.drawX in 12f..(size.width - 12f) &&
+                                    g.drawY in 12f..(size.height - 12f) &&
+                                    hypot(g.drawX - lastPos.x, g.drawY - lastPos.y) <= maxOf(26.dp.toPx(), g.sizePx)
+                            }
+                            if (bgHit != null) {
+                                val targetStar = latestBridge?.takeIf { it.targetPageIndex == bgHit.slot.pageIndex }?.targetMemoryId
+                                latestOnFlyToPage(bgHit.slot.pageIndex, targetStar, Offset(bgHit.drawX, bgHit.drawY))
                             } else {
                                 latestOnSelectedIdChange(null)
                             }
@@ -1189,214 +1170,159 @@ private data class HorizonBeacon(
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val screenCenter = Offset(w * .5f, h * .5f)
-            val nebMax = maxOf(minNebR, w * .72f)
-
-            // 1. Warp speed-streaks during 3D flight!
-            if (warpStrength > .05f) {
-                for (i in 0 until 76) {
-                    val ang = starHashUnit("wk-a-$i") * 2f * PI.toFloat()
-                    val dist = (.14f + starHashUnit("wk-r-$i") * .76f) * min(w, h)
-                    val sx = screenCenter.x + cos(ang) * dist
-                    val sy = screenCenter.y + sin(ang) * dist
-                    val streakLen = warpStrength * (.16f + starHashUnit("wk-l-$i") * .22f) * dist
-                    val ex = sx + cos(ang) * streakLen
-                    val ey = sy + sin(ang) * streakLen
-                    val col = if (i % 4 == 0) Color(0xFFFFE8BE) else Color(0xFFD0E4FF)
-                    drawLine(
-                        col.copy(alpha = (.52f * warpStrength).coerceIn(0f, 1f)),
-                        Offset(sx, sy),
-                        Offset(ex, ey),
-                        strokeWidth = (.8f + (i % 3) * .35f).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
+            // 1. Subtle ambient sphere nebula glow
+            drawCircle(
+                Brush.radialGradient(
+                    0f to Color(0xFF385E9E).copy(alpha = 0.18f),
+                    0.55f to Color(0xFF182A50).copy(alpha = 0.08f),
+                    1f to Color.Transparent,
+                    center = Offset(centerX, centerY),
+                    radius = (radius * 1.45f).coerceAtLeast(16f),
+                ),
+                radius = (radius * 1.45f).coerceAtLeast(16f),
+                center = Offset(centerX, centerY),
+            )
+            // 2. 52 deep-space dust motes rotating smoothly with activeSkyOrient
+            for (d in skyDust) {
+                val r = qRotateVec(activeSkyOrient, StarVec3(d.x, d.y, d.z))
+                val p = projectSphere3D(r.x, r.y, r.z, radius * 2.2f, camDist * 1.45f, fov, centerX, centerY) ?: continue
+                drawCircle(Color(0xFFD2E0F8).copy(alpha = d.a), d.r.dp.toPx() * 0.72f, Offset(p.sx, p.sy))
             }
-
-            // 2. Whisper-thin astronomical observatory coordinate rings (projected subtly with 3D orbit)
-            drawObservatoryRings(screenCenter, min(w, h) * .42f, anchorPage, ambientPhase, motion, warpStrength)
-
-            // 3. Distant horizon galaxies physically gleaming as miniature tilted spirals in 3D space!
-            for (pIdx in visiblePageIndices) {
-                val wc = galaxyWorldCenter(pIdx)
-                val pc = project3D(wc.x, wc.y, wc.z, basis, cxScreen, cyScreen, fov) ?: continue
-                val (coreCol, armCol) = pageNebulaColors(pages[pIdx], memoryById)
-                val isDistant = pc.zCam > camDist + 140f
-                val nebR = (if (isDistant) 160f * pc.scale else min(w, h) * .48f).coerceIn(minNebR, nebMax)
-                if (isDistant) {
-                    drawSpiralGalaxy(
-                        center = Offset(pc.x, pc.y),
-                        scaleR = nebR * .58f,
-                        coreColor = coreCol,
-                        armColor = armCol,
-                        tiltDeg = if (pIdx < anchorPage) 22f else -24f,
-                        squashY = .46f,
-                        spinRad = pIdx * 1.1f + if (motion) ambientPhase * 2f * PI.toFloat() * .5f else 0f,
-                        seed = pIdx * 31 + 11,
-                        active = selectedStar?.bridge?.targetPageIndex == pIdx,
-                        stepCount = 14
-                    )
-                } else {
-                    drawCircle(
-                        Brush.radialGradient(
-                            0f to coreCol.copy(alpha = .11f * bloom),
-                            0.45f to armCol.copy(alpha = .07f * bloom),
-                            1f to Color.Transparent,
-                            center = Offset(pc.x, pc.y),
-                            radius = nebR
-                        ),
-                        radius = nebR,
-                        center = Offset(pc.x, pc.y)
-                    )
-                }
-            }
-
-            // 4. Whisper-faint constellation guide web inside current galaxy
-            val curProj = projectedByPage[anchorPage].orEmpty()
-            val webAlpha = (if (safeFlight != null) .04f else if (selectedId == null) .09f else .045f) * bloom
-            for (star in currentPage.stars) {
-                val firstNb = star.neighborIds.firstOrNull() ?: continue
-                if (star.memoryId >= firstNb) continue
-                val a = curProj[star.memoryId] ?: continue
-                val b = curProj[firstNb] ?: continue
-                drawLine(
-                    color = Color(0xFFBEDAFF).copy(alpha = webAlpha),
-                    start = Offset(a.x, a.y),
-                    end = Offset(b.x, b.y),
-                    strokeWidth = .65.dp.toPx(),
-                    cap = StrokeCap.Round
+            // 3. Real other pages rendered as muted miniature tilted spiral galaxies on the 360-degree dome
+            val spinDeg = if (motion) ambientPhase * 360f * 0.08f else 0f
+            for (item in placedBg) {
+                if (item.drawX < -80f || item.drawX > w + 80f || item.drawY < -80f || item.drawY > h + 80f) continue
+                val (_, armColor) = pageNebulaColors(pages[item.slot.pageIndex], memoryById)
+                drawMiniSpiralGalaxy(
+                    cx = item.drawX,
+                    cy = item.drawY,
+                    rPx = item.sizePx,
+                    tiltDeg = item.slot.tilt + spinDeg,
+                    tint = armColor,
+                    spiral = item.slot.spiral,
+                    alpha = item.vis,
+                    isBridged = item.slot.isBridged && safeFlight == null,
                 )
             }
+            // 4. Directional slipstream streaks driven strictly by analytical velocity fSpeed
+            if (safeFlight != null && fSpeed > 0.02f) {
+                drawSlipstreamStreaks(
+                    streaks = streaks,
+                    dirX = safeFlight.dirX,
+                    dirY = safeFlight.dirY,
+                    streakOffset = fEase * safeFlight.travelDist * 1.45f,
+                    fSpeed = fSpeed,
+                )
+            }
+            // 5. Seamless single-shot departing & arriving 3D spheres during flight, or live idle sphere
+            if (safeFlight != null) {
+                val d = safeFlight.travelDist
+                val depX = -safeFlight.dirX * d * fEase
+                val depY = -safeFlight.dirY * d * fEase
+                val depScale = 1f + 0.36f * fEase
+                val depOpacity = (1f - (fEase * 1.45f).pow(1.8f)).coerceIn(0f, 1f)
+                drawRing3D(safeFlight.fromOrient, radius * depScale * 1.04f, camDist, fov, centerX, centerY, 0.22f, 0.08f, 0.16f * depOpacity, false, depX, depY)
+                drawRing3D(safeFlight.fromOrient, radius * depScale * 1.04f, camDist, fov, centerX, centerY, 1.38f, -0.35f, 0.09f * depOpacity, true, depX, depY)
+                val depProjected = projectForegroundSphere(pages[safeFlight.fromPage].stars, safeFlight.fromOrient, radius * depScale, camDist, fov, centerX, centerY, depX, depY)
+                drawProjectedSphere(depProjected, memoryById, safeFlight.fromSelectedId, depScale, depOpacity, ambientPhase, motion, ::starCategoryColor, ::starHashUnit) { c, sz, col, hero, br ->
+                    drawOpticalStar(c, sz, col, hero, br)
+                }
 
-            // 5. Active optical starlight filaments + cross-galaxy optical bridge beam!
-            val selectedProj = if (safeFlight == null) selectedStar?.let { curProj[it.memoryId] } else null
-            if (selectedProj != null && selectedStar != null) {
-                val startOffset = Offset(selectedProj.x, selectedProj.y)
-                if (motion && selectionProgress < .98f) {
-                    val p = selectionProgress.coerceIn(0f, 1f)
-                    drawCircle(
-                        StarChampagne.copy(alpha = .46f * (1f - p)),
-                        (6f + p * 32f).dp.toPx(),
-                        startOffset,
-                        style = Stroke(.9.dp.toPx())
+                val rem = 1f - fEase
+                val arrX = safeFlight.dirX * d * rem
+                val arrY = safeFlight.dirY * d * rem
+                val arrScale = 0.24f + 0.76f * fEase
+                val arrOpacity = (fEase * 1.25f - 0.08f).coerceAtLeast(0f).pow(0.9f).coerceIn(0f, 1f)
+                if (fEase < 0.55f) {
+                    val (_, arrTint) = pageNebulaColors(pages[safeFlight.toPage], memoryById)
+                    drawMiniSpiralGalaxy(
+                        cx = centerX + arrX,
+                        cy = centerY + arrY,
+                        rPx = (26f + 34f * fEase) * density.density,
+                        tiltDeg = 18f,
+                        tint = arrTint,
+                        spiral = safeFlight.arrivingSpiral,
+                        alpha = (1f - fEase / 0.55f) * 0.9f,
+                        isBridged = true,
                     )
                 }
-                for (idx in selectedStar.neighborIds.indices) {
-                    val nid = selectedStar.neighborIds[idx]
-                    val endProj = curProj[nid] ?: continue
-                    drawOpticalFilament(startOffset, Offset(endProj.x, endProj.y), idx, ambientPhase, motion, selectionProgress)
+                drawRing3D(safeFlight.toOrient, radius * arrScale * 1.04f, camDist, fov, centerX, centerY, 0.22f, 0.08f, 0.16f * arrOpacity, false, arrX, arrY)
+                drawRing3D(safeFlight.toOrient, radius * arrScale * 1.04f, camDist, fov, centerX, centerY, 1.38f, -0.35f, 0.09f * arrOpacity, true, arrX, arrY)
+                val arrProjected = projectForegroundSphere(pages[safeFlight.toPage].stars, safeFlight.toOrient, radius * arrScale, camDist, fov, centerX, centerY, arrX, arrY)
+                drawProjectedSphere(arrProjected, memoryById, safeFlight.targetStarId, arrScale, arrOpacity, ambientPhase, motion, ::starCategoryColor, ::starHashUnit) { c, sz, col, hero, br ->
+                    drawOpticalStar(c, sz, col, hero, br)
                 }
-                val bridge = selectedStar.bridge
-                if (bridge != null && bridge.targetPageIndex in pages.indices) {
-                    val targetCenter = galaxyWorldCenter(bridge.targetPageIndex)
-                    val targetProj = projectedByPage[bridge.targetPageIndex]?.get(bridge.targetMemoryId)
-                        ?: project3D(targetCenter.x, targetCenter.y, targetCenter.z, basis, cxScreen, cyScreen, fov)
-                    if (targetProj != null) {
-                        drawCrossGalaxyBridge(startOffset, Offset(targetProj.x, targetProj.y), ambientPhase, motion, selectionProgress)
-                    }
+            } else {
+                drawRing3D(orient, bloomRadius * 1.04f, camDist, fov, centerX, centerY, 0.22f, 0.08f, 0.16f * bloom, false)
+                drawRing3D(orient, bloomRadius * 1.04f, camDist, fov, centerX, centerY, 1.38f, -0.35f, 0.09f * bloom, true)
+                drawProjectedSphere(currentProjected, memoryById, selectedId, bloom, bloom, ambientPhase, motion, ::starCategoryColor, ::starHashUnit) { c, sz, col, hero, br ->
+                    drawOpticalStar(c, sz, col, hero, br)
                 }
-            }
-
-            // 6. Render all projected 3D stars sorted back-to-front by true Z depth!
-            val drawQueue = mutableListOf<Triple<Int, StarMapStar, Projected3D>>()
-            for (pIdx in visiblePageIndices) {
-                val pStars = pages[pIdx].stars
-                val map = projectedByPage[pIdx].orEmpty()
-                for (s in pStars) {
-                    val proj = map[s.memoryId] ?: continue
-                    drawQueue += Triple(pIdx, s, proj)
+                if (selectedProj != null && bridgeEndpoint != null) {
+                    drawBridgePortalBeam(Offset(selectedProj.sx, selectedProj.sy), bridgeEndpoint, ambientPhase, motion, selectionProgress)
                 }
-            }
-            drawQueue.sortWith(
-                compareByDescending<Triple<Int, StarMapStar, Projected3D>> { it.third.zCam }
-                    .thenBy { it.first == anchorPage && it.second.memoryId == selectedId }
-            )
-            for ((pIdx, star, proj) in drawQueue) {
-                val memory = memoryById[star.memoryId]
-                val color = memory?.let { starCategoryColor(it.category) } ?: SpectralSilver
-                val core = memory?.core == true
-                val inCurrent = pIdx == anchorPage && safeFlight == null
-                val selected = inCurrent && star.memoryId == selectedId
-                val isNeighbor = inCurrent && star.memoryId in neighborIds
-                val hashUnit = starHashUnit("sz-${star.memoryId}")
-                val breath = if (motion) .95f + .05f * sin(2 * PI * (ambientPhase * 2.6f + hashUnit * 2f)).toFloat() else 1f
-                val distScale = proj.scale.coerceIn(.24f, 1.38f)
-                val baseDp = when {
-                    selected -> if (core) 6.2f else 5.5f
-                    isNeighbor -> if (core) 4.9f else 4.1f
-                    core -> 4.5f
-                    else -> 2.8f + hashUnit * .85f
-                }
-                val baseBrightness = when {
-                    selected -> 1.16f
-                    isNeighbor -> 1.00f
-                    inCurrent -> if (selectedId != null) .48f else .88f
-                    else -> (.28f + distScale * .68f).coerceAtMost(.82f)
-                }
-                val brightness = baseBrightness * (if (inCurrent) (.15f + .85f * bloom) else bloom)
-                val pos = Offset(proj.x, proj.y)
-                if (selected) {
-                    val ringR = (15.5f + if (motion) sin(2 * PI * ambientPhase * 2.5f).toFloat() * 1.1f else 0f).dp.toPx() * distScale
-                    drawCircle(StarChampagne.copy(alpha = .36f), ringR, pos, style = Stroke(.75.dp.toPx()))
-                }
-                drawOpticalStar(pos, baseDp.dp.toPx() * distScale * breath, color, hero = core || selected, brightness = brightness)
             }
         }
 
-        // Floating borderless clickable distant-galaxy labels placed cleanly BELOW each spiral!
-        if (areaSize != IntSize.Zero && safeFlight == null) {
-            horizonBeacons.forEach { beacon ->
-                val bridged = beacon.bridgedStarId != null
-                val labelW = with(density) { 112.dp.toPx() }
-                val edgePad = with(density) { 10.dp.toPx() }
-                var labelH by remember(beacon.pageIndex) { mutableFloatStateOf(with(density) { 34.dp.toPx() }) }
-                val labelX = if (beacon.isLeft) edgePad else (width - labelW - edgePad).coerceAtLeast(edgePad)
-                val topLimit = with(density) { 6.dp.toPx() }
-                val bottomLimit = (height - labelH - with(density) { 8.dp.toPx() }).coerceAtLeast(topLimit)
-                val belowSpiral = beacon.offset.y + beacon.spiralRadiusPx * .66f + with(density) { 6.dp.toPx() }
-                val labelY = belowSpiral.coerceIn(topLimit, bottomLimit)
-                Column(
-                    Modifier.offset { IntOffset(labelX.roundToInt(), labelY.roundToInt()) }
-                        .width(112.dp)
-                        .onSizeChanged { if (it.height > 0) labelH = it.height.toFloat() }
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) { onFlyToPage(beacon.pageIndex, beacon.bridgedStarId) }
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                    horizontalAlignment = if (beacon.isLeft) Alignment.Start else Alignment.End
+        // Restraint single-line labels under top 2-3 clearest front-hemisphere non-bridged galaxies
+        if (!tinyCanvas && safeFlight == null) {
+            val edgePad = with(density) { 10.dp.toPx() }
+            val labelW = with(density) { 110.dp.toPx() }
+            val labelH = with(density) { 26.dp.toPx() }
+            labeledBg.forEach { placed ->
+                val slot = placed.slot
+                val showRight = placed.drawX >= centerX || slot.pageIndex > anchorPage
+                val labelText = if (showRight) "${slot.title} ›" else "‹ ${slot.title}"
+                val lx = (placed.drawX - labelW * 0.5f).coerceIn(edgePad, (width - labelW - edgePad).coerceAtLeast(edgePad))
+                val ly = (placed.drawY + placed.sizePx * 0.62f + with(density) { 4.dp.toPx() })
+                    .coerceIn(with(density) { 6.dp.toPx() }, (height - labelH - with(density) { 6.dp.toPx() }).coerceAtLeast(with(density) { 6.dp.toPx() }))
+                Box(
+                    Modifier.offset { IntOffset(lx.roundToInt(), ly.roundToInt()) }
+                        .width(110.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button) {
+                            onFlyToPage(slot.pageIndex, null, Offset(placed.drawX, placed.drawY))
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (beacon.isLeft) "‹ ${beacon.title}" else "${beacon.title} ›",
-                        color = if (bridged) StarChampagne else StarChampagne.copy(alpha = .84f),
+                        labelText,
+                        color = StarInk.copy(alpha = (0.58f * placed.vis).coerceIn(0.32f, 0.78f)),
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
                         style = MaterialTheme.typography.labelSmall.copy(shadow = StarTextShadow),
-                        fontWeight = if (bridged) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        if (bridged) "✦ 飞往共鸣星系" else "点此飞过去",
-                        color = if (bridged) StarPortalCyan.copy(alpha = .90f) else StarMuted.copy(alpha = .66f),
-                        fontSize = 9.sp,
-                        lineHeight = 11.sp,
-                        style = MaterialTheme.typography.labelSmall.copy(shadow = StarTextShadow),
-                        maxLines = 1
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
         }
 
-        // Exact semantic star nodes for Compose accessibility & UI tests
+        // Floating cyan portal capsule at the end of the cross-galaxy bridge beam
+        if (!tinyCanvas && safeFlight == null && activeBridge != null && selectedProj != null && bridgeEndpoint != null) {
+            BridgePortalCapsule(
+                label = activeBridge.targetTitle,
+                anchor = bridgeEndpoint,
+                stageWidth = width,
+                stageHeight = height,
+                onClick = { onFlyToPage(activeBridge.targetPageIndex, activeBridge.targetMemoryId, bridgeEndpoint) },
+            )
+        }
+
+        // Exact semantic star nodes following live 3D projection coordinates
         if (areaSize != IntSize.Zero && safeFlight == null) {
-            currentPage.stars.forEach { star ->
-                val center = currentCenters[star.memoryId] ?: return@forEach
+            currentProjected.forEach { item ->
                 Box(
                     Modifier.offset {
-                        IntOffset((center.x - markerHalf).roundToInt(), (center.y - markerHalf).roundToInt())
-                    }.size(12.dp).testTag("starmap-star-${star.memoryId}")
+                        IntOffset((item.proj.sx - markerHalf).roundToInt(), (item.proj.sy - markerHalf).roundToInt())
+                    }.size(12.dp).testTag("starmap-star-${item.star.memoryId}")
                         .semantics {
-                            contentDescription = "星芒 ${star.memoryId}"
+                            contentDescription = "星芒 ${item.star.memoryId}"
                             role = Role.Button
                             onClick(label = "选中星芒") {
-                                onSelectedIdChange(star.memoryId)
+                                onSelectedIdChange(item.star.memoryId)
                                 true
                             }
                         }
@@ -1406,149 +1332,112 @@ private data class HorizonBeacon(
     }
 }
 
-private fun DrawScope.drawObservatoryRings(
-    center: Offset,
+private fun selectLabeledBackgroundGalaxies(
+    placedBg: List<PlacedBackgroundGalaxy>,
+    width: Float,
+    height: Float,
     radius: Float,
-    pageIndex: Int,
-    phase: Float,
-    motion: Boolean,
-    warpStrength: Float
+    centerX: Float,
+    centerY: Float,
+    bridgeEndpoint: Offset? = null,
+    bridgeClearancePx: Float = 0f,
+): List<PlacedBackgroundGalaxy> {
+    val candidates = placedBg.filter {
+        !it.slot.isBridged &&
+            it.depth < 0.08f &&
+            it.drawX in 24f..(width - 24f) &&
+            it.drawY in 20f..(height - 32f) &&
+            (bridgeEndpoint == null || hypot(it.drawX - bridgeEndpoint.x, it.drawY - bridgeEndpoint.y) >= bridgeClearancePx)
+    }.sortedWith(
+        compareByDescending<PlacedBackgroundGalaxy> { it.slot.isNeighbor }
+            .thenBy { it.depth }
+    )
+    val picked = mutableListOf<PlacedBackgroundGalaxy>()
+    val minSpacing = (radius * 0.42f).coerceAtLeast(80f)
+    for (c in candidates) {
+        if (picked.size >= 3) break
+        if (c.slot.isNeighbor || picked.none { hypot(it.drawX - c.drawX, it.drawY - c.drawY) < minSpacing }) {
+            if (c.slot.isNeighbor || hypot(c.drawX - centerX, c.drawY - centerY) > radius * 0.48f) {
+                picked += c
+            }
+        }
+    }
+    return picked
+}
+
+@Composable private fun BridgePortalCapsule(
+    label: String,
+    anchor: Offset,
+    stageWidth: Float,
+    stageHeight: Float,
+    onClick: () -> Unit,
 ) {
-    if (radius <= 0f) return
-    val fade = (1f - warpStrength * .85f).coerceIn(0f, 1f)
-    if (fade <= .02f) return
-    val spin = pageIndex * 24f + if (motion) phase * 360f * .16f else 18f
-    drawCircle(StarChampagne.copy(alpha = .09f * fade), radius, center, style = Stroke(.6.dp.toPx()))
-    rotate(spin, center) {
-        for (i in 0 until 60) {
-            val a = (i * (2 * PI / 60)).toFloat()
-            val major = i % 15 == 0
-            val inner = radius * (if (major) .94f else .975f)
-            drawLine(
-                StarChampagne.copy(alpha = (if (major) .22f else .07f) * fade),
-                Offset(center.x + cos(a) * inner, center.y + sin(a) * inner),
-                Offset(center.x + cos(a) * radius, center.y + sin(a) * radius),
-                strokeWidth = (if (major) .8.dp else .45.dp).toPx(),
-                cap = StrokeCap.Round
+    val density = LocalDensity.current
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+    val minX = with(density) { 10.dp.toPx() }
+    val minY = with(density) { 10.dp.toPx() }
+    val offsetY = with(density) { 26.dp.toPx() }
+    val w = if (pillSize.width > 0) pillSize.width.toFloat() else with(density) { 96.dp.toPx() }
+    val h = if (pillSize.height > 0) pillSize.height.toFloat() else with(density) { 30.dp.toPx() }
+    val x = (anchor.x - w * 0.5f).coerceIn(minX, (stageWidth - w - minX).coerceAtLeast(minX))
+    val y = (anchor.y + offsetY - h * 0.5f).coerceIn(minY, (stageHeight - h - minY).coerceAtLeast(minY))
+
+    Surface(
+        modifier = Modifier
+            .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+            .onSizeChanged { pillSize = it }
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag("starmap-bridge-portal"),
+        shape = CircleShape,
+        color = Color(0xC7091426),
+        border = BorderStroke(0.8.dp, Color(0x8584D6F5)),
+    ) {
+        Row(
+            Modifier.padding(start = 8.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Canvas(Modifier.size(10.dp)) {
+                val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                drawCircle(
+                    Brush.radialGradient(
+                        0f to Color(0xFF72D6FF).copy(alpha = 0.85f),
+                        1f to Color.Transparent,
+                        center = c,
+                        radius = size.width * 0.5f,
+                    ),
+                    radius = size.width * 0.5f,
+                    center = c,
+                )
+                drawCircle(Color.White, 2.8.dp.toPx(), c)
+            }
+            Text(
+                label,
+                Modifier.widthIn(max = 112.dp),
+                color = Color(0xFFE2F7FF),
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "›",
+                color = Color(0xFF8CD9FF),
+                fontSize = 13.sp,
+                lineHeight = 13.sp,
             )
         }
     }
-    rotate(-spin * 1.4f, center) {
-        drawCircle(
-            SpectralBlue.copy(alpha = .08f * fade),
-            radius * .66f,
-            center,
-            style = Stroke(
-                width = .6.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 6.dp.toPx()), 0f)
-            )
-        )
-    }
-}
-
-private fun DrawScope.drawOpticalFilament(
-    start: Offset,
-    end: Offset,
-    arcIndex: Int,
-    phase: Float,
-    motion: Boolean,
-    selectionProgress: Float
-) {
-    val dx = end.x - start.x
-    val dy = end.y - start.y
-    val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
-    val sign = if (arcIndex % 2 == 0) 1f else -1f
-    val bend = min(dist * .13f, 16.dp.toPx()) * sign
-    val control = Offset((start.x + end.x) * .5f - (dy / dist) * bend, (start.y + end.y) * .5f + (dx / dist) * bend)
-    val path = Path().apply {
-        moveTo(start.x, start.y)
-        quadraticTo(control.x, control.y, end.x, end.y)
-    }
-    val reveal = ((selectionProgress - arcIndex * .07f) / .74f).coerceIn(0f, 1f)
-    if (reveal <= .01f) return
-    val drawn = if (reveal < .999f) {
-        val m = PathMeasure()
-        m.setPath(path, false)
-        Path().also { partial -> if (m.length > 0f) m.getSegment(0f, m.length * reveal, partial, true) }
-    } else path
-    drawPath(drawn, StarChampagne.copy(alpha = .11f * reveal), style = Stroke(3.8.dp.toPx(), cap = StrokeCap.Round))
-    drawPath(
-        drawn,
-        Brush.linearGradient(
-            listOf(Color(0xFFFFFAEE).copy(alpha = .82f), StarChampagne.copy(alpha = .56f), SpectralBlue.copy(alpha = .42f)),
-            start = start,
-            end = end
-        ),
-        style = Stroke(.95.dp.toPx(), cap = StrokeCap.Round)
-    )
-    if (reveal > .82f) {
-        val cycle = if (motion) ((phase * 3.6f + arcIndex * .27f) % 1f) else (.38f + (arcIndex % 3) * .18f)
-        val pt = quadPoint(start, control, end, cycle)
-        val pa = sin(cycle * PI).toFloat().coerceIn(.25f, 1f)
-        val pr = 5.2.dp.toPx()
-        drawCircle(
-            Brush.radialGradient(
-                listOf(Color.White.copy(alpha = .94f * pa), StarChampagne.copy(alpha = .42f * pa), Color.Transparent),
-                center = pt,
-                radius = pr
-            ),
-            radius = pr,
-            center = pt
-        )
-    }
-}
-
-private fun DrawScope.drawCrossGalaxyBridge(
-    start: Offset,
-    end: Offset,
-    phase: Float,
-    motion: Boolean,
-    selectionProgress: Float
-) {
-    val reveal = selectionProgress.coerceIn(0f, 1f)
-    if (reveal <= .05f) return
-    val control = Offset((start.x + end.x) * .5f, (start.y + end.y) * .5f - 22.dp.toPx())
-    val path = Path().apply {
-        moveTo(start.x, start.y)
-        quadraticTo(control.x, control.y, end.x, end.y)
-    }
-    drawPath(path, StarPortalCyan.copy(alpha = .16f * reveal), style = Stroke(4.4.dp.toPx(), cap = StrokeCap.Round))
-    val dashPhase = if (motion) -phase * 240f else 0f
-    drawPath(
-        path,
-        Brush.linearGradient(
-            listOf(StarChampagne.copy(alpha = .88f * reveal), StarPortalCyan.copy(alpha = .76f * reveal), StarPortalCyan.copy(alpha = .24f * reveal)),
-            start = start,
-            end = end
-        ),
-        style = Stroke(
-            width = 1.1.dp.toPx(),
-            cap = StrokeCap.Round,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.5.dp.toPx(), 4.dp.toPx()), dashPhase)
-        )
-    )
-    val t = if (motion) ((phase * 4.2f) % 1f) else .52f
-    val pt = quadPoint(start, control, end, t)
-    val r = 6.dp.toPx()
-    drawCircle(
-        Brush.radialGradient(
-            listOf(Color.White.copy(alpha = .95f), StarPortalCyan.copy(alpha = .52f), Color.Transparent),
-            center = pt,
-            radius = r
-        ),
-        radius = r,
-        center = pt
-    )
 }
 
 /** Completely borderless floating starlight inscription over the seamless cosmic bottom veil. */
 @Composable private fun StarMapFloatingInscription(
     memory: StoredMemory,
     neighborCount: Int,
-    bridge: StarMapBridge?,
     onClose: () -> Unit,
-    onOpenDetail: () -> Unit,
-    onFollowBridge: (StarMapBridge) -> Unit
+    onOpenDetail: () -> Unit
 ) {
     val color = starCategoryColor(memory.category)
     Column(
@@ -1631,25 +1520,14 @@ private fun DrawScope.drawCrossGalaxyBridge(
             overflow = TextOverflow.Ellipsis
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (neighborCount > 0) "✦ 已唤醒本页 $neighborCount 颗近邻星芒" else "✦ 独立星芒",
-                    color = StarMuted.copy(alpha = .72f),
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (bridge != null) {
-                    Text(
-                        "✧ 光丝延伸至「${bridge.targetTitle}」›",
-                        Modifier.clickable(role = Role.Button) { onFollowBridge(bridge) },
-                        color = StarPortalCyan.copy(alpha = .86f),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            Text(
+                if (neighborCount > 0) "✦ 已唤醒本页 $neighborCount 颗近邻星芒" else "✦ 独立星芒",
+                Modifier.weight(1f),
+                color = StarMuted.copy(alpha = .72f),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 "查看回忆详情 ›",
                 Modifier.clip(RoundedCornerShape(50))

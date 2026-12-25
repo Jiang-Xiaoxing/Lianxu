@@ -284,12 +284,19 @@ class V206MemoryStarMapAndroidTest {
         ui.waitForIdle()
         ui.waitUntil(6000) { ui.onAllNodesWithTag("starmap-directory-overlay").fetchSemanticsNodes().isEmpty() }
         waitTag("memory-starmap")
-        // Horizontal swipes flip pages and clear stale selection, synced with the pager controls.
-        ui.onNodeWithTag("starmap-star-canvas").performTouchInput { swipeRight() }
-        ui.waitUntil(6000) { ui.onAllNodesWithText("第 1 / ${book.pages.size} 页").fetchSemanticsNodes().isNotEmpty() }
-        ui.waitUntil(5000) { ui.onAllNodesWithTag("starmap-preview-card").fetchSemanticsNodes().isEmpty() }
-        ui.onNodeWithTag("starmap-star-canvas").performTouchInput { swipeLeft() }
-        ui.waitUntil(6000) { ui.onAllNodesWithText("第 2 / ${book.pages.size} 页").fetchSemanticsNodes().isNotEmpty() }
+        // Dragging on the canvas rotates the 3D sphere and never misfires a page flip.
+        val starTagBeforeDrag = "starmap-star-${secondStar.memoryId}"
+        val beforeDragPos = ui.onNodeWithTag(starTagBeforeDrag).fetchSemanticsNode().boundsInRoot.center
+        ui.onNodeWithTag("starmap-star-canvas").performTouchInput {
+            swipe(Offset(width * 0.65f, height * 0.45f), Offset(width * 0.25f, height * 0.62f), 260)
+        }
+        ui.waitForIdle()
+        ui.onNodeWithText("第 2 / ${book.pages.size} 页").assertExists()
+        val afterDragPos = ui.onNodeWithTag(starTagBeforeDrag).fetchSemanticsNode().boundsInRoot.center
+        assertTrue(
+            "3D trackball drag must shift star projection on screen: $beforeDragPos -> $afterDragPos",
+            (afterDragPos - beforeDragPos).getDistance() > 4f,
+        )
         ui.onNodeWithTag("starmap-prev").performClick()
         ui.waitUntil(6000) { ui.onAllNodesWithText("第 1 / ${book.pages.size} 页").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("starmap-next").performClick()
@@ -672,6 +679,7 @@ class V206MemoryStarMapAndroidTest {
         assertTrue(ui.onAllNodesWithTag("starmap-star-canvas").fetchSemanticsNodes().isNotEmpty())
         assertTrue("tiny canvas must hide distant-galaxy labels", ui.onAllNodesWithText("点此飞过去").fetchSemanticsNodes().isEmpty())
         assertTrue(ui.onAllNodesWithText("飞往共鸣星系", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue("tiny canvas must hide cyan bridge portal", ui.onAllNodesWithTag("starmap-bridge-portal").fetchSemanticsNodes().isEmpty())
         ui.waitForIdle()
     }
 
