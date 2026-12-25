@@ -36,6 +36,7 @@ internal data class QizhiReply(
     val memoryUpdated: Boolean = false,
     /** Persisted marker so web-enabled turns never carry long-term memory history outbound. */
     val usedLongTermMemory: Boolean = false,
+    val displayReasoning: String = "",
 )
 
 /** Pure outbound policy for the steward's controlled public-web tools; it never guesses user intent. */
@@ -206,6 +207,7 @@ internal class QizhiAgentRuntime(
         onProgress: (List<QizhiLiveStep>) -> Unit = {},
         images: List<QizhiDraftImage> = emptyList(),
         commitMemoryGate: () -> Boolean = { true },
+        onReasoning: (String) -> Unit = {},
     ): QizhiReply {
         val trace = mutableListOf<QizhiEvidenceEntry>()
         val steps = mutableListOf<QizhiLiveStep>()
@@ -307,18 +309,53 @@ internal class QizhiAgentRuntime(
         var requests = 0
         var calls = 0
         var toolTokens = 0
+        val reasoningTracker = QizhiReasoningAccumulator(onReasoning)
 
         fun requestLimit(): Int = (if (state.webTriggered) webMaxRequests else maxRequests) + fallbackCredit
         fun adaptiveBudget(contextTokens: Int, outputLimit: Int): Int {
             val cap = if (state.webTriggered) webToolTokenBudget else toolTokenBudget
             return minOf(cap, (contextTokens - outputLimit - 600).coerceAtLeast(300))
         }
-
-        while (requests < requestLimit()) {
+        suspend fun fallbackReply(text: String): QizhiReply {
             if (state.webTriggered && !webTargetsCurrent(state)) {
+                reasoningTracker.clearAll()
                 return webStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
             }
             if (auxUsed && !auxStillCurrent(auxStamp, auxSwitchBound)) {
+                reasoningTracker.clearAll()
+                return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+            }
+            return when (finalAnswerValidity(initialStamp, state.readTurnsUsed)) {
+                FinalValidity.SWITCHED -> {
+                    reasoningTracker.clearAll()
+                    if (state.readTurnsUsed) {
+                        privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    } else {
+                        modelSwitched(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    }
+                }
+                FinalValidity.STALE_SNAPSHOT -> {
+                    reasoningTracker.clearAll()
+                    privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                }
+                FinalValidity.VALID -> QizhiReply(
+                    text = text,
+                    evidence = trace.toList(), modelRequests = requests, toolCalls = calls,
+                    toolTokensUsed = toolTokens, usedPrivateTurns = state.readTurnsUsed,
+                    usedLongTermMemory = injectedLongTermMemory,
+                    displayReasoning = reasoningTracker.committed(),
+                )
+            }
+        }
+
+        while (requests < requestLimit()) {
+            reasoningTracker.startHop()
+            if (state.webTriggered && !webTargetsCurrent(state)) {
+                reasoningTracker.clearAll()
+                return webStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+            }
+            if (auxUsed && !auxStillCurrent(auxStamp, auxSwitchBound)) {
+                reasoningTracker.clearAll()
                 return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
             }
             val cred = if (requests == 0 && !auxUsed) {
@@ -333,6 +370,7 @@ internal class QizhiAgentRuntime(
                 }
             }
             if (cred == null) {
+                reasoningTracker.clearAll()
                 if (requests > 0) return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
                 return QizhiReply(
                     text = "还没有可用的聊天模型配置，先去「大模型配置」添加并指定「聊天」用途。",
@@ -346,6 +384,7 @@ internal class QizhiAgentRuntime(
                 )
             }
             if (cred.stamp != initialStamp) {
+                reasoningTracker.clearAll()
                 return if (state.readTurnsUsed) {
                     privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
                 } else {
@@ -353,6 +392,7 @@ internal class QizhiAgentRuntime(
                 }
             }
             if (requests > 0 && state.readTurnsUsed && !runCatching { source.verifyReadSnapshots() }.getOrDefault(false)) {
+                reasoningTracker.clearAll()
                 return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
             }
             val effectiveOutput = minOf(
@@ -380,10 +420,19 @@ internal class QizhiAgentRuntime(
             requests++
             onStage(if (requests == 1) QizhiLiveStage.THINKING else QizhiLiveStage.WRITING)
             val result = try {
-                client.complete(cred.config, cred.key, request)
+                if (cred.config.streamReplies) {
+                    client.streamEvents(cred.config, cred.key, request) { event ->
+                        if (event is TextStreamEvent.Reasoning && event.text.isNotEmpty()) {
+                            reasoningTracker.appendDelta(event.text)
+                        }
+                    }
+                } else {
+                    client.complete(cred.config, cred.key, request)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                reasoningTracker.clearAll()
                 if (state.webTriggered && !webTargetsCurrent(state)) {
                     return webStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
                 }
@@ -395,14 +444,17 @@ internal class QizhiAgentRuntime(
                 )
             }
             if (state.webTriggered && !webTargetsCurrent(state)) {
+                reasoningTracker.clearAll()
                 return webStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
             }
             if (auxUsed && !auxStillCurrent(auxStamp, auxSwitchBound)) {
+                reasoningTracker.clearAll()
                 return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
             }
             if (result is TextChatResult.Failure) {
                 if (directImages && !fallbackAttempted && isImageCapabilityFailure(result)) {
                     fallbackAttempted = true
+                    reasoningTracker.clearHop()
                     val auxCred = readAuxCredential()
                     val seen = if (auxCred != null) observeImages(auxCred, inputImages) else null
                     if (auxCred != null && seen is TextChatResult.Success && seen.text.isNotBlank()) {
@@ -415,8 +467,10 @@ internal class QizhiAgentRuntime(
                         fallbackCredit = 1
                         continue
                     }
+                    reasoningTracker.clearAll()
                     return imageRouteUnavailable(trace, requests, calls, toolTokens, state.readTurnsUsed, seen as? TextChatResult.Failure, injectedLongTermMemory)
                 }
+                reasoningTracker.clearAll()
                 val actions = if (result.reason in setOf(ChatFailure.MISSING_CONFIG, ChatFailure.INVALID_CONFIG, ChatFailure.UNAUTHORIZED, ChatFailure.FORBIDDEN)) listOf(QizhiAction.OPEN_MODELS) else emptyList()
                 return QizhiReply(
                     QizhiPrompt.failureText(result.reason), actions, trace.toList(), requests, calls,
@@ -427,14 +481,21 @@ internal class QizhiAgentRuntime(
             val success = result as TextChatResult.Success
             if (success.toolCalls.isEmpty()) {
                 when (finalAnswerValidity(initialStamp, state.readTurnsUsed)) {
-                    FinalValidity.SWITCHED -> return if (state.readTurnsUsed) {
-                        privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
-                    } else {
-                        modelSwitched(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    FinalValidity.SWITCHED -> {
+                        reasoningTracker.clearAll()
+                        return if (state.readTurnsUsed) {
+                            privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                        } else {
+                            modelSwitched(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                        }
                     }
-                    FinalValidity.STALE_SNAPSHOT -> return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    FinalValidity.STALE_SNAPSHOT -> {
+                        reasoningTracker.clearAll()
+                        return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    }
                     FinalValidity.VALID -> Unit
                 }
+                val finalReasoning = reasoningTracker.commitHop(success.displayReasoning)
                 val memoryUpdated = commitStagedMemory(stagedMemory, memoryLoaded, state, web, initialStamp, commitMemoryGate, trace)
                 val (text, actions) = parseReply(success.text)
                 return QizhiReply(
@@ -443,18 +504,26 @@ internal class QizhiAgentRuntime(
                     toolCalls = calls, toolTokensUsed = toolTokens, usedPrivateTurns = state.readTurnsUsed,
                     memoryUpdated = memoryUpdated,
                     usedLongTermMemory = injectedLongTermMemory || memoryUpdated,
+                    displayReasoning = finalReasoning,
                 )
             }
             if (toolsClosed || requests >= requestLimit()) {
                 when (finalAnswerValidity(initialStamp, state.readTurnsUsed)) {
-                    FinalValidity.SWITCHED -> return if (state.readTurnsUsed) {
-                        privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
-                    } else {
-                        modelSwitched(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    FinalValidity.SWITCHED -> {
+                        reasoningTracker.clearAll()
+                        return if (state.readTurnsUsed) {
+                            privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                        } else {
+                            modelSwitched(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                        }
                     }
-                    FinalValidity.STALE_SNAPSHOT -> return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    FinalValidity.STALE_SNAPSHOT -> {
+                        reasoningTracker.clearAll()
+                        return privacyStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
+                    }
                     FinalValidity.VALID -> Unit
                 }
+                val finalReasoning = reasoningTracker.commitHop(success.displayReasoning)
                 val memoryUpdated = commitStagedMemory(stagedMemory, memoryLoaded, state, web, initialStamp, commitMemoryGate, trace)
                 val (text, actions) = parseReply(success.text)
                 return QizhiReply(
@@ -463,8 +532,10 @@ internal class QizhiAgentRuntime(
                     toolCalls = calls, toolTokensUsed = toolTokens, usedPrivateTurns = state.readTurnsUsed,
                     memoryUpdated = memoryUpdated,
                     usedLongTermMemory = injectedLongTermMemory || memoryUpdated,
+                    displayReasoning = finalReasoning,
                 )
             }
+            reasoningTracker.commitHop(success.displayReasoning)
             messages += WireMessage(
                 "assistant", success.text, toolCalls = success.toolCalls,
                 continuation = success.continuation,
@@ -549,31 +620,17 @@ internal class QizhiAgentRuntime(
                 executed++
             }
             if (state.revoked) {
+                reasoningTracker.clearAll()
                 return webStopped(trace, requests, calls, toolTokens, state.readTurnsUsed, injectedLongTermMemory)
             }
             if (halted) {
-                return QizhiReply(
-                    text = "这次能查的步骤已经达到上限，我先按已经确认的内容说到这里；也可以点下面的入口继续处理。",
-                    evidence = trace.toList(), modelRequests = requests, toolCalls = calls,
-                    toolTokensUsed = toolTokens, usedPrivateTurns = state.readTurnsUsed,
-                    usedLongTermMemory = injectedLongTermMemory,
-                )
+                return fallbackReply("这次能查的步骤已经达到上限，我先按已经确认的内容说到这里；也可以点下面的入口继续处理。")
             }
             if (executed == 0) {
-                return QizhiReply(
-                    text = "这次能查的步骤已经用完了，我先按已经确认的内容说到这里；也可以点下面的入口继续处理。",
-                    evidence = trace.toList(), modelRequests = requests, toolCalls = calls,
-                    toolTokensUsed = toolTokens, usedPrivateTurns = state.readTurnsUsed,
-                    usedLongTermMemory = injectedLongTermMemory,
-                )
+                return fallbackReply("这次能查的步骤已经用完了，我先按已经确认的内容说到这里；也可以点下面的入口继续处理。")
             }
         }
-        return QizhiReply(
-            text = "这次排查步骤有点多，我先停在这里。可以点下面的入口继续查看。",
-            evidence = trace.toList(), modelRequests = requests, toolCalls = calls,
-            toolTokensUsed = toolTokens, usedPrivateTurns = state.readTurnsUsed,
-            usedLongTermMemory = injectedLongTermMemory,
-        )
+        return fallbackReply("这次排查步骤有点多，我先停在这里。可以点下面的入口继续查看。")
     }
 
     private enum class FinalValidity { VALID, SWITCHED, STALE_SNAPSHOT }
@@ -932,6 +989,56 @@ internal class QizhiAgentRuntime(
         const val BUDGET_EXHAUSTED_RECEIPT = "{\"error\":\"budget_exhausted\"}"
         const val TAINT_BLOCKED_RECEIPT = "{\"error\":\"taint_blocked\"}"
         const val MEMORY_WRITE_BLOCKED_RECEIPT = "{\"error\":\"memory_write_blocked\"}"
+    }
+}
+
+private class QizhiReasoningAccumulator(private val onReasoning: (String) -> Unit) {
+    private val committed = StringBuilder()
+    private val hop = StringBuilder()
+    private var lastEmitted = ""
+
+    fun startHop() { hop.setLength(0) }
+    fun committed(): String = committed.toString()
+
+    fun appendDelta(chunk: String) {
+        hop.append(chunk)
+        val raw = when {
+            committed.isEmpty() -> hop.toString()
+            else -> committed.toString() + "\n\n" + hop.toString()
+        }
+        val clean = QizhiRedaction.sanitize(raw)
+        emit(if (clean.isBlank()) "" else clean)
+    }
+
+    fun clearHop() {
+        hop.setLength(0)
+        emit(committed.toString())
+    }
+
+    fun clearAll() {
+        committed.setLength(0)
+        hop.setLength(0)
+        emit("")
+    }
+
+    fun commitHop(authoritative: String): String {
+        val chosen = QizhiRedaction.sanitize(authoritative.trim())
+            .ifBlank { QizhiRedaction.sanitize(hop.toString().trim()) }
+        if (chosen.isNotEmpty()) {
+            if (committed.isNotEmpty()) committed.append("\n\n")
+            committed.append(chosen)
+        }
+        hop.setLength(0)
+        val merged = committed.toString()
+        emit(merged)
+        return merged
+    }
+
+    private fun emit(text: String) {
+        if (text != lastEmitted) {
+            lastEmitted = text
+            onReasoning(text)
+        }
     }
 }
 

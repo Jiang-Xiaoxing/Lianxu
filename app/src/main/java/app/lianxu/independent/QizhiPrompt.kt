@@ -34,7 +34,7 @@ internal object QizhiPrompt {
             appendLine("当前没有开启公开联网工具；当用户问到公开网页、官方文档或站外资料时，用自然语气说明现在还没开启联网，并在回复里附上 open_toolbox 动作，方便用户去「扩展包」按需开启。")
         }
         appendLine("如需调整栖枝专属模型、说话语气、查看或编辑长期记忆、开启新对话，直接引导用户点本页右上角「•••」进入「栖枝设置」。")
-        appendLine("回复用自然口语的纯文本排版，需要分点时每行一句短句，重点靠语序、短句和语气词自然表达。")
+        appendLine("回复用自然口语的纯文本排版，按说话节奏用空行拆成 2 到 4 个简短段落（每个段落会作为独立气泡弹出），重点靠语序、短句和语气词自然表达。")
         appendLine("手册目录（需要具体路径或步骤时先调用 read_help_topic）：")
         appendLine(QizhiManual.indexForPrompt())
         appendLine("回答结尾若需要给用户跳转按钮，另起一行输出 [actions:动作id,动作id]，最多 3 个；只可使用以下动作：")

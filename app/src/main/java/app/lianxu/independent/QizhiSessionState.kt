@@ -77,6 +77,8 @@ internal class QizhiSessionState(
         private set
     var liveCompleted by mutableStateOf(false)
         private set
+    var liveReasoning by mutableStateOf("")
+        private set
     var conversationId by mutableStateOf(UUID.randomUUID().toString())
         private set
     var sessionGeneration by mutableIntStateOf(0)
@@ -86,6 +88,8 @@ internal class QizhiSessionState(
 
     private val persistence = Mutex()
     private val memoryLoadEpoch = AtomicLong(0L)
+    private val knownAssistantKeys = hashSetOf<Long>()
+    private val playedAssistantBubbles = hashSetOf<Pair<Long, Int>>()
     @Volatile private var sessionGenerationMirror = 0
     @Volatile private var latestSaveTicket = 0L
     private var saveTicket = 0L
@@ -300,11 +304,17 @@ internal class QizhiSessionState(
                 return@launch
             }
             if (loaded == null) return@launch
+            knownAssistantKeys.clear()
+            loaded.messages.filterIsInstance<QizhiChatMessage.Assistant>().forEach { knownAssistantKeys += it.key }
             messages = loaded.messages
             nextKey = maxOf(nextKey, loaded.nextKey, (loaded.messages.maxOfOrNull { it.key } ?: 0L) + 1L, 1L)
             conversationId = loaded.conversationId
         }
     }
+
+    /** Returns true once per newly generated assistant bubble segment so old history never replays. */
+    fun claimAssistantBubbleEntrance(messageKey: Long, segmentIndex: Int): Boolean =
+        messageKey !in knownAssistantKeys && playedAssistantBubbles.add(messageKey to segmentIndex)
 
     /** Sends a custom sticker independently without clearing text draft or pending images; model only receives text label. */
     fun sendSticker(entry: StickerEntry, style: QizhiStyle): Boolean {
@@ -375,6 +385,9 @@ internal class QizhiSessionState(
                     },
                     images = askImages,
                     commitMemoryGate = { isCurrent(sessionToken, token) },
+                    onReasoning = { text ->
+                        if (isCurrent(sessionToken, token)) liveReasoning = text
+                    },
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -391,11 +404,13 @@ internal class QizhiSessionState(
                         usedPrivateTurns = answer.usedPrivateTurns,
                         memoryUpdated = answer.memoryUpdated,
                         usedLongTermMemory = answer.usedLongTermMemory,
+                        reasoning = answer.displayReasoning,
                     )
                     if (answer.memoryUpdated) refreshMemoryAfterAsk()
                     enqueueSave(sessionToken)
                 }
                 if (current) {
+                    liveReasoning = ""
                     busy = false
                     requestJob = null
                     if (liveVisible) liveCompleted = true
@@ -449,6 +464,8 @@ internal class QizhiSessionState(
         val nextSession = sessionGeneration + 1
         sessionGeneration = nextSession
         sessionGenerationMirror = nextSession
+        knownAssistantKeys.clear()
+        playedAssistantBubbles.clear()
         messages = emptyList()
         clearPendingImages()
         clearPreviewCache()
@@ -466,6 +483,7 @@ internal class QizhiSessionState(
         liveVisible = false
         liveExpanded = false
         liveCompleted = false
+        liveReasoning = ""
         liveStage = QizhiLiveStage.THINKING
     }
 

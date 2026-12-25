@@ -129,14 +129,14 @@ class V138VoiceHistoryNoteAndroidTest {
                             """{"segments":[{"type":"voice","text":"第一段语音"}]}""")))
                     }
                     2->{
-                        assertHistoryNote(request,"第一段语音","[历史记录] 上条回复为语音")
+                        assertHistoryNote(request,"第一段语音","[历史记录] 合成角色上条回复为语音")
                         TextChatResult.Success("",listOf(ChatToolCall("voice-2",OrderedChatReply.TOOL_NAME,
                             """{"segments":[{"type":"text","text":"开头文字"},{"type":"voice","text":"语音甲"},{"type":"voice","text":"语音乙"}]}""")))
                     }
                     3->{
                         assertFalse(request.tools.any{toolNameOf(it)==OrderedChatReply.TOOL_NAME})
-                        assertHistoryNote(request,"第一段语音","[历史记录] 上条回复为语音")
-                        assertHistoryNote(request,"开头文字\n\n语音甲\n\n语音乙","[历史记录] 上条回复含 2 段语音")
+                        assertHistoryNote(request,"第一段语音","[历史记录] 合成角色上条回复为语音")
+                        assertHistoryNote(request,"开头文字\n\n语音甲\n\n语音乙","[历史记录] 合成角色上条回复含 2 段语音")
                         assertTrue(request.messages.filter{it.historyNote}.none{OrderedChatReply.TOOL_NAME in it.content})
                         TextChatResult.Success("关了语音也能聊")
                     }
@@ -272,7 +272,7 @@ class V138VoiceHistoryNoteAndroidTest {
             val note=rows.getOrNull(at+1)
             assertNotNull("missing research history note",note)
             assertEquals("system",note!!.role)
-            assertEquals("[历史记录] 上条回复为语音",note.content)
+            assertEquals("[历史记录] 合成角色上条回复为语音",note.content)
             assertTrue(note.historyNote)
             assertTrue(note.sourceMessageId.isEmpty())
 
@@ -453,7 +453,7 @@ class V138VoiceHistoryNoteAndroidTest {
                     TextChatResult.Success("",listOf(ChatToolCall("voice-ok",OrderedChatReply.TOOL_NAME,
                         """{"segments":[{"type":"voice","text":"成功语音"}]}""")))
                 else{
-                    assertHistoryNote(request,"成功语音","[历史记录] 上条回复为语音")
+                    assertHistoryNote(request,"成功语音","[历史记录] 合成角色上条回复为语音")
                     TextChatResult.Success("收到，继续聊")
                 }
             }

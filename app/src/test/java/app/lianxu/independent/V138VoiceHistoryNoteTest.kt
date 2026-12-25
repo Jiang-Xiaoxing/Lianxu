@@ -44,7 +44,7 @@ class V138VoiceHistoryNoteTest {
         assertEquals("system",after.role)
         assertTrue(after.historyNote)
         assertTrue(after.sourceMessageId.isEmpty())
-        assertEquals("[历史记录] 上条回复附发了表情包（标签：捂脸猫）\n$voiceNote",after.content)
+        assertEquals("[历史记录] 角色上条回复附发了表情包（标签：捂脸猫）\n[历史记录] 角色上条回复含 1 段语音",after.content)
         assertEquals(1,merged.count{it.role=="system"&&"上条回复" in it.content})
         assertTrue(after.historyNote)
 
@@ -56,7 +56,7 @@ class V138VoiceHistoryNoteTest {
         val stickerOnly=Message(2,"a","",false,1,sticker=snap)
         val onlySticker=build(stickerOnly,mapOf(2L to voiceNote)).request.messages
         val onlyNote=onlySticker.single{it.historyNote&&"表情包" in it.content}
-        assertEquals("[历史记录] 此时发送了表情包（标签：捂脸猫）",onlyNote.content)
+        assertEquals("[历史记录] 角色此时发送了表情包（标签：捂脸猫）",onlyNote.content)
         assertFalse(SendSticker.NAME in onlyNote.content)
         assertTrue(onlyNote.sourceMessageId.isEmpty())
         assertEquals(onlySticker,build(stickerOnly,emptyMap()).request.messages)
@@ -64,7 +64,7 @@ class V138VoiceHistoryNoteTest {
         val textAndSticker=Message(2,"a","有字也有图。",false,1,sticker=snap)
         val legacy=build(textAndSticker,emptyMap()).request.messages
         val legacyNote=legacy.single{it.historyNote&&"表情包" in it.content}
-        assertEquals("[历史记录] 上条回复附发了表情包（标签：捂脸猫）",legacyNote.content)
+        assertEquals("[历史记录] 角色上条回复附发了表情包（标签：捂脸猫）",legacyNote.content)
         assertFalse(SendSticker.NAME in legacyNote.content)
         assertEquals(legacy,build(textAndSticker,mapOf(99L to voiceNote)).request.messages)
     }
@@ -102,6 +102,7 @@ class V138VoiceHistoryNoteTest {
     @Test fun historyNoteKeepsTurnContextAndToolPairsInOrderOnAllThreeWires(){
         val friend=Friend("a","角色","测试")
         val historyNote="[历史记录] 上条回复为语音"
+        val expectedNote="[历史记录] 角色上条回复为语音"
         val current="当前输入XY"
         val history=listOf(Message(1,"a","第一问",true,0),Message(2,"a","上一条是语音回复。",false,1))
         val ready=CompanionPrompt.build(friend,RolePrompts(),history,current,emptyList(),now=Instant.EPOCH,zone=ZoneOffset.UTC,
@@ -115,7 +116,7 @@ class V138VoiceHistoryNoteTest {
         val chat=ImageWire.body(chatConfig,sent,false).getJSONArray("messages")
         val rows=(0 until chat.length()).map{chat.getJSONObject(it)}
         val assistantIndex=rows.indexOfFirst{it.optString("role")=="assistant"&&it.optString("content")=="上一条是语音回复。"}
-        val noteIndex=rows.indexOfFirst{it.optString("role")=="system"&&it.optString("content")==historyNote}
+        val noteIndex=rows.indexOfFirst{it.optString("role")=="system"&&it.optString("content")==expectedNote}
         assertEquals(assistantIndex+1,noteIndex)
         val userIndex=rows.indexOfFirst{it.optString("role")=="user"&&it.optString("content").endsWith("\n$current")}
         assertTrue(userIndex>noteIndex)
@@ -128,16 +129,16 @@ class V138VoiceHistoryNoteTest {
 
         val anthropicConfig=ModelConfig("anth","合成","custom-anthropic","https://relay.example.com","claude",64000,2048)
         val anthropic=AnthropicWire.body(anthropicConfig,sent,false).toString()
-        val orderAnthropic=listOf(historyNote,"[当前时间]",current,"call-wire","合成结果").map{anthropic.indexOf(it)}
+        val orderAnthropic=listOf(expectedNote,"[当前时间]",current,"call-wire","合成结果").map{anthropic.indexOf(it)}
         assertTrue(orderAnthropic.toString(),orderAnthropic.all{it>=0}&&orderAnthropic.zipWithNext().all{(a,b)->a<b})
 
         val responsesConfig=ModelConfig("resp","合成","custom-responses","https://relay.example.com","responses-model",64000,2048)
         val responses=ResponsesWire.body(responsesConfig,sent,false).toString()
-        val orderResponses=listOf(historyNote,"[当前时间]",current,"call-wire","合成结果").map{responses.indexOf(it)}
+        val orderResponses=listOf(expectedNote,"[当前时间]",current,"call-wire","合成结果").map{responses.indexOf(it)}
         assertTrue(orderResponses.toString(),orderResponses.all{it>=0}&&orderResponses.zipWithNext().all{(a,b)->a<b})
 
         // The merged note is one history message, never two adjacent system rows or a tool definition.
-        assertEquals(1,sent.messages.count{it.content==historyNote})
+        assertEquals(1,sent.messages.count{it.content==expectedNote})
         assertFalse(OrderedChatReply.definition.toString().contains("[历史记录]"))
     }
 
@@ -176,7 +177,7 @@ class V138VoiceHistoryNoteTest {
         assertEquals(listOf(listOf(1L,2L,3L,4L),listOf(3L,4L)),seen)
         val contents=request.messages.map{it.content}
         assertTrue(contents.none{"上条回复为语音" in it})
-        assertTrue(contents.any{"上条回复含 2 段语音" in it})
-        assertTrue(request.messages.single{it.content.startsWith("[历史记录]")}.content=="[历史记录] 上条回复含 2 段语音")
+        assertTrue(contents.any{"角色上条回复含 2 段语音" in it})
+        assertTrue(request.messages.single{it.content.startsWith("[历史记录]")}.content=="[历史记录] 角色上条回复含 2 段语音")
     }
 }

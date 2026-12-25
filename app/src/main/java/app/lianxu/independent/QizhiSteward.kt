@@ -118,5 +118,6 @@ internal sealed interface QizhiChatMessage {
         val memoryUpdated: Boolean = false,
         /** Persisted marker so web-enabled turns never carry long-term memory history outbound. */
         val usedLongTermMemory: Boolean = false,
+        val reasoning: String = "",
     ) : QizhiChatMessage
 }
