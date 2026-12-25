@@ -29,7 +29,20 @@ internal class CompanionVectorIndex(private val core:CompanionRepository,private
     private suspend fun claimExactStamp(role:String,oldStamp:String,spaceKey:String){
         if(oldStamp.isBlank()||oldStamp==spaceKey||oldStamp.startsWith("v2:"))return
         repo.tx{db->
+            if(!access.current(ModelPurpose.EMBEDDING,oldStamp))return@tx
             db.execSQL("UPDATE companion_vectors SET config_stamp=? WHERE role=? AND config_stamp=?",arrayOf<Any>(spaceKey,role,oldStamp))
+        }
+    }
+    private suspend fun ensureExactClaimed(role:String,credential:ModelCredential,spaceKey:String){
+        if(credential.stamp.isBlank()||credential.stamp==spaceKey||credential.stamp.startsWith("v2:"))return
+        val hasLegacy=repo.read{db->
+            db.rawQuery("SELECT 1 FROM companion_vectors WHERE role=? AND config_stamp=? LIMIT 1",arrayOf(role,credential.stamp)).use{it.moveToFirst()}
+        }
+        if(!hasLegacy)return
+        locks.getOrPut(role){Mutex()}.withLock{
+            currentCoroutineContext().ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@withLock
+            claimExactStamp(role,credential.stamp,spaceKey)
         }
     }
     suspend fun index(role:String){
@@ -67,6 +80,7 @@ internal class CompanionVectorIndex(private val core:CompanionRepository,private
         try{
             val credential=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("companion.embedding.fallback",mapOf("reason" to "not_configured","character" to role));return emptyMap()}
             val spaceKey=embeddingSpaceKey(credential.config)
+            ensureExactClaimed(role,credential,spaceKey)
             val head=core.snapshot(role);val facts=core.experiences(role);val cache=cached(role,spaceKey)
             val valid=facts.mapNotNull{f->cache[f.source]?.takeIf{it.fingerprint==f.fingerprint}?.let{f.source to it}}
             if(valid.isEmpty()){Diagnostics.event("companion.embedding.fallback",mapOf("reason" to "no_valid_cache","character" to role));return emptyMap()}

@@ -518,43 +518,45 @@ class MainActivity:ComponentActivity(){
                 var bioCollapsedPx by remember(friend.id,bioText) { mutableIntStateOf(0) }
                 val reducedMotion=rememberReducedMotion()
                 val density=androidx.compose.ui.platform.LocalDensity.current
-                LaunchedEffect(bioExpanded,reducedMotion){
-                    if(bioExpanded || reducedMotion) bioCollapsedLines = !bioExpanded
+                LaunchedEffect(bioExpanded,bioFullPx,bioCollapsedPx,reducedMotion){
+                    if(bioExpanded || reducedMotion || (bioFullPx in 1..bioCollapsedPx)) bioCollapsedLines = !bioExpanded
                 }
                 @Composable fun bioBody(){
                     if(bioText.isBlank())return
                     val toggleable=bioExpanded||bioOverflow
                     val bioInteraction=remember{MutableInteractionSource()}
+                    val toggleBio={
+                        val next=!bioExpanded
+                        if(next)bioCollapsedLines=false
+                        bioExpanded=next
+                    }
                     val chevronAngle by animateFloatAsState(
                         targetValue=if(bioExpanded)180f else 0f,
                         animationSpec=if(reducedMotion)androidx.compose.animation.core.snap() else tween(240,easing=CubicBezierEasing(.23f,1f,.32f,1f)),
                         label="简介展开箭头",
                     )
-                    val targetHeight=with(density){
-                        (if(bioExpanded)bioFullPx else bioCollapsedPx).toDp()
-                    }
+                    val targetPx=if(bioExpanded && bioFullPx>0)bioFullPx else bioCollapsedPx
+                    val targetHeight=with(density){ targetPx.toDp() }
                     val animHeight by androidx.compose.animation.core.animateDpAsState(
                         targetValue=targetHeight,
                         animationSpec=if(reducedMotion)androidx.compose.animation.core.snap() else tween(240,easing=CubicBezierEasing(.23f,1f,.32f,1f)),
                         finishedListener={ if(!bioExpanded) bioCollapsedLines = true },
                         label="简介高度幕布",
                     )
-                    val measureFull=bioFullPx>0 && bioCollapsedPx>0
-                    val constrainBox=measureFull && (!bioCollapsedLines || bioExpanded)
+                    val constrainBox=bioCollapsedPx>0 && (!bioCollapsedLines || bioExpanded)
                     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Box(
                             Modifier.fillMaxWidth()
                                 .then(if(constrainBox)Modifier.height(animHeight) else Modifier)
-                                .clipToBounds(),
+                                .clipToBounds()
+                                .testTag("role-bio-box")
+                                .then(if(toggleable)Modifier.clickable(bioInteraction,indication=null,role=Role.Button,onClick=toggleBio) else Modifier),
+                            contentAlignment=Alignment.TopStart,
                         ){
                             Text(
                                 bioText,
                                 Modifier.fillMaxWidth()
-                                    .then(if(toggleable)Modifier.clickable(bioInteraction,indication=null,role=Role.Button){
-                                        val next=!bioExpanded
-                                        if(next)bioCollapsedLines=false
-                                        bioExpanded=next
-                                    } else Modifier)
+                                    .then(if(constrainBox)Modifier.wrapContentHeight(align=Alignment.Top,unbounded=true) else Modifier)
                                     .testTag("role-bio"),
                                 style=MaterialTheme.typography.bodyLarge,
                                 maxLines=if(bioCollapsedLines && !bioExpanded)3 else Int.MAX_VALUE,
@@ -563,10 +565,14 @@ class MainActivity:ComponentActivity(){
                                     if(!bioExpanded && bioCollapsedLines){
                                         bioOverflow=layout.hasVisualOverflow
                                         bioCollapsedPx=layout.size.height
-                                    } else if(bioExpanded || !bioCollapsedLines){
-                                        if(layout.lineCount>3) bioOverflow=true
+                                    } else {
                                         bioFullPx=layout.size.height
-                                        if(layout.lineCount<=3) bioCollapsedPx=layout.size.height
+                                        if(layout.lineCount>3){
+                                            bioOverflow=true
+                                            bioCollapsedPx=kotlin.math.ceil(layout.getLineBottom(2)).toInt()
+                                        } else {
+                                            bioCollapsedPx=layout.size.height
+                                        }
                                     }
                                 },
                             )
@@ -574,11 +580,7 @@ class MainActivity:ComponentActivity(){
                         if(toggleable){
                             Row(
                                 Modifier.clip(RoundedCornerShape(8.dp))
-                                    .clickable(role=Role.Button){
-                                        val next=!bioExpanded
-                                        if(next)bioCollapsedLines=false
-                                        bioExpanded=next
-                                    }
+                                    .clickable(role=Role.Button,onClick=toggleBio)
                                     .testTag("role-bio-expand")
                                     .padding(horizontal=2.dp,vertical=2.dp),
                                 verticalAlignment=Alignment.CenterVertically,

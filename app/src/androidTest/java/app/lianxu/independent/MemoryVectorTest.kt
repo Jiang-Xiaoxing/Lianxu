@@ -393,4 +393,116 @@ class MemoryVectorTest {
         index.index("a")
         assertEquals(1,fake.requests.size)
     }
+
+    @Test fun legacyExactStampAutoClaimedOfflineAcrossAllReadPathsAndStarMapDoesNotSelfCancel()=runBlocking {
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val cred=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING))
+        val spaceKey=embeddingSpaceKey(cred.config)
+        assertTrue("expected legacy non-v2 stamp",cred.stamp.isNotBlank()&&cred.stamp!=spaceKey&&!cred.stamp.startsWith("v2:"))
+
+        val m1=memory("old garden north")
+        val m2=memory("old garden south")
+        val m3=memory("old garden east")
+        val m4=memory("old garden west")
+        val mems=listOf(m1,m2,m3,m4)
+        val vecs=listOf(
+            doubleArrayOf(1.0,0.0,0.0),
+            doubleArrayOf(0.85,0.52,0.0),
+            doubleArrayOf(0.6,0.0,0.8),
+            doubleArrayOf(0.7,0.7,0.14),
+        )
+        val ledger=ChatLedger(store)
+        val turn=ledger.begin("a","garden diary",config.id)
+        assertTrue(ledger.finish(turn.id,turn.attempt,"noted"))
+        val src=repo.sources("a").single()
+        val exp=CompanionExperience(src.source,"garden experience","garden diary")
+        val proposal=ExperienceProposal(quote=exp.quote,memory=exp.text,emotion="calm",relationship="none")
+        val gson=com.google.gson.Gson()
+
+        suspend fun seedLegacyExact(){
+            repo.tx{db->
+                db.delete("memory_vectors","friend_id=?",arrayOf("a"))
+                db.delete("companion_vectors","role=?",arrayOf("a"))
+                mems.zip(vecs).forEach{(m,v)->
+                    MemoryVectorStore.put(db,"a",m.id,cred.stamp,SimilarMemoryCache.anchorFingerprint(m),v)
+                }
+                db.insertWithOnConflict("companion_sources",null,android.content.ContentValues().apply{
+                    put("role","a");put("source_id",src.source.turnId);put("revision",src.source.version)
+                    put("created",src.user.created);put("proposal",gson.toJson(proposal));put("committed",1)
+                },android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+                db.insertWithOnConflict("companion_vectors",null,android.content.ContentValues().apply{
+                    put("role","a");put("source_id",src.source.turnId);put("revision",src.source.version)
+                    put("config_stamp",cred.stamp);put("fingerprint",exp.fingerprint);put("dimension",3)
+                    put("vector",gson.toJson(doubleArrayOf(1.0,0.0,0.0)))
+                },android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+            }
+        }
+
+        val queryCache=QueryEmbeddingCache()
+        queryCache.vector(cred,"garden",1000,Fake().apply{action={listOf(doubleArrayOf(1.0,0.0,0.0))}})
+        val noNetwork=object:MemoryEmbeddingClient {
+            override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>{
+                fail("offline auto-claim must not send network requests: $texts")
+                throw AssertionError("unreachable")
+            }
+        }
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),noNetwork)
+        val companionIndex=CompanionVectorIndex(CompanionRepository(store),ModelAccess(vault),noNetwork)
+        var starMapListenerHits=0
+        var generalListenerHits=0
+        var watchStarMap=false
+        val listener:(String)->Unit = { role ->
+            if(role=="a"){
+                if(watchStarMap)starMapListenerHits++ else generalListenerHits++
+            }
+        }
+        MemoryVectorIndex.addVectorWriteListener(listener)
+        try{
+            seedLegacyExact()
+            val st=index.status("a")
+            assertEquals(4,st.indexed);assertEquals(4,st.indexable)
+            assertEquals(4,MemoryVectorStore.fingerprints(store.readableDatabase,"a",spaceKey).size)
+            assertTrue("status should notify once on claim",generalListenerHits>=1)
+
+            seedLegacyExact()
+            val plan=index.planBackfill("a",cred)
+            assertEquals(4,plan.status.indexed);assertTrue(plan.items.isEmpty())
+
+            seedLegacyExact()
+            val sim=index.similarMemories("a",m1,limit=5,minScore=0.5)
+            assertEquals(3,sim.size)
+
+            seedLegacyExact()
+            val sem=index.semanticVectors("a",mems.map{SemanticFact(it.id,it)},cred){true}
+            assertEquals(4,sem.size)
+
+            seedLegacyExact()
+            val sc=index.scores("a","garden",queryCache)
+            assertEquals(4,sc.size)
+
+            seedLegacyExact()
+            val ssc=index.searchScores("a","garden",queryCache)
+            assertEquals(4,ssc.size)
+
+            seedLegacyExact()
+            val csc=companionIndex.scores("a","garden",queryCache)
+            assertEquals(1,csc.size)
+            assertEquals(1.0,csc.getValue(src.source),1e-6)
+
+            seedLegacyExact()
+            watchStarMap=true
+            starMapListenerHits=0
+            val sig=index.starMapSignatureInfo("a")
+            assertNotNull(sig);assertEquals(4,sig!!.indexedCount);assertEquals(4,sig.indexableCount)
+            assertEquals("starMapSignatureInfo must not notify vectorWriteListener",0,starMapListenerHits)
+
+            seedLegacyExact()
+            val map=index.buildStarMap("a")
+            assertTrue("expected StarMap Ready, got $map",map is StarMapLoadResult.Ready)
+            assertEquals(4,(map as StarMapLoadResult.Ready).book.pages.sumOf{it.stars.size})
+            assertEquals("buildStarMap must not notify vectorWriteListener",0,starMapListenerHits)
+        }finally{
+            MemoryVectorIndex.removeVectorWriteListener(listener)
+        }
+    }
 }

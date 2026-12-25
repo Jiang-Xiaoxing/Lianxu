@@ -154,6 +154,22 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             after=page.nextAfter?:return
         }
     }
+    private suspend fun ensureExactClaimed(friend:String,credential:ModelCredential,spaceKey:String,notify:Boolean=true) {
+        if(credential.stamp.isBlank()||credential.stamp==spaceKey||credential.stamp.startsWith("v2:"))return
+        val hasLegacy=repo.read{db->
+            db.rawQuery("SELECT 1 FROM memory_vectors WHERE friend_id=? AND model=? LIMIT 1",arrayOf(friend,credential.stamp)).use{it.moveToFirst()}
+        }
+        if(!hasLegacy)return
+        val claimed=mutexes.getOrPut(friend){Mutex()}.withLock{
+            currentCoroutineContext().ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@withLock 0
+            repo.tx{db->
+                if(!access.current(ModelPurpose.EMBEDDING,credential.stamp))0
+                else claimExactStamp(db,friend,credential.stamp,spaceKey)
+            }
+        }
+        if(claimed>0&&notify)notifyVectorWritten(friend)
+    }
     private fun claimExactStamp(db:SQLiteDatabase,friend:String,oldStamp:String,spaceKey:String):Int {
         if(oldStamp.isBlank()||oldStamp==spaceKey||oldStamp.startsWith("v2:"))return 0
         return db.update("memory_vectors",ContentValues().apply{put("model",spaceKey)},"friend_id=? AND model=?",arrayOf(friend,oldStamp))
@@ -167,6 +183,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     /** Legacy direct lookup retained for focused index tests; short-lock paginated cache + bounded sub-batches. */
     internal suspend fun semanticVectors(friend:String,facts:List<SemanticFact>,credential:ModelCredential,taskCurrent:()->Boolean):Map<String,DoubleArray>{
         val spaceKey=embeddingSpaceKey(credential.config)
+        if(taskCurrent())ensureExactClaimed(friend,credential,spaceKey,notify=true)
         val limits=MemoryEmbeddingLimits.of(credential.config)
         val memories=facts.map{it.memory}.distinctBy{it.id}
         val byId=memories.associateBy{it.id}
@@ -214,6 +231,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     ):SemanticVectorResult {
         val config=credential.config
         val spaceKey=embeddingSpaceKey(config)
+        if(taskCurrent())ensureExactClaimed(friend,credential,spaceKey,notify=true)
         val limits=MemoryEmbeddingLimits.of(config)
         val byText=linkedMapOf<String,DoubleArray>()
         fun publish(){onVectors(byText.toMap())}
@@ -532,6 +550,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         return try{withTimeoutOrNull(3000){cancellableIndexRead {
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "not_configured"));return@cancellableIndexRead emptyMap()}
             val spaceKey=embeddingSpaceKey(credentials.config)
+            ensureExactClaimed(friend,credentials,spaceKey,notify=true)
             val queryContext=kotlinx.coroutines.currentCoroutineContext()
             val (expected,versions,hasValidCache)=repo.read{db->
                 queryContext.ensureActive()
@@ -574,6 +593,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         return try{withTimeoutOrNull(totalTimeoutMs){cancellableIndexRead {
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:return@cancellableIndexRead emptyMap()
             val spaceKey=embeddingSpaceKey(credentials.config)
+            ensureExactClaimed(friend,credentials,spaceKey,notify=true)
             val queryContext=currentCoroutineContext()
             val (expected,versions,hasValidCache)=repo.read{db->
                 queryContext.ensureActive()
@@ -617,6 +637,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
             val context=currentCoroutineContext()
             context.ensureActive()
             if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return emptyList()
+            ensureExactClaimed(friend,credentials,spaceKey,notify=true)
             val (usableById,sourceRaw)=repo.read{db->
                 context.ensureActive()
                 val usable=repo.usableMemories(db,friend)
@@ -666,6 +687,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     suspend fun status(friend:String):VectorIndexStatus {
         val credential=access.credential(ModelPurpose.EMBEDDING)?:return VectorIndexStatus(configured=false)
         val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config)
+        ensureExactClaimed(friend,credential,spaceKey,notify=true)
         return repo.read{db->
             val usable=repo.usableMemories(db,friend)
             val rows=statusRows(db,friend,spaceKey)
@@ -681,6 +703,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     /** One short initial scan builds a bounded lightweight queue of indexable, missing memories. */
     internal suspend fun planBackfill(friend:String,credential:ModelCredential):BackfillPlan {
         val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config)
+        ensureExactClaimed(friend,credential,spaceKey,notify=true)
         return repo.read{db->
             val usable=repo.usableMemories(db,friend)
             val rows=statusRows(db,friend,spaceKey)
@@ -780,6 +803,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     internal suspend fun starMapSignatureInfo(friend:String):StarMapSignatureInfo? {
         val credential=access.credential(ModelPurpose.EMBEDDING)?:return null
         val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config)
+        ensureExactClaimed(friend,credential,spaceKey,notify=false)
         return repo.read{db->
             val usable=repo.usableMemories(db,friend)
             val indexable=usable.filter{limits.accepts(config,text(it))}
@@ -803,6 +827,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     internal suspend fun buildStarMap(friend:String):StarMapLoadResult {
         val credential=access.credential(ModelPurpose.EMBEDDING)?:return StarMapLoadResult.NotConfigured
         val config=credential.config;val spaceKey=embeddingSpaceKey(config);val limits=MemoryEmbeddingLimits.of(config);val stamp=credential.stamp
+        ensureExactClaimed(friend,credential,spaceKey,notify=false)
         val (indexable,expected,signature)=repo.read{db->
             val usable=repo.usableMemories(db,friend)
             val indexable=usable.filter{limits.accepts(config,text(it))}
