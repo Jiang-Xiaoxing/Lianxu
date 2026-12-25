@@ -85,7 +85,7 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
     }
 
     private fun request(url: HttpUrl) = Request.Builder().url(url).get()
-        .header("User-Agent", "Lianxu/2.2.4 (public read-only)")
+        .header("User-Agent", "Lianxu/2.3.1 (public read-only)")
         .header("Referer", "https://www.bilibili.com/").build()
 
     private fun authedRequest(url: HttpUrl, sessdata: String): Request {
