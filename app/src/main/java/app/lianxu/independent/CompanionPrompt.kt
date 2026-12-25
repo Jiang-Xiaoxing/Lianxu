@@ -254,11 +254,14 @@ object CompanionPrompt {
                 }else{
                     val spoken=m.text.isNotBlank()
                     if(spoken)add(WireMessage("assistant",m.text,sourceMessageId=m.id.toString()))
+                    val speaker=friend.name.trim()
                     val stickerNote=m.sticker?.let { sticker ->
-                        val action=if(spoken)"[历史记录] 上条回复附发了表情包" else "[历史记录] 此时发送了表情包"
+                        val action=if(spoken)"[历史记录] ${speaker}上条回复附发了表情包" else "[历史记录] ${speaker}此时发送了表情包"
                         "$action（标签：${sticker.label.ifBlank{"未标注"}}）"
                     }
-                    val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}else null
+                    val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}?.let{note->
+                        if(speaker.isNotEmpty()&&note.startsWith("[历史记录] 上条回复"))"[历史记录] $speaker"+note.removePrefix("[历史记录] ") else note
+                    }else null
                     val combined=listOfNotNull(stickerNote,voiceNote).joinToString("\n").takeIf{it.isNotEmpty()}
                     if(combined!=null)add(WireMessage("system",combined,historyNote=true))
                 }

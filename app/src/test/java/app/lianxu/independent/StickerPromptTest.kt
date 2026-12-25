@@ -35,7 +35,7 @@ class StickerPromptTest {
         assertEquals(WireMessage("user",material+user.text,sourceMessageId="1",sourcePrefix=material.length),messages[3])
         assertEquals(WireMessage("assistant",reply.text,sourceMessageId="2"),messages[4])
         assertEquals("system",messages[5].role)
-        assertEquals("[历史记录] 上条回复附发了表情包（标签：捂脸猫）",messages[5].content)
+        assertEquals("[历史记录] 角色上条回复附发了表情包（标签：捂脸猫）",messages[5].content)
         assertTrue(messages[5].content.startsWith("[历史记录] "));assertFalse(SendSticker.NAME in messages[5].content)
         assertTrue(messages.filter{it.role=="assistant"}.none{"表情资料" in it.content || it.content.startsWith("[")})
         assertTrue(messages[5].sourceMessageId.isEmpty())
@@ -60,8 +60,8 @@ class StickerPromptTest {
         assertTrue(rows.none{it.getString("role")=="assistant"})
         assertTrue(rows[2].getString("content").startsWith("[1970年1月1日"))
         assertEquals(listOf("user","system","user","system"),rows.subList(3,7).map{it.getString("role")})
-        assertEquals("[历史记录] 此时发送了表情包（标签：捂脸猫）",rows[4].getString("content"))
-        assertEquals("[历史记录] 此时发送了表情包（标签：未标注）",rows[6].getString("content"))
+        assertEquals("[历史记录] 角色此时发送了表情包（标签：捂脸猫）",rows[4].getString("content"))
+        assertEquals("[历史记录] 角色此时发送了表情包（标签：未标注）",rows[6].getString("content"))
     }
 
     @Test fun pinnedNetworkCardKeepsLegacyBackupReadableAndCustomOrderIntact(){
@@ -77,5 +77,34 @@ class StickerPromptTest {
         val old="""["video","contact","memory","image"]"""
         assertEquals(listOf("video","contact","memory","image","stickers"),ToolboxPreferences.order(old))
         assertEquals(ToolboxPreferences.order(old),ToolboxPreferences.order(old.replace("video","voice\",\"video")))
+    }
+
+    @Test fun stickerAndVoiceHistoryNotesKeepCharacterNameOnAllThreeWires(){
+        val friend=Friend("star","姜晚星","温柔角色")
+        val user=Message(1,"star","晚安前先问一句",true,0)
+        val reply=Message(2,"star","我在这儿呢。",false,1,sticker=snap)
+        val pureSticker=Message(3,"star","",false,2,sticker=snap.copy(label="挥手"))
+        val ready=CompanionPrompt.build(
+            friend,RolePrompts(),listOf(user,reply,pureSticker),"现在继续聊",
+            now=Instant.EPOCH,recentVoiceNotes=mapOf(2L to "[历史记录] 上条回复含 2 段语音"),
+        ) as PromptBuild.Ready
+        val sent=CompanionPrompt.forSend(ready.request,emptyList())
+        val expectedMerged="[历史记录] 姜晚星上条回复附发了表情包（标签：捂脸猫）\n[历史记录] 姜晚星上条回复含 2 段语音"
+        val expectedPure="[历史记录] 姜晚星此时发送了表情包（标签：挥手）"
+        assertEquals(expectedMerged,sent.messages.single{"捂脸猫" in it.content}.content)
+        assertEquals(expectedPure,sent.messages.single{"挥手" in it.content}.content)
+        val openai=ImageWire.body(ModelConfig("c","合成","custom","https://example.invalid/v1","gpt-5"),sent,false).getJSONArray("messages")
+        val openaiRows=(0 until openai.length()).map{openai.getJSONObject(it)}
+        assertTrue(openaiRows.any{it.getString("role")=="system"&&it.getString("content")==expectedMerged})
+        assertTrue(openaiRows.any{it.getString("role")=="system"&&it.getString("content")==expectedPure})
+        assertEquals("晚安前先问一句",openaiRows.first{it.getString("role")=="user"}.getString("content"))
+
+        val anth=AnthropicWire.body(ModelConfig("a","合成","custom-anthropic","https://relay.example.com","claude",64000,2048),sent,false).toString()
+        val resp=ResponsesWire.body(ModelConfig("r","合成","custom-responses","https://relay.example.com","resp",64000,2048),sent,false).toString()
+        for(wire in listOf(anth,resp)){
+            assertTrue(wire.contains("[历史记录] 姜晚星上条回复附发了表情包（标签：捂脸猫）"))
+            assertTrue(wire.contains("[历史记录] 姜晚星上条回复含 2 段语音"))
+            assertTrue(wire.contains(expectedPure))
+        }
     }
 }

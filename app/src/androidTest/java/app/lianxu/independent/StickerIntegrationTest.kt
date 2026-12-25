@@ -1130,7 +1130,7 @@ class StickerIntegrationTest {
         val assistantHistory=nextReq.messages.filter { it.role=="assistant" }.joinToString("\n") { it.content }
         assertFalse(assistantHistory.contains("[偷瞄]"))
         assertFalse(assistantHistory.contains("[嘿嘿嘿]"))
-        assertTrue(nextReq.messages.any { it.role=="system" && it.content=="[历史记录] 上条回复附发了表情包（标签：偷瞄）" })
+        assertTrue(nextReq.messages.any { it.role=="system" && it.content=="[历史记录] 角色上条回复附发了表情包（标签：偷瞄）" })
         assertTrue(nextReq.messages.filter { it.role=="system" && "[历史记录]" in it.content }.none { SendSticker.NAME in it.content })
     }
 
