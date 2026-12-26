@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.IntOffset
     var relationship by rememberSaveable { mutableStateOf("") }
     var thinking by rememberSaveable { mutableStateOf<String?>(null) }
     var cardStyleMode by rememberSaveable { mutableStateOf("") }
+    var initialCardMode by rememberSaveable { mutableStateOf(false) }
     var cardSystemPrompt by rememberSaveable { mutableStateOf("") }
     var cardPostHistory by rememberSaveable { mutableStateOf("") }
     var cardMesExample by rememberSaveable { mutableStateOf("") }
@@ -52,13 +53,14 @@ import androidx.compose.ui.unit.IntOffset
             relationship = p.initialRelationship
             thinking = p.thinkingPrompt.takeIf { it.isNotBlank() }
             cardStyleMode = p.cardStyleMode
+            initialCardMode = p.cardStyleMode == "card"
             cardSystemPrompt = p.cardSystemPrompt
             cardPostHistory = p.cardPostHistory
             cardMesExample = p.cardMesExample
             loaded = true
         }
     }
-    val hasCardStyleContext = cardStyleMode == "card" || cardSystemPrompt.isNotBlank() ||
+    val hasCardStyleContext = initialCardMode || cardStyleMode == "card" || cardSystemPrompt.isNotBlank() ||
         cardPostHistory.isNotBlank() || cardMesExample.isNotBlank()
     val tabs = rememberPageTabs(4)
     Column(Modifier.fillMaxSize().background(Chrome)) {
@@ -90,7 +92,7 @@ import androidx.compose.ui.unit.IntOffset
                                 onChange = { isCard -> cardStyleMode = if (isCard) "card" else "daily" },
                             )
                         }
-                        RoleField("说话方式", "role-expression", expression, { expression=it }, 8000, hint="留空跟随默认")
+                        RoleField("说话方式", "role-expression", expression, { expression=it }, 8000, hint="可选")
                         RoleField("开场白", "role-opening", opening, { opening=it }, 8000, hint="可选")
                         RoleField("思考提示词", "role-thinking", thinking ?: CompanionPrompt.DEFAULT_THINKING_BODY,
                             { thinking=it }, 8000, minLines=3, action={

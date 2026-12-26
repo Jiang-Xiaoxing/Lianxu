@@ -127,14 +127,17 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             val cardTopSys = ui.onNodeWithTag("card-diff-row-system").fetchSemanticsNode().boundsInRoot.top
             val cardTopEx = ui.onNodeWithTag("card-diff-row-example").fetchSemanticsNode().boundsInRoot.top
             val cardTopPost = ui.onNodeWithTag("card-diff-row-post").fetchSemanticsNode().boundsInRoot.top
-            val cardTopDaily = ui.onNodeWithTag("card-diff-row-daily").fetchSemanticsNode().boundsInRoot.top
-            assertTrue("原卡风格行序错误", cardTopSys < cardTopEx && cardTopEx < cardTopPost && cardTopPost < cardTopDaily)
+            assertTrue("原卡风格行序错误", cardTopSys < cardTopEx && cardTopEx < cardTopPost)
+            assertTrue("不应再展示内置默认表达行", ui.onAllNodesWithTag("card-diff-row-daily").fetchSemanticsNodes().isEmpty())
             assertNoBannedLabels()
 
-            // Switch to 恋叙日常风
+            // Switch to 恋叙日常风: no daily row, original card rows stay present & collapsed
             ui.onNodeWithTag("card-style-daily").performClick()
-            ui.waitUntil(5000) { ui.onAllNodesWithText(CompanionPrompt.DEFAULT_EXPRESSION, substring = false).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("card-diff-row-daily").fetchSemanticsNodes().isEmpty() }
             ui.onNodeWithTag("card-style-daily").assertIsSelected()
+            ui.onNodeWithTag("card-diff-row-system").assertIsDisplayed()
+            ui.onNodeWithTag("card-diff-row-example").assertIsDisplayed()
+            ui.onNodeWithTag("card-diff-row-post").assertIsDisplayed()
 
             // 2. Card 1 (2 / 5 · 角色设定)
             ui.onNodeWithTag("card-import-dot-1").performClick()
@@ -208,6 +211,47 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             ui.onNodeWithTag("role-tab-1").performClick()
             ui.waitUntil(10000) { ui.onAllNodesWithTag("role-expression").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(ui.onAllNodesWithTag("card-style-diff").fetchSemanticsNodes().isEmpty())
+
+            // 7b. Plain character card without 3 card fields hides empty CardStyleDiffCard
+            ui.runOnIdle {
+                vm.pendingCardImport = ParsedCharacterCard(
+                    name = "无原卡三项测试",
+                    characterDefinition = "普通角色设定",
+                    initialRelationship = "",
+                    opening = "",
+                    cardSystemPrompt = "",
+                    cardMesExample = "",
+                    cardPostHistory = "",
+                    avatarPngBytes = CharacterCardAvatars.placeholderPng("普"),
+                )
+                vm.open("card-import")
+            }
+            ui.waitUntil(10000) { ui.onAllNodesWithTag("card-import-name").fetchSemanticsNodes().isNotEmpty() }
+            assertTrue("无原卡三项导入页不应显示空对比卡", ui.onAllNodesWithTag("card-style-diff").fetchSemanticsNodes().isEmpty())
+
+            // 7c. Legacy role with cardStyleMode="card" and empty 3 card fields can open editor and switch back to daily
+            runBlocking {
+                vm.processing.store.saveConfigured("seed-lin", "林") { old ->
+                    old.copy(
+                        characterDefinition = old.characterDefinition.ifBlank { "林，喜欢听雨喝茶的温柔角色。" },
+                        cardStyleMode = "card",
+                        cardSystemPrompt = "",
+                        cardMesExample = "",
+                        cardPostHistory = "",
+                    )
+                }
+            }
+            ui.runOnIdle { vm.open("role-prompts", "seed-lin") }
+            ui.waitUntil(10000) { ui.onAllNodesWithTag("role-tab-1").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("role-tab-1").performClick()
+            ui.waitUntil(10000) { ui.onAllNodesWithTag("card-style-diff").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("card-style-card").assertIsSelected()
+            assertTrue(ui.onAllNodesWithTag("card-diff-row-daily").fetchSemanticsNodes().isEmpty())
+            assertTrue(ui.onAllNodesWithTag("card-diff-row-system").fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithTag("card-style-daily").performClick()
+            ui.onNodeWithTag("config-save").performClick()
+            ui.waitUntil(10000) { !vm.busy && vm.page != "role-prompts" }
+            assertEquals("", runBlocking { vm.rolePrompts("seed-lin") }.cardStyleMode)
 
             // 8. Seed a real updated-memory receipt in chat and screenshot chip + drawer badge
             val role = "seed-lin"

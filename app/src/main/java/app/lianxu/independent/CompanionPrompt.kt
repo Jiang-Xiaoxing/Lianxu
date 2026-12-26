@@ -41,7 +41,6 @@ object CompanionPrompt {
     /** One section in the final turn context; custom text replaces the default, never appends. */
     internal fun thinkingText(friend:Friend,prompts:RolePrompts,persona:UserPersona)=
         thinkingSection(expand(prompts.thinkingPrompt.ifBlank{DEFAULT_THINKING_BODY},friend,persona))
-    const val DEFAULT_EXPRESSION="像真人在手机上聊天一样，顺着你们此刻的真实关系拿捏亲疏与称呼，带着你自己的性子、用词习惯和情绪起伏直接开口。平时闲聊利落简短，有兴致或聊深了再多说几句；顺着话头给真实反应，说完自然收住，想问再顺口问一句。"
     internal const val NO_MEMORY_TOOLS="本次未提供记忆工具，不能调用记忆回查或写入工具。"
     /** Template tone describes how a proactive message should sound; it is not reply guidance. */
     const val TONE_LABEL="当前性格语气"
@@ -147,7 +146,7 @@ object CompanionPrompt {
         }
         append(persona.prompt())
         if(prompts.initialRelationship.isNotBlank())append("[初始关系背景]\n（这是你们认识时的关系起点，之后以你们真实聊过和对方最新说的为准）：\n${expand(prompts.initialRelationship,friend,persona)}\n")
-        append("[表达方式]\n${expand(prompts.expression.ifBlank{DEFAULT_EXPRESSION},friend,persona)}\n")
+        if(prompts.expression.isNotBlank())append("[表达方式]\n${expand(prompts.expression,friend,persona)}\n")
         if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
     }
     internal suspend fun withInnerReferences(base:PromptBuild.Ready,candidates:List<Pair<InnerEvent,String>>,

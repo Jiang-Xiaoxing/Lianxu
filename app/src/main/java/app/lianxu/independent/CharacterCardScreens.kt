@@ -513,13 +513,15 @@ private fun trimBookEntriesToFit(book: WorldBook, budget: BookByteBudget, select
             }
         }
     }
-    CardStyleDiffCard(
-        cardMode = cardStyle,
-        cardSystemPrompt = cardSystemPrompt,
-        cardMesExample = cardMesExample,
-        cardPostHistory = cardPostHistory,
-        onChange = onCardStyle,
-    )
+    if (cardSystemPrompt.isNotBlank() || cardMesExample.isNotBlank() || cardPostHistory.isNotBlank()) {
+        CardStyleDiffCard(
+            cardMode = cardStyle,
+            cardSystemPrompt = cardSystemPrompt,
+            cardMesExample = cardMesExample,
+            cardPostHistory = cardPostHistory,
+            onChange = onCardStyle,
+        )
+    }
 }
 
 @Composable private fun CardImportSingleFieldDeckCard(
@@ -744,38 +746,25 @@ private data class CardDiffRow(
         mutableStateMapOf<String, Boolean>().apply {
             if (cardMode) {
                 cardKeys.firstOrNull()?.let { put(it, true) }
-            } else {
-                put("daily", true)
             }
         }
     }
     val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     val switchMode: (Boolean) -> Unit = { isCard ->
         if (isCard) {
-            openMap["daily"] = false
             if (cardKeys.none { openMap[it] == true }) {
                 cardKeys.firstOrNull()?.let { openMap[it] = true }
             }
         } else {
-            openMap["daily"] = true
             cardKeys.forEach { openMap[it] = false }
         }
         onChange(isCard)
     }
-    val dailyRow = CardDiffRow(
-        key = "daily",
-        tag = "card-diff-row-daily",
-        title = "恋叙默认表达",
-        body = CompanionPrompt.DEFAULT_EXPRESSION,
-        active = !cardMode,
-        showCount = false,
-    )
-    val cardRows = buildList {
+    val rows = buildList {
         if (cardSystemPrompt.isNotBlank()) add(CardDiffRow("system", "card-diff-row-system", "原卡系统引导", cardSystemPrompt, cardMode, true))
         if (cardMesExample.isNotBlank()) add(CardDiffRow("example", "card-diff-row-example", "原卡对话示例", cardMesExample, cardMode, true))
         if (cardPostHistory.isNotBlank()) add(CardDiffRow("post", "card-diff-row-post", "原卡风格补充", cardPostHistory, cardMode, true))
     }
-    val rows = if (cardMode) cardRows + dailyRow else listOf(dailyRow) + cardRows
 
     Surface(
         modifier = modifier.fillMaxWidth().testTag("card-style-diff"),
@@ -785,21 +774,23 @@ private data class CardDiffRow(
     ) {
         Column(Modifier.fillMaxWidth()) {
             CardStyleTabs(cardMode = cardMode, reduced = reduced, onSelect = switchMode)
-            Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                rows.forEachIndexed { index, row ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            Modifier.padding(horizontal = 14.dp),
-                            thickness = 0.5.dp,
-                            color = Line.copy(alpha = 0.75f),
+            if (rows.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    rows.forEachIndexed { index, row ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                Modifier.padding(horizontal = 14.dp),
+                                thickness = 0.5.dp,
+                                color = Line.copy(alpha = 0.75f),
+                            )
+                        }
+                        CardDiffRowItem(
+                            row = row,
+                            expanded = openMap[row.key] == true,
+                            reduced = reduced,
+                            onToggle = { openMap[row.key] = !(openMap[row.key] == true) },
                         )
                     }
-                    CardDiffRowItem(
-                        row = row,
-                        expanded = openMap[row.key] == true,
-                        reduced = reduced,
-                        onToggle = { openMap[row.key] = !(openMap[row.key] == true) },
-                    )
                 }
             }
         }
