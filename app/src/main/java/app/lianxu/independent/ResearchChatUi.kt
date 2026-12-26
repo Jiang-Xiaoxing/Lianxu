@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -696,13 +697,12 @@ private fun Chevron(up: Boolean, color: Color, size: Dp) {
 @Composable
 private fun RecordRow(index: Int, text: String, done: Boolean, reduced: Boolean, last: Boolean) {
     val pine = ResearchPine
-    val paper = Paper.copy(alpha = .96f)
+    val paper = Paper
     Row(Modifier.fillMaxWidth()) {
         Column(Modifier.width(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(Modifier.testTag("research-step-$index").size(18.dp)) {
                 if (done) {
-                    drawCircle(pine, 7.4.dp.toPx())
-                    drawMark(Mark.Check, paper, 1f)
+                    drawHollowStepBadge(StepBadgeKind.DONE, pine, paper, 1f)
                 } else {
                     drawRipple(pine, .35f)
                 }
@@ -732,21 +732,114 @@ private fun CardAction(label: String, tag: String, action: () -> Unit, color: Co
 
 private enum class StepStage { PENDING, RUNNING, DONE, FAILED }
 private enum class Mark { Check, Cross }
+internal enum class StepBadgeKind { DONE, FAILED }
+
+private val HollowStepEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private const val HOLLOW_DONE_MS = 760
+private const val HOLLOW_FAILED_MS = 880
+
+@Composable
+internal fun rememberHollowStepProgress(kind: StepBadgeKind?, reduced: Boolean): Float {
+    var lastKind by remember { mutableStateOf(kind) }
+    val progress = remember { Animatable(if (kind != null) 1f else 0f) }
+    LaunchedEffect(kind, reduced) {
+        if (kind == null) {
+            progress.snapTo(0f)
+            lastKind = null
+            return@LaunchedEffect
+        }
+        if (reduced) {
+            progress.snapTo(1f)
+            lastKind = kind
+            return@LaunchedEffect
+        }
+        if (lastKind != kind) {
+            val totalMs = if (kind == StepBadgeKind.DONE) HOLLOW_DONE_MS else HOLLOW_FAILED_MS
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(totalMs, easing = LinearEasing))
+            lastKind = kind
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+    return progress.value
+}
+
+internal fun DrawScope.drawHollowStepBadge(
+    kind: StepBadgeKind,
+    color: Color,
+    paper: Color,
+    progress: Float,
+    center: Offset = this.center,
+) {
+    val radius = 6.2.dp.toPx()
+    val ringStroke = 1.45.dp.toPx()
+    val markStroke = 1.55.dp.toPx()
+    // Solid paper mask cleanly breaks the 1dp vertical rail behind the hollow ring.
+    drawCircle(paper, radius + 1.4.dp.toPx(), center)
+    val totalMs = if (kind == StepBadgeKind.DONE) HOLLOW_DONE_MS.toFloat() else HOLLOW_FAILED_MS.toFloat()
+    val tMs = progress.coerceIn(0f, 1f) * totalMs
+    val ringT = HollowStepEase.transform((tMs / 420f).coerceIn(0f, 1f))
+    if (ringT > 0f) {
+        drawArc(
+            color = color,
+            startAngle = -90f,
+            sweepAngle = 360f * ringT,
+            useCenter = false,
+            topLeft = Offset(center.x - radius, center.y - radius),
+            size = Size(radius * 2f, radius * 2f),
+            style = Stroke(width = ringStroke, cap = StrokeCap.Round),
+        )
+    }
+    val s = radius / 6.8f
+    fun pt(vx: Float, vy: Float) = Offset(center.x + (vx - 9f) * s, center.y + (vy - 9f) * s)
+    if (kind == StepBadgeKind.DONE) {
+        val checkT = HollowStepEase.transform(((tMs - 380f) / 380f).coerceIn(0f, 1f))
+        if (checkT > 0f) {
+            val path = Path().apply {
+                val p0 = pt(5.6f, 9.3f)
+                val p1 = pt(8.0f, 11.6f)
+                val p2 = pt(12.6f, 6.7f)
+                moveTo(p0.x, p0.y)
+                lineTo(p1.x, p1.y)
+                lineTo(p2.x, p2.y)
+            }
+            val measure = PathMeasure().apply { setPath(path, false) }
+            val drawn = Path()
+            measure.getSegment(0f, measure.length * checkT, drawn, true)
+            drawPath(drawn, color, style = Stroke(width = markStroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    } else {
+        val c1T = HollowStepEase.transform(((tMs - 380f) / 230f).coerceIn(0f, 1f))
+        val c2T = HollowStepEase.transform(((tMs - 650f) / 230f).coerceIn(0f, 1f))
+        if (c1T > 0f) {
+            val a = pt(6.4f, 6.4f)
+            val b = pt(11.6f, 11.6f)
+            drawLine(color, a, Offset(a.x + (b.x - a.x) * c1T, a.y + (b.y - a.y) * c1T), markStroke, StrokeCap.Round)
+        }
+        if (c2T > 0f) {
+            val a = pt(11.6f, 6.4f)
+            val b = pt(6.4f, 11.6f)
+            drawLine(color, a, Offset(a.x + (b.x - a.x) * c2T, a.y + (b.y - a.y) * c2T), markStroke, StrokeCap.Round)
+        }
+    }
+}
 
 @Composable
 private fun ResearchStepRow(index: Int, text: String, stage: StepStage, connector: Boolean, reduced: Boolean) {
     val pine = ResearchPine
     val ochre = ResearchOchre
-    val paper = Paper.copy(alpha = .96f)
+    val paper = Paper
     val pending = Muted.copy(alpha = .22f)
     val done = stage == StepStage.DONE
-    val failed = stage == StepStage.FAILED
+    val badgeKind = when (stage) {
+        StepStage.DONE -> StepBadgeKind.DONE
+        StepStage.FAILED -> StepBadgeKind.FAILED
+        else -> null
+    }
+    val badgeProgress = rememberHollowStepProgress(badgeKind, reduced)
     var seenDone by remember { mutableStateOf(done) }
-    var seenFailed by remember { mutableStateOf(failed) }
-    val bloom = remember { Animatable(if (done) 1f else .55f) }
-    val check = remember { Animatable(if (done) 1f else 0f) }
     val line = remember { Animatable(if (done) 1f else 0f) }
-    val cross = remember { Animatable(if (failed) 1f else 0f) }
     val rippleState = if (stage == StepStage.RUNNING && !reduced)
         rememberInfiniteTransition(label = "水波").animateFloat(
             0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "涟漪",
@@ -754,26 +847,14 @@ private fun ResearchStepRow(index: Int, text: String, stage: StepStage, connecto
     else rememberUpdatedState(.35f)
     LaunchedEffect(stage, reduced) {
         if (done && !seenDone) {
-            if (reduced) {
-                bloom.snapTo(1f); check.snapTo(1f); line.snapTo(1f)
-            } else {
-                // 三拍：圆点绽开 → 勾一笔画出来 → 竖线自上而下染青。
-                bloom.snapTo(.55f); check.snapTo(0f); line.snapTo(0f)
-                bloom.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
-                check.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
-                line.animateTo(1f, tween(280, easing = LinearEasing))
-            }
+            if (reduced) line.snapTo(1f)
+            else { line.snapTo(0f); line.animateTo(1f, tween(280, easing = LinearEasing)) }
         } else if (done) {
-            bloom.snapTo(1f); check.snapTo(1f); line.snapTo(1f)
-        } else if (!seenDone) {
-            check.snapTo(0f); line.snapTo(0f); bloom.snapTo(1f)
-        }
-        if (failed && !seenFailed) {
-            if (reduced) cross.snapTo(1f)
-            else { cross.snapTo(0f); cross.animateTo(1f, tween(260, easing = FastOutSlowInEasing)) }
+            line.snapTo(1f)
+        } else {
+            line.snapTo(0f)
         }
         seenDone = done
-        seenFailed = failed
     }
     Row(Modifier.fillMaxWidth()) {
         Column(Modifier.width(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -781,14 +862,8 @@ private fun ResearchStepRow(index: Int, text: String, stage: StepStage, connecto
                 when (stage) {
                     StepStage.PENDING -> drawCircle(pending, 5.2.dp.toPx(), style = Stroke(1.1.dp.toPx()))
                     StepStage.RUNNING -> drawRipple(pine, rippleState.value)
-                    StepStage.DONE -> {
-                        drawCircle(pine, 7.4.dp.toPx() * bloom.value)
-                        drawMark(Mark.Check, paper, check.value)
-                    }
-                    StepStage.FAILED -> {
-                        drawCircle(ochre, 7.4.dp.toPx())
-                        drawMark(Mark.Cross, paper, cross.value)
-                    }
+                    StepStage.DONE -> drawHollowStepBadge(StepBadgeKind.DONE, pine, paper, badgeProgress)
+                    StepStage.FAILED -> drawHollowStepBadge(StepBadgeKind.FAILED, ochre, paper, badgeProgress)
                 }
             }
             if (connector) {
@@ -988,60 +1063,58 @@ private fun TopToolStepList(items: List<ChatToolActivity>, reduced: Boolean) {
     ).value else .35f
     Column(Modifier.fillMaxWidth().testTag("top-slot-steps")) {
         items.forEachIndexed { index, item ->
-            val (label, trailing) = toolStepDisplay(item)
-            val running = item.state == "running" || item.state == "staged"
-            val failed = item.state in setOf("failed", "unknown")
-            val done = !running && !failed && item.state == "success"
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).testTag("top-slot-step-${item.id}")) {
-                // One continuous 1dp thread spans full row heights so beads sit on an unbroken string.
-                Box(Modifier.width(18.dp).fillMaxHeight()) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val cx = size.width / 2f
-                        val cy = 9.dp.toPx()
-                        val c = Offset(cx, cy)
-                        if (index > 0 || index < items.lastIndex) {
-                            drawLine(
-                                pine.copy(alpha = .48f),
-                                Offset(cx, if (index == 0) cy else 0f),
-                                Offset(cx, if (index == items.lastIndex) cy else size.height),
-                                strokeWidth = 1.dp.toPx(),
-                            )
-                        }
-                        when {
-                            done -> {
-                                drawCircle(paper, 6.dp.toPx(), c)
-                                drawCircle(pine, 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+            key(item.id) {
+                val (label, trailing) = toolStepDisplay(item)
+                val running = item.state == "running" || item.state == "staged"
+                val failed = item.state in setOf("failed", "unknown")
+                val done = !running && !failed && item.state == "success"
+                val badgeKind = when {
+                    done -> StepBadgeKind.DONE
+                    failed -> StepBadgeKind.FAILED
+                    else -> null
+                }
+                val badgeProgress = rememberHollowStepProgress(badgeKind, reduced)
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).testTag("top-slot-step-${item.id}")) {
+                    // One continuous 1dp thread spans full row heights so beads sit on an unbroken string.
+                    Box(Modifier.width(18.dp).fillMaxHeight()) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val cx = size.width / 2f
+                            val cy = 9.dp.toPx()
+                            val c = Offset(cx, cy)
+                            if (index > 0 || index < items.lastIndex) {
+                                drawLine(
+                                    pine.copy(alpha = .48f),
+                                    Offset(cx, if (index == 0) cy else 0f),
+                                    Offset(cx, if (index == items.lastIndex) cy else size.height),
+                                    strokeWidth = 1.dp.toPx(),
+                                )
                             }
-                            running -> {
-                                drawCircle(paper, 6.dp.toPx(), c)
-                                if (reduced) drawCircle(pine, 3.2.dp.toPx(), c)
-                                else drawRipple(pine, rippleState, center = c)
-                            }
-                            failed -> {
-                                drawCircle(paper, 5.5.dp.toPx(), c)
-                                drawCircle(ochre, 4.2.dp.toPx(), c)
-                                val d = 1.7.dp.toPx()
-                                val cross = 1.3.dp.toPx()
-                                drawLine(paper, Offset(c.x - d, c.y - d), Offset(c.x + d, c.y + d), strokeWidth = cross, cap = StrokeCap.Round)
-                                drawLine(paper, Offset(c.x - d, c.y + d), Offset(c.x + d, c.y - d), strokeWidth = cross, cap = StrokeCap.Round)
-                            }
-                            else -> {
-                                drawCircle(paper, 6.dp.toPx(), c)
-                                drawCircle(muted.copy(alpha = .55f), 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+                            when {
+                                done -> drawHollowStepBadge(StepBadgeKind.DONE, pine, paper, badgeProgress, center = c)
+                                running -> {
+                                    drawCircle(paper, 7.6.dp.toPx(), c)
+                                    if (reduced) drawCircle(pine, 3.2.dp.toPx(), c)
+                                    else drawRipple(pine, rippleState, center = c)
+                                }
+                                failed -> drawHollowStepBadge(StepBadgeKind.FAILED, ochre, paper, badgeProgress, center = c)
+                                else -> {
+                                    drawCircle(paper, 7.6.dp.toPx(), c)
+                                    drawCircle(muted.copy(alpha = .55f), 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+                                }
                             }
                         }
                     }
-                }
-                Spacer(Modifier.width(9.dp))
-                Row(Modifier.weight(1f).heightIn(min = 18.dp).padding(bottom = if (index < items.lastIndex) 8.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.weight(1f).testTag("top-slot-step-label-$index"),
-                        color = if (running) Ink else Muted,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (trailing.isNotBlank()) Text(trailing, Modifier.testTag("top-slot-step-count-$index"),
-                        color = if (failed) ochre else Muted, style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1)
+                    Spacer(Modifier.width(9.dp))
+                    Row(Modifier.weight(1f).heightIn(min = 18.dp).padding(bottom = if (index < items.lastIndex) 8.dp else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f).testTag("top-slot-step-label-$index"),
+                            color = if (running) Ink else Muted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (trailing.isNotBlank()) Text(trailing, Modifier.testTag("top-slot-step-count-$index"),
+                            color = if (failed) ochre else Muted, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1)
+                    }
                 }
             }
         }

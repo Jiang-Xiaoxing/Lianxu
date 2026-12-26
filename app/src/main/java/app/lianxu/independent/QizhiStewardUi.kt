@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -926,56 +927,56 @@ private fun QizhiLiveSteps(steps: List<QizhiLiveStep>, reduced: Boolean, pine: C
     ).value else .35f
     Column(Modifier.fillMaxWidth().testTag("qizhi-live-steps")) {
         steps.forEachIndexed { index, step ->
-            val running = !step.done
-            val done = step.done
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).testTag("qizhi-live-step-$index")) {
-                Box(Modifier.width(18.dp).fillMaxHeight()) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val cx = size.width / 2f
-                        val cy = 9.dp.toPx()
-                        val c = Offset(cx, cy)
-                        if (index > 0 || index < steps.lastIndex) {
-                            drawLine(
-                                pine.copy(alpha = .48f),
-                                Offset(cx, if (index == 0) cy else 0f),
-                                Offset(cx, if (index == steps.lastIndex) cy else size.height),
-                                strokeWidth = 1.dp.toPx(),
-                            )
-                        }
-                        when {
-                            done -> {
-                                drawCircle(paper, 6.dp.toPx(), c)
-                                drawCircle(pine, 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+            key(index) {
+                val running = !step.done
+                val done = step.done
+                val badgeProgress = rememberHollowStepProgress(if (done) StepBadgeKind.DONE else null, reduced)
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).testTag("qizhi-live-step-$index")) {
+                    Box(Modifier.width(18.dp).fillMaxHeight()) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val cx = size.width / 2f
+                            val cy = 9.dp.toPx()
+                            val c = Offset(cx, cy)
+                            if (index > 0 || index < steps.lastIndex) {
+                                drawLine(
+                                    pine.copy(alpha = .48f),
+                                    Offset(cx, if (index == 0) cy else 0f),
+                                    Offset(cx, if (index == steps.lastIndex) cy else size.height),
+                                    strokeWidth = 1.dp.toPx(),
+                                )
                             }
-                            running -> {
-                                drawCircle(paper, 6.dp.toPx(), c)
-                                if (reduced) drawCircle(pine, 3.2.dp.toPx(), c)
-                                else drawQizhiRipple(pine, ripple, c)
-                            }
-                            else -> {
-                                drawCircle(paper, 6.dp.toPx(), c)
-                                drawCircle(muted.copy(alpha = .55f), 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+                            when {
+                                done -> drawHollowStepBadge(StepBadgeKind.DONE, pine, paper, badgeProgress, center = c)
+                                running -> {
+                                    drawCircle(paper, 7.6.dp.toPx(), c)
+                                    if (reduced) drawCircle(pine, 3.2.dp.toPx(), c)
+                                    else drawQizhiRipple(pine, ripple, c)
+                                }
+                                else -> {
+                                    drawCircle(paper, 7.6.dp.toPx(), c)
+                                    drawCircle(muted.copy(alpha = .55f), 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+                                }
                             }
                         }
                     }
-                }
-                Spacer(Modifier.width(9.dp))
-                Row(
-                    Modifier.weight(1f).heightIn(min = 18.dp)
-                        .padding(bottom = if (index < steps.lastIndex) 8.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (done) "已${step.label}" else "正在${step.label}…",
-                        Modifier.weight(1f).testTag("qizhi-live-step-label-$index"),
-                        color = if (running) Ink else Muted,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    if (done) Text(
-                        "完成", Modifier.testTag("qizhi-live-step-count-$index"),
-                        color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                    )
+                    Spacer(Modifier.width(9.dp))
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 18.dp)
+                            .padding(bottom = if (index < steps.lastIndex) 8.dp else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (done) "已${step.label}" else "正在${step.label}…",
+                            Modifier.weight(1f).testTag("qizhi-live-step-label-$index"),
+                            color = if (running) Ink else Muted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (done) Text(
+                            "完成", Modifier.testTag("qizhi-live-step-count-$index"),
+                            color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                        )
+                    }
                 }
             }
         }
