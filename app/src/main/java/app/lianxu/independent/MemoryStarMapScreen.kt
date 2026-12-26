@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -25,6 +26,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,12 +58,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -73,6 +78,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -2435,7 +2441,7 @@ private fun StarMapCompanionSlot(
  * - Press and slide horizontally across the arc to smoothly scrub from star to star.
  * - Swipe left/right across the quote area below to step to adjacent companion stars.
  */
-@Composable private fun StarMapCompanionOrbit(
+@Composable internal fun StarMapCompanionOrbit(
     memoryId: String,
     hits: List<SimilarMemoryHit>,
     selectedIndex: Int,
@@ -2444,204 +2450,207 @@ private fun StarMapCompanionSlot(
     onSelect: (Int) -> Unit,
     onOpen: (StoredMemory) -> Unit
 ) {
-    val density = LocalDensity.current
-    var orbitSize by remember { mutableStateOf(IntSize.Zero) }
-    val latestHits by rememberUpdatedState(hits)
-    val latestSelected by rememberUpdatedState(selectedIndex)
-    val latestOnSelect by rememberUpdatedState(onSelect)
-    val markerHalf = with(density) { 16.dp.toPx() }
+    if (hits.isEmpty()) return
+    key(memoryId, hits.size) {
+        val density = LocalDensity.current
+        var orbitSize by remember { mutableStateOf(IntSize.Zero) }
+        val latestHits by rememberUpdatedState(hits)
+        val latestSelected by rememberUpdatedState(selectedIndex)
+        val latestOnSelect by rememberUpdatedState(onSelect)
+        val markerHalf = with(density) { 16.dp.toPx() }
+        val pagerState = rememberPagerState(initialPage = selectedIndex.coerceIn(0, hits.lastIndex)) { hits.size }
 
-    fun starOffsets(width: Float, height: Float, count: Int): List<Offset> {
-        if (width <= 1f || height <= 1f || count <= 0) return emptyList()
-        val start = Offset(width * .09f, height * .68f)
-        val control = Offset(width * .50f, height * .10f)
-        val end = Offset(width * .91f, height * .68f)
-        return List(count) { idx ->
-            val t = if (count == 1) .5f else (.08f + idx.toFloat() / (count - 1) * .84f)
-            quadPoint(start, control, end, t)
-        }
-    }
-
-    val points = remember(orbitSize, hits.size) {
-        starOffsets(orbitSize.width.toFloat(), orbitSize.height.toFloat(), hits.size)
-    }
-    val latestPoints by rememberUpdatedState(points)
-
-    Column(
-        Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            if (hits.size > 1) "附近 ${hits.size} 颗共鸣伴星 · 轻点或滑动切换" else "附近 1 颗共鸣伴星",
-            color = StarMuted.copy(alpha = .58f),
-            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp)
-        )
-        Spacer(Modifier.height(4.dp))
-        Box(
-            Modifier.fillMaxWidth().height(64.dp)
-                .testTag("starmap-companion-orbit")
-                .onSizeChanged { orbitSize = it }
-                .pointerInput(memoryId, hits.size) {
-                    fun nearestIndex(pos: Offset): Int? {
-                        val pts = latestPoints
-                        if (pts.isEmpty()) return null
-                        return pts.indices.minByOrNull { i -> abs(pts[i].x - pos.x) }
+        LaunchedEffect(pagerState) {
+            snapshotFlow { pagerState.settledPage }
+                .distinctUntilChanged()
+                .collect { settled ->
+                    if (settled in latestHits.indices && settled != latestSelected) {
+                        latestOnSelect(settled)
                     }
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (down.isConsumed || latestPoints.isEmpty()) return@awaitEachGesture
-                        var lastPos = down.position
-                        var totalDx = 0f
-                        var totalDy = 0f
-                        var scrubbing = false
-                        var lifted = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
+                }
+        }
+
+        LaunchedEffect(selectedIndex, motion) {
+            val target = selectedIndex.coerceIn(0, hits.lastIndex)
+            if (target == pagerState.currentPage && pagerState.currentPageOffsetFraction == 0f) return@LaunchedEffect
+            if (motion) {
+                pagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = tween(320, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                )
+            } else {
+                pagerState.scrollToPage(target)
+            }
+        }
+
+        fun starOffsets(width: Float, height: Float, count: Int): List<Offset> {
+            if (width <= 1f || height <= 1f || count <= 0) return emptyList()
+            val start = Offset(width * .09f, height * .68f)
+            val control = Offset(width * .50f, height * .10f)
+            val end = Offset(width * .91f, height * .68f)
+            return List(count) { idx ->
+                val t = if (count == 1) .5f else (.08f + idx.toFloat() / (count - 1) * .84f)
+                quadPoint(start, control, end, t)
+            }
+        }
+
+        val points = remember(orbitSize, hits.size) {
+            starOffsets(orbitSize.width.toFloat(), orbitSize.height.toFloat(), hits.size)
+        }
+        val latestPoints by rememberUpdatedState(points)
+
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                if (hits.size > 1) "附近 ${hits.size} 颗共鸣伴星 · 轻点或滑动切换" else "附近 1 颗共鸣伴星",
+                color = StarMuted.copy(alpha = .58f),
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp)
+            )
+            Spacer(Modifier.height(4.dp))
+            Box(
+                Modifier.fillMaxWidth().height(64.dp)
+                    .testTag("starmap-companion-orbit")
+                    .onSizeChanged { orbitSize = it }
+                    .pointerInput(memoryId, hits.size) {
+                        fun nearestIndex(pos: Offset): Int? {
+                            val pts = latestPoints
+                            if (pts.isEmpty()) return null
+                            return pts.indices.minByOrNull { i -> abs(pts[i].x - pos.x) }
+                        }
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (down.isConsumed || latestPoints.isEmpty()) return@awaitEachGesture
+                            var lastPos = down.position
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var scrubbing = false
+                            var lifted = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    lastPos = change.position
+                                    lifted = true
+                                    break
+                                }
+                                val dx = change.position.x - lastPos.x
+                                val dy = change.position.y - lastPos.y
                                 lastPos = change.position
-                                lifted = true
-                                break
+                                totalDx += dx
+                                totalDy += dy
+                                if (!scrubbing && abs(totalDx) > viewConfiguration.touchSlop * .6f && abs(totalDx) >= abs(totalDy)) {
+                                    scrubbing = true
+                                }
+                                if (scrubbing) {
+                                    change.consume()
+                                    nearestIndex(change.position)?.let { idx ->
+                                        if (idx != latestSelected) latestOnSelect(idx)
+                                    }
+                                }
                             }
-                            val dx = change.position.x - lastPos.x
-                            val dy = change.position.y - lastPos.y
-                            lastPos = change.position
-                            totalDx += dx
-                            totalDy += dy
-                            if (!scrubbing && abs(totalDx) > viewConfiguration.touchSlop * .6f && abs(totalDx) >= abs(totalDy)) {
-                                scrubbing = true
-                            }
-                            if (scrubbing) {
-                                change.consume()
-                                nearestIndex(change.position)?.let { idx ->
+                            if (!scrubbing && lifted) {
+                                nearestIndex(lastPos)?.let { idx ->
                                     if (idx != latestSelected) latestOnSelect(idx)
                                 }
                             }
                         }
-                        if (!scrubbing && lifted) {
-                            nearestIndex(lastPos)?.let { idx ->
-                                if (idx != latestSelected) latestOnSelect(idx)
-                            }
-                        }
                     }
-                }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val start = Offset(w * .09f, h * .68f)
-                val control = Offset(w * .50f, h * .10f)
-                val end = Offset(w * .91f, h * .68f)
-                val arcPath = Path().apply {
-                    moveTo(start.x, start.y)
-                    quadraticTo(control.x, control.y, end.x, end.y)
-                }
-                drawPath(
-                    arcPath,
-                    StarPortalCyan.copy(alpha = .22f),
-                    style = Stroke(
-                        width = .95.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.5.dp.toPx()), 0f)
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val start = Offset(w * .09f, h * .68f)
+                    val control = Offset(w * .50f, h * .10f)
+                    val end = Offset(w * .91f, h * .68f)
+                    val arcPath = Path().apply {
+                        moveTo(start.x, start.y)
+                        quadraticTo(control.x, control.y, end.x, end.y)
+                    }
+                    drawPath(
+                        arcPath,
+                        StarPortalCyan.copy(alpha = .22f),
+                        style = Stroke(
+                            width = .95.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.5.dp.toPx()), 0f)
+                        )
                     )
-                )
-                val pts = starOffsets(w, h, hits.size)
-                val sel = selectedIndex.coerceIn(0, hits.lastIndex)
-                val selPt = pts.getOrNull(sel)
-                if (selPt != null) {
+                    val pts = starOffsets(w, h, hits.size)
+                    val liveOrbitPos = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        .coerceIn(0f, hits.lastIndex.toFloat())
+                    val liveT = if (hits.size == 1) 0.5f else (0.08f + (liveOrbitPos / (hits.size - 1)) * 0.84f)
+                    val livePt = quadPoint(start, control, end, liveT)
                     drawLine(
                         Brush.verticalGradient(
                             listOf(StarChampagne.copy(alpha = .58f), StarChampagne.copy(alpha = .08f)),
-                            startY = selPt.y + 8.dp.toPx(),
+                            startY = livePt.y + 8.dp.toPx(),
                             endY = h
                         ),
-                        Offset(selPt.x, selPt.y + 8.dp.toPx()),
-                        Offset(selPt.x, h),
+                        Offset(livePt.x, livePt.y + 8.dp.toPx()),
+                        Offset(livePt.x, h),
                         strokeWidth = .9.dp.toPx(),
                         cap = StrokeCap.Round
                     )
-                }
-                pts.forEachIndexed { idx, pt ->
-                    val hit = hits[idx]
-                    val col = starCategoryColor(hit.memory.category)
-                    val active = idx == sel
-                    val pulse = if (motion) .94f + .06f * sin(2 * PI * (ambientPhase * 2.4f + idx * .31f)).toFloat() else 1f
-                    if (active) {
-                        drawCircle(StarChampagne.copy(alpha = .46f), 11.dp.toPx(), pt, style = Stroke(.85.dp.toPx()))
-                        drawOpticalStar(pt, 5.2.dp.toPx() * pulse, col, hero = true, brightness = 1.16f)
-                    } else {
-                        drawOpticalStar(pt, 3.1.dp.toPx() * pulse, col, hero = false, brightness = .78f)
+                    drawCircle(StarChampagne.copy(alpha = .46f), 11.dp.toPx(), livePt, style = Stroke(.85.dp.toPx()))
+                    pts.forEachIndexed { idx, pt ->
+                        val hit = hits[idx]
+                        val col = starCategoryColor(hit.memory.category)
+                        val focus = (1f - abs(liveOrbitPos - idx)).coerceIn(0f, 1f)
+                        val pulse = if (motion) .94f + .06f * sin(2 * PI * (ambientPhase * 2.4f + idx * .31f)).toFloat() else 1f
+                        val starDp = 3.1f + 2.1f * focus
+                        val brightness = 0.78f + 0.38f * focus
+                        drawOpticalStar(pt, starDp.dp.toPx() * pulse, col, hero = focus > 0.55f, brightness = brightness)
                     }
                 }
-            }
-            // Accessibility & test semantic nodes for each satellite star
-            if (orbitSize != IntSize.Zero) {
-                points.forEachIndexed { idx, pt ->
-                    val hit = hits[idx]
-                    Box(
-                        Modifier.offset {
-                            IntOffset((pt.x - markerHalf).roundToInt(), (pt.y - markerHalf).roundToInt())
-                        }.size(32.dp)
-                            .testTag("starmap-companion-${hit.memory.id}")
-                            .semantics {
-                                contentDescription = "共鸣伴星 ${idx + 1}"
-                                role = Role.Button
-                                onClick(label = "切换到这颗伴星") {
-                                    onSelect(idx)
-                                    true
+                // Accessibility & test semantic nodes for each satellite star
+                if (orbitSize != IntSize.Zero) {
+                    points.forEachIndexed { idx, pt ->
+                        val hit = hits[idx]
+                        Box(
+                            Modifier.offset {
+                                IntOffset((pt.x - markerHalf).roundToInt(), (pt.y - markerHalf).roundToInt())
+                            }.size(32.dp)
+                                .testTag("starmap-companion-${hit.memory.id}")
+                                .semantics {
+                                    contentDescription = "共鸣伴星 ${idx + 1}"
+                                    role = Role.Button
+                                    onClick(label = "切换到这颗伴星") {
+                                        onSelect(idx)
+                                        true
+                                    }
                                 }
-                            }
-                    )
-                }
-            }
-        }
-
-        val currentHit = hits[selectedIndex.coerceIn(0, hits.lastIndex)]
-        val swipeModifier = Modifier.fillMaxWidth()
-            .testTag("starmap-companion-whisper")
-            .pointerInput(memoryId, hits.size) {
-                val threshold = 42.dp.toPx()
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (down.isConsumed || latestHits.size <= 1) return@awaitEachGesture
-                    var lastPos = down.position
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var horizontal = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        val dx = change.position.x - lastPos.x
-                        val dy = change.position.y - lastPos.y
-                        lastPos = change.position
-                        totalDx += dx
-                        totalDy += dy
-                        if (!horizontal && abs(totalDx) > viewConfiguration.touchSlop && abs(totalDx) > abs(totalDy) * 1.1f) {
-                            horizontal = true
-                        }
-                        if (horizontal) change.consume()
-                    }
-                    if (horizontal && abs(totalDx) >= threshold) {
-                        val count = latestHits.size
-                        val next = if (totalDx < 0f) (latestSelected + 1).coerceAtMost(count - 1)
-                        else (latestSelected - 1).coerceAtLeast(0)
-                        if (next != latestSelected) latestOnSelect(next)
+                        )
                     }
                 }
             }
 
-        Box(swipeModifier.padding(top = 6.dp, bottom = 4.dp)) {
-            if (motion) {
-                AnimatedContent(
-                    targetState = currentHit,
-                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
-                    label = "伴星切换"
-                ) { hit ->
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxWidth()
+                    .testTag("starmap-companion-whisper")
+                    .padding(top = 6.dp, bottom = 4.dp),
+                beyondViewportPageCount = 0,
+                userScrollEnabled = hits.size > 1,
+            ) { page ->
+                val hit = hits[page]
+                val isCurrentPage = page == pagerState.currentPage
+                val baseModifier = if (motion) {
+                    Modifier.fillMaxWidth().graphicsLayer {
+                        val absOff = abs((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                        alpha = (1f - absOff * 0.78f).coerceIn(0.22f, 1f)
+                        val scale = 1f - absOff * 0.05f
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+                val pageModifier = if (isCurrentPage) baseModifier else baseModifier.clearAndSetSemantics {}
+                Box(pageModifier) {
                     StarMapCompanionWhisperBody(hit, onOpen)
                 }
-            } else {
-                StarMapCompanionWhisperBody(currentHit, onOpen)
             }
         }
     }

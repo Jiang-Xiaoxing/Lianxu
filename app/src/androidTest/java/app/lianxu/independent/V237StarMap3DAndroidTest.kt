@@ -245,4 +245,60 @@ class V237StarMap3DAndroidTest {
         assertTrue(ui.onAllNodesWithText("第 4 / 6 页").fetchSemanticsNodes().isNotEmpty())
         shot("starmap-3d-bridge-arrival")
     }
+
+    @Test fun companionOrbitHorizontalPagerTracksMotionSmoothly() {
+        app()
+        val hits = listOf(
+            SimilarMemoryHit(StoredMemory("co-1", role, MemoryCategory.EXPERIENCE_MEMORY, "伴星文案一：晚风里的热美式。", manual = true, about = MemoryAbout.USER, createdAt = 1_850_000_000_001L), 0.91),
+            SimilarMemoryHit(StoredMemory("co-2", role, MemoryCategory.STATE_FACT, "伴星文案二：窗纱检查了两遍。", manual = true, about = MemoryAbout.USER, createdAt = 1_850_000_000_002L), 0.84),
+            SimilarMemoryHit(StoredMemory("co-3", role, MemoryCategory.COMMITMENT_OPEN, "伴星文案三：下次去海边看日落。", manual = true, about = MemoryAbout.USER, createdAt = 1_850_000_000_003L), 0.78),
+        )
+        var selected by mutableIntStateOf(0)
+        ui.mainClock.autoAdvance = false
+        StarMapMotionConfig.forceStaticForTest = false
+        StarMapMotionConfig.forceMotionForTest = true
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LianxuTheme {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF030610)).safeDrawingPadding()) {
+                        StarMapCompanionOrbit(
+                            memoryId = "hero-1",
+                            hits = hits,
+                            selectedIndex = selected,
+                            ambientPhase = 0.2f,
+                            motion = true,
+                            onSelect = { selected = it },
+                            onOpen = {},
+                        )
+                    }
+                }
+            }
+        }
+        pumpUntil(5_000, "companion orbit ready") {
+            ui.onAllNodesWithTag("starmap-companion-whisper").fetchSemanticsNodes().isNotEmpty() &&
+                ui.onAllNodesWithText("伴星文案一", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(ui.onAllNodesWithText("伴星文案二", substring = true).fetchSemanticsNodes().isEmpty())
+
+        // Swipe left smoothly to companion 2 and verify only companion 2 remains after settling.
+        ui.onNodeWithTag("starmap-companion-whisper").performTouchInput {
+            swipe(Offset(width * 0.85f, height * 0.5f), Offset(width * 0.15f, height * 0.5f), 260)
+        }
+        pumpFrames(600)
+        pumpUntil(5_000, "settled on companion 2") {
+            selected == 1 &&
+                ui.onAllNodesWithText("伴星文案二", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                ui.onAllNodesWithText("伴星文案一", substring = true).fetchSemanticsNodes().isEmpty() &&
+                ui.onAllNodesWithText("伴星文案三", substring = true).fetchSemanticsNodes().isEmpty()
+        }
+
+        // Click arc star 3 and verify smooth animated scroll settles cleanly on companion 3.
+        ui.onNodeWithTag("starmap-companion-co-3").performClick()
+        pumpFrames(500)
+        pumpUntil(5_000, "settled on companion 3") {
+            selected == 2 &&
+                ui.onAllNodesWithText("伴星文案三", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                ui.onAllNodesWithText("伴星文案二", substring = true).fetchSemanticsNodes().isEmpty()
+        }
+    }
 }
