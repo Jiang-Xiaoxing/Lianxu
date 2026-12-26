@@ -41,4 +41,29 @@ class ChatRecordPillMergeTest {
         val parts=chatThinkingParts("先想A再想B",listOf(ChatThinkingBreak(3,"bad"),ChatThinkingBreak(5,"ok")),merged)!!
         assertEquals(listOf("先想A再想","ok","B"),parts.map{when(it){is ChatThinkingPart.Text->it.text;is ChatThinkingPart.Tool->it.item.id}})
     }
+    @Test fun replyReceiptWritesMergesSameAttemptOperationWhileKeepingDistinctAndNullOps(){
+        fun upd(id:String,state:String,op:String?,attempt:Int=1,memoryId:String?=null,detail:String="")=
+            ChatToolActivity(id,attempt,ChatToolActivity.UPDATING_MEMORY,state,detail=detail,kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation=op,memoryId=memoryId)
+        val mergedPending=replyReceiptWrites(listOf(
+            upd("p1","failed","op-same",detail=ChatToolActivity.PENDING_CONFIRM_DETAIL),
+            upd("p2","failed","op-same",detail=ChatToolActivity.PENDING_CONFIRM_DETAIL),
+            upd("other","failed","op-other",detail=ChatToolActivity.PENDING_CONFIRM_DETAIL),
+            upd("next-att","failed","op-same",attempt=2,detail=ChatToolActivity.PENDING_CONFIRM_DETAIL),
+            upd("null-1","failed",null,detail="历史无操作键一"),
+            upd("null-2","failed",null,detail="历史无操作键二"),
+        ))
+        assertEquals(listOf("p1","other","next-att","null-1","null-2"),mergedPending.map{it.id})
+
+        val mergedSuccess=replyReceiptWrites(listOf(
+            upd("f1","failed","op-win",detail=ChatToolActivity.PENDING_CONFIRM_DETAIL),
+            upd("s1","success","op-win",memoryId="mem-1"),
+        ))
+        assertEquals(listOf("s1"),mergedSuccess.map{it.id})
+
+        val mergedRetract=replyReceiptWrites(listOf(
+            upd("rf1","failed","op-del",detail=ChatToolActivity.PENDING_CONFIRM_DETAIL),
+            upd("rr1",ChatToolActivity.RETRACTED,"op-del",detail="被删正文"),
+        ))
+        assertEquals(listOf("rr1"),mergedRetract.map{it.id})
+    }
 }

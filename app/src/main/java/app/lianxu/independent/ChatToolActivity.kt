@@ -63,6 +63,10 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
         const val RETRACTED_TEXT="这条不记了"
         const val RETRACT_FAILED="没撤掉"
         const val UPDATING_MEMORY="正在更新记忆"
+        const val PENDING_CONFIRM_DETAIL="这条还在待确认，没有写成记忆"
+        const val TARGET_DELETED_DETAIL="原记忆已删除，这条未写入"
+        const val KEPT_DELETE_DETAIL="已保留原记忆，这条未删除"
+        const val KEPT_MODIFY_DETAIL="已保留原记忆，这条未修改"
         const val LEGACY_RETRACTED_DETAIL="这条已经从记忆里撤掉，原来的聊天仍然保留"
         const val RETRACTED_ONLY_RECALL="retracted-only-recall"
         /** Marks a failed write row paired with a later same-attempt corrected write that really landed. */
@@ -243,7 +247,7 @@ internal object ChatToolJournal {
                     else->true
                 }
                 if(saved)item.copy(state="success",detail="") else item.copy(state="failed",detail=when{
-                    item.tool=="agent_memory_update"&&committed&&memorySaved&&!linked->"这条还在待确认，没有写成记忆"
+                    item.tool=="agent_memory_update"&&committed&&memorySaved&&!linked->ChatToolActivity.PENDING_CONFIRM_DETAIL
                     committed->"根据后续操作，这条没有保存"
                     else->"回话没完成，这条没存下"
                 })
@@ -251,6 +255,7 @@ internal object ChatToolJournal {
             else->item
         }
     }
+    internal fun replaceRows(db:SQLiteDatabase,turn:String,rows:List<ChatToolActivity>){save(db,turn,rows)}
     private fun save(db:SQLiteDatabase,turn:String,rows:List<ChatToolActivity>){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key(turn));put("value",Gson().toJson(bounded(rows)))},SQLiteDatabase.CONFLICT_REPLACE)}
     /**
      * The reply transaction is the only place that knows which row each staged write produced. Store

@@ -1205,7 +1205,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 written[old.id]=old.version;linked[digest]=old.id;updatedDigests.add(digest)
             }else if(keepsProtection){
                 val reason=if(lowClarity)"锁定、核心或低清晰残影记忆受保护；$doubt".trimEnd('；') else "锁定或核心记忆受保护；$doubt".trimEnd('；')
-                repo.candidate(db,turn.friendId,target,value,reason,"tool-candidate-"+stableDigest(turn.id+digest).take(40))
+                val receipt=JSONObject().put("user_message_id",turn.userMessageId).put("attempt",turn.attempt).put("operation",digest)
+                repo.candidate(db,turn.friendId,target,value,reason,"tool-candidate-"+stableDigest(turn.id+digest).take(40),receipt)
             }else{
                 if(kind=="retract"){
                     // 真正撤回只删除记忆行，原聊天保留；同批指向这一行的回执一并改成已撤回。

@@ -158,13 +158,28 @@ internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolAc
     val preferredRetracts=filtered.filter { it.state==ChatToolActivity.RETRACTED && it.retracts && it.detail.isNotBlank() }
         .map { it.attempt to it.detail.trim() }.toSet()
     val seenRetracted=mutableSetOf<Pair<Int,String>>()
-    return filtered.filter { item ->
+    val retractedDeduped=filtered.filter { item ->
         if(item.state!=ChatToolActivity.RETRACTED)return@filter true
         val norm=item.detail.trim()
         if(norm.isEmpty())return@filter true
         val key=item.attempt to norm
         if(!item.retracts && key in preferredRetracts)return@filter false
         seenRetracted.add(key)
+    }
+    val chosenByOp=mutableMapOf<Pair<Int,String>,ChatToolActivity>()
+    fun terminal(item:ChatToolActivity)=item.canOpenMemory || item.state==ChatToolActivity.RETRACTED
+    retractedDeduped.forEach { item ->
+        val op=item.operation?.takeIf { it.isNotBlank() } ?: return@forEach
+        val key=item.attempt to op
+        val prev=chosenByOp[key]
+        if(prev==null || (!terminal(prev) && terminal(item))) chosenByOp[key]=item
+    }
+    val emittedOps=mutableSetOf<Pair<Int,String>>()
+    return retractedDeduped.filter { item ->
+        val op=item.operation?.takeIf { it.isNotBlank() } ?: return@filter true
+        val key=item.attempt to op
+        if(chosenByOp[key]!==item)return@filter false
+        emittedOps.add(key)
     }
 }
 

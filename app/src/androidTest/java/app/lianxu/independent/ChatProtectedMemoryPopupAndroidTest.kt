@@ -1,14 +1,24 @@
 package app.lianxu.independent
 
 import android.graphics.Bitmap
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 class ChatProtectedMemoryPopupAndroidTest {
@@ -221,4 +231,335 @@ class ChatProtectedMemoryPopupAndroidTest {
         }
         assertNull(runBlocking { vm.processing.memories(role).firstOrNull { it.id == "pop-locked-del" } })
     }
+
+    @Test fun protectedCandidateReceiptsSyncAcrossAcceptRetractKeepBackupAndArchive() = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val stamp = System.nanoTime()
+        val srcDb = "prot-sync-src-$stamp.db"
+        val dstDb = "prot-sync-dst-$stamp.db"
+        val archiveDstDb = "prot-sync-arch-$stamp.db"
+        val tmpDir = File(ctx.cacheDir, "prot-sync-$stamp").apply { mkdirs() }
+        val srcStore = Store(ctx, srcDb)
+        val dstStore = Store(ctx, dstDb)
+        val archStore = Store(ctx, archiveDstDb)
+        val srcVault = ModelVault(ctx, "prot-src-v-$stamp", srcStore)
+        val dstVault = ModelVault(ctx, "prot-dst-v-$stamp", dstStore)
+        val repo = ProcessingRepository(srcStore)
+        try {
+            val role = "r-sync"
+            srcStore.add(listOf(Friend(role, "晚星", "测试")), demoGreeting = false)
+            repo.saveMemoryRules(MemoryRules(immediateWrite = true))
+            val ledger = ChatLedger(srcStore)
+
+            val srcTurn = ledger.begin(role, "我喜欢喝红茶，而且早晨不喜欢喝冰水", "cfg")
+            assertTrue(ledger.finish(srcTurn.id, srcTurn.attempt, "记住啦。"))
+            val srcSource = repo.read { db -> repo.sources(db, role).single { it.user.id == srcTurn.userMessageId } }
+            val ev = MemoryEvidence(
+                srcSource.source,
+                "user",
+                srcSource.user.text,
+                srcSource.user.text,
+                srcSource.user.created,
+                srcSource.zone,
+            )
+            val mUpd = StoredMemory("m-upd", role, MemoryCategory.PREFERENCE_BOUNDARY, "晚上爱喝红茶", core = true, about = MemoryAbout.USER, evidence = listOf(ev))
+            val mKeep = StoredMemory("m-keep", role, MemoryCategory.PREFERENCE_BOUNDARY, "晨起不喝冰水", locked = true, about = MemoryAbout.USER, evidence = listOf(ev))
+            val mDel = StoredMemory("m-del", role, MemoryCategory.PREFERENCE_BOUNDARY, "旧的锁定偏好：" + "长".repeat(500), locked = true, about = MemoryAbout.USER, evidence = listOf(ev))
+            repo.tx { db -> listOf(mUpd, mKeep, mDel).forEach { repo.saveMemory(db, it) } }
+
+            // 1. Same turn with two protected candidates (modify accepted + modify kept) -> zero cross-talk.
+            val t1 = ledger.begin(role, "晚上改喝热乌龙，晨起改成温水", "cfg")
+            assertTrue(ledger.finish(t1.id, t1.attempt, "好，我先跟你确认这两条。"))
+            val opUpd = "op-upd-1"
+            val opKeep = "op-keep-1"
+            val candUpdId = "tool-candidate-" + stableDigest(t1.id + opUpd).take(40)
+            val candKeepId = "tool-candidate-" + stableDigest(t1.id + opKeep).take(40)
+            repo.tx { db ->
+                ChatToolJournal.put(db, t1.id, ChatToolActivity("a-upd", t1.attempt, "正在更新记忆", "failed", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opUpd))
+                ChatToolJournal.put(db, t1.id, ChatToolActivity("a-keep", t1.attempt, "正在更新记忆", "failed", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opKeep))
+                repo.candidate(db, role, mUpd.id, mUpd.copy(text = "晚上改喝热乌龙"), "锁定或核心记忆受保护", candUpdId, JSONObject().put("user_message_id", t1.userMessageId).put("attempt", t1.attempt).put("operation", opUpd))
+                repo.candidate(db, role, mKeep.id, mKeep.copy(text = "晨起喝温水"), "锁定或核心记忆受保护", candKeepId, JSONObject().put("user_message_id", t1.userMessageId).put("attempt", t1.attempt).put("operation", opKeep))
+            }
+
+            // Export backup BEFORE resolving candUpd so we can verify REPLACE & ADD restore receipt sync later.
+            val backupBytes = ByteArrayOutputStream().also { out ->
+                BackupRepository(srcStore, srcVault).export().use { exported ->
+                    BackupArchive.write(exported.root, exported.files, out)
+                }
+            }.toByteArray()
+
+            // Export RoleArchive (must strip dangling receipt on import).
+            val roleArchiveRoot = RoleArchiveRepository(srcStore).export(role, records = true)
+            val roleArchivePkg = RoleArchive.validateRoot(roleArchiveRoot)
+            val archRepo = RoleArchiveRepository(archStore)
+            val importedArchRoleId = archRepo.commit(archRepo.preview(roleArchivePkg, null))
+            val importedArchJson = archStore.readableDatabase.rawQuery(
+                "SELECT json FROM memory_candidates WHERE friend_id=?",
+                arrayOf(importedArchRoleId),
+            ).use { c -> buildList { while (c.moveToNext()) add(JSONObject(c.getString(0))) } }
+            assertTrue(importedArchJson.isNotEmpty())
+            assertTrue("RoleArchive import must strip dangling receipt", importedArchJson.none { it.has("receipt") })
+
+            // Stale version conflict leaves both memory and receipt untouched.
+            val staleFail = runCatching { repo.resolveCandidate(role, candUpdId, accept = true, expectedTargetVersion = mUpd.version + 9) }
+            assertTrue(staleFail.isFailure)
+            assertEquals("晚上爱喝红茶", repo.read { db -> repo.memory(db, role, mUpd.id)?.text })
+            assertEquals(ChatToolActivity.PENDING_CONFIRM_DETAIL, repo.read { db -> ChatToolJournal.read(db, t1.id).single { it.id == "a-upd" }.detail })
+
+            // Accept mUpd + Keep mKeep.
+            repo.resolveCandidate(role, candUpdId, accept = true, expectedTargetVersion = mUpd.version)
+            repo.resolveCandidate(role, candKeepId, accept = false)
+            val t1Rows = repo.read { db -> ChatToolJournal.read(db, t1.id).associateBy { it.id } }
+            assertEquals("success", t1Rows.getValue("a-upd").state)
+            assertEquals("", t1Rows.getValue("a-upd").detail)
+            assertEquals(mUpd.id, t1Rows.getValue("a-upd").memoryId)
+            assertTrue(t1Rows.getValue("a-upd").isMemoryUpdate)
+            assertTrue(t1Rows.getValue("a-upd").canOpenMemory)
+            assertTrue(mUpd.id in repo.read { db -> MemoryReferenceHistory.retainCategorized(db, role, setOf(t1.userMessageId)).writtenIds })
+            assertEquals("failed", t1Rows.getValue("a-keep").state)
+            assertEquals(ChatToolActivity.KEPT_MODIFY_DETAIL, t1Rows.getValue("a-keep").detail)
+
+            // 2. Accept retract updates receipt (RETRACTED + 460-char snapshot), strips recallRefs, marks sibling pending target deleted, and scrubs on source delete.
+            val t2 = ledger.begin(role, "帮我删掉旧的锁定偏好", "cfg")
+            assertTrue(ledger.finish(t2.id, t2.attempt, "删前先跟你确认一下。"))
+            val opDel = "op-del-1"
+            val opDelKeep = "op-del-keep"
+            val opSibling = "op-sibling-1"
+            val candDelId = "tool-candidate-" + stableDigest(t2.id + opDel).take(40)
+            val candDelKeepId = "tool-candidate-" + stableDigest(t2.id + opDelKeep).take(40)
+            val candSiblingId = "tool-candidate-" + stableDigest(t2.id + opSibling).take(40)
+            val recallRef = RecallContentRef("memory", mDel.id, 1, "full", "a".repeat(64), 0, 10)
+            repo.tx { db ->
+                ChatToolJournal.put(db, t2.id, ChatToolActivity("r-del", t2.attempt, "让我想一想", "success", kind = ChatToolActivity.READ, tool = "agent_recall_search", recallRefs = listOf(recallRef)))
+                ChatToolJournal.put(db, t2.id, ChatToolActivity("a-del", t2.attempt, ChatToolActivity.RETRACTING, "failed", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opDel, retracts = true))
+                ChatToolJournal.put(db, t2.id, ChatToolActivity("a-del-sib", t2.attempt, "正在更新记忆", "failed", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opSibling))
+                ChatToolJournal.put(db, t2.id, ChatToolActivity("a-del-keep", t2.attempt, ChatToolActivity.RETRACTING, "failed", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opDelKeep, retracts = true))
+                repo.candidate(db, role, mDel.id, mDel.copy(life = MemoryLife.RETRACTED), "锁定或核心记忆受保护", candDelId, JSONObject().put("user_message_id", t2.userMessageId).put("attempt", t2.attempt).put("operation", opDel))
+                repo.candidate(db, role, mDel.id, mDel.copy(text = "另一条改动"), "锁定或核心记忆受保护", candSiblingId, JSONObject().put("user_message_id", t2.userMessageId).put("attempt", t2.attempt).put("operation", opSibling))
+                repo.candidate(db, role, mKeep.id, mKeep.copy(life = MemoryLife.RETRACTED), "锁定或核心记忆受保护", candDelKeepId, JSONObject().put("user_message_id", t2.userMessageId).put("attempt", t2.attempt).put("operation", opDelKeep))
+            }
+            repo.resolveCandidate(role, candDelKeepId, accept = false)
+            assertEquals(ChatToolActivity.KEPT_DELETE_DETAIL, repo.read { db -> ChatToolJournal.read(db, t2.id).single { it.id == "a-del-keep" }.detail })
+
+            repo.resolveCandidate(role, candDelId, accept = true, expectedTargetVersion = mDel.version)
+            val t2Rows = repo.read { db -> ChatToolJournal.read(db, t2.id).associateBy { it.id } }
+            assertEquals(ChatToolActivity.RETRACTED, t2Rows.getValue("a-del").state)
+            assertNull(t2Rows.getValue("a-del").memoryId)
+            assertEquals(460, t2Rows.getValue("a-del").detail.length)
+            assertNull(t2Rows.getValue("r-del").recallRefs)
+            assertEquals(ChatToolActivity.RETRACTED_ONLY_RECALL, t2Rows.getValue("r-del").operation)
+            assertEquals("failed", t2Rows.getValue("a-del-sib").state)
+            assertEquals(ChatToolActivity.TARGET_DELETED_DETAIL, t2Rows.getValue("a-del-sib").detail)
+
+            // Deleting original source message scrubs the retracted receipt snapshot.
+            repo.tx { db -> ChatToolJournal.scrubRetractedBySources(db, role, listOf(srcTurn.userMessageId)) }
+            assertEquals("", repo.read { db -> ChatToolJournal.read(db, t2.id).single { it.id == "a-del" }.detail })
+
+            // 3. Legacy candidate without receipt matches by tool-candidate- hash on manual delete; unknown UUID skips safely.
+            val t3 = ledger.begin(role, "旧版待确认测试", "cfg")
+            assertTrue(ledger.finish(t3.id, t3.attempt, "待确认"))
+            val legacyOp = "legacy-op-1"
+            val legacyCandId = "tool-candidate-" + stableDigest(t3.id + legacyOp).take(40)
+            repo.tx { db ->
+                ChatToolJournal.put(db, t3.id, ChatToolActivity("a-legacy", t3.attempt, "正在更新记忆", "failed", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = legacyOp))
+                repo.candidate(db, role, mKeep.id, mKeep.copy(text = "旧版改写"), "锁定记忆受保护", legacyCandId, receipt = null)
+                repo.candidate(db, role, mKeep.id, mKeep.copy(text = "未知编号提案"), "锁定记忆受保护", "random-uuid-no-receipt", receipt = null)
+            }
+            repo.deleteMemory(role, mKeep.id)
+            assertEquals(ChatToolActivity.TARGET_DELETED_DETAIL, repo.read { db -> ChatToolJournal.read(db, t3.id).single { it.id == "a-legacy" }.detail })
+
+            // 4. Backup REPLACE and ADD restore keep receipt link working!
+            for (mode in listOf("REPLACE", "ADD")) {
+                val pack = BackupArchive.read(ByteArrayInputStream(backupBytes), File(tmpDir, mode).apply { mkdirs() })
+                try {
+                    val dstBackup = BackupRepository(dstStore, dstVault)
+                    val plan = dstBackup.preview(pack, mode)
+                    val restoredIds = dstBackup.commit(plan, confirmed = true)
+                    val restoredRole = restoredIds.single()
+                    val dstRepo = ProcessingRepository(dstStore)
+                    val cand = dstRepo.candidates(restoredRole).first { it.proposed.text == "晚上改喝热乌龙" }
+                    dstRepo.resolveCandidate(restoredRole, cand.id, accept = true, expectedTargetVersion = cand.targetVersion)
+                    val restoredTurnId = dstRepo.read { db ->
+                        db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1", arrayOf(restoredRole))
+                            .use { it.moveToFirst(); it.getString(0) }
+                    }
+                    val restoredRow = dstRepo.read { db -> ChatToolJournal.read(db, restoredTurnId).single { it.id == "a-upd" } }
+                    assertEquals("mode=$mode should update receipt to success", "success", restoredRow.state)
+                    assertEquals("", restoredRow.detail)
+                    assertEquals(cand.targetId, restoredRow.memoryId)
+                    assertTrue(restoredRow.isMemoryUpdate)
+                } finally {
+                    pack.close()
+                }
+            }
+        } finally {
+            srcStore.close()
+            dstStore.close()
+            archStore.close()
+            ctx.deleteDatabase(srcDb)
+            ctx.deleteDatabase(dstDb)
+            ctx.deleteDatabase(archiveDstDb)
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test fun longProtectedMemoryCardExpandsScrollsHighlightsAndUpdatesReceiptInPlace() {
+        val shotsDir = File(context.getExternalFilesDir(null), "research-237-shots").apply { mkdirs() }
+        fun shot237(name: String) {
+            val inst = InstrumentationRegistry.getInstrumentation()
+            ui.waitForIdle()
+            android.os.SystemClock.sleep(800)
+            inst.uiAutomation.waitForIdle(300, 3000)
+            val bmp = inst.uiAutomation.takeScreenshot()
+            try {
+                File(shotsDir, "$name.png").outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                bmp.recycle()
+            }
+        }
+        val vm = app()
+        ui.waitUntil(15_000) { vm.ready }
+        var darkMode by mutableStateOf(false)
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LianxuTheme(darkMode) {
+                    Box(Modifier.fillMaxSize()) { Lianxu(vm) }
+                }
+            }
+        }
+        val friend = vm.friends.first()
+        val role = friend.id
+        val sharedPrefix = "周末傍晚喜欢沿河边慢慢散步，顺便带一本旧书去街角小店坐一会儿，"
+        val longTail = "最近决定改喝温桂花乌龙茶，并且把睡前看手机的时间提前半小时。" +
+            "天气转凉的时候会多带一条米色围巾，顺路买两颗糖炒栗子回来看窗外的灯影。" +
+            "如果下雨就留在家里煮一小壶姜茶，慢慢听雨声敲在阳台玻璃上，等夜深了再安心睡觉。" +
+            "这句是长文最末尾的唯一标志文字。"
+        val origText = sharedPrefix + "以前总是点冰美式咖啡，坐在靠窗的位置发呆很久。" +
+            "回家之前常常绕道花店买一支小雏菊放在书桌右上角，第二天早上阳光照进来会觉得很开心。" +
+            "遇到烦心事也会在便签上写几句话，等心情平复以后再翻出来看。"
+        val propText = sharedPrefix + longTail
+        val now = System.currentTimeMillis()
+        runBlocking {
+            val ledger = ChatLedger(vm.processing.store)
+            val turn = ledger.begin(role, "以后我都改喝温桂花乌龙茶啦", "cfg")
+            assertTrue(ledger.finish(turn.id, turn.attempt, "好呀，修改前先请你确认。"))
+            val ev = MemoryEvidence(SourceRef(role, turn.userMessageId, 1L), "user", "以后我都改喝温桂花乌龙茶啦", "以后我都改喝温桂花乌龙茶啦", now, "UTC")
+            val m1 = StoredMemory("long-m1", role, MemoryCategory.PREFERENCE_BOUNDARY, origText, core = true, locked = true, manual = true, about = MemoryAbout.USER, evidence = listOf(ev))
+            val m2 = StoredMemory("long-m2", role, MemoryCategory.STATE_FACT, "第二条较长的已锁定记忆，用于验证切换下一条时展开态自动收起。" + "重复细节。".repeat(25), core = false, locked = true, manual = true, about = MemoryAbout.USER, evidence = listOf(ev))
+            val op1 = "op-long-1"
+            val c1Id = "tool-candidate-" + stableDigest(turn.id + op1).take(40)
+            vm.processing.tx { db ->
+                vm.processing.saveMemory(db, m1)
+                vm.processing.saveMemory(db, m2)
+                ChatToolJournal.put(db, turn.id, ChatToolActivity("act-long-1", turn.attempt, "正在更新记忆", "failed", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = op1))
+                vm.processing.candidate(db, role, m1.id, m1.copy(text = propText), "锁定或核心记忆受保护", c1Id, JSONObject().put("user_message_id", turn.userMessageId).put("attempt", turn.attempt).put("operation", op1))
+                vm.processing.candidate(db, role, m2.id, m2.copy(text = "第二条改写后的长正文。" + "补充细节。".repeat(25)), "锁定或核心记忆受保护", "cand-long-2")
+                db.execSQL("UPDATE memory_candidates SET created=? WHERE id=?", arrayOf<Any>(now - 2000, c1Id))
+                db.execSQL("UPDATE memory_candidates SET created=? WHERE id='cand-long-2'", arrayOf(now - 1000))
+            }
+            vm.refreshChat()
+            vm.refreshProcessing()
+        }
+
+        ui.runOnIdle { vm.open("chat", role) }
+        waitTag("chat-protected-memory-card")
+        ui.onNodeWithTag("protected-memory-expand").assertIsDisplayed().assertTextEquals("展开全文 ∨")
+        ui.onNodeWithTag("protected-memory-expand").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("收起 ∧").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("protected-memory-body-scroll").assertIsDisplayed()
+        ui.onNodeWithTag("protected-memory-keep").assertIsDisplayed()
+        ui.onNodeWithTag("protected-memory-accept").assertIsDisplayed()
+        shot237("v237p8-protected-card-expanded-light")
+
+        // Dark mode screenshot of the same expanded state without recreating Activity.
+        ui.runOnIdle { darkMode = true }
+        ui.waitForIdle()
+        shot237("v237p8-protected-card-expanded-dark")
+
+        // Scroll to tail inside expanded body so unique tail text is confirmed accessible.
+        ui.onNodeWithTag("protected-memory-body-scroll").performTouchInput { swipeUp() }
+        ui.onNodeWithText("这句是长文最末尾的唯一标志文字。", substring = true).assertExists()
+
+        // Accept candidate 1 -> receipt updates in place to "更新了 1 条记忆" and candidate 2 resets to collapsed.
+        ui.onNodeWithTag("protected-memory-accept").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("展开全文 ∨").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("更新了 1 条记忆", substring = false).assertIsDisplayed()
+    }
+
+    @Test fun duplicateSameOperationPendingRowsAllSyncKeepBeforeAndDisplayOnce() {
+        val vm = app()
+        ui.waitUntil(15_000) { vm.ready }
+        val role = vm.friends.first().id
+        val otherRole = vm.friends[1].id
+        val now = System.currentTimeMillis()
+        lateinit var acceptTurnId: String
+        lateinit var keepTurnId: String
+        runBlocking {
+            val ledger = ChatLedger(vm.processing.store)
+            val tAccept = ledger.begin(role, "帮我把喝咖啡改成喝热茶", "cfg")
+            assertTrue(ledger.finish(tAccept.id, tAccept.attempt, "好呀，确认后我再更新。"))
+            acceptTurnId = tAccept.id
+            val evA = MemoryEvidence(SourceRef(role, tAccept.userMessageId, 1L), "user", "帮我把喝咖啡改成喝热茶", "帮我把喝咖啡改成喝热茶", now, "UTC")
+            val mA = StoredMemory("dup-mem-a", role, MemoryCategory.PREFERENCE_BOUNDARY, "平时爱喝冰咖啡", core = true, locked = true, manual = true, about = MemoryAbout.USER, evidence = listOf(evA))
+            val opA = "op-dup-accept"
+            val cA = "tool-candidate-" + stableDigest(tAccept.id + opA).take(40)
+
+            val tKeep = ledger.begin(otherRole, "帮我把喜欢早起改成喜欢晚睡", "cfg")
+            assertTrue(ledger.finish(tKeep.id, tKeep.attempt, "这条锁定了，我先留给你确认。"))
+            keepTurnId = tKeep.id
+            val evK = MemoryEvidence(SourceRef(otherRole, tKeep.userMessageId, 1L), "user", "帮我把喜欢早起改成喜欢晚睡", "帮我把喜欢早起改成喜欢晚睡", now, "UTC")
+            val mK = StoredMemory("dup-mem-k", otherRole, MemoryCategory.STATE_FACT, "平时喜欢早起", core = false, locked = true, manual = true, about = MemoryAbout.USER, evidence = listOf(evK))
+            val opK = "op-dup-keep"
+            val cK = "tool-candidate-" + stableDigest(tKeep.id + opK).take(40)
+
+            vm.processing.tx { db ->
+                vm.processing.saveMemory(db, mA)
+                ChatToolJournal.put(db, tAccept.id, ChatToolActivity("dup-a1", tAccept.attempt, "正在更新记忆", "failed", before = "第一句过渡话", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opA))
+                ChatToolJournal.put(db, tAccept.id, ChatToolActivity("dup-a2", tAccept.attempt, "正在更新记忆", "failed", before = "第二句过渡话", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opA))
+                vm.processing.candidate(db, role, mA.id, mA.copy(text = "平时爱喝热茶"), "锁定或核心记忆受保护", cA, JSONObject().put("user_message_id", tAccept.userMessageId).put("attempt", tAccept.attempt).put("operation", opA))
+
+                vm.processing.saveMemory(db, mK)
+                ChatToolJournal.put(db, tKeep.id, ChatToolActivity("dup-k1", tKeep.attempt, "正在更新记忆", "failed", before = "保留前一句", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opK))
+                ChatToolJournal.put(db, tKeep.id, ChatToolActivity("dup-k2", tKeep.attempt, "正在更新记忆", "failed", before = "保留后一句", detail = ChatToolActivity.PENDING_CONFIRM_DETAIL, kind = ChatToolActivity.WRITE, tool = "agent_memory_update", operation = opK))
+                vm.processing.candidate(db, otherRole, mK.id, mK.copy(text = "平时喜欢晚睡"), "锁定或核心记忆受保护", cK, JSONObject().put("user_message_id", tKeep.userMessageId).put("attempt", tKeep.attempt).put("operation", opK))
+            }
+            vm.refreshChat()
+            vm.refreshProcessing()
+        }
+
+        // 1) Accept modify: both duplicate rows update, keep their before text, receipt chip & drawer show 1 entry.
+        ui.runOnIdle { vm.open("chat", role) }
+        waitTag("chat-protected-memory-card")
+        ui.onNodeWithTag("protected-memory-accept").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("chat-protected-memory-card").fetchSemanticsNodes().isEmpty() }
+        val acceptRows = runBlocking { vm.processing.read { db -> ChatToolJournal.read(db, acceptTurnId) } }
+        assertEquals(2, acceptRows.size)
+        assertTrue(acceptRows.all { it.state == "success" && it.memoryId == "dup-mem-a" && it.detail == "" && it.title == ChatToolActivity.UPDATING_MEMORY })
+        assertTrue(acceptRows.none { it.detail == ChatToolActivity.PENDING_CONFIRM_DETAIL })
+        assertEquals(listOf("第一句过渡话", "第二句过渡话"), acceptRows.map { it.before })
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("更新了 1 条记忆", substring = false).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("更新了 1 条记忆", substring = false).performClick()
+        waitTag("receipt-total-count")
+        ui.onNodeWithTag("receipt-total-count").assertTextEquals("共 1 条")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("receipt-total-count").fetchSemanticsNodes().isEmpty() }
+
+        // 2) Keep original: both duplicate rows update to KEPT_MODIFY_DETAIL, keep before text, drawer shows 1 entry.
+        ui.runOnIdle { vm.open("chat", otherRole) }
+        waitTag("chat-protected-memory-card")
+        ui.onNodeWithTag("protected-memory-keep").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("chat-protected-memory-card").fetchSemanticsNodes().isEmpty() }
+        val keepRows = runBlocking { vm.processing.read { db -> ChatToolJournal.read(db, keepTurnId) } }
+        assertEquals(2, keepRows.size)
+        assertTrue(keepRows.all { it.state == "failed" && it.detail == ChatToolActivity.KEPT_MODIFY_DETAIL })
+        assertTrue(keepRows.none { it.detail == ChatToolActivity.PENDING_CONFIRM_DETAIL })
+        assertEquals(listOf("保留前一句", "保留后一句"), keepRows.map { it.before })
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("没更新", substring = false).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("没更新", substring = false).performClick()
+        waitTag("receipt-sheet")
+        assertTrue(ui.onAllNodesWithTag("receipt-total-count").fetchSemanticsNodes().isEmpty())
+        assertEquals(1, ui.onAllNodesWithText(ChatToolActivity.KEPT_MODIFY_DETAIL, substring = false).fetchSemanticsNodes().size)
+    }
+
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 }
