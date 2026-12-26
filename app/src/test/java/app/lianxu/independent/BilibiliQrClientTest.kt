@@ -196,4 +196,18 @@ class BilibiliQrClientTest {
         assertNull(BilibiliSecurity.extractSessdataFromUrl("http://passport.bilibili.com/x?SESSDATA=a"))
         assertEquals(40, BilibiliSecurity.sanitizeNickname("名".repeat(80)).length)
     }
+
+    @Test fun navRethrowsCancellationExceptionInsteadOfNetworkError() = runBlocking {
+        val cancelling = OkHttpClient.Builder().followRedirects(false).addInterceptor {
+            throw kotlinx.coroutines.CancellationException("cancelled")
+        }.build()
+        val cancellingClient = BilibiliQrClient(PublicWebTransport(cancelling), pollIntervalMs = 1, maxPolls = 1)
+        var caught: kotlinx.coroutines.CancellationException? = null
+        try {
+            cancellingClient.nav("SESS_CANCEL_TEST")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            caught = e
+        }
+        assertNotNull("CancellationException must propagate from nav()", caught)
+    }
 }

@@ -293,7 +293,7 @@ internal open class BilibiliQrClient(
         val url = PublicWeb.url("https://api.bilibili.com/x/web-interface/nav")
         if (!BilibiliSecurity.validAuthedUrl(url)) return BilibiliNavResult.Failed("登录校验地址异常")
         val request = builder(url).header("Cookie", "SESSDATA=$sessdata").build()
-        val result = runCatching {
+        return try {
             wire.use(request, RequestSafety.ReadOnly) { response ->
                 if (response.code in 300..399) throw IOException("B 站认证请求发生跳转，已拒绝")
                 if (!response.isSuccessful) {
@@ -320,8 +320,11 @@ internal open class BilibiliQrClient(
                     subKey,
                 )
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            BilibiliNavResult.Failed("网络未连接，请稍后重试")
         }
-        return result.getOrElse { BilibiliNavResult.Failed("网络未连接，请稍后重试") }
     }
 
     companion object {
