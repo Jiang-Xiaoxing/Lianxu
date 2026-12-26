@@ -28,7 +28,7 @@ class UpdatesPresentationTest {
         assertTrue(note.changes.any{"分层回查引导" in it&&"停用词表" in it})
         assertTrue(note.changes.any{"真 3D 四元数星球" in it&&"直达传送胶囊" in it&&"共鸣伴星支持跟手横滑" in it})
         assertTrue(note.changes.any{"暖纸气泡" in it&&"自动隐藏半截思考内容" in it&&"居中轻弹窗" in it&&"粗灰框" in it})
-        assertTrue(note.changes.any{"无编号纯标签" in it&&"彻底移除 S1/S2 编号" in it})
+        assertTrue(note.changes.any{"无编号纯标签" in it&&"彻底移除 S1/S2 编号" in it&&"最近 6 轮" in it&&"旧注记" in it})
         assertTrue(note.changes.any{"记忆记录抽屉" in it&&"左侧手账序号" in it&&"新记下" in it&&"已更新旧记忆" in it&&"纯净无框细线" in it})
         assertTrue(note.changes.any{"详情不可用" in it&&"空心圆描边" in it&&"提速诊断日志" in it})
         assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
