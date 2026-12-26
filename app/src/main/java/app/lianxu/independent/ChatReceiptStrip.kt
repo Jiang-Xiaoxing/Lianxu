@@ -23,11 +23,13 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.net.URI
 
 private enum class ReceiptIcon { Recall, Write, Appointment, Source, Chevron }
@@ -250,6 +252,7 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
     var selectedTab by remember(ownerId,sections.map{it.tab}) { mutableStateOf(defaultTab) }
     val activeTab=if(sections.any{it.tab==selectedTab})selectedTab else defaultTab
     val showTabs=sections.size>=2
+    val singleSectionCount=if(!showTabs) sections.singleOrNull()?.takeIf{it.tab!=ReceiptTab.SOURCE}?.count?.takeIf{it>0} else null
     ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
         containerColor=ChatBarBackground,shape=RoundedCornerShape(topStart=22.dp,topEnd=22.dp),
         dragHandle=null,modifier=Modifier.testTag("receipt-sheet")) {
@@ -257,7 +260,18 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
             Spacer(Modifier.align(Alignment.CenterHorizontally).padding(top=10.dp).size(34.dp,4.dp)
                 .background(Muted.copy(alpha=.35f),RoundedCornerShape(50)))
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Text(title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,color=Ink)
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(title,Modifier.weight(1f,fill=false),style=MaterialTheme.typography.titleMedium,color=Ink,
+                        maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(singleSectionCount!=null) {
+                        Text("共 $singleSectionCount 条",Modifier.testTag("receipt-total-count"),
+                            style=MaterialTheme.typography.labelMedium,color=Muted,maxLines=1,softWrap=false)
+                    }
+                }
                 SoftIconButton(onClick=onDismiss,modifier=Modifier.testTag("receipt-close").semantics{contentDescription="关闭详情"}) {
                     Box(Modifier.size(26.dp).background(Accent,RoundedCornerShape(50)),contentAlignment=Alignment.Center){Text("×",color=Ink,style=MaterialTheme.typography.titleMedium)}
                 }
@@ -418,6 +432,43 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
     }
 }
 
+@Composable private fun AddedMemoryBadge(modifier:Modifier=Modifier){
+    val dark=Paper.luminance()<.5f
+    val fill=if(dark)Color(0x24C4B6A6) else Color(0xFFF1EBE2)
+    val ink=if(dark)Color(0xFFBFB3A5) else Color(0xFF6E6256)
+    val dot=if(dark)Color(0xFFA89C8E) else Color(0xFF9C8E80)
+    Row(modifier.clip(RoundedCornerShape(50)).background(fill).padding(horizontal=8.dp,vertical=2.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.size(5.dp).background(dot,CircleShape))
+        Text("新记下",color=ink,style=MaterialTheme.typography.labelSmall,maxLines=1)
+    }
+}
+
+@Composable private fun MemoryChangeIndexRow(index:Int,content:@Composable ColumnScope.()->Unit){
+    val dark=Paper.luminance()<.5f
+    val idxColor=if(dark)Color(0xFF867C71) else Color(0xFFA09487)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=12.dp),
+        horizontalArrangement=Arrangement.spacedBy(10.dp),
+        verticalAlignment=Alignment.Top,
+    ) {
+        Text(
+            index.toString(),
+            Modifier.widthIn(min=22.dp).padding(top=2.dp).testTag("memory-change-index-$index"),
+            textAlign=TextAlign.Center,
+            style=MaterialTheme.typography.labelSmall.copy(
+                fontSize=11.5.sp,
+                fontWeight=FontWeight.SemiBold,
+                fontFeatureSettings="tnum",
+            ),
+            color=idxColor,
+            maxLines=1,
+            softWrap=false,
+        )
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp),content=content)
+    }
+}
+
 @Composable private fun MemoryChangesCard(
     writes:List<ChatToolActivity>,
     batches:List<MemoryPill>,
@@ -431,6 +482,7 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
         details
     }
     var rowCount=0
+    var changeIndex=0
     @Composable fun entryDivider(){
         if(rowCount++>0) HorizontalDivider(thickness=.5.dp,color=Line.copy(alpha=.55f))
     }
@@ -438,7 +490,7 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
         Column(Modifier.fillMaxWidth()) {
             writes.forEach{item->
                 entryDivider()
-                Column(Modifier.fillMaxWidth().padding(horizontal=15.dp,vertical=13.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                MemoryChangeIndexRow(++changeIndex) {
                     when {
                         item.state==ChatToolActivity.RETRACTED->{
                             RetractedMemoryBadge(Modifier.testTag("write-memory-retracted-${item.id}"))
@@ -453,6 +505,9 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
                             val memory by key(item.memoryId,loadMemory) { produceState<ChatMemoryPeek>(ChatMemoryPeek.Loading) {
                                 value=try{memoryPeekOf(loadMemory(requireNotNull(item.memoryId)))}catch(e:CancellationException){throw e}catch(_:Exception){ChatMemoryPeek.Unreadable}
                             } }
+                            if(memory is ChatMemoryPeek.Saved){
+                                AddedMemoryBadge(Modifier.testTag("write-memory-added-${item.id}"))
+                            }
                             val text=when(val peek=memory) { ChatMemoryPeek.Loading->"正在读取…";ChatMemoryPeek.Deleted->"这条记忆已删除"
                                 ChatMemoryPeek.Unreadable->"暂时读不到这条记忆";is ChatMemoryPeek.Saved->peek.text }
                             Text(text,Modifier.testTag("memory-peek-"+item.id),color=Ink,style=MaterialTheme.typography.bodyMedium)
@@ -469,8 +524,11 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
                         Box(Modifier.fillMaxWidth().padding(horizontal=15.dp,vertical=13.dp)){ DetailText("本次没有新增或更新的记忆") }
                     }else details.items.forEach{row->
                         entryDivider()
-                        Column(Modifier.fillMaxWidth().padding(horizontal=15.dp,vertical=13.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                            if(row.updated) UpdatedMemoryBadge(Modifier.testTag("batch-memory-updated-${row.id}"))
+                        MemoryChangeIndexRow(++changeIndex) {
+                            when {
+                                row.updated -> UpdatedMemoryBadge(Modifier.testTag("batch-memory-updated-${row.id}"))
+                                row.text!=null -> AddedMemoryBadge(Modifier.testTag("batch-memory-added-${row.id}"))
+                            }
                             DetailText(row.text?:"已删除")
                         }
                     }

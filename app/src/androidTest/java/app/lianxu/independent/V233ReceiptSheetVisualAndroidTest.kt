@@ -229,17 +229,25 @@ class V233ReceiptSheetVisualAndroidTest {
 
         ui.onNodeWithTag("receipt-tab-record").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithTag("write-memory-retracted-ret-1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodesWithTag("receipt-total-count").assertCountEquals(0)
         ui.onNodeWithTag("write-memory-retracted-ret-1").assertIsDisplayed()
         ui.onNodeWithTag("batch-memory-updated-upd-1").assertIsDisplayed()
+        ui.onNodeWithTag("batch-memory-added-new-2").assertIsDisplayed()
+        (1..3).forEach { idx ->
+            ui.onNodeWithTag("memory-change-index-$idx").assertIsDisplayed().assertTextEquals("$idx")
+        }
         ui.onNodeWithText("已删除记忆").assertIsDisplayed()
         ui.onNodeWithText("已更新旧记忆").assertIsDisplayed()
+        ui.onNodeWithText("新记下").assertIsDisplayed()
         shot("receipt-write-light")
 
         ui.runOnIdle { dark.value = true }
         ui.waitForIdle()
         ui.onNodeWithText("已删除记忆").assertIsDisplayed()
         ui.onNodeWithText("已更新旧记忆").assertIsDisplayed()
+        ui.onNodeWithText("新记下").assertIsDisplayed()
         shot("receipt-write-dark")
+        shot("receipt-changes-b-dark")
 
         ui.onNodeWithTag("receipt-tab-recall").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithTag("recall-toggle-1").fetchSemanticsNodes().isNotEmpty() }
