@@ -132,10 +132,10 @@ class WarmNeutralUiTest {
                 abs(actual.red-expected.red)<.01f && abs(actual.green-expected.green)<.01f &&
                     abs(actual.blue-expected.blue)<.01f)
         }
-        // At mid-height the 36 dp disk starts 6 dp inside the 48 dp target.
+        // Borderless fine-line plus: outer margin and corners stay clean surfaceContainerLow with no circular disk.
         checkPixel(5, 24, palette.surfaceContainerLow)
-        checkPixel(7, 24, palette.secondaryContainer)
-        checkPixel(41, 24, palette.secondaryContainer)
+        checkPixel(7, 24, palette.surfaceContainerLow)
+        checkPixel(41, 24, palette.surfaceContainerLow)
         checkPixel(43, 24, palette.surfaceContainerLow)
         checkPixel(8, 8, palette.surfaceContainerLow)
     }
@@ -156,7 +156,7 @@ class WarmNeutralUiTest {
         val plus=ui.onNodeWithTag("add-menu")
         val instrument=InstrumentationRegistry.getInstrumentation()
         plus.performClick()
-        for (label in listOf("寻找角色","创建角色")) {
+        for (label in listOf("寻找角色","创建角色","导入角色卡")) {
             val text=ui.onNode(hasText(label) and hasAnyAncestor(hasTestTag("add-role-sheet")),useUnmergedTree=true)
             val layouts=mutableListOf<TextLayoutResult>()
             text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
@@ -167,6 +167,14 @@ class WarmNeutralUiTest {
             assertTrue("文字底缘超出可见高度",layout.getLineBottom(0)<=layout.size.height+.5f)
             assertEquals(2f,layout.layoutInput.density.fontScale,0f)
         }
+        val plusNode=plus.fetchSemanticsNode()
+        val sheetNode=ui.onNodeWithTag("add-role-sheet").fetchSemanticsNode()
+        val rootNode=ui.onAllNodes(isRoot()).fetchSemanticsNodes().maxBy{it.size.height}
+        val plusBottom=plusNode.positionOnScreen.y+plusNode.size.height
+        val sheetTop=sheetNode.positionOnScreen.y
+        val rootCenterY=rootNode.positionOnScreen.y+rootNode.size.height/2f
+        assertTrue("气泡应紧贴加号下方：sheetTop=$sheetTop plusBottom=$plusBottom",sheetTop>=plusBottom-4f)
+        assertTrue("气泡应位于屏幕上半区：sheetTop=$sheetTop rootCenterY=$rootCenterY",sheetTop<rootCenterY)
         for (key in listOf(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK)) {
             ui.onNode(hasTestTag("add-role-sheet")).assertExists()
             ui.waitUntil(5000) { !ui.activity.hasWindowFocus() }
@@ -234,6 +242,41 @@ class WarmNeutralUiTest {
             shot("chat")
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             ui.onNodeWithTag("chat-list").assertIsDisplayed()
+        }
+    }
+    @Test fun captureHomeAddPopoverLightAndDark(){
+        val store=Store(context,database)
+        try{
+            runBlocking{store.add(listOf(Friend("warm-role","晚星","今晚风有点凉")),false)}
+            store.writableDatabase.insertOrThrow("messages",null,ContentValues().apply{
+                put("friend_id","warm-role");put("body","今晚风有点凉，早点回家。")
+                put("mine",0);put("created",System.currentTimeMillis())
+            })
+        }finally{store.close()}
+        ui.runOnIdle{app.foreground()}
+        ui.waitUntil(15000){app.friends.size==1&&app.messages.isNotEmpty()}
+        val shotsDir=File(context.getExternalFilesDir(null),"research-237-shots").apply{mkdirs()}
+        val inst=InstrumentationRegistry.getInstrumentation()
+        for((isDark,fileName) in listOf(false to "v237p8-home-add-popover-light.png",true to "v237p8-home-add-popover-dark.png")){
+            ui.activityRule.scenario.onActivity{activity->activity.setContent{
+                LianxuTheme(isDark){
+                    Box(Modifier.fillMaxSize()){Lianxu(app)}
+                }
+            }}
+            ui.waitUntil(10000){ui.onAllNodesWithTag("add-menu").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("add-menu").performClick()
+            ui.waitUntil(10000){ui.onAllNodesWithTag("add-role-sheet").fetchSemanticsNodes().isNotEmpty()}
+            ui.waitForIdle()
+            SystemClock.sleep(800)
+            inst.uiAutomation.waitForIdle(300,3000)
+            val bitmap=inst.uiAutomation.takeScreenshot()
+            try{
+                File(shotsDir,fileName).outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+            }finally{
+                bitmap.recycle()
+            }
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            ui.waitUntil(5000){ui.onAllNodesWithTag("add-role-sheet").fetchSemanticsNodes().isEmpty()}
         }
     }
 }

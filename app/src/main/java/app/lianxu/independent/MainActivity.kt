@@ -8,9 +8,21 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import android.os.Bundle
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -308,31 +320,133 @@ class MainActivity:ComponentActivity(){
         }
     }
 }
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun AddRoleSheet(close:()->Unit,search:()->Unit,create:()->Unit,importCard:()->Unit) {
     val focus = remember { FocusRequester() }
-    ModalBottomSheet(onDismissRequest=close,containerColor=Paper,
-        sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
-        modifier=Modifier.testTag("add-role-sheet").onPreviewKeyEvent {
-            if (it.nativeKeyEvent.keyCode==android.view.KeyEvent.KEYCODE_ESCAPE) {
-                if (it.nativeKeyEvent.action==android.view.KeyEvent.ACTION_UP) close()
-                true
-            } else false
-        }) {
+    val density = LocalDensity.current
+    val darkMenu = Paper.luminance() < .4f
+    val popBg = if (darkMenu) MaterialTheme.colorScheme.surfaceContainer else Paper
+    val iconTint = if (darkMenu) GreenText else Color(0xFF5C4D40)
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val gapPx = with(density) { 2.dp.roundToPx() }
+    val padStartPx = with(density) { 10.dp.roundToPx() }
+    val padEndPx = with(density) { 10.dp.roundToPx() }
+    val padTopPx = with(density) { 2.dp.roundToPx() }
+    val padBottomPx = with(density) { 12.dp.roundToPx() }
+    val tipWidthPx = with(density) { 12.dp.toPx() }
+    val tipHeightPx = with(density) { 6.dp.toPx() }
+    val cornerPx = with(density) { 14.dp.toPx() }
+    val tipRadiusPx = with(density) { 1.5.dp.toPx() }
+    var tipCenterPx by remember { mutableFloatStateOf(Float.NaN) }
+    var cardWidthPx by remember { mutableFloatStateOf(1f) }
+    val reduceMotion = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+    val anim = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) anim.snapTo(1f)
+        else anim.animateTo(1f, tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+    }
+    val positionProvider = remember(marginPx, gapPx, padStartPx, padEndPx, padTopPx, padBottomPx, tipWidthPx, cornerPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val cardW = (popupContentSize.width - padStartPx - padEndPx).coerceAtLeast(1)
+                val cardH = (popupContentSize.height - padTopPx - padBottomPx).coerceAtLeast(1)
+                val desiredRight = anchorBounds.right.coerceAtMost(windowSize.width - marginPx)
+                val maxLeft = (windowSize.width - marginPx - cardW).coerceAtLeast(marginPx)
+                val cardX = (desiredRight - cardW).coerceIn(marginPx, maxLeft)
+                val maxTop = (windowSize.height - marginPx - cardH).coerceAtLeast(marginPx)
+                val cardY = (anchorBounds.bottom + gapPx).coerceIn(marginPx, maxTop)
+                val minTip = cornerPx + tipWidthPx / 2f
+                val maxTip = (cardW - cornerPx - tipWidthPx / 2f).coerceAtLeast(minTip)
+                tipCenterPx = (anchorBounds.center.x - cardX).toFloat().coerceIn(minTip, maxTip)
+                cardWidthPx = cardW.toFloat()
+                return IntOffset(cardX - padStartPx, cardY - padTopPx)
+            }
+        }
+    }
+    val bubbleShape = remember(tipCenterPx, tipWidthPx, tipHeightPx, cornerPx, tipRadiusPx) {
+        GenericShape { size, _ ->
+            val w = size.width
+            val h = size.height
+            val t = tipHeightPx.coerceAtMost(h * 0.25f)
+            val r = cornerPx.coerceAtMost(minOf(w / 2f, (h - t) / 2f))
+            val halfW = tipWidthPx / 2f
+            val minTip = r + halfW
+            val maxTip = (w - r - halfW).coerceAtLeast(minTip)
+            val cx = (if (tipCenterPx.isNaN()) (w - r - halfW) else tipCenterPx).coerceIn(minTip, maxTip)
+            val tipRound = tipRadiusPx.coerceAtMost(halfW * 0.45f)
+            moveTo(r, t)
+            lineTo(cx - halfW, t)
+            lineTo(cx - tipRound, tipRound)
+            quadraticTo(cx, 0f, cx + tipRound, tipRound)
+            lineTo(cx + halfW, t)
+            lineTo(w - r, t)
+            arcTo(Rect(w - 2f * r, t, w, t + 2f * r), -90f, 90f, false)
+            lineTo(w, h - r)
+            arcTo(Rect(w - 2f * r, h - 2f * r, w, h), 0f, 90f, false)
+            lineTo(r, h)
+            arcTo(Rect(0f, h - 2f * r, 2f * r, h), 90f, 90f, false)
+            lineTo(0f, t + r)
+            arcTo(Rect(0f, t, 2f * r, t + 2f * r), 180f, 90f, false)
+            this.close()
+        }
+    }
+    val tipFraction = (if (tipCenterPx.isNaN()) 0.85f else (tipCenterPx / cardWidthPx)).coerceIn(0.1f, 0.95f)
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = close,
+        properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
+    ) {
         LaunchedEffect(focus) { focus.requestFocus() }
-        Column(Modifier.fillMaxWidth().focusRequester(focus).focusable().verticalScroll(rememberScrollState()).padding(bottom=16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(start=18.dp,end=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text("添加角色", Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,color=Ink)
-                SoftIconButton(onClick=close, modifier=Modifier.semantics{contentDescription="关闭"}) {
-                    Text("×", style=MaterialTheme.typography.titleLarge,color=Muted)
+        Box(Modifier.padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 12.dp)) {
+            Surface(
+                shape = bubbleShape,
+                color = popBg,
+                shadowElevation = 8.dp,
+                border = BorderStroke(.5.dp, Line),
+                modifier = Modifier
+                    .testTag("add-role-sheet")
+                    .graphicsLayer {
+                        val p = anim.value
+                        val scale = 0.92f + 0.08f * p
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = p.coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(tipFraction, 0f)
+                    }
+                    .focusRequester(focus)
+                    .focusable()
+                    .onPreviewKeyEvent {
+                        if (it.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE) {
+                            if (it.nativeKeyEvent.action == android.view.KeyEvent.ACTION_UP) close()
+                            true
+                        } else false
+                    },
+            ) {
+                Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 160.dp, max = 280.dp).padding(top = 11.dp, bottom = 5.dp)) {
+                    AddRolePopoverRow("search", "寻找角色", "add-role-search", iconTint, search)
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = .5.dp, color = Line.copy(alpha = .65f))
+                    AddRolePopoverRow("edit", "创建角色", "add-role-create", iconTint, create)
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = .5.dp, color = Line.copy(alpha = .65f))
+                    AddRolePopoverRow("import-file", "导入角色卡", "add-role-import", iconTint, importCard)
                 }
             }
-            DirectoryRow("research","寻找角色",tag="add-role-search",chevron=true,onClick=search)
-            HorizontalDivider(Modifier.padding(horizontal=18.dp),color=Line,thickness=.5.dp)
-            DirectoryRow("edit","创建角色",tag="add-role-create",chevron=true,onClick=create)
-            HorizontalDivider(Modifier.padding(horizontal=18.dp),color=Line,thickness=.5.dp)
-            DirectoryRow("import","导入角色卡",tag="add-role-import",chevron=true,onClick=importCard)
         }
+    }
+}
+
+@Composable private fun AddRolePopoverRow(icon: String, label: String, tag: String, iconTint: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ControlIcon(icon, iconTint, 18.dp)
+        Spacer(Modifier.width(11.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = Ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
     }
 }
 
