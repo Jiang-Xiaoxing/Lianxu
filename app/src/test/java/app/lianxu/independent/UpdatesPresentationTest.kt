@@ -22,7 +22,7 @@ class UpdatesPresentationTest {
         assertEquals(2,note.limits.size)
         assertTrue(note.limits.all{it.isNotBlank()})
         assertEquals(note.changes,summary)
-        assertTrue(note.changes.any{"50/50 暖细横线风格切换卡" in it&&"划线实时对比" in it})
+        assertTrue(note.changes.any{"50/50 暖细横线风格切换卡" in it&&"划线实时对比" in it&&"实体档案大卡左右横滑" in it&&"常驻底部导入按钮" in it})
         assertTrue(note.changes.any{"默认日常表达提示词" in it&&"真实关系" in it&&"平时闲聊利落简短" in it})
         assertTrue(note.changes.any{"思考强度" in it&&"回复方式" in it&&"闪影" in it})
         assertTrue(note.changes.any{"分层回查引导" in it&&"停用词表" in it})
