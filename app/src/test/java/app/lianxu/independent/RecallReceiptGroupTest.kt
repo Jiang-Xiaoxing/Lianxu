@@ -150,4 +150,16 @@ class RecallReceiptGroupTest {
         val blankReceipt=ReplyReceipt(emptyList(),listOf(blank1),emptyList(),emptyList())
         assertTrue(blankReceipt.hasDetails)
     }
+    @Test fun pureUpdateAndMixedWriteReceiptsFormatClearly(){
+        val upd=ChatToolActivity("u1",1,ChatToolActivity.UPDATING_MEMORY,"success",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",memoryId="m1")
+        val add=ChatToolActivity("a1",1,"正在记住","success",
+            kind=ChatToolActivity.WRITE,tool="agent_memory_update",memoryId="m2")
+        val pureUpdate=ReplyReceipt(emptyList(),listOf(upd),emptyList(),emptyList())
+        assertEquals("更新了 1 条记忆",pureUpdate.summary)
+        val pureAdd=ReplyReceipt(emptyList(),listOf(add),emptyList(),emptyList())
+        assertEquals("记下了 1 件事",pureAdd.summary)
+        val mixed=ReplyReceipt(emptyList(),listOf(upd,add),emptyList(),emptyList())
+        assertEquals("记忆变动（2）",mixed.summary)
+    }
 }

@@ -132,7 +132,7 @@ class MemoryStagingReceiptAndroidTest {
         assertEquals("候选留给人确认",locked.id,repo.candidates("a").single().targetId)
         val receipt=writeReceipt(turn)
         assertNotEquals("success",receipt.state);assertFalse(receipt.canOpenMemory)
-        assertEquals("没记住",receipt.label())
+        assertEquals("没更新",receipt.label())
     }
 
     // ── 4. 真撤回：记忆删掉、原聊天保留、回执按已撤回结算 ──

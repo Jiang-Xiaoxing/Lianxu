@@ -1159,6 +1159,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val retractedTexts=mutableMapOf<String,String>()
         val retractedMemoryIds=mutableSetOf<String>()
         val retractedSources=mutableMapOf<String,List<Long>>()
+        val updatedDigests=mutableSetOf<String>()
+        val addedDigests=mutableSetOf<String>()
         val committedWritten=mutableListOf<String>()
         val validSources=validWriteEvidence(db)
         for(i in 0 until stages.length()){
@@ -1191,7 +1193,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             // 已失效或非进行中的旧记忆不再直接改写，先交给人确认；暂存时的说明与此一致。
             val keepsProtection=protected||(kind in setOf("add","update")&&!memoryStageWritesDirectly(kind,old?.locked==true||lowClarity,old?.core==true,doubt,old?.life))
             if(kind!="retract"&&candidate==null&&doubt.isBlank()&&old!=null&&MemoryEvidenceRules.repeated(old,value,listOf(evidence))){
-                written[old.id]=old.version;linked[digest]=old.id
+                written[old.id]=old.version;linked[digest]=old.id;updatedDigests.add(digest)
             }else if(keepsProtection){
                 val reason=if(lowClarity)"锁定、核心或低清晰残影记忆受保护；$doubt".trimEnd('；') else "锁定或核心记忆受保护；$doubt".trimEnd('；')
                 repo.candidate(db,turn.friendId,target,value,reason,"tool-candidate-"+stableDigest(turn.id+digest).take(40))
@@ -1214,6 +1216,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     retracted.add(digest)
                 }else{
                     repo.saveMemory(db,value);written[value.id]=value.version;linked[digest]=value.id
+                    if(old!=null)updatedDigests.add(digest) else addedDigests.add(digest)
                     committedWritten+=value.id
                 }
                 if(candidate!=null){db.update("memory_candidates",ContentValues().apply{put("resolved",1)},"id=? AND friend_id=?",arrayOf(candidate.id,turn.friendId));resolved[candidate.id]=candidate}
@@ -1225,7 +1228,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
         db.delete("preferences","key=?",arrayOf(stageKey))
         // The receipt may only offer the row this transaction really wrote.
-        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted,recoveredWrites,retractedTexts,retractedMemoryIds)
+        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted,recoveredWrites,retractedTexts,retractedMemoryIds,updatedDigests,addedDigests)
         if(retractedSources.isNotEmpty())ChatToolJournal.recordRetractedSources(db,turn.friendId,turn.id,turn.attempt,retractedSources)
         if(committedWritten.isNotEmpty())MemoryReferenceHistory.appendWritten(db,turn.friendId,turn.userMessageId,committedWritten)
         return true

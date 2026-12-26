@@ -328,7 +328,7 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
         TimelineToolCapsule(item.tool, expanded, resultColor, Modifier.testTag("tool-receipt-toggle-${item.id}")
             .semantics{contentDescription=if(canOpen){if(expanded)"收起这条记忆"else"查看这条记忆"}else{if(expanded)"收起工具详情"else"查看工具详情"};stateDescription=if(expanded)"已展开"else"已收起"},
             toggle={if(!expanded)peek=null;expanded=!expanded}){
-            ChatCapsuleLabel(item.label(),reveal,MaterialTheme.typography.labelSmall.copy(fontSize=13.sp,lineHeight=18.sp),resultColor,Modifier.weight(1f,fill=false),loading=if(memoryWrite)"正在记住"else"正在处理…")
+            ChatCapsuleLabel(item.label(),reveal,MaterialTheme.typography.labelSmall.copy(fontSize=13.sp,lineHeight=18.sp),resultColor,Modifier.weight(1f,fill=false),loading=if(item.isMemoryUpdate)"正在更新记忆" else if(memoryWrite)"正在记住" else "正在处理…")
         }
         }
         if(item.state in setOf("running","staged")&&item.detail.isNotBlank())Text(item.detail,style=MaterialTheme.typography.bodySmall,color=Muted)

@@ -88,7 +88,10 @@ internal class ReplyReceipt(
     val relations: List<ChatToolActivity> = emptyList(),
 ) {
     val recalled = recalls.flatMap { it.recallRefs.orEmpty().filterNotNull() }.distinctBy { it.kind to it.id }.size
-    val saved = writes.count { it.canOpenMemory } + batches.sumOf { it.savedCount }
+    val updatedWrites = writes.count { it.canOpenMemory && it.isMemoryUpdate }
+    val addedWrites = writes.count { it.canOpenMemory && !it.isMemoryUpdate }
+    val batchSaved = batches.sumOf { it.savedCount }
+    val saved = updatedWrites + addedWrites + batchSaved
     val hasMemory = recalls.isNotEmpty() || writes.isNotEmpty() || batches.isNotEmpty()
     val hasAppointment = appointments.isNotEmpty()
     val hasDetails = recalls.isNotEmpty() || writes.any { it.canOpenMemory || it.detail.isNotBlank() || it.state == ChatToolActivity.RETRACTED } ||
@@ -125,7 +128,11 @@ internal class ReplyReceipt(
         if (sources.isEmpty() && !hasAppointment && recalls.isEmpty() && relations.isEmpty()) {
             if (batches.size==1 && writes.isEmpty()) return batches.single().text
             if (batches.isEmpty() && writes.size==1 && !writes.single().canOpenMemory) return writes.single().label()
-            if (counted) return "记下了 $saved 件事"
+            if (counted) return when {
+                updatedWrites>0 && addedWrites==0 && batchSaved==0 -> "更新了 $updatedWrites 条记忆"
+                updatedWrites==0 -> "记下了 $saved 件事"
+                else -> "记忆变动（$saved）"
+            }
         }
         val kinds = buildList {
             if (recalls.isNotEmpty() || relations.isNotEmpty()) add("回忆")
@@ -233,7 +240,14 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
     val recallsAllOk=recallsDone&&receipt.relations.all{it.state=="success"}
     val sections=buildList {
         if(hasMemoryGroup)add(
-            if(writesDone)ReceiptSection(ReceiptTab.WRITE,"刚记下",receipt.saved)
+            if(writesDone){
+                val label=when{
+                    receipt.updatedWrites>0 && receipt.addedWrites==0 && receipt.batchSaved==0 -> "刚更新"
+                    receipt.updatedWrites>0 -> "记忆变动"
+                    else -> "刚记下"
+                }
+                ReceiptSection(ReceiptTab.WRITE,label,receipt.saved)
+            }
             else ReceiptSection(ReceiptTab.RECORD,if(hasMemoryChanges)"记忆变动" else "记忆记录",recordCount.takeIf{hasMemoryChanges&&it>0})
         )
         if(receipt.recalls.isNotEmpty()||receipt.relations.isNotEmpty())add(
@@ -506,7 +520,8 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
                                 value=try{memoryPeekOf(loadMemory(requireNotNull(item.memoryId)))}catch(e:CancellationException){throw e}catch(_:Exception){ChatMemoryPeek.Unreadable}
                             } }
                             if(memory is ChatMemoryPeek.Saved){
-                                AddedMemoryBadge(Modifier.testTag("write-memory-added-${item.id}"))
+                                if(item.isMemoryUpdate) UpdatedMemoryBadge(Modifier.testTag("write-memory-updated-${item.id}"))
+                                else AddedMemoryBadge(Modifier.testTag("write-memory-added-${item.id}"))
                             }
                             val text=when(val peek=memory) { ChatMemoryPeek.Loading->"正在读取…";ChatMemoryPeek.Deleted->"这条记忆已删除"
                                 ChatMemoryPeek.Unreadable->"暂时读不到这条记忆";is ChatMemoryPeek.Saved->peek.text }

@@ -252,4 +252,23 @@ class ChatToolActivityTest {
         val settled=ChatToolJournal.rows(backup).single()
         assertEquals("failed",settled.state);assertEquals("没撤掉",settled.label());assertFalse(settled.canOpenMemory)
     }
+    @Test fun updateOpsShowDistinctLabelsAndSurviveBackupValidation(){
+        for(op in listOf("update","cancel","complete")){
+            val call=ChatToolCall("u-$op","agent_memory_update","""{"op":"$op","target_text":"爱喝茶"}""")
+            val started=ChatToolJournal.start(call,1,"")
+            assertTrue(started.isMemoryUpdate)
+            assertEquals("正在更新记忆",started.label())
+            val staged=ChatToolJournal.result(started,mapOf("success" to true,"status" to "staged_until_reply_commit","operation" to "d-$op"))
+            assertEquals("正在更新记忆",staged.label())
+            val ok=staged.copy(state="success",memoryId="mem-u")
+            assertEquals("已更新记忆",ok.label())
+            val failed=staged.copy(state="failed")
+            assertEquals("没更新",failed.label())
+            val backup=ChatToolJournal.forBackup(com.google.gson.Gson().toJson(listOf(ok)),setOf("mem-u"))
+            ChatToolJournal.validateBackup(backup,setOf("mem-u"))
+            val restored=ChatToolJournal.rows(backup).single()
+            assertTrue(restored.isMemoryUpdate)
+            assertEquals("已更新记忆",restored.label())
+        }
+    }
 }

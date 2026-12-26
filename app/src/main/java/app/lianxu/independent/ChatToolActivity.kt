@@ -18,10 +18,10 @@ import com.google.gson.reflect.TypeToken
 data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val state:String,val before:String="",val detail:String="",val kind:String?=null,val tool:String?=null,val reasoningAt:Int=0,val reasoningKnown:Boolean=false,val operation:String?=null,val memoryId:String?=null,val recallGroup:String?=null,val recallRefs:List<RecallContentRef?>?=null,val retracts:Boolean=false) {
     fun label():String {
         if(tool=="agent_memory_update")return when(state){
-            "running","staged"->if(retracts)RETRACTING else "正在记住"
+            "running","staged"->when{retracts->RETRACTING;isMemoryUpdate->UPDATING_MEMORY;else->"正在记住"}
             RETRACTED->RETRACTED_TEXT
-            "success"->if(!memoryId.isNullOrBlank())"我记住了"else"结果未确认"
-            "failed"->if(retracts)RETRACT_FAILED else "没记住"
+            "success"->if(!memoryId.isNullOrBlank()){if(isMemoryUpdate)"已更新记忆" else "我记住了"} else "结果未确认"
+            "failed"->when{retracts->RETRACT_FAILED;isMemoryUpdate->"没更新";else->"没记住"}
             else->"结果未确认"
         }
         return when(state){
@@ -43,6 +43,7 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
     }
     /** Only a committed write that points at a real stored row may be opened; a staged/failed receipt never is. */
     val canOpenMemory:Boolean get()=state=="success"&&memoryId!=null&&(tool!="agent_memory_update"||memoryId.isNotBlank())
+    val isMemoryUpdate:Boolean get()=tool=="agent_memory_update"&&!retracts&&title==UPDATING_MEMORY
     companion object {
         const val READ="read"
         const val WRITE="write"
@@ -61,6 +62,7 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
         const val RETRACTING="正在撤掉这条"
         const val RETRACTED_TEXT="这条不记了"
         const val RETRACT_FAILED="没撤掉"
+        const val UPDATING_MEMORY="正在更新记忆"
         const val LEGACY_RETRACTED_DETAIL="这条已经从记忆里撤掉，原来的聊天仍然保留"
         const val RETRACTED_ONLY_RECALL="retracted-only-recall"
         /** Marks a failed write row paired with a later same-attempt corrected write that really landed. */
@@ -266,6 +268,8 @@ internal object ChatToolJournal {
         recoveredWrites:Map<String,String> = emptyMap(),
         retractedTexts:Map<String,String> = emptyMap(),
         retractedMemoryIds:Set<String> = emptySet(),
+        updatedDigests:Set<String> = emptySet(),
+        addedDigests:Set<String> = emptySet(),
     ){
         if(written.isEmpty()&&retracted.isEmpty()&&recoveredWrites.isEmpty()&&retractedMemoryIds.isEmpty())return
         val rows=read(db,turn)
@@ -287,7 +291,14 @@ internal object ChatToolJournal {
                 }
                 row.state!="staged"||operation==null->row
                 operation in retracted->row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail=retractedTexts[operation].orEmpty().take(460))
-                else->written[operation]?.let{row.copy(memoryId=it)}?:row
+                else->written[operation]?.let{
+                    val correctedTitle=when{
+                        row.tool=="agent_memory_update"&&!row.retracts&&operation in updatedDigests->ChatToolActivity.UPDATING_MEMORY
+                        row.tool=="agent_memory_update"&&!row.retracts&&operation in addedDigests->"正在记住"
+                        else->row.title
+                    }
+                    row.copy(memoryId=it,title=correctedTitle)
+                }?:row
             }
         }
         if(linked!=rows)save(db,turn,linked)
@@ -360,11 +371,13 @@ internal object ChatToolJournal {
         // Gson keeps this display mapping readable on the JVM; the Android org.json stub is not available in unit tests.
         val parsed=runCatching{Gson().fromJson(call.arguments,Map::class.java)}.getOrNull()
         val action=parsed?.get("action")?.toString().orEmpty()
-        val retracts=call.name=="agent_memory_update"&&parsed?.get("op")?.toString()=="retract"
+        val op=parsed?.get("op")?.toString()
+        val retracts=call.name=="agent_memory_update"&&op=="retract"
+        val updates=call.name=="agent_memory_update"&&op in setOf("update","cancel","complete")
         val (title,kind)=when(call.name){
             AppointmentTool.NAME->when(action){"cancel"->"取消预约";"list"->"查看预约";"update"->"调整预约";else->"安排联系"} to ChatToolActivity.OTHER
             "companion_memory_control"->when(action){"forget"->"遗忘" to ChatToolActivity.OTHER;"correct"->"更正" to ChatToolActivity.OTHER;"stop_reminding"->"停止提醒" to ChatToolActivity.OTHER;else->"记忆操作" to ChatToolActivity.OTHER}
-            "agent_memory_update"->(if(retracts)ChatToolActivity.RETRACTING else "正在记住") to ChatToolActivity.WRITE
+            "agent_memory_update"->when{retracts->ChatToolActivity.RETRACTING;updates->ChatToolActivity.UPDATING_MEMORY;else->"正在记住"} to ChatToolActivity.WRITE
             CompanionRecord.NAME->"嗯…我记住了" to ChatToolActivity.WRITE
             RelationshipRecall.NAME->"让我想想以前" to ChatToolActivity.READ
             "agent_history_search","agent_history_read"->"让我查一下聊天记录" to ChatToolActivity.READ

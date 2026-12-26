@@ -1128,12 +1128,12 @@ private fun toolOverlayTitle(items: List<ChatToolActivity>): String {
         ?: return "正在处理…"
     return when {
         current.state == "failed" || current.state == "unknown" -> when (current.tool) {
-            "agent_memory_update" -> "这次没记下"
+            "agent_memory_update" -> if (current.isMemoryUpdate) "这次没更新" else "这次没记下"
             AppointmentTool.NAME -> "这次没安排好"
             else -> "这次没找到"
         }
         current.state == "running" || current.state == "staged" -> when (current.tool) {
-            "agent_memory_update" -> "正在记下新约定…"
+            "agent_memory_update" -> if (current.isMemoryUpdate) "正在更新记忆…" else "正在记下新约定…"
             AppointmentTool.NAME -> "正在安排联系…"
             else -> "正在翻找回忆…"
         }
@@ -1143,7 +1143,11 @@ private fun toolOverlayTitle(items: List<ChatToolActivity>): String {
 
 private fun toolStepDisplay(item: ChatToolActivity): Pair<String, String> {
     val label = when (item.tool) {
-        "agent_memory_update" -> if (item.retracts) "撤回这条记忆" else "记下新约定"
+        "agent_memory_update" -> when {
+            item.retracts -> "撤回这条记忆"
+            item.isMemoryUpdate -> "更新旧记忆"
+            else -> "记下新约定"
+        }
         AppointmentTool.NAME -> "安排联系"
         "agent_history_search", "agent_history_read" -> "翻找聊天记录"
         RelationshipRecall.NAME -> "翻找关系线索"
