@@ -232,4 +232,43 @@ class DiagnosticJournalTest {
             assertFalse(j.export(true).toString(Charsets.UTF_8).contains(key))
         }finally{Diagnostics.installForTest(null);j.close();cleanup(dir)}
     }
+    @Test fun concurrentRotationAndExportProduceConsistentContiguousSnapshots(){
+        val dir=directory()
+        val j=DiagnosticJournal(dir,"test",segmentBytes=2048,segments=4,queueCapacity=512)
+        try{
+            val stop=java.util.concurrent.atomic.AtomicBoolean(false)
+            val writerErr=java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val writer=Thread{
+                try{
+                    val pad="x".repeat(60)
+                    for(seq in 1..160){
+                        j.record("rot.seq","tr-$seq",mapOf("step" to seq,"pad" to pad))
+                        if(seq%4==0)Thread.sleep(2)
+                    }
+                }catch(t:Throwable){writerErr.set(t)}finally{stop.set(true)}
+            }.apply{start()}
+            var snapshots=0
+            while(!stop.get()||snapshots<5){
+                val parsed=rows(j.export(true))
+                assertTrue("header must exist",parsed.isNotEmpty()&&parsed.first().get("format")?.asString=="lianxu-diagnostics")
+                val events=parsed.drop(1)
+                assertTrue("must never emit corrupt_line during rotation",events.none{it.get("event")?.asString=="diagnostic.corrupt_line"})
+                val seqs=events.filter{it.get("event")?.asString=="rot.seq"}.map{it.getAsJsonObject("data").get("step").asInt}
+                assertEquals("export snapshot must not duplicate events: $seqs",seqs.size,seqs.distinct().size)
+                if(seqs.size>=2){
+                    // A snapshot taken inside lock must keep strictly contiguous sequences across retained segments.
+                    val expected=(seqs.first()..seqs.last()).toList()
+                    assertEquals("export snapshot lost or reordered rotated segment entries",expected,seqs)
+                }
+                snapshots++
+            }
+            writer.join(10_000)
+            assertNull(writerErr.get())
+            val finalParsed=rows(j.export(true))
+            val rotations=finalParsed.first().get("session_rotations").asLong
+            val finalEvents=finalParsed.drop(1).filter{it.get("event")?.asString=="rot.seq"}
+            assertTrue("expected multiple rotations during test, got $rotations",rotations>=4L&&finalEvents.size<160)
+            assertEquals(160,finalEvents.last().getAsJsonObject("data").get("step").asInt)
+        }finally{j.close();cleanup(dir)}
+    }
 }
