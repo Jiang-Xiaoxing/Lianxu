@@ -42,9 +42,9 @@ internal data class WorldBook(
 internal object WorldBookStore {
     const val BOOK_PREFIX = "worldbook:book:"
     const val LINKS_PREFIX = "worldbook-links:"
-    const val MAX_BOOK_BYTES = 256 * 1024
+    const val MAX_BOOK_BYTES = 2 * 1024 * 1024
     const val MAX_TOTAL_BYTES = 8 * 1024 * 1024
-    const val MAX_ENTRIES_PER_BOOK = 200
+    const val MAX_ENTRIES_PER_BOOK = 1000
     const val MAX_CONTENT_CHARS = 16_000
     const val MAX_NAME_CHARS = 80
     const val MAX_TITLE_CHARS = 120
@@ -95,7 +95,7 @@ internal object WorldBookStore {
             addProperty("revision", book.revision)
             add("entries", JsonArray().apply { book.entries.forEach { add(encodeEntry(it)) } })
         }.toString()
-        require(json.toByteArray(Charsets.UTF_8).size <= MAX_BOOK_BYTES) { "单本世界书超过 256 KB 上限" }
+        require(json.toByteArray(Charsets.UTF_8).size <= MAX_BOOK_BYTES) { "单本世界书超过 2 MB 上限" }
         return json
     }
 
@@ -305,7 +305,7 @@ internal object WorldBookStore {
         for (el in booksArr) {
             val raw = el.asJsonObject.toString()
             val bytes = raw.toByteArray(Charsets.UTF_8).size.toLong()
-            require(bytes <= MAX_BOOK_BYTES) { "备份中的单本世界书超过 256 KB 上限" }
+            require(bytes <= MAX_BOOK_BYTES) { "备份中的单本世界书超过 2 MB 上限" }
             total += bytes
             require(total <= MAX_TOTAL_BYTES) { "备份中的世界书总量超过 8 MB 上限" }
             val book = decodeBook(raw)
@@ -425,6 +425,34 @@ internal class WorldBookRepository(private val store: Store) {
                 val saved = WorldBookStore.saveBookInTx(db, book)
                 db.setTransactionSuccessful()
                 saved
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    suspend fun toggleEntry(bookId: String, entryId: String, enabled: Boolean): WorldBook? = withContext(Dispatchers.IO) {
+        AppMutationGate.writeData {
+            val db = store.writableDatabase
+            db.beginTransaction()
+            try {
+                val current = WorldBookStore.get(db, bookId) ?: return@writeData null
+                var changed = false
+                val nextEntries = current.entries.map { entry ->
+                    if (entry.id == entryId && entry.enabled != enabled) {
+                        changed = true
+                        entry.copy(enabled = enabled)
+                    } else {
+                        entry
+                    }
+                }
+                val result = if (changed) {
+                    WorldBookStore.saveBookInTx(db, current.copy(entries = nextEntries))
+                } else {
+                    current
+                }
+                db.setTransactionSuccessful()
+                result
             } finally {
                 db.endTransaction()
             }

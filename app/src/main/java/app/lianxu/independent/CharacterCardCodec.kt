@@ -72,17 +72,17 @@ internal object CharacterCardCodec {
     private val DRIVE_PREFIX_REGEX = Regex("""^[A-Za-z]:""")
 
     const val MAX_PNG_BYTES = 32 * 1024 * 1024
-    const val MAX_JSON_BYTES = 2 * 1024 * 1024
+    const val MAX_JSON_BYTES = 4 * 1024 * 1024
     const val MAX_DECODED_PAYLOAD_BYTES = 6 * 1024 * 1024
     const val MAX_CHUNKS = 4096
     const val MAX_DIMENSION = 8192
     const val MAX_PIXELS = 32_000_000L
     const val MAX_JSON_DEPTH = 32
-    const val MAX_JSON_NODES = 120_000
+    const val MAX_JSON_NODES = 180_000
     const val MAX_CHARX_ENTRIES = 512
     const val MAX_CHARX_TOTAL_UNCOMPRESSED_BYTES = 48L * 1024L * 1024L
     const val MAX_CHARX_AVATAR_BYTES = 16 * 1024 * 1024
-    const val MAX_PREVIEW_BOOK_ENTRIES = 1000
+    const val MAX_PREVIEW_BOOK_ENTRIES = 2000
     const val NO_CARD_DATA_ERROR = "这张图片里没有角色卡数据（被聊天软件压缩转发会清除卡面信息），请改用原图或 .json / .charx 文件"
 
     fun isPng(bytes: ByteArray): Boolean =
@@ -143,7 +143,7 @@ internal object CharacterCardCodec {
     }
 
     private fun parseRawJsonBytes(bytes: ByteArray): ParsedCharacterCard {
-        require(bytes.size <= MAX_JSON_BYTES) { "角色卡 JSON 超过 2 MB 上限" }
+        require(bytes.size <= MAX_JSON_BYTES) { "角色卡 JSON 超过 4 MB 上限" }
         val raw = stripBom(String(bytes, Charsets.UTF_8))
         return parseJson(raw, avatarPngBytes = null)
     }
@@ -762,15 +762,17 @@ internal object CharacterCardCodec {
             "合并后的启用世界书共 ${enabledEntries.size} 条，超过 ${WorldBookStore.MAX_ENTRIES_PER_BOOK} 条上限，请先精简或取消勾选附带世界书"
         }
         val mergedBook = WorldBook(
-            id = "export-check",
+            id = "00000000-0000-0000-0000-000000000000",
             name = (enabledBooks.firstOrNull()?.name ?: "${fallbackName}的世界书").take(WorldBookStore.MAX_NAME_CHARS),
             enabled = true,
-            updatedAt = 0L,
+            updatedAt = 9_999_999_999_999L,
             revision = 1L,
-            entries = enabledEntries,
+            entries = enabledEntries.mapIndexed { idx, e ->
+                e.copy(id = "00000000-0000-0000-0000-%012d".format(Locale.ROOT, idx), enabled = true).normalized()
+            },
         )
         runCatching { WorldBookStore.encodeBook(mergedBook) }.getOrElse {
-            throw IllegalArgumentException("合并后的启用世界书超过 256 KiB 上限，请先精简或取消勾选附带世界书")
+            throw IllegalArgumentException("合并后的启用世界书超过 2 MB 上限，请先精简或取消勾选附带世界书")
         }
         return enabledEntries
     }
@@ -822,11 +824,14 @@ internal object CharacterCardCodec {
                 }
             }
         }
-        return JsonObject().apply {
+        val json = JsonObject().apply {
             addProperty("spec", "chara_card_v2")
             addProperty("spec_version", "2.0")
             add("data", data)
         }.toString()
+        require(json.toByteArray(Charsets.UTF_8).size <= MAX_JSON_BYTES) { "导出角色卡 JSON 超过 4 MB 上限，请精简世界书或长文本" }
+        verifyJsonDepth(json, MAX_JSON_DEPTH, MAX_JSON_NODES)
+        return json
     }
 
     /** Inserts one standard tEXt chara chunk immediately before IEND, preserving clean image bytes. */

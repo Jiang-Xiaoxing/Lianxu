@@ -116,33 +116,54 @@ private enum class CardImportDeckPage(val title: String) {
     WORLDBOOK("附带世界书"),
 }
 
-private fun worldBookEncodedBytes(book: WorldBook, entries: List<WorldBookEntry>): Int {
-    val json = com.google.gson.JsonObject().apply {
-        addProperty("id", book.id)
-        addProperty("name", book.name.trim())
-        addProperty("enabled", book.enabled)
-        addProperty("updatedAt", book.updatedAt)
-        addProperty("revision", book.revision)
-        add("entries", com.google.gson.JsonArray().apply {
-            entries.forEach { add(WorldBookStore.encodeEntry(it.copy(enabled = true).normalized())) }
-        })
-    }.toString()
-    return json.toByteArray(Charsets.UTF_8).size
+private data class BookByteBudget(val emptyBookBytes: Int, val entryCosts: Map<String, Int>) {
+    fun totalBytes(selectedIds: Set<String>): Int {
+        var sum = 0
+        var count = 0
+        for ((id, cost) in entryCosts) {
+            if (id in selectedIds) {
+                sum += cost
+                count++
+            }
+        }
+        return if (count == 0) 0 else emptyBookBytes + sum + (count - 1)
+    }
 }
 
-private fun trimBookEntriesToFit(book: WorldBook, selectedIds: Set<String>): Set<String> {
-    val picked = mutableListOf<WorldBookEntry>()
+private fun buildBookByteBudget(book: WorldBook): BookByteBudget {
+    val emptyJson = com.google.gson.JsonObject().apply {
+        addProperty("id", "00000000-0000-0000-0000-000000000000")
+        addProperty("name", book.name.trim())
+        addProperty("enabled", book.enabled)
+        addProperty("updatedAt", 9_999_999_999_999L)
+        addProperty("revision", maxOf(1L, book.revision))
+        add("entries", com.google.gson.JsonArray())
+    }.toString()
+    val emptyBytes = emptyJson.toByteArray(Charsets.UTF_8).size
+    val costs = LinkedHashMap<String, Int>(book.entries.size)
+    for (entry in book.entries) {
+        costs[entry.id] = WorldBookStore.encodeEntry(entry.copy(enabled = true).normalized())
+            .toString().toByteArray(Charsets.UTF_8).size
+    }
+    return BookByteBudget(emptyBytes, costs)
+}
+
+private fun trimBookEntriesToFit(book: WorldBook, budget: BookByteBudget, selectedIds: Set<String>): Set<String> {
+    val picked = LinkedHashSet<String>()
+    var bytes = budget.emptyBookBytes
     for (entry in book.entries) {
         if (entry.id !in selectedIds) continue
         if (picked.size >= WorldBookStore.MAX_ENTRIES_PER_BOOK) break
-        val candidate = picked + entry
-        if (worldBookEncodedBytes(book, candidate) <= WorldBookStore.MAX_BOOK_BYTES) {
-            picked += entry
+        val cost = budget.entryCosts[entry.id] ?: continue
+        val nextBytes = bytes + cost + if (picked.isNotEmpty()) 1 else 0
+        if (nextBytes <= WorldBookStore.MAX_BOOK_BYTES) {
+            picked += entry.id
+            bytes = nextBytes
         } else {
             break
         }
     }
-    return picked.map { it.id }.toSet()
+    return picked
 }
 
 @Composable internal fun CharacterCardImportScreen(vm: AppState) {
@@ -200,13 +221,11 @@ private fun trimBookEntriesToFit(book: WorldBook, selectedIds: Set<String>): Set
     val focusManager = LocalFocusManager.current
     LaunchedEffect(pagerState.currentPage) { focusManager.clearFocus() }
 
-    val selectedBookEntries = remember(book, checkedEntries) {
-        book?.entries?.filter { it.id in checkedEntries }.orEmpty()
+    val bookBudget = remember(book) { book?.let(::buildBookByteBudget) }
+    val selectedBookBytes = remember(bookBudget, checkedEntries) {
+        bookBudget?.totalBytes(checkedEntries) ?: 0
     }
-    val selectedBookBytes = remember(book, selectedBookEntries) {
-        if (book == null || selectedBookEntries.isEmpty()) 0 else worldBookEncodedBytes(book, selectedBookEntries)
-    }
-    val isBookOverLimit = selectedBookEntries.size > WorldBookStore.MAX_ENTRIES_PER_BOOK ||
+    val isBookOverLimit = checkedEntries.size > WorldBookStore.MAX_ENTRIES_PER_BOOK ||
         selectedBookBytes > WorldBookStore.MAX_BOOK_BYTES
 
     fun jumpToPage(target: CardImportDeckPage) {
@@ -257,7 +276,7 @@ private fun trimBookEntriesToFit(book: WorldBook, selectedIds: Set<String>): Set
                             overLimit = isBookOverLimit,
                             pageNumber = page + 1,
                             totalPages = pages.size,
-                            onTrim = { checkedEntries = trimBookEntriesToFit(book, checkedEntries) },
+                            onTrim = { bookBudget?.let { checkedEntries = trimBookEntriesToFit(book, it, checkedEntries) } },
                             onToggle = { entryId, nextChecked ->
                                 checkedEntries = if (nextChecked) checkedEntries + entryId else checkedEntries - entryId
                             },
@@ -358,7 +377,7 @@ private fun trimBookEntriesToFit(book: WorldBook, selectedIds: Set<String>): Set
                     error = "开场白超过 8000 字，请编辑或返回首卡点击一键裁切"; jumpToPage(CardImportDeckPage.OPENING); return@PrimaryAction
                 }
                 if (book != null && isBookOverLimit) {
-                    error = "附带世界书超出 200 条或 256 KB 上限，请点击一键精简"; jumpToPage(CardImportDeckPage.WORLDBOOK); return@PrimaryAction
+                    error = "附带世界书超出 1000 条或 2 MB 上限，请点击一键精简"; jumpToPage(CardImportDeckPage.WORLDBOOK); return@PrimaryAction
                 }
                 busy = true; error = ""
                 scope.launch {
@@ -648,7 +667,7 @@ private fun trimBookEntriesToFit(book: WorldBook, selectedIds: Set<String>): Set
             ) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "已超过 200 条或 256 KB 上限",
+                        "已超过 1000 条或 2 MB 上限",
                         Modifier.weight(1f),
                         color = ContactTone.Amber.ink,
                         style = MaterialTheme.typography.bodySmall,

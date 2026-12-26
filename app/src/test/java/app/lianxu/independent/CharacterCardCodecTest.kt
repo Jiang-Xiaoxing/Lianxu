@@ -291,7 +291,7 @@ class CharacterCardCodecTest {
         assertTrue(head.toolInstructions.isNotEmpty())
     }
 
-    @Test fun exportAndStoreRejectBooksOver200EntriesWhilePreviewLoadsSoftly() {
+    @Test fun exportAndStoreSupport1000EntriesAndRejectOver1000Or2MiBWhilePreviewLoadsSoftly() {
         fun makeBook(id: String, count: Int, bodyLen: Int = 20) = WorldBook(
             id = id,
             name = "书-$id",
@@ -300,28 +300,81 @@ class CharacterCardCodecTest {
                 WorldBookEntry("$id-e$i", "条$i", keys = listOf("k$i"), content = "内".repeat(bodyLen), enabled = true)
             },
         )
+        // 300 entries import -> export JSON/PNG -> re-import round-trip.
+        val draft300 = CharacterCardExportDraft("晚星", "设定", books = listOf(makeBook("b300", 300)))
+        val json300 = CharacterCardCodec.exportV2Json(draft300, includeBooks = true)
+        assertEquals(300, CharacterCardCodec.parseJson(json300).book?.entries?.size)
+        val png300 = CharacterCardCodec.exportV2Png(minimalPng(), draft300, includeBooks = true)
+        assertEquals(300, CharacterCardCodec.parseBytes(png300, isPngHint = true).book?.entries?.size)
+
+        // 1000 entries import -> export JSON/PNG -> re-import round-trip.
+        val draft1000 = CharacterCardExportDraft("晚星", "设定", books = listOf(makeBook("b1000", 1000)))
+        val json1000 = CharacterCardCodec.exportV2Json(draft1000, includeBooks = true)
+        assertEquals(1000, CharacterCardCodec.parseJson(json1000).book?.entries?.size)
+        val png1000 = CharacterCardCodec.exportV2Png(minimalPng(), draft1000, includeBooks = true)
+        assertEquals(1000, CharacterCardCodec.parseBytes(png1000, isPngHint = true).book?.entries?.size)
+
+        // Two books of 510 enabled entries each = 1020 > 1000 rejected on export.
         val draftOverCount = CharacterCardExportDraft(
             name = "晚星",
             characterDefinition = "设定",
-            books = listOf(makeBook("b1", 110), makeBook("b2", 110)),
+            books = listOf(makeBook("b1", 510), makeBook("b2", 510)),
         )
         assertThrows(IllegalArgumentException::class.java) { CharacterCardCodec.exportV2Json(draftOverCount, includeBooks = true) }
         assertFalse(CharacterCardCodec.exportV2Json(draftOverCount, includeBooks = false).contains("character_book"))
 
+        // Under 1000 entries but > 2 MiB UTF-8 rejected on export.
         val draftOverBytes = CharacterCardExportDraft(
             name = "晚星",
             characterDefinition = "设定",
-            books = listOf(makeBook("big1", 12, bodyLen = 10_000)),
+            books = listOf(makeBook("big1", 150, bodyLen = 5000)),
         )
         assertThrows(IllegalArgumentException::class.java) { CharacterCardCodec.exportV2Json(draftOverBytes, includeBooks = true) }
 
-        // Preview parsing softly loads 205 entries without throwing, while WorldBookStore.encodeBook still rejects.
-        val entriesJson = (1..205).joinToString(",") { i ->
+        // Preview parsing softly loads 1500 entries (<= 2000) without throwing, while WorldBookStore.encodeBook rejects.
+        val entriesJson = (1..1500).joinToString(",") { i ->
             """{"name":"e$i","keys":["k$i"],"content":"c$i","enabled":true}"""
         }
         val cardJson = """{"spec":"chara_card_v2","data":{"name":"超限预览","description":"d","character_book":{"name":"b","entries":[$entriesJson]}}}"""
         val preview = CharacterCardCodec.parseJson(cardJson)
-        assertEquals(205, preview.book?.entries?.size)
+        assertEquals(1500, preview.book?.entries?.size)
         assertThrows(IllegalArgumentException::class.java) { WorldBookStore.encodeBook(preview.book!!) }
+
+        // Over MAX_PREVIEW_BOOK_ENTRIES (2001) throws during preview.
+        val tooManyEntries = (1..2001).joinToString(",") { i ->
+            """{"name":"e$i","keys":["k$i"],"content":"c$i","enabled":true}"""
+        }
+        val tooManyCard = """{"spec":"chara_card_v2","data":{"name":"超预览","description":"d","character_book":{"name":"b","entries":[$tooManyEntries]}}}"""
+        assertThrows(IllegalArgumentException::class.java) { CharacterCardCodec.parseJson(tooManyCard) }
+    }
+
+    @Test fun exportMergedBooksWithDuplicateEntryIdsRoundTrips600DistinctEntries() {
+        fun sharedIdBook(bookId: String, prefix: String) = WorldBook(
+            id = bookId,
+            name = "共享词条ID-$bookId",
+            enabled = true,
+            entries = (1..300).map { i ->
+                WorldBookEntry("dup-e$i", "$prefix-$i", keys = listOf("$prefix$i"), content = "$prefix 正文 $i", enabled = true)
+            },
+        )
+        val draft = CharacterCardExportDraft(
+            name = "晚星",
+            characterDefinition = "设定",
+            books = listOf(sharedIdBook("book-a", "甲"), sharedIdBook("book-b", "乙")),
+        )
+        val json = CharacterCardCodec.exportV2Json(draft, includeBooks = true)
+        val fromJson = CharacterCardCodec.parseBytes(json.toByteArray(Charsets.UTF_8), isPngHint = false)
+        val jsonEntries = fromJson.book!!.entries
+        assertEquals(600, jsonEntries.size)
+        assertEquals(600, jsonEntries.map { it.id }.toSet().size)
+        assertEquals("甲 正文 1", jsonEntries[0].content)
+        assertEquals("乙 正文 300", jsonEntries[599].content)
+
+        val png = CharacterCardCodec.exportV2Png(minimalPng(), draft, includeBooks = true)
+        val fromPng = CharacterCardCodec.parseBytes(png, isPngHint = true)
+        val pngEntries = fromPng.book!!.entries
+        assertEquals(600, pngEntries.size)
+        assertEquals(600, pngEntries.map { it.id }.toSet().size)
+        assertEquals(jsonEntries.map { it.content }, pngEntries.map { it.content })
     }
 }

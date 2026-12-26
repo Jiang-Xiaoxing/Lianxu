@@ -8,22 +8,32 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 class V237CardStyleDiffAndThinkingFixAndroidTest {
@@ -78,7 +88,7 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             val sysPrompt = "你在扮演同人角色卡中的{{char}}。平时用轻松自然的短句说话，偶尔用括号补一句小吐槽，情绪跟着话题起伏走。"
             val mesExample = "<START>\n{{user}}: 今天起风了，有点冷。\n{{char}}: 快把外套拉上，别嘴硬说不冷了（顺手把桌上的热茶推过去）\n你要是再忘带围巾，下次见面我就先收你一杯热牛奶。"
             val postHistory = "保持{{char}}的口吻：短句、口语、有小脾气，不要写成客服腔或大道理。"
-            val bigEntries = (1..205).map { i ->
+            val bigEntries = (1..1005).map { i ->
                 WorldBookEntry(
                     id = "e$i",
                     title = if (i == 1) "花店位置" else "花语记录 $i",
@@ -153,15 +163,16 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             ui.onNodeWithTag("card-import-opening-tab-1").performClick()
             ui.waitUntil(5000) { ui.onAllNodesWithText("改过的备选二开场。", substring = false).fetchSemanticsNodes().isNotEmpty() }
 
-            // 5. Card 4 (5 / 5 · 附带世界书): 205 > 200 triggers amber overflow banner & 一键精简
+            // 5. Card 4 (5 / 5 · 附带世界书): 1005 > 1000 triggers amber overflow banner & 一键精简
             ui.onNodeWithTag("card-import-dot-4").performClick()
             ui.waitUntil(5000) { ui.onAllNodesWithText("5 / 5 · 附带世界书", substring = false).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("card-import-wb-overflow").assertIsDisplayed()
+            ui.onNodeWithText("已超过 1000 条或 2 MB 上限", substring = true).assertIsDisplayed()
             ui.onNodeWithTag("card-import-wb-trim").assertIsDisplayed()
-            shot("v237p5-import-worldbook-trim")
+            shot("v237p6-worldbook-1005-trim")
             ui.onNodeWithTag("card-import-wb-trim").performClick()
             ui.waitUntil(5000) { ui.onAllNodesWithTag("card-import-wb-overflow").fetchSemanticsNodes().isEmpty() }
-            ui.waitUntil(5000) { ui.onAllNodesWithText("已选 200 / 205 条", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(5000) { ui.onAllNodesWithText("已选 1000 / 1005 条", substring = true).fetchSemanticsNodes().isNotEmpty() }
 
             // Import role directly from sticky bottom button
             ui.onNodeWithTag("card-import-confirm").performClick()
@@ -172,7 +183,13 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             assertEquals("", savedPrompts.cardStyleMode)
             assertEquals(sysPrompt, savedPrompts.cardSystemPrompt)
             val linkedBook = runBlocking { vm.processing.read { db -> WorldBookStore.linkedBooks(db, imported.id).singleOrNull() } }
-            assertEquals(200, linkedBook?.entries?.size)
+            assertEquals(1000, linkedBook?.entries?.size)
+
+            // Verify LazyColumn detail screen renders and scrolls cleanly across 1000 entries
+            ui.runOnIdle { vm.open("worldbook-detail", linkedBook!!.id) }
+            ui.waitUntil(10000) { ui.onAllNodesWithTag("wb-detail-list").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("wb-detail-list").performScrollToIndex(999)
+            ui.onNodeWithText("花语记录 1000", substring = false).assertIsDisplayed()
 
             // 6. Verify RolePromptsScreen tab 1 still shows style diff card and persists card/daily
             ui.runOnIdle { vm.open("role-prompts", imported.id) }
@@ -299,5 +316,143 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
         ui.onNodeWithTag("reply-mode-complete").assertIsSelected()
         ui.onNodeWithTag("reply-mode-stream").performClick()
         ui.onNodeWithTag("reply-mode-stream").assertIsSelected()
+    }
+
+    @Test fun worldBook300DirectImportChunkedBackupAndConcurrentToggle() = runBlocking {
+        app()
+        val entries300 = (1..300).map { i ->
+            WorldBookEntry(
+                id = "d$i",
+                title = "港湾记录 $i",
+                keys = listOf("港湾$i"),
+                content = "海边书屋第 $i 条档案。",
+                order = i,
+            )
+        }
+        val card300 = ParsedCharacterCard(
+            name = "青柠海盐",
+            characterDefinition = "住在海边旧书店的店主。",
+            opening = "今天的潮汐刚刚好。",
+            book = WorldBook(id = "v237-wb-300", name = "海边书屋三百条", entries = entries300),
+            avatarPngBytes = CharacterCardAvatars.placeholderPng("青"),
+        )
+        ui.runOnIdle {
+            vm.pendingCardImport = card300
+            vm.open("card-import")
+        }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("card-import-dot-3").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("card-import-dot-3").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("附带世界书", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(ui.onAllNodesWithTag("card-import-wb-overflow").fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithTag("card-import-confirm").performClick()
+        ui.waitUntil(15000) { vm.page == "detail" && vm.friends.any { it.name == "青柠海盐" } }
+        val imported = vm.friends.single { it.name == "青柠海盐" }
+        val saved300 = vm.processing.read { db -> WorldBookStore.linkedBooks(db, imported.id).singleOrNull() }
+        assertEquals(300, saved300?.entries?.size)
+
+        ui.runOnIdle { vm.open("worldbook-detail", saved300!!.id) }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("wb-detail-list").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("wb-detail-list").performScrollToIndex(299)
+        ui.onNodeWithText("港湾记录 300", substring = false).assertIsDisplayed()
+
+        // Verify > 256 KiB chunked preferenceText read, backup export/restore round-trip, and concurrent toggleEntry
+        val stamp = System.nanoTime()
+        val srcDb = "v237p6-src-$stamp.db"
+        val dstDb = "v237p6-dst-$stamp.db"
+        val tmpDir = File(context.cacheDir, "v237p6-backup-$stamp").apply { mkdirs() }
+        val srcStore = Store(context, srcDb)
+        val dstStore = Store(context, dstDb)
+        val srcVault = ModelVault(context, "v237p6-src-vault-$stamp", srcStore)
+        val dstVault = ModelVault(context, "v237p6-dst-vault-$stamp", dstStore)
+        try {
+            srcStore.add(listOf(Friend("r-big", "归档角色", "合成")), false)
+            val wbRepo = WorldBookRepository(srcStore)
+            val chunkedEntries = (1..24).map { i ->
+                WorldBookEntry(id = "e$i", title = "长篇$i", keys = listOf("长$i"), content = "中".repeat(5000), enabled = true, order = i)
+            }
+            val savedBig = wbRepo.saveBook(WorldBook(id = "wb-chunked", name = "超分块档案", entries = chunkedEntries))
+            wbRepo.saveLinks("r-big", listOf(savedBig.id))
+            val encodedBytes = WorldBookStore.encodeBook(savedBig).toByteArray(Charsets.UTF_8).size
+            assertTrue("expected > 256 KiB book, got $encodedBytes", encodedBytes > 256 * 1024)
+            assertEquals(24, wbRepo.get(savedBig.id)?.entries?.size)
+            assertEquals(24, wbRepo.list().single { it.id == savedBig.id }.entries.size)
+
+            val archiveBytes = ByteArrayOutputStream().also { out ->
+                BackupRepository(srcStore, srcVault).export().use { exported ->
+                    BackupArchive.write(exported.root, exported.files, out)
+                }
+            }.toByteArray()
+            val pack = BackupArchive.read(ByteArrayInputStream(archiveBytes), tmpDir)
+            try {
+                val targetBackup = BackupRepository(dstStore, dstVault)
+                val plan = targetBackup.preview(pack, "REPLACE")
+                targetBackup.commit(plan, confirmed = true)
+            } finally {
+                pack.close()
+            }
+            val restoredRepo = WorldBookRepository(dstStore)
+            val restoredBook = restoredRepo.get(savedBig.id)
+            assertEquals(24, restoredBook?.entries?.size)
+            assertEquals(savedBig.entries, restoredBook?.entries)
+
+            coroutineScope {
+                (1..12).map { i ->
+                    launch(Dispatchers.IO) {
+                        wbRepo.toggleEntry(savedBig.id, "e$i", false)
+                    }
+                }.joinAll()
+            }
+            val afterToggle = wbRepo.get(savedBig.id)!!
+            for (i in 1..12) assertFalse("e$i should be disabled", afterToggle.entries.single { it.id == "e$i" }.enabled)
+            for (i in 13..24) assertTrue("e$i should stay enabled", afterToggle.entries.single { it.id == "e$i" }.enabled)
+        } finally {
+            srcStore.close()
+            dstStore.close()
+            context.deleteDatabase(srcDb)
+            context.deleteDatabase(dstDb)
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test fun orderedReplyLongPressShowsCleanBubbleWithoutGrayRing() {
+        val manager = context.getSystemService(UiModeManager::class.java)
+        val initialNight = context.resources.configuration.isNightModeActive
+        try {
+            manager.setApplicationNightMode(UiModeManager.MODE_NIGHT_NO)
+            app()
+            ui.waitUntil(20000) { !context.resources.configuration.isNightModeActive }
+            runBlocking {
+                val ledger = ChatLedger(vm.processing.store)
+                val parts = listOf(
+                    ReplyPart("外面起风啦，先喝口热茶。", false),
+                    ReplyPart("顺便把门窗也带上。", false),
+                )
+                val body = OrderedChatReply.body(parts)
+                val layout = OrderedChatReply.encode(parts)
+                val turn = ledger.begin("seed-lin", "今天风好大呀", "fixture")
+                assertTrue(
+                    ledger.finishWithMemory(
+                        turn.id,
+                        turn.attempt,
+                        body,
+                        onCompleted = { db -> OrderedChatReply.save(db, turn.id, layout) },
+                        displayReasoning = "",
+                        layout = layout,
+                    ) { true },
+                )
+                vm.refreshChat()
+            }
+            ui.runOnIdle { vm.open("chat", "seed-lin") }
+            ui.waitUntil(15000) { ui.onAllNodesWithTag("reply-part-0", true).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("reply-part-0", true).performScrollTo().performTouchInput { longClick() }
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("chat-message-menu").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("chat-menu-copy").assertIsDisplayed()
+            shot("v237p6-ordered-longpress-clean")
+            ui.onNodeWithTag("chat-menu-dismiss").performClick()
+        } finally {
+            manager.setApplicationNightMode(
+                if (initialNight) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO,
+            )
+        }
     }
 }

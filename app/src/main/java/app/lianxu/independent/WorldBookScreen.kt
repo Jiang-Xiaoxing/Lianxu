@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -233,29 +235,33 @@ import java.util.UUID
                 }
             }
         }
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("wb-detail-list"),
+            contentPadding = PaddingValues(UiSpace.page),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (current == null) {
-                Text("未找到该世界书", color = Muted, modifier = Modifier.padding(16.dp))
+                item(key = "missing") {
+                    Text("未找到该世界书", color = Muted, modifier = Modifier.padding(16.dp))
+                }
             } else if (current.entries.isEmpty()) {
-                Surface(shape = RoundedCornerShape(18.dp), color = Paper, border = BorderStroke(.5.dp, Line), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("还没有词条", style = MaterialTheme.typography.titleMedium, color = Ink)
-                        PrimaryAction("新建词条", modifier = Modifier.testTag("wb-entry-create-empty")) { vm.openWorldBookEntry(current.id, null) }
+                item(key = "empty") {
+                    Surface(shape = RoundedCornerShape(18.dp), color = Paper, border = BorderStroke(.5.dp, Line), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("还没有词条", style = MaterialTheme.typography.titleMedium, color = Ink)
+                            PrimaryAction("新建词条", modifier = Modifier.testTag("wb-entry-create-empty")) { vm.openWorldBookEntry(current.id, null) }
+                        }
                     }
                 }
             } else {
-                current.entries.forEach { entry ->
+                items(current.entries, key = { it.id }) { entry ->
                     WorldBookEntryCard(
                         entry = entry,
                         onOpen = { vm.openWorldBookEntry(current.id, entry) },
                         onToggle = { enabled ->
                             scope.launch {
-                                val nextEntries = current.entries.map { if (it.id == entry.id) it.copy(enabled = enabled) else it }
-                                runCatching { vm.worldBooks.saveBook(current.copy(entries = nextEntries)) }
-                                    .onSuccess { vm.bumpWorldBookRevision() }
+                                runCatching { vm.worldBooks.toggleEntry(current.id, entry.id, enabled) }
+                                    .onSuccess { if (it != null) vm.bumpWorldBookRevision() }
                             }
                         },
                     )
