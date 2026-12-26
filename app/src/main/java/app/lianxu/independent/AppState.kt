@@ -205,7 +205,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private suspend fun roleExistsInStore(role:String):Boolean=processing.read{db->
         db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(role)).use{it.moveToFirst()}
     }
-    internal fun invalidateStarMap(role:String){
+    internal fun invalidateStarMap(role:String,clearBook:Boolean=false){
         val cancelled=synchronized(starMapLock){
             starMapGen++
             if(starMapDirtyRole==role)starMapDirtyRole=null
@@ -215,7 +215,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         cancelled?.cancel()
         val current=_starMapState.value
         if(current.role==role){
-            _starMapState.value=current.copy(loading=true,book=null,error="",epoch=current.epoch+1)
+            val keepBook=if(clearBook)null else current.book
+            _starMapState.value=current.copy(loading=true,book=keepBook,error="",epoch=current.epoch+1)
         }
     }
     private fun invalidateAllStarMaps(){
@@ -333,12 +334,13 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
                 continue
             }
             val before=_starMapState.value
-            if(before.role!=role||before.book!=null||!before.loading||!before.configured||before.error.isNotEmpty()){
+            if(before.role!=role||!before.loading||!before.configured||before.error.isNotEmpty()){
                 val staged=synchronized(starMapLock){
                     if(starMapJob!==self||self?.isActive!=true||starMapGen!=gen||starMapDirtyRole==role)return@synchronized false
                     val cur=_starMapState.value
-                    if(cur.role!=role||cur.book!=null||!cur.loading||!cur.configured||cur.error.isNotEmpty()){
-                        _starMapState.value=StarMapUiState(role=role,loading=true,configured=true,book=null,
+                    if(cur.role!=role||!cur.loading||!cur.configured||cur.error.isNotEmpty()){
+                        val keepBook=cur.book.takeIf{cur.role==role}
+                        _starMapState.value=StarMapUiState(role=role,loading=true,configured=true,book=keepBook,
                             indexedCount=if(cur.role==role)cur.indexedCount else 0,
                             indexableCount=if(cur.role==role)cur.indexableCount else info.indexableCount,epoch=cur.epoch)
                     }
@@ -1285,7 +1287,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             val id=plan.friendId
             store.memorySummary.requireEditable(id)
             cancelVectorBackfill(id,"")
-            invalidateStarMap(id)
+            invalidateStarMap(id,clearBook=true)
             backup.deleteRole(plan,true)
             clearChatDraft(id)
             runner.cancel(id,"role_deleted");memory.cancel(id,paused=false);manualMemoryJobs[id]?.cancel()

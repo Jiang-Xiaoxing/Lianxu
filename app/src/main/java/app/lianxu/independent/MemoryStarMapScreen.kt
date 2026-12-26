@@ -427,9 +427,49 @@ private fun DrawScope.drawSpiralGalaxy(
     }
 }
 
+/** Non-recomposition view holder kept per character inside MemoryExperience across detail round-trips. */
+internal class StarMapViewState(
+    var orient: StarQuat? = null,
+    var skyOrient: StarQuat = IDENTITY_STAR_QUAT,
+    var enteredRole: String? = null,
+)
+
+private fun filterPageMemories(
+    page: StarMapPage,
+    memoryById: Map<String, StoredMemory>,
+    filterByMemories: Boolean,
+): StarMapPage {
+    if (!filterByMemories) return page
+    val kept = page.stars.filter { it.memoryId in memoryById }
+    val unchanged = kept.size == page.stars.size && kept.none { s ->
+        s.neighborIds.any { it !in memoryById } || (s.bridge != null && s.bridge.targetMemoryId !in memoryById)
+    }
+    if (unchanged) return page
+    return page.copy(
+        stars = kept.map { s ->
+            val cleanNb = if (s.neighborIds.any { it !in memoryById }) s.neighborIds.filter { it in memoryById } else s.neighborIds
+            val cleanBr = s.bridge?.takeIf { it.targetMemoryId in memoryById }
+            if (cleanNb === s.neighborIds && cleanBr === s.bridge) s else s.copy(neighborIds = cleanNb, bridge = cleanBr)
+        }
+    )
+}
+
+private fun filterBookMemories(
+    book: StarMapBook,
+    memoryById: Map<String, StoredMemory>,
+    filterByMemories: Boolean,
+): StarMapBook {
+    if (!filterByMemories) return book
+    val filteredPages = book.pages.map { filterPageMemories(it, memoryById, true) }
+    val unchanged = filteredPages.indices.all { filteredPages[it] === book.pages[it] }
+    return if (unchanged) book else book.copy(pages = filteredPages)
+}
+
 private data class StarMapFlight(
     val fromPage: Int,
     val toPage: Int,
+    val departingPage: StarMapPage,
+    val arrivingPage: StarMapPage,
     val targetStarId: String?,
     val fromSelectedId: String?,
     val dirX: Float,
@@ -456,7 +496,8 @@ private data class StarMapFlight(
     onOpenDetail: (StoredMemory) -> Unit,
     onGotoVectors: () -> Unit,
     onGotoConfig: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    viewState: StarMapViewState? = null,
 ) {
     val motion = rememberStarMapMotion()
     val ambientPhase = rememberStarMapPhase(motion)
@@ -466,13 +507,27 @@ private data class StarMapFlight(
     var flightJob by remember { mutableStateOf<Job?>(null) }
     val flightProgress = remember { Animatable(0f) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
-    var orient by remember(motion) { mutableStateOf(if (motion) INITIAL_STAR_ORIENT else IDENTITY_STAR_QUAT) }
-    var skyOrient by remember { mutableStateOf(IDENTITY_STAR_QUAT) }
+    var orient by remember(friend.id, motion) {
+        mutableStateOf(viewState?.orient ?: if (motion) INITIAL_STAR_ORIENT else IDENTITY_STAR_QUAT)
+    }
+    var skyOrient by remember(friend.id) { mutableStateOf(viewState?.skyOrient ?: IDENTITY_STAR_QUAT) }
     var angVelX by remember { mutableFloatStateOf(0f) }
     var angVelY by remember(motion) { mutableFloatStateOf(if (motion) STAR_IDLE_DRIFT_RAD else 0f) }
     var dragging by remember { mutableStateOf(false) }
-    var enteredRole by remember(friend.id) { mutableStateOf<String?>(null) }
-    val entranceProgress = remember(friend.id) { Animatable(if (motion) 0f else 1f) }
+    var enteredRole by remember(friend.id) { mutableStateOf(viewState?.enteredRole) }
+    val entranceProgress = remember(friend.id) {
+        Animatable(if (motion && enteredRole != friend.id) 0f else 1f)
+    }
+
+    fun updateOrient(next: StarQuat) {
+        orient = next
+        viewState?.orient = next
+    }
+
+    fun updateSkyOrient(next: StarQuat) {
+        skyOrient = next
+        viewState?.skyOrient = next
+    }
 
     LaunchedEffect(motion) {
         if (!motion) return@LaunchedEffect
@@ -482,11 +537,13 @@ private data class StarMapFlight(
                 val dt = if (prevNanos == 0L) 1f else ((now - prevNanos) / 16_666_667f).coerceIn(0.25f, 2.5f)
                 prevNanos = now
                 if (!dragging && activeFlight == null) {
-                    orient = applyTrackballDelta(orient, angVelY * dt, angVelX * dt)
-                    skyOrient = applyTrackballDelta(
-                        skyOrient,
-                        angVelY * dt * STAR_SKY_PARALLAX,
-                        angVelX * dt * STAR_SKY_PARALLAX,
+                    updateOrient(applyTrackballDelta(orient, angVelY * dt, angVelX * dt))
+                    updateSkyOrient(
+                        applyTrackballDelta(
+                            skyOrient,
+                            angVelY * dt * STAR_SKY_PARALLAX,
+                            angVelX * dt * STAR_SKY_PARALLAX,
+                        )
                     )
                     val decay = 0.95f.pow(dt)
                     angVelY = angVelY * decay + STAR_IDLE_DRIFT_RAD * (1f - decay)
@@ -503,32 +560,40 @@ private data class StarMapFlight(
         } else selectionProgress.snapTo(1f)
     }
 
-    val book = state.book
+    val rawBook = state.book
+    val memoryById = remember(memories) { memories.associateBy { it.id } }
+    val filterByMemories = memories.isNotEmpty()
+    val book = remember(rawBook, memoryById, filterByMemories) {
+        rawBook?.let { filterBookMemories(it, memoryById, filterByMemories) }
+    }
+    val latestBook by rememberUpdatedState(book)
     val pages = book?.pages.orEmpty()
     val safePageIndex = pageIndex.coerceIn(0, maxOf(0, pages.lastIndex))
     val page = pages.getOrNull(safePageIndex)
     val selectedStar = page?.stars?.firstOrNull { it.memoryId == selectedId }
-    val selectedMemory = selectedId?.let { id -> memories.firstOrNull { it.id == id } }
-    val memoryById = remember(memories) { memories.associateBy { it.id } }
+    val selectedMemory = selectedId?.let { id -> memoryById[id] }
 
     LaunchedEffect(friend.id, book != null, motion) {
         if (book != null) {
             if (enteredRole != friend.id) {
-                enteredRole = friend.id
                 if (motion) {
                     entranceProgress.snapTo(0f)
                     entranceProgress.animateTo(1f, tween(550, easing = FastOutSlowInEasing))
                 } else {
                     entranceProgress.snapTo(1f)
                 }
+                enteredRole = friend.id
+                viewState?.enteredRole = friend.id
             } else if (!motion) {
                 entranceProgress.snapTo(1f)
             }
         }
     }
 
-    LaunchedEffect(book) {
-        if (activeFlight != null) {
+    LaunchedEffect(rawBook) {
+        val fl = activeFlight ?: return@LaunchedEffect
+        val pagesNow = rawBook?.pages.orEmpty()
+        if (pagesNow.isEmpty() || fl.fromPage !in pagesNow.indices || fl.toPage !in pagesNow.indices) {
             flightJob?.cancel()
             flightJob = null
             activeFlight = null
@@ -574,6 +639,8 @@ private data class StarMapFlight(
         val flight = StarMapFlight(
             fromPage = safePageIndex,
             toPage = clamped,
+            departingPage = pages[safePageIndex],
+            arrivingPage = pages[clamped],
             targetStarId = targetStarId,
             fromSelectedId = selectedId,
             dirX = dirX,
@@ -592,15 +659,25 @@ private data class StarMapFlight(
                 flightProgress.snapTo(0f)
                 // Strictly LinearEasing: S-curve easing comes solely from easeInOutQuart/speedInOutQuart.
                 flightProgress.animateTo(1f, tween(960, easing = LinearEasing))
-                skyOrient = flightSkyOrientation(flight.startSkyOrient, flight.dirX, flight.dirY, 1f)
-                orient = flight.toOrient
+                updateSkyOrient(flightSkyOrientation(flight.startSkyOrient, flight.dirX, flight.dirY, 1f))
+                updateOrient(flight.toOrient)
                 angVelY = STAR_IDLE_DRIFT_RAD
                 angVelX = 0f
-                if (flight.targetStarId != null) {
-                    onLocatePage(flight.toPage)
-                    onSelectedIdChange(flight.targetStarId)
-                } else {
-                    onPageChange(flight.toPage)
+                val landPages = latestBook?.pages.orEmpty()
+                if (landPages.isNotEmpty()) {
+                    if (flight.targetStarId != null) {
+                        val foundPage = landPages.indexOfFirst { p -> p.stars.any { it.memoryId == flight.targetStarId } }
+                        if (foundPage >= 0) {
+                            onLocatePage(foundPage)
+                            onSelectedIdChange(flight.targetStarId)
+                        } else {
+                            onPageChange(flight.toPage.coerceIn(0, landPages.lastIndex))
+                            onSelectedIdChange(null)
+                        }
+                    } else {
+                        onPageChange(flight.toPage.coerceIn(0, landPages.lastIndex))
+                        onSelectedIdChange(null)
+                    }
                 }
             } finally {
                 if (activeFlight === flight) {
@@ -613,18 +690,19 @@ private data class StarMapFlight(
     }
 
     LaunchedEffect(book, selectedId, pageIndex, memories) {
-        if (book == null) return@LaunchedEffect
-        if (pageIndex !in book.pages.indices) {
-            onLocatePage(book.pages.lastIndex.coerceAtLeast(0))
+        val currentBook = book ?: return@LaunchedEffect
+        if (selectedId != null && memories.none { it.id == selectedId }) {
+            onSelectedIdChange(null)
             return@LaunchedEffect
         }
-        if (selectedId != null) {
-            if (memories.none { it.id == selectedId }) {
-                onSelectedIdChange(null)
-            } else if (book.pages[safePageIndex].stars.none { it.memoryId == selectedId }) {
-                val target = book.pages.indexOfFirst { p -> p.stars.any { it.memoryId == selectedId } }
-                if (target >= 0) onLocatePage(target) else onSelectedIdChange(null)
-            }
+        if (activeFlight != null) return@LaunchedEffect
+        if (pageIndex !in currentBook.pages.indices) {
+            onLocatePage(currentBook.pages.lastIndex.coerceAtLeast(0))
+            return@LaunchedEffect
+        }
+        if (selectedId != null && currentBook.pages[safePageIndex].stars.none { it.memoryId == selectedId }) {
+            val target = currentBook.pages.indexOfFirst { p -> p.stars.any { it.memoryId == selectedId } }
+            if (target >= 0) onLocatePage(target) else onSelectedIdChange(null)
         }
     }
 
@@ -699,6 +777,7 @@ private data class StarMapFlight(
                             pages = activeBook.pages,
                             pageIndex = safePageIndex,
                             memoryById = memoryById,
+                            filterByMemories = filterByMemories,
                             selectedId = if (flying) null else selectedId,
                             selectedStar = if (flying) null else selectedStar,
                             orient = orient,
@@ -712,8 +791,8 @@ private data class StarMapFlight(
                             onSizeChanged = { stageSize = it },
                             onDragStateChange = { dragging = it },
                             onRotateDelta = { dxRad, dyRad, setVelocity ->
-                                orient = applyTrackballDelta(orient, dxRad, dyRad)
-                                skyOrient = applyTrackballDelta(skyOrient, dxRad * STAR_SKY_PARALLAX, dyRad * STAR_SKY_PARALLAX)
+                                updateOrient(applyTrackballDelta(orient, dxRad, dyRad))
+                                updateSkyOrient(applyTrackballDelta(skyOrient, dxRad * STAR_SKY_PARALLAX, dyRad * STAR_SKY_PARALLAX))
                                 if (setVelocity) {
                                     angVelY = dxRad * 0.85f
                                     angVelX = dyRad * 0.85f
@@ -727,7 +806,7 @@ private data class StarMapFlight(
                             onFlyToPage = { target, star, fromPos -> travelToPage(target, star, fromPos) }
                         )
                         activeFlight?.let { fl ->
-                            val destTitle = activeBook.pages.getOrNull(fl.toPage)?.title.orEmpty()
+                            val destTitle = fl.arrivingPage.title
                             Text(
                                 "✦ 正在飞往「$destTitle」…",
                                 Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
@@ -996,6 +1075,7 @@ private fun quadPoint(start: Offset, control: Offset, end: Offset, t: Float): Of
     pages: List<StarMapPage>,
     pageIndex: Int,
     memoryById: Map<String, StoredMemory>,
+    filterByMemories: Boolean,
     selectedId: String?,
     selectedStar: StarMapStar?,
     orient: StarQuat,
@@ -1016,6 +1096,12 @@ private fun quadPoint(start: Offset, control: Offset, end: Offset, t: Float): Of
     if (pages.isEmpty()) return
     val density = LocalDensity.current
     val safeFlight = flight?.takeIf { it.fromPage in pages.indices && it.toPage in pages.indices }
+    val depPage = remember(safeFlight?.departingPage, memoryById, filterByMemories) {
+        safeFlight?.let { filterPageMemories(it.departingPage, memoryById, filterByMemories) }
+    }
+    val arrPage = remember(safeFlight?.arrivingPage, memoryById, filterByMemories) {
+        safeFlight?.let { filterPageMemories(it.arrivingPage, memoryById, filterByMemories) }
+    }
     val anchorPage = (safeFlight?.fromPage ?: pageIndex).coerceIn(0, pages.lastIndex)
     val currentPage = pages[anchorPage]
     var areaSize by remember { mutableStateOf(IntSize.Zero) }
@@ -1229,7 +1315,7 @@ private fun quadPoint(start: Offset, control: Offset, end: Offset, t: Float): Of
                 val depOpacity = (1f - (fEase * 1.45f).pow(1.8f)).coerceIn(0f, 1f)
                 drawRing3D(safeFlight.fromOrient, radius * depScale * 1.04f, camDist, fov, centerX, centerY, 0.22f, 0.08f, 0.16f * depOpacity, false, depX, depY)
                 drawRing3D(safeFlight.fromOrient, radius * depScale * 1.04f, camDist, fov, centerX, centerY, 1.38f, -0.35f, 0.09f * depOpacity, true, depX, depY)
-                val depProjected = projectForegroundSphere(pages[safeFlight.fromPage].stars, safeFlight.fromOrient, radius * depScale, camDist, fov, centerX, centerY, depX, depY)
+                val depProjected = projectForegroundSphere((depPage ?: pages[safeFlight.fromPage]).stars, safeFlight.fromOrient, radius * depScale, camDist, fov, centerX, centerY, depX, depY)
                 drawProjectedSphere(depProjected, memoryById, safeFlight.fromSelectedId, depScale, depOpacity, ambientPhase, motion, ::starCategoryColor, ::starHashUnit) { c, sz, col, hero, br ->
                     drawOpticalStar(c, sz, col, hero, br)
                 }
@@ -1240,7 +1326,7 @@ private fun quadPoint(start: Offset, control: Offset, end: Offset, t: Float): Of
                 val arrScale = 0.24f + 0.76f * fEase
                 val arrOpacity = (fEase * 1.25f - 0.08f).coerceAtLeast(0f).pow(0.9f).coerceIn(0f, 1f)
                 if (fEase < 0.55f) {
-                    val (_, arrTint) = pageNebulaColors(pages[safeFlight.toPage], memoryById)
+                    val (_, arrTint) = pageNebulaColors(arrPage ?: pages[safeFlight.toPage], memoryById)
                     drawMiniSpiralGalaxy(
                         cx = centerX + arrX,
                         cy = centerY + arrY,
@@ -1254,7 +1340,7 @@ private fun quadPoint(start: Offset, control: Offset, end: Offset, t: Float): Of
                 }
                 drawRing3D(safeFlight.toOrient, radius * arrScale * 1.04f, camDist, fov, centerX, centerY, 0.22f, 0.08f, 0.16f * arrOpacity, false, arrX, arrY)
                 drawRing3D(safeFlight.toOrient, radius * arrScale * 1.04f, camDist, fov, centerX, centerY, 1.38f, -0.35f, 0.09f * arrOpacity, true, arrX, arrY)
-                val arrProjected = projectForegroundSphere(pages[safeFlight.toPage].stars, safeFlight.toOrient, radius * arrScale, camDist, fov, centerX, centerY, arrX, arrY)
+                val arrProjected = projectForegroundSphere((arrPage ?: pages[safeFlight.toPage]).stars, safeFlight.toOrient, radius * arrScale, camDist, fov, centerX, centerY, arrX, arrY)
                 drawProjectedSphere(arrProjected, memoryById, safeFlight.targetStarId, arrScale, arrOpacity, ambientPhase, motion, ::starCategoryColor, ::starHashUnit) { c, sz, col, hero, br ->
                     drawOpticalStar(c, sz, col, hero, br)
                 }

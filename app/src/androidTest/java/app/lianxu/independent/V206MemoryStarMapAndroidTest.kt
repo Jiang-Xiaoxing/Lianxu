@@ -232,7 +232,7 @@ class V206MemoryStarMapAndroidTest {
 
         openVectorPage()
         ui.waitUntil(10_000) { vm.vectorBackfillStates.value[role]?.let { it.configured && it.indexed == rows.size && it.indexable == rows.size } == true }
-        ui.onNodeWithTag("memory-starmap-entry").assert(hasText("离线将 ${rows.size} 条回忆绘成多页星穹，点亮相似回忆连线", substring = true))
+        ui.onNodeWithTag("memory-starmap-entry").assert(hasText("记忆星图", substring = true) and hasText("${rows.size} 颗星", substring = true))
         shot("01-vector-entry.png")
 
         ui.onNodeWithTag("memory-starmap-entry").performClick()
@@ -406,7 +406,7 @@ class V206MemoryStarMapAndroidTest {
             assertEquals(5, vm.starMapCachedBook(role)!!.pages.sumOf { it.stars.size })
 
             val vault = ModelVault(context, fixture.namespace)
-            val second = embedding.copy(id = "v206-embed-2", name = "合成向量二")
+            val second = embedding.copy(id = "v206-embed-2", name = "合成向量二", modelId = "embedding-v2")
             ui.runOnIdle {
                 vault.save(second, "synthetic-only")
                 vault.setPurpose(ModelPurpose.EMBEDDING, second.id)
@@ -419,22 +419,11 @@ class V206MemoryStarMapAndroidTest {
             ui.waitUntil(6000) { ui.onAllNodesWithTag("starmap-insufficient").fetchSemanticsNodes().isNotEmpty() }
 
             ui.runOnIdle { vault.setPurpose(ModelPurpose.EMBEDDING, embedding.id) }
-            ui.waitUntil(10_000) {
+            // v2: space key is keyed by baseUrl + modelId, so switching back to embedding-v1 recovers existing vectors automatically.
+            ui.waitUntil(12_000) {
                 val state = vm.starMapState.value
-                state.role == role && !state.loading && state.book == null && vm.starMapCachedBook(role) == null
+                state.role == role && !state.loading && state.configured && vm.starMapCachedBook(role)?.pages?.sumOf { it.stars.size } == 5
             }
-            // Switching purpose rerolls the model stamp, so old vectors are intentionally unusable; recache under the new stamp and rebuild.
-            val restoredCredential = runBlocking { requireNotNull(vm.modelAccess.credential(ModelPurpose.EMBEDDING)) }
-            runBlocking {
-                val index = MemoryVectorIndex(vm.processing, vm.modelAccess)
-                vm.processing.tx { db ->
-                    memories.forEach { memory ->
-                        MemoryVectorStore.put(db, role, memory.id, embeddingSpaceKey(restoredCredential.config), index.fingerprint(memory), initialVectors.getValue(memory.id))
-                    }
-                }
-            }
-            ui.runOnIdle { vm.ensureStarMap(role) }
-            ui.waitUntil(12_000) { vm.starMapState.value.role == role && !vm.starMapState.value.loading && vm.starMapCachedBook(role) != null }
             assertEquals(5, vm.starMapCachedBook(role)!!.pages.sumOf { it.stars.size })
 
             val plan = runBlocking { vm.backup.preview(pack, "REPLACE", role) }
@@ -822,16 +811,18 @@ class V206MemoryStarMapAndroidTest {
         waitTag("memory-vector-page")
         ui.onNodeWithTag("memory-hub-tab-vectors").assertIsSelected()
 
-        // 管理页已瘦身（无重复向量/规则行），返回根页
+        // 管理页已瘦身（无重复向量/规则行），关闭后仍留在原向量页
         ui.onNodeWithTag("memory-maintenance").performClick()
         waitTag("memory-manage")
         ui.onNodeWithTag("memory-vector-entry").assertDoesNotExist()
         ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
         ui.onNodeWithTag("core-budget-status").assertDoesNotExist()
-        ui.onNodeWithTag("back").performClick()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        ui.waitForIdle()
+        ui.waitUntil(6000) { ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isEmpty() }
         waitTag("memory-hub-header")
-        waitTag("memory-timeline")
-        ui.onNodeWithTag("memory-hub-tab-list").assertIsSelected()
+        waitTag("memory-vector-page")
+        ui.onNodeWithTag("memory-hub-tab-vectors").assertIsSelected()
         ui.onNodeWithTag("back").performClick()
         waitTag("role-memory-open")
         assertTrue(fake.calls.isEmpty())
@@ -880,5 +871,287 @@ class V206MemoryStarMapAndroidTest {
         assertTrue("must return home, not role B's memory page", ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isEmpty())
         assertTrue(ui.onAllNodesWithTag("memory-hub-header").fetchSemanticsNodes().isEmpty())
         waitTag("tab-0")
+    }
+
+    @Test fun backgroundVectorWritesRefreshStarMapWithoutLoadingFlash() {
+        app(); configure()
+        val fake = ForbiddenEmbedding()
+        ui.runOnIdle { vm.vectorEmbeddingClient = fake; vm.vectorNetworkMetered = { false } }
+        val rows = (0 until 5).map { i ->
+            val angle = i * 9.0 * PI / 180
+            StoredMemory(
+                "swr-$i", role, MemoryCategory.STATE_FACT, "后台无感刷新记忆 $i",
+                manual = true, core = i == 0, about = MemoryAbout.USER, tags = listOf("无感"),
+                createdAt = 1_840_000_000_000L + i
+            ) to doubleArrayOf(cos(angle), sin(angle), .08)
+        }
+        seedAndCache(rows.take(3).map { it.first }, rows.take(3).associate { it.first.id to it.second })
+
+        openVectorPage()
+        ui.waitUntil(10_000) { vm.vectorBackfillStates.value[role]?.let { it.configured && it.indexed == 3 } == true }
+        ui.onNodeWithTag("memory-starmap-entry").performClick()
+        waitTag("memory-starmap")
+        waitStarReady()
+        assertEquals(3, vm.starMapState.value.book?.pages?.sumOf { it.stars.size })
+
+        val seenStates = CopyOnWriteArrayList<StarMapUiState>()
+        val collector = java.util.concurrent.atomic.AtomicBoolean(true)
+        val watcher = Thread {
+            var last: StarMapUiState? = null
+            while (collector.get()) {
+                val cur = vm.starMapState.value
+                if (cur !== last) {
+                    seenStates += cur
+                    last = cur
+                }
+                SystemClock.sleep(1)
+            }
+        }.apply { start() }
+        try {
+            // Simulate back-to-back vector writes: invalidateStarMap(role) keeps book non-null and reloads atomically.
+            seedAndCache(listOf(rows[3].first), mapOf(rows[3].first.id to rows[3].second))
+            ui.runOnIdle { vm.invalidateStarMap(role) }
+            assertTrue("starmap-loading must never flash on same-role refresh", ui.onAllNodesWithTag("starmap-loading").fetchSemanticsNodes().isEmpty())
+            seedAndCache(listOf(rows[4].first), mapOf(rows[4].first.id to rows[4].second))
+            ui.runOnIdle { vm.invalidateStarMap(role) }
+            assertTrue("starmap-loading must never flash on rapid second refresh", ui.onAllNodesWithTag("starmap-loading").fetchSemanticsNodes().isEmpty())
+
+            ui.waitUntil(12_000) {
+                val s = vm.starMapState.value
+                s.role == role && !s.loading && s.book?.pages?.sumOf { it.stars.size } == 5
+            }
+            ui.waitForIdle()
+            assertTrue("starmap-loading must remain absent", ui.onAllNodesWithTag("starmap-loading").fetchSemanticsNodes().isEmpty())
+            assertTrue(
+                "stale-while-revalidate must never publish book=null during same-role refresh: $seenStates",
+                seenStates.none { it.role == role && it.book == null }
+            )
+            assertEquals(5, vm.starMapCachedBook(role)?.pages?.sumOf { it.stars.size })
+            assertTrue(fake.calls.isEmpty())
+        } finally {
+            collector.set(false)
+            watcher.join(2000)
+        }
+    }
+
+    @Test fun detailReturnPreserves3DOrientAndSkipsEntranceReplay() {
+        app(); configure()
+        val fake = ForbiddenEmbedding()
+        ui.runOnIdle { vm.vectorEmbeddingClient = fake; vm.vectorNetworkMetered = { false } }
+        val rows = twoPageSyntheticRows("keeporient")
+        val memories = rows.map { it.first }
+        seedAndCache(memories, rows.associate { it.first.id to it.second })
+
+        ui.runOnIdle { vm.open("detail", role) }
+        waitTag("role-memory-open")
+        ui.onNodeWithTag("role-memory-open").performScrollTo().performClick()
+        waitTag("memory-hub-tab-starmap")
+        ui.mainClock.autoAdvance = false
+        StarMapMotionConfig.forceStaticForTest = false
+        StarMapMotionConfig.forceMotionForTest = true
+        try {
+            ui.onNodeWithTag("memory-hub-tab-starmap").performClick()
+            pumpUntil(15_000, "star map ready") {
+                val s = vm.starMapState.value
+                s.role == role && !s.loading && s.configured && s.book != null
+            }
+            pumpUntil(10_000, "star canvas") { ui.onAllNodesWithTag("starmap-star-canvas").fetchSemanticsNodes().isNotEmpty() }
+            pumpFrames(750)
+
+            val page = requireNotNull(vm.starMapState.value.book).pages.first()
+            assertTrue(page.stars.size >= 2)
+            val starA = page.stars[0]
+            val starB = page.stars[1]
+            fun canvas() = ui.onNodeWithTag("starmap-star-canvas")
+            fun centerOf(id: String): Offset = ui.onNodeWithTag("starmap-star-$id").fetchSemanticsNode().boundsInRoot.center
+
+            val initialPos = centerOf(starA.memoryId)
+            canvas().performTouchInput {
+                swipe(Offset(width * 0.62f, height * 0.80f), Offset(width * 0.20f, height * 0.22f), 260)
+            }
+            pumpFrames(120)
+
+            val rotatedPos = centerOf(starA.memoryId)
+            assertTrue("drag must shift star significantly from initial orientation: $initialPos -> $rotatedPos",
+                (rotatedPos - initialPos).getDistance() > 28f)
+
+            ui.onNodeWithTag("starmap-star-${starA.memoryId}").performClick()
+            pumpFrames(120)
+            assertTrue("preview must open", ui.onAllNodesWithTag("starmap-preview-card").fetchSemanticsNodes().isNotEmpty())
+            val beforeDetailPos = centerOf(starA.memoryId)
+            val beforeDetailSpread = (centerOf(starA.memoryId) - centerOf(starB.memoryId)).getDistance()
+
+            ui.onNodeWithTag("starmap-open-detail").performClick()
+            pumpUntil(10_000, "detail dock") { ui.onAllNodesWithTag("memory-detail-dock").fetchSemanticsNodes().isNotEmpty() }
+            pumpFrames(220)
+
+            ui.onNodeWithTag("back").performClick()
+            pumpUntil(10_000, "starmap returned") { ui.onAllNodesWithTag("starmap-star-canvas").fetchSemanticsNodes().isNotEmpty() }
+            // Check immediately on early frames (< 550ms entrance duration): no loading, no reset, no 0.78x shrink.
+            pumpFrames(32)
+            assertTrue("must not show starmap-loading on detail return", ui.onAllNodesWithTag("starmap-loading").fetchSemanticsNodes().isEmpty())
+            assertTrue("preview must remain restored", ui.onAllNodesWithTag("starmap-preview-card").fetchSemanticsNodes().isNotEmpty())
+            val returnedPos = centerOf(starA.memoryId)
+            val returnedSpread = (centerOf(starA.memoryId) - centerOf(starB.memoryId)).getDistance()
+            assertTrue(
+                "3D orientation must survive detail round-trip: before=$beforeDetailPos returned=$returnedPos initial=$initialPos",
+                (returnedPos - beforeDetailPos).getDistance() < 20f
+            )
+            assertTrue(
+                "entrance 0.78x scale animation must not replay: beforeSpread=$beforeDetailSpread returnedSpread=$returnedSpread",
+                beforeDetailSpread <= 4f || returnedSpread / beforeDetailSpread > 0.92f
+            )
+            assertTrue(fake.calls.isEmpty())
+        } finally {
+            StarMapMotionConfig.forceMotionForTest = false
+            StarMapMotionConfig.forceStaticForTest = true
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun flightCompletesThroughSameSizedBookUpdateAndAlignsTargetStar() {
+        app()
+        val friend = vm.friends.first { it.id == role }
+        val memIds = listOf("fa0", "fa1", "fb0", "fb1", "fc0")
+        val memories = memIds.mapIndexed { idx, id ->
+            StoredMemory(id, role, MemoryCategory.STATE_FACT, "飞行对齐记忆 $id", manual = true, about = MemoryAbout.USER, createdAt = 1_850_000_000_000L + idx)
+        }
+        val bookA = StarMapBook(
+            role,
+            listOf(
+                StarMapPage(
+                    0, "出发域",
+                    listOf(
+                        StarMapStar("fa0", 0.35f, 0.45f, emptyList(), bridge = StarMapBridge(1, "fb1", "目标星域")),
+                        StarMapStar("fa1", 0.65f, 0.55f, emptyList()),
+                    )
+                ),
+                StarMapPage(
+                    1, "目标星域",
+                    listOf(
+                        StarMapStar("fb0", 0.35f, 0.45f, emptyList()),
+                        StarMapStar("fb1", 0.65f, 0.55f, emptyList()),
+                    )
+                ),
+            )
+        )
+        // New book keeps indices 0 and 1 valid, while relocating fb1 onto page 2.
+        val bookB = StarMapBook(
+            role,
+            listOf(
+                StarMapPage(0, "新出发域", listOf(StarMapStar("fa0", 0.35f, 0.45f, emptyList()), StarMapStar("fa1", 0.65f, 0.55f, emptyList()))),
+                StarMapPage(1, "中转域", listOf(StarMapStar("fb0", 0.45f, 0.48f, emptyList()))),
+                StarMapPage(2, "搬迁域", listOf(StarMapStar("fb1", 0.55f, 0.46f, emptyList()), StarMapStar("fc0", 0.30f, 0.60f, emptyList()))),
+            )
+        )
+        var state by mutableStateOf(StarMapUiState(role = role, loading = false, configured = true, book = bookA, indexedCount = 4, indexableCount = 4))
+        var pageIndex by mutableIntStateOf(0)
+        var selectedId by mutableStateOf<String?>("fa0")
+        ui.mainClock.autoAdvance = false
+        StarMapMotionConfig.forceStaticForTest = false
+        StarMapMotionConfig.forceMotionForTest = true
+        try {
+            ui.activityRule.scenario.onActivity { activity ->
+                activity.setContent {
+                    LianxuTheme {
+                        MemoryStarMapScreen(
+                            vm = vm, friend = friend, memories = memories, state = state,
+                            pageIndex = pageIndex,
+                            onPageChange = { pageIndex = it; selectedId = null },
+                            onLocatePage = { pageIndex = it },
+                            selectedId = selectedId,
+                            onSelectedIdChange = { selectedId = it },
+                            directoryOpen = false, onDirectoryOpenChange = {},
+                            onOpenDetail = {}, onGotoVectors = {}, onGotoConfig = {}, onBack = {}
+                        )
+                    }
+                }
+            }
+            pumpUntil(8000, "bridge portal") { ui.onAllNodesWithTag("starmap-bridge-portal").fetchSemanticsNodes().isNotEmpty() }
+            pumpFrames(650)
+            ui.onNodeWithTag("starmap-bridge-portal").performClick()
+            pumpFrames(260)
+            assertTrue("flight must start", ui.onAllNodesWithText("正在飞往「目标星域」", substring = true).fetchSemanticsNodes().isNotEmpty())
+
+            // Swap to bookB mid-flight: indices 0 and 1 remain valid, so flight must keep going uninterrupted.
+            state = StarMapUiState(role = role, loading = false, configured = true, book = bookB, indexedCount = 5, indexableCount = 5)
+            pumpFrames(140)
+            assertTrue("in-bounds book replacement must not cancel active flight", ui.onAllNodesWithText("正在飞往「目标星域」", substring = true).fetchSemanticsNodes().isNotEmpty())
+
+            pumpUntil(5000, "flight landing") { ui.onAllNodesWithText("正在飞往", substring = true).fetchSemanticsNodes().isEmpty() }
+            pumpFrames(120)
+            assertEquals("landing must follow targetStarId to its new page index", 2, pageIndex)
+            assertEquals("fb1", selectedId)
+            assertTrue(ui.onAllNodesWithText("第 3 / 3 页").fetchSemanticsNodes().isNotEmpty())
+            assertTrue(ui.onAllNodesWithTag("starmap-preview-card").fetchSemanticsNodes().isNotEmpty())
+        } finally {
+            StarMapMotionConfig.forceMotionForTest = false
+            StarMapMotionConfig.forceStaticForTest = true
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun deletedMemoryDisappearsImmediatelyWhileStaleBookIsDisplayed() {
+        app()
+        val friend = vm.friends.first { it.id == role }
+        val mem0 = StoredMemory("del-0", role, MemoryCategory.STATE_FACT, "留存主星内容零", manual = true, about = MemoryAbout.USER, createdAt = 1_860_000_000_000L)
+        val mem1 = StoredMemory("del-1", role, MemoryCategory.EXPERIENCE_MEMORY, "绝不可残留的已删秘密记忆正文", manual = true, core = true, about = MemoryAbout.USER, createdAt = 1_860_000_000_001L)
+        val mem2 = StoredMemory("del-2", role, MemoryCategory.PREFERENCE_BOUNDARY, "留存近邻内容二", manual = true, about = MemoryAbout.USER, createdAt = 1_860_000_000_002L)
+        val staleBook = StarMapBook(
+            role,
+            listOf(
+                StarMapPage(
+                    0, "测试星域",
+                    listOf(
+                        StarMapStar("del-0", 0.30f, 0.45f, listOf("del-1", "del-2")),
+                        StarMapStar("del-1", 0.50f, 0.38f, listOf("del-0")),
+                        StarMapStar("del-2", 0.70f, 0.52f, listOf("del-0")),
+                    )
+                )
+            )
+        )
+        var memories by mutableStateOf(listOf(mem0, mem1, mem2))
+        val state = StarMapUiState(role = role, loading = false, configured = true, book = staleBook, indexedCount = 3, indexableCount = 3)
+        var selectedId by mutableStateOf<String?>("del-0")
+        var directoryOpen by mutableStateOf(false)
+        StarMapMotionConfig.forceStaticForTest = true
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LianxuTheme {
+                    MemoryStarMapScreen(
+                        vm = vm, friend = friend, memories = memories, state = state,
+                        pageIndex = 0, onPageChange = {}, onLocatePage = {},
+                        selectedId = selectedId, onSelectedIdChange = { selectedId = it },
+                        directoryOpen = directoryOpen, onDirectoryOpenChange = { directoryOpen = it },
+                        onOpenDetail = {}, onGotoVectors = {}, onGotoConfig = {}, onBack = {}
+                    )
+                }
+            }
+        }
+        ui.waitForIdle()
+        ui.onNodeWithTag("starmap-star-del-1").assertExists()
+        ui.onNodeWithText("本页 3 颗星").assertExists()
+        ui.onNodeWithText("✦ 已唤醒本页 2 颗近邻星芒").assertExists()
+
+        // Delete mem1 from memories while staleBook stays unchanged.
+        ui.runOnIdle { memories = listOf(mem0, mem2) }
+        ui.waitForIdle()
+        assertTrue("deleted star node must disappear immediately", ui.onAllNodesWithTag("starmap-star-del-1").fetchSemanticsNodes().isEmpty())
+        assertTrue("deleted memory text must disappear immediately", ui.onAllNodesWithText(mem1.text, substring = true).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("本页 2 颗星").assertExists()
+        ui.onNodeWithText("✦ 已唤醒本页 1 颗近邻星芒").assertExists()
+
+        // Directory overlay must also hide deleted star count and hero whisper text.
+        ui.runOnIdle { directoryOpen = true }
+        ui.waitForIdle()
+        assertTrue("directory must not leak deleted memory text", ui.onAllNodesWithText(mem1.text, substring = true).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithText("2 颗星 ›").assertExists()
+
+        // Surviving stars remain selectable.
+        ui.runOnIdle { directoryOpen = false }
+        ui.waitForIdle()
+        ui.onNodeWithTag("starmap-star-del-2").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText(mem2.text).assertExists()
     }
 }
