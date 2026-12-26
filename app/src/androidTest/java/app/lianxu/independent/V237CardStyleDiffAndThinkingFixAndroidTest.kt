@@ -74,13 +74,15 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
                 id = "v237-wb",
                 name = "北街花店档案",
                 entries = listOf(
-                    WorldBookEntry("e1", "花店位置", keys = listOf("花店", "北街"), content = "{{char}}在北街转角的小花店兼职。", order = 0),
+                    WorldBookEntry("e1", "花店位置", keys = listOf("花店", "北街"), content = "{{char}}在北街转角的小花店兼职。", constant = true, order = 0),
+                    WorldBookEntry("e2", "雨天茶单", keys = listOf("茶", "乌龙"), content = "雨天常泡桂花乌龙配橘皮。", order = 1),
                 ),
             )
 
             val syntheticCard = ParsedCharacterCard(
                 name = "明前奶绿",
                 characterDefinition = "{{char}}是在北街小花店打工的 19 岁店员，喜欢的花是百合，闲着爱在藤椅上晒太阳。",
+                initialRelationship = "常来买花的熟客，偶尔会留一杯热茶。",
                 opening = "刚开门你就来了？先坐一会儿，水快烧好了。",
                 cardSystemPrompt = sysPrompt,
                 cardMesExample = mesExample,
@@ -107,7 +109,7 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             ui.waitUntil(5000) { ui.onAllNodesWithText(sysPrompt, substring = false).fetchSemanticsNodes().isNotEmpty() }
             assertTrue(ui.onAllNodesWithText(CompanionPrompt.DEFAULT_EXPRESSION, substring = false).fetchSemanticsNodes().isEmpty())
             assertNoBannedLabels()
-            shot("card-import-card-light")
+            shot("card-import-deck-0-light")
 
             // 2. Switch to 恋叙日常风
             ui.onNodeWithTag("card-style-daily").performClick()
@@ -123,7 +125,6 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             assertTrue("日常风行序错误: $dailyTopFirst < $dailyTopSys < $dailyTopEx < $dailyTopPost",
                 dailyTopFirst < dailyTopSys && dailyTopSys < dailyTopEx && dailyTopEx < dailyTopPost)
             assertNoBannedLabels()
-            shot("card-import-daily-light")
 
             // 3. Toggle expanding a muted card row still works
             ui.onNodeWithTag("card-diff-row-post").performClick()
@@ -131,8 +132,29 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             ui.onNodeWithTag("card-diff-row-post").performClick()
             ui.waitUntil(5000) { ui.onAllNodesWithText(postHistory, substring = false).fetchSemanticsNodes().isEmpty() }
 
-            // 4. Import role in light mode (keeping user's daily selection)
-            ui.onNodeWithTag("card-import-confirm").performScrollTo().performClick()
+            // 3b. Navigate horizontal deck cards via dot: Card 0 -> Card 1 -> Card 2
+            ui.onNodeWithTag("card-import-dot-1").performClick()
+            ui.waitUntil(5000) {
+                ui.onAllNodesWithTag("card-import-def").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("2 / 3 · 设定与开场", substring = false).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("card-import-def").assertIsDisplayed()
+            ui.onNodeWithTag("card-import-opening").assertIsDisplayed()
+            shot("card-import-deck-1-light")
+
+            ui.onNodeWithTag("card-import-dot-2").performClick()
+            ui.waitUntil(5000) {
+                ui.onAllNodesWithTag("card-import-entry-e2").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("3 / 3 · 附带世界书", substring = false).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitUntil(5000) { ui.onAllNodesWithText("已选 2 / 2", substring = false).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("card-import-entry-e2").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithText("已选 1 / 2", substring = false).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("card-import-entry-e2").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithText("已选 2 / 2", substring = false).fetchSemanticsNodes().isNotEmpty() }
+
+            // 4. Import role directly from sticky bottom button (even while standing on card 2)
+            ui.onNodeWithTag("card-import-confirm").performClick()
             ui.waitUntil(15000) { vm.page == "detail" && vm.friends.any { it.name == "明前奶绿" } }
             val imported = vm.friends.single { it.name == "明前奶绿" }
 
@@ -194,7 +216,7 @@ class V237CardStyleDiffAndThinkingFixAndroidTest {
             ui.waitUntil(20000) { context.resources.configuration.isNightModeActive }
             ui.waitUntil(10000) { ui.onAllNodesWithTag("card-style-diff").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("card-style-daily").assertIsSelected()
-            shot("card-import-daily-dark")
+            shot("card-import-deck-0-dark")
         } finally {
             manager.setApplicationNightMode(
                 if (initialNight) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO,

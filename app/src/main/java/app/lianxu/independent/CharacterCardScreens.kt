@@ -19,8 +19,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -54,9 +58,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.absoluteValue
 
 @Composable internal fun rememberCardImportLauncher(
     vm: AppState,
@@ -123,113 +129,125 @@ import kotlinx.coroutines.withContext
     val previewBitmap = remember(parsed.avatarPngBytes) {
         parsed.avatarPngBytes?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
     }
+    val book = parsed.book?.takeIf { it.entries.isNotEmpty() }
+    val stepTitles = remember(book != null) {
+        if (book != null) listOf("名片与风格", "设定与开场", "附带世界书") else listOf("名片与风格", "设定与开场")
+    }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { stepTitles.size })
+    val reduced = scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f
 
-    Column(Modifier.fillMaxSize().background(Chrome).testTag("card-import-page")) {
+    Column(Modifier.fillMaxSize().background(Chrome).imePadding().testTag("card-import-page")) {
         AppTopBar("导入角色卡", { vm.back() }, "back", "返回")
-        Column(
-            Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(UiSpace.page),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Surface(shape = RoundedCornerShape(18.dp), color = Paper, border = BorderStroke(.5.dp, Line)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Box(
-                        Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(Chrome).border(.5.dp, Line, RoundedCornerShape(18.dp)),
-                        contentAlignment = Alignment.Center,
+        CardImportDeckProgress(
+            stepTitles = stepTitles,
+            currentPage = pagerState.currentPage,
+            reduced = reduced,
+            onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+        )
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = 26.dp),
+            pageSpacing = 8.dp,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 4.dp).testTag("card-import-pager"),
+        ) { page ->
+            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
+            val isCurrent = page == pagerState.currentPage
+            Surface(
+                modifier = Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        val s = if (reduced) 1f else lerp(1f, 0.96f, pageOffset)
+                        scaleX = s
+                        scaleY = s
+                        alpha = lerp(1f, 0.7f, pageOffset)
+                    }
+                    .testTag("card-import-deck-$page"),
+                shape = RoundedCornerShape(22.dp),
+                color = Paper,
+                border = BorderStroke(0.5.dp, Line),
+                shadowElevation = 2.dp,
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.fillMaxSize()
+                            .then(if (isCurrent) Modifier else Modifier.clearAndSetSemantics {})
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (previewBitmap != null) {
-                            Image(previewBitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        } else {
-                            Text(name.trim().firstOrNull()?.toString() ?: "角", fontSize = 26.sp, color = Ink)
+                        when (page) {
+                            0 -> CardImportHeroDeckCard(
+                                name = name,
+                                previewBitmap = previewBitmap,
+                                hasOverflow = hasOverflow,
+                                cardStyle = cardStyle,
+                                cardSystemPrompt = parsed.cardSystemPrompt,
+                                cardMesExample = parsed.cardMesExample,
+                                cardPostHistory = parsed.cardPostHistory,
+                                onName = { name = it },
+                                onTrim = {
+                                    name = name.trim().take(30)
+                                    definition = definition.take(8000)
+                                    relationship = relationship.take(4000)
+                                    opening = opening.take(8000)
+                                },
+                                onCardStyle = { cardStyle = it },
+                            )
+                            1 -> CardImportPromptsDeckCard(
+                                totalPages = stepTitles.size,
+                                definition = definition,
+                                relationship = relationship,
+                                opening = opening,
+                                onDefinition = { definition = it },
+                                onRelationship = { relationship = it },
+                                onOpening = { opening = it },
+                            )
+                            2 -> if (book != null) CardImportWorldBookDeckCard(
+                                book = book,
+                                checkedEntries = checkedEntries,
+                                onToggle = { entryId, nextChecked ->
+                                    checkedEntries = if (nextChecked) checkedEntries + entryId else checkedEntries - entryId
+                                },
+                            )
                         }
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("角色名", color = Muted, style = MaterialTheme.typography.labelSmall)
-                        BasicTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
-                            cursorBrush = SolidColor(ContactAccent),
-                            modifier = Modifier.fillMaxWidth().testTag("card-import-name"),
+                    if (!isCurrent) {
+                        Box(
+                            Modifier.matchParentSize()
+                                .clearAndSetSemantics {}
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { scope.launch { pagerState.animateScrollToPage(page) } },
                         )
                     }
                 }
             }
-
-            CardStyleDiffCard(
-                cardMode = cardStyle,
-                cardSystemPrompt = parsed.cardSystemPrompt,
-                cardMesExample = parsed.cardMesExample,
-                cardPostHistory = parsed.cardPostHistory,
-                onChange = { cardStyle = it },
-            )
-
-            if (hasOverflow) {
-                Surface(shape = RoundedCornerShape(14.dp), color = ContactTone.Amber.fill, border = BorderStroke(.5.dp, ContactTone.Amber.ink.copy(alpha = .25f))) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("部分内容超出字数上限", Modifier.weight(1f), color = ContactTone.Amber.ink, style = MaterialTheme.typography.bodySmall)
-                        SoftTextButton(modifier = Modifier.testTag("card-import-trim"), onClick = {
-                            name = name.trim().take(30)
-                            definition = definition.take(8000)
-                            relationship = relationship.take(4000)
-                            opening = opening.take(8000)
-                        }) { Text("一键裁切", color = ContactTone.Amber.ink, fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-            }
-
-            CardTextField("角色设定", definition, "card-import-def", minHeight = 120.dp) { definition = it }
-            if (relationship.isNotBlank()) {
-                CardTextField("初始关系", relationship, "card-import-rel", minHeight = 72.dp) { relationship = it }
-            }
-            CardTextField("开场白", opening, "card-import-opening", minHeight = 84.dp) { opening = it }
-
-            parsed.book?.takeIf { it.entries.isNotEmpty() }?.let { book ->
-                Text("附带世界书 · ${book.name}", Modifier.padding(horizontal = 4.dp), color = Muted, style = MaterialTheme.typography.labelMedium)
-                Surface(shape = RoundedCornerShape(16.dp), color = Paper, border = BorderStroke(.5.dp, Line)) {
-                    Column(Modifier.fillMaxWidth()) {
-                        book.entries.forEachIndexed { idx, entry ->
-                            if (idx > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = .5.dp, color = Line)
-                            val checked = entry.id in checkedEntries
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    checkedEntries = if (checked) checkedEntries - entry.id else checkedEntries + entry.id
-                                }.padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { on ->
-                                        checkedEntries = if (on) checkedEntries + entry.id else checkedEntries - entry.id
-                                    },
-                                    modifier = Modifier.testTag("card-import-entry-${entry.id}"),
-                                )
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(
-                                        entry.title.ifBlank { entry.content.trim().take(24).ifBlank { "未命名词条" } },
-                                        color = Ink, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                WorldBookBadge(if (entry.constant) "常驻" else "关键词", if (entry.constant) ContactTone.Sage else ContactTone.Walnut)
-                            }
-                        }
-                    }
-                }
-            }
-
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-
             PrimaryAction(if (busy) "正在导入…" else "导入角色", enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("card-import-confirm")) {
-                if (name.trim().isEmpty()) { error = "请填写角色名"; return@PrimaryAction }
-                if (definition.isBlank()) { error = "请填写角色设定"; return@PrimaryAction }
-                if (name.trim().length > 30 || definition.length > 8000 || relationship.length > 4000 || opening.length > 8000) {
+                if (name.trim().isEmpty()) {
+                    error = "请填写角色名"
+                    scope.launch { pagerState.animateScrollToPage(0) }
+                    return@PrimaryAction
+                }
+                if (definition.isBlank()) {
+                    error = "请填写角色设定"
+                    scope.launch { pagerState.animateScrollToPage(1) }
+                    return@PrimaryAction
+                }
+                if (name.trim().length > 30) {
                     error = "部分字段超过字数上限，请编辑或点击一键裁切"
+                    scope.launch { pagerState.animateScrollToPage(0) }
+                    return@PrimaryAction
+                }
+                if (definition.length > 8000 || relationship.length > 4000 || opening.length > 8000) {
+                    error = "部分字段超过字数上限，请编辑或点击一键裁切"
+                    scope.launch { pagerState.animateScrollToPage(1) }
                     return@PrimaryAction
                 }
                 busy = true; error = ""
@@ -262,6 +280,222 @@ import kotlinx.coroutines.withContext
                 }
             }
         }
+    }
+}
+
+@Composable private fun CardImportDeckProgress(
+    stepTitles: List<String>,
+    currentPage: Int,
+    reduced: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "${currentPage + 1} / ${stepTitles.size} · ${stepTitles[currentPage]}",
+            modifier = Modifier.weight(1f).testTag("card-import-step-label"),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = ContactAccent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            stepTitles.indices.forEach { idx ->
+                val active = idx == currentPage
+                val dotWidth by animateDpAsState(
+                    targetValue = if (active) 18.dp else 6.dp,
+                    animationSpec = if (reduced) snap() else tween(260, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                    label = "导入进度圆点",
+                )
+                Box(
+                    Modifier.height(28.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onSelect(idx) }
+                        .padding(horizontal = 2.5.dp)
+                        .testTag("card-import-dot-$idx"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(dotWidth, 6.dp)
+                            .clip(CircleShape)
+                            .background(if (active) ContactAccent else Line),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun CardImportHeroDeckCard(
+    name: String,
+    previewBitmap: androidx.compose.ui.graphics.ImageBitmap?,
+    hasOverflow: Boolean,
+    cardStyle: Boolean,
+    cardSystemPrompt: String,
+    cardMesExample: String,
+    cardPostHistory: String,
+    onName: (String) -> Unit,
+    onTrim: () -> Unit,
+    onCardStyle: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(58.dp).clip(RoundedCornerShape(16.dp)).background(Chrome).border(0.5.dp, Line, RoundedCornerShape(16.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (previewBitmap != null) {
+                Image(previewBitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Text(name.trim().firstOrNull()?.toString() ?: "角", fontSize = 24.sp, color = Ink)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("角色名", color = Muted, style = MaterialTheme.typography.labelSmall)
+            BasicTextField(
+                value = name,
+                onValueChange = onName,
+                singleLine = true,
+                textStyle = TextStyle(color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                cursorBrush = SolidColor(ContactAccent),
+                modifier = Modifier.fillMaxWidth().testTag("card-import-name"),
+            )
+        }
+    }
+    if (hasOverflow) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = ContactTone.Amber.fill,
+            border = BorderStroke(0.5.dp, ContactTone.Amber.ink.copy(alpha = 0.25f)),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("部分内容超出字数上限", Modifier.weight(1f), color = ContactTone.Amber.ink, style = MaterialTheme.typography.bodySmall)
+                SoftTextButton(modifier = Modifier.testTag("card-import-trim"), onClick = onTrim) {
+                    Text("一键裁切", color = ContactTone.Amber.ink, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+    CardStyleDiffCard(
+        cardMode = cardStyle,
+        cardSystemPrompt = cardSystemPrompt,
+        cardMesExample = cardMesExample,
+        cardPostHistory = cardPostHistory,
+        onChange = onCardStyle,
+    )
+}
+
+@Composable private fun CardImportPromptsDeckCard(
+    totalPages: Int,
+    definition: String,
+    relationship: String,
+    opening: String,
+    onDefinition: (String) -> Unit,
+    onRelationship: (String) -> Unit,
+    onOpening: (String) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("设定与开场", Modifier.weight(1f), color = ContactAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text("2 / $totalPages", color = Muted, fontSize = 11.5.sp)
+    }
+    DeckInnerField("角色设定", definition, "card-import-def", minHeight = 116.dp, onValue = onDefinition)
+    if (relationship.isNotBlank()) {
+        DeckInnerField("初始关系", relationship, "card-import-rel", minHeight = 72.dp, onValue = onRelationship)
+    }
+    DeckInnerField("开场白", opening, "card-import-opening", minHeight = 84.dp, onValue = onOpening)
+}
+
+@Composable private fun CardImportWorldBookDeckCard(
+    book: WorldBook,
+    checkedEntries: Set<String>,
+    onToggle: (String, Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "附带世界书 · ${book.name}",
+            modifier = Modifier.weight(1f),
+            color = ContactAccent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = "已选 ${checkedEntries.size} / ${book.entries.size}",
+            modifier = Modifier.testTag("card-import-wb-count"),
+            color = Muted,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+        )
+    }
+    Column(Modifier.fillMaxWidth()) {
+        book.entries.forEachIndexed { idx, entry ->
+            if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = Line)
+            val checked = entry.id in checkedEntries
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { onToggle(entry.id, !checked) }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { on -> onToggle(entry.id, on) },
+                    modifier = Modifier.testTag("card-import-entry-${entry.id}"),
+                )
+                Text(
+                    entry.title.ifBlank { entry.content.trim().take(24).ifBlank { "未命名词条" } },
+                    Modifier.weight(1f),
+                    color = Ink,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                WorldBookBadge(if (entry.constant) "常驻" else "关键词", if (entry.constant) ContactTone.Sage else ContactTone.Walnut)
+            }
+        }
+    }
+}
+
+@Composable private fun DeckInnerField(
+    label: String,
+    value: String,
+    tag: String,
+    minHeight: androidx.compose.ui.unit.Dp,
+    onValue: (String) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Chrome)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.labelSmall)
+            Text("${value.length} 字", color = Muted, fontSize = 11.sp)
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValue,
+            textStyle = TextStyle(color = Ink, fontSize = 14.sp, lineHeight = 21.sp),
+            cursorBrush = SolidColor(ContactAccent),
+            modifier = Modifier.fillMaxWidth().heightIn(min = minHeight).testTag(tag),
+        )
     }
 }
 
