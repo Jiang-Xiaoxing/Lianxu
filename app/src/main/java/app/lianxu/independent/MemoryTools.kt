@@ -752,7 +752,14 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                         if(active())ReplyAccountingQueue.rememberReads(db,turn.id,CompanionRepository(repo.store).relationshipInputs(db,turn.friendId).filter{it.source.turnId in ids}.map{it.source})
                     }
                 }
-                if(call.name in setOf("agent_recall_search","agent_memory_read"))(rawRecallRows?:returned).mapNotNull{it["id"]?.toString()}.forEach{recalled[it]=RecallSource.TOOL_HIT}
+                if(call.name in setOf("agent_recall_search","agent_memory_read") &&
+                    resultActivity.state=="success" &&
+                    output["recall_stopped"]!=true &&
+                    output["success"]!=false){
+                    val shownIds=returned.mapNotNull{it["id"]?.toString()}+
+                        shown.recallRefs.orEmpty().filterNotNull().filter{it.kind=="memory"}.map{it.id}
+                    shownIds.toSet().forEach{recalled[it]=RecallSource.TOOL_HIT}
+                }
                 if(call.name in setOf("agent_history_search","agent_history_read")){
                     val ids=returned.mapNotNull{(it["message_id"]?:it["id"])?.toString()?.toLongOrNull()}.toSet()
                     repo.read{db->val sources=repo.sources(db,turn.friendId).filter{it.user.id in ids||it.assistant?.id in ids}.map{it.source}.toSet()
@@ -1023,12 +1030,12 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                             else {
                                 completedReads++
                                 recallOrigins=recall.displayOrigins
+                                @Suppress("UNCHECKED_CAST")
+                                if(call.name in ChatToolActivity.RECALL_TOOLS){
+                                    recallRows=((raw["results"]?:raw["messages"]) as? List<Map<String,Any>>)
+                                }
                                 raw
                             }
-                        }
-                        @Suppress("UNCHECKED_CAST")
-                        if(call.name in ChatToolActivity.RECALL_TOOLS){
-                            recallRows=((finalInternal["results"]?:finalInternal["messages"]) as? List<Map<String,Any>>)
                         }
                         outboundOverride=projectRecallAfterBudget(call.name,finalInternal)
                         finalInternal
