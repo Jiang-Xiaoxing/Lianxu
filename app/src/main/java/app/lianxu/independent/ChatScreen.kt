@@ -1227,7 +1227,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                         cd.aEntrance.saved(message,null,index)
                                                     }
                                                     UserBubbleRow(width,vm.userAvatar,avatarTag){
-                                                        Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=ChatUserText)
+                                                        Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index,shadowShape=shape).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=ChatUserText)
                                                         BubbleSpeechPill(speech,"${message.id}:$index")
                                                     }
                                                 }
@@ -1273,7 +1273,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                     cd.aEntrance.saved(message,voiceTurn?.let { "${it.id}-${it.attempt}" },index)
                                                 }
                                                 RoleBubbleRow(friend,width,avatarTag){
-                                                    Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                                                    Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index,shadowShape=shape).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
                                                     BubbleSpeechPill(speech,"${message.id}:$index")
                                                 }
                                             }

@@ -396,18 +396,21 @@ internal fun VoiceSpeaker(playing: Boolean) {
 
 @Composable
 private fun VoiceTranscript(text: String, manage: (() -> Unit)?, segmentIndex:Int,close: () -> Unit) {
-    Text(text, Modifier.clip(RoundedCornerShape(16.dp)).background(ChatRoleBubble)
-        .bubbleActions(text,"voice",true,transcript=close,segmentIndex=segmentIndex,fallback=manage,click=close)
+    val shape = RoundedCornerShape(16.dp)
+    Text(text, Modifier
+        .bubbleActions(text,"voice",true,transcript=close,segmentIndex=segmentIndex,fallback=manage,click=close,shadowShape=shape)
+        .clip(shape).background(ChatRoleBubble)
         .padding(UiSpace.bubble), style = MaterialTheme.typography.bodyLarge, color = ChatRoleText)
 }
 
 @Composable
 private fun VoiceUnavailable(original: String, manage: (() -> Unit)?,segmentIndex:Int) {
-    val actions = if (LocalBubbleMessage.current != null) Modifier.bubbleActions(original,"voice",segmentIndex=segmentIndex) else if (manage == null) Modifier else Modifier
+    val shape = RoundedCornerShape(16.dp)
+    val actions = if (LocalBubbleMessage.current != null) Modifier.bubbleActions(original,"voice",segmentIndex=segmentIndex,shadowShape=shape) else if (manage == null) Modifier else Modifier
         .pointerInput(manage) { detectTapGestures(onLongPress = { manage() }) }
         .semantics(mergeDescendants = true) { onLongClick("消息操作") { manage(); true } }
     Column(
-        Modifier.background(ChatRoleBubble, RoundedCornerShape(16.dp)).then(actions).padding(UiSpace.bubble),
+        Modifier.then(actions).clip(shape).background(ChatRoleBubble).padding(UiSpace.bubble),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text("语音无法播放", style = MaterialTheme.typography.labelMedium, color = Muted)

@@ -47,8 +47,9 @@ internal fun OrderedAssistantBubblePart(part:ReplyPart,index:Int,turn:ChatTurn,b
                 else -> {
                     if(part.voice && ChatVoiceDiagnostics.known(turn,index))
                         ObserveVoiceRow(turn,VoiceStatus.TEXT_RENDERED,null,index){ visible(bounds) }
-                    Text(part.text,motion(index).testTag("reply-part-$index").clip(shape).background(ChatRoleBubble)
-                        .background(highlight).bubbleActions(part.text,segmentIndex=index,fallback=manage).padding(UiSpace.bubble),
+                    Text(part.text,motion(index).testTag("reply-part-$index")
+                        .bubbleActions(part.text,segmentIndex=index,fallback=manage,shadowShape=shape)
+                        .clip(shape).background(ChatRoleBubble).background(highlight).padding(UiSpace.bubble),
                         style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
                 }
             }
