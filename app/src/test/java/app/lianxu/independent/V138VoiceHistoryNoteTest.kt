@@ -28,25 +28,29 @@ class V138VoiceHistoryNoteTest {
         assertEquals(mixed,OrderedChatReply.decode(body,layout))
     }
 
-    @Test fun stickerAndVoiceMergeIntoOneHistoryNoteAndOtherCasesStayUnchanged(){
+    @Test fun stickerTagAndVoiceHistoryNoteStaySeparateAndOtherCasesStayUnchanged(){
         val friend=Friend("a","角色","测试")
         val snap=StickerSnapshot("a".repeat(64),"捂脸猫","manual")
+        val info=StickerInfo("image/png",8,8,1)
+        val offer=requireNotNull(StickerCandidates.select(listOf(StickerEntry("id-1",snap.hash,info,snap.label,"manual",1))))
         val voiceNote="[历史记录] 上条回复含 1 段语音"
         val user=Message(1,"a","用户原话",true,0)
-        fun build(reply:Message,notes:Map<Long,String>)=CompanionPrompt.build(friend,RolePrompts(),listOf(user,reply),"继续聊",
-            now=Instant.EPOCH,zone=ZoneOffset.UTC,recentVoiceNotes=notes) as PromptBuild.Ready
+        fun build(reply:Message,notes:Map<Long,String>,stickers:StickerCandidates?=offer)=CompanionPrompt.build(friend,RolePrompts(),listOf(user,reply),"继续聊",
+            now=Instant.EPOCH,zone=ZoneOffset.UTC,recentVoiceNotes=notes,stickerOffer=stickers) as PromptBuild.Ready
 
         val spokenSticker=Message(2,"a","我也笑出了声。",false,1,sticker=snap)
         val merged=build(spokenSticker,mapOf(2L to voiceNote)).request.messages
         val assistantAt=merged.indexOfFirst{it.role=="assistant"&&it.content==spokenSticker.text}
         assertTrue(assistantAt>=0)
-        val after=merged[assistantAt+1]
+        assertEquals("assistant",merged[assistantAt+1].role)
+        assertEquals("[捂脸猫]",merged[assistantAt+1].content)
+        assertTrue(merged[assistantAt+1].sourceMessageId.isEmpty())
+        val after=merged[assistantAt+2]
         assertEquals("system",after.role)
         assertTrue(after.historyNote)
         assertTrue(after.sourceMessageId.isEmpty())
-        assertEquals("[历史记录] 角色上条回复附发了表情包（标签：捂脸猫）\n[历史记录] 角色上条回复含 1 段语音",after.content)
+        assertEquals("[历史记录] 角色上条回复含 1 段语音",after.content)
         assertEquals(1,merged.count{it.role=="system"&&"上条回复" in it.content})
-        assertTrue(after.historyNote)
 
         val textOnly=Message(2,"a","纯文字回复",false,1)
         val plain=build(textOnly,emptyMap()).request.messages
@@ -55,18 +59,21 @@ class V138VoiceHistoryNoteTest {
 
         val stickerOnly=Message(2,"a","",false,1,sticker=snap)
         val onlySticker=build(stickerOnly,mapOf(2L to voiceNote)).request.messages
-        val onlyNote=onlySticker.single{it.historyNote&&"表情包" in it.content}
-        assertEquals("[历史记录] 角色此时发送了表情包（标签：捂脸猫）",onlyNote.content)
-        assertFalse(SendSticker.NAME in onlyNote.content)
-        assertTrue(onlyNote.sourceMessageId.isEmpty())
+        val onlyTag=onlySticker.single{it.role=="assistant"&&it.sourceMessageId.isEmpty()}
+        assertEquals("[捂脸猫]",onlyTag.content)
+        assertTrue(onlySticker.none{it.historyNote&&"表情包" in it.content})
+        assertFalse(SendSticker.NAME in onlyTag.content)
         assertEquals(onlySticker,build(stickerOnly,emptyMap()).request.messages)
 
         val textAndSticker=Message(2,"a","有字也有图。",false,1,sticker=snap)
         val legacy=build(textAndSticker,emptyMap()).request.messages
-        val legacyNote=legacy.single{it.historyNote&&"表情包" in it.content}
-        assertEquals("[历史记录] 角色上条回复附发了表情包（标签：捂脸猫）",legacyNote.content)
-        assertFalse(SendSticker.NAME in legacyNote.content)
+        assertTrue(legacy.any{it.role=="assistant"&&it.content=="[捂脸猫]"})
+        assertTrue(legacy.none{it.historyNote&&"历史记录" in it.content})
         assertEquals(legacy,build(textAndSticker,mapOf(99L to voiceNote)).request.messages)
+
+        val noOffer=build(spokenSticker,mapOf(2L to voiceNote),stickers=null).request.messages
+        assertTrue(noOffer.none{it.content=="[捂脸猫]"})
+        assertEquals("[历史记录] 角色上条回复含 1 段语音",noOffer.single{it.historyNote&&"语音" in it.content}.content)
     }
 
     @Test fun mismatchedEditedOrLayoutlessRepliesAreSkippedSilently(){

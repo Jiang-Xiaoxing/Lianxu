@@ -164,4 +164,127 @@ class StickerBracketFallbackTest {
             StickerBracketFallback.streamingPrefix(afterFence, offer)
         )
     }
+
+    @Test fun legacyTemplateCleaningStripsOnlyExactSpeakerLinesOutsideCodeFences() {
+        val clean = "普通正文，提到了历史记录两个字。"
+        val same = StickerBracketFallback.stripLegacyHistoryStickerLines(clean, "姜晚星")
+        assertSame(clean, same.first)
+        assertEquals(0, same.second)
+
+        val generic = "[历史记录] 其他备注\n\n[历史记录] 别人上条回复附发了表情包（标签：偷瞄）\n\n[摸摸头]"
+        assertEquals(0, StickerBracketFallback.stripLegacyHistoryStickerLines(generic, "姜晚星").second)
+        assertEquals(generic, StickerBracketFallback.stripLegacyHistoryStickerLines(generic, "姜晚星").first)
+
+        val fenced = "```\n[历史记录] 姜晚星上条回复附发了表情包（标签：偷瞄）\n```\n\n保留"
+        assertEquals(0, StickerBracketFallback.stripLegacyHistoryStickerLines(fenced, "姜晚星").second)
+        assertEquals(fenced, StickerBracketFallback.streamingPrefix(fenced, null, "姜晚星"))
+
+        val mixed = "第一句\n\n[历史记录] 姜晚星上条回复附发了表情包（标签：偷瞄）\n\n第二句\n\n[历史记录] 姜晚星此时发送了表情包(标签:已删)"
+        val (stripped, count) = StickerBracketFallback.stripLegacyHistoryStickerLines(mixed, "姜晚星")
+        assertEquals(2, count)
+        assertEquals("第一句\n\n第二句", stripped)
+
+        val blankSpeaker = "[历史记录] 上条回复附发了表情包（标签：偷瞄）\n\n还在"
+        val (blankCleaned, blankCount) = StickerBracketFallback.stripLegacyHistoryStickerLines(blankSpeaker, "")
+        assertEquals(1, blankCount)
+        assertEquals("还在", blankCleaned)
+
+        // Streaming holds legacy lines and prefixes even when offer == null.
+        assertEquals(
+            "第一句\n\n",
+            StickerBracketFallback.streamingPrefix("第一句\n\n[历史记录] 姜晚星上条回复附发了表情包（标签：偷", null, "姜晚星")
+        )
+        assertEquals(
+            "",
+            StickerBracketFallback.streamingPrefix("[历史记录] 姜晚星此时发送了表情包", null, "姜晚星")
+        )
+        assertEquals(
+            "第一句\n\n[历史记录] 其他内容",
+            StickerBracketFallback.streamingPrefix("第一句\n\n[历史记录] 其他内容", null, "姜晚星")
+        )
+    }
+
+    @Test fun legacyTemplateParseConvertsMatchDropsInvalidAndPreservesUnknownBracket() {
+        val hit = requireNotNull(
+            StickerBracketFallback.parse("先说\n\n[历史记录] 姜晚星上条回复附发了表情包（标签：偷瞄）\n\n[历史记录] 姜晚星此时发送了表情包（标签：已删）\n\n后说", offer, "姜晚星")
+        )
+        assertEquals(peek, hit.entry)
+        assertEquals(1, hit.strippedExtras)
+        assertEquals(listOf(ReplyPart("先说", false), stickerPart, ReplyPart("后说", false)), hit.parts)
+
+        // Unresolvable legacy template returns null from parse; stripBubbles/stripOrdered drop it even without offer.
+        val unresolvable = "先说\n\n[历史记录] 姜晚星此时发送了表情包（标签：已删）\n\n[摸摸头]"
+        assertNull(StickerBracketFallback.parse(unresolvable, offer, "姜晚星"))
+        val (bubbles, strippedCount) = StickerBracketFallback.stripBubbles(unresolvable, null, "姜晚星")
+        assertEquals(1, strippedCount)
+        assertEquals(listOf("先说", "[摸摸头]"), bubbles)
+
+        val ordered = listOf(
+            ReplyPart("第一句\n\n[历史记录] 姜晚星上条回复附发了表情包（标签：偷瞄）", false),
+            ReplyPart("语音一句", true),
+        )
+        val (cleanedOrdered, orderedCount) = StickerBracketFallback.stripOrdered(ordered, null, "姜晚星")
+        assertEquals(1, orderedCount)
+        assertEquals(listOf(ReplyPart("第一句", false), ReplyPart("语音一句", true)), cleanedOrdered)
+    }
+
+    @Test fun legacyTemplateSupportsParenthesizedLabelsAndFiltersPureLegacyVoiceParts() {
+        val hug = StickerEntry("id-hug", "1".repeat(64), info, "抱抱（安慰）", "manual", 1)
+        val warm = StickerEntry("id-warm", "2".repeat(64), info, "hug(warm)", "manual", 1)
+        val parenOffer = requireNotNull(StickerCandidates.select(listOf(hug, warm)))
+
+        val cnLegacy = "[历史记录] 姜晚星上条回复附发了表情包（标签：抱抱（安慰））"
+        val enLegacy = "[历史记录] 姜晚星此时发送了表情包(标签:hug(warm))"
+        val withTail = "$cnLegacy 后面还有普通正文"
+
+        val (cleaned, count) = StickerBracketFallback.stripLegacyHistoryStickerLines(
+            "第一句\n\n$cnLegacy\n\n$enLegacy\n\n$withTail",
+            "姜晚星",
+        )
+        assertEquals(2, count)
+        assertEquals("第一句\n\n$withTail", cleaned)
+
+        val parsedCn = requireNotNull(StickerBracketFallback.parse("先抱抱\n\n$cnLegacy\n\n在呢", parenOffer, "姜晚星"))
+        assertEquals(hug, parsedCn.entry)
+        assertEquals(listOf(ReplyPart("先抱抱", false), stickerPart, ReplyPart("在呢", false)), parsedCn.parts)
+
+        val parsedEn = requireNotNull(StickerBracketFallback.parse(enLegacy, parenOffer, "姜晚星"))
+        assertEquals(warm, parsedEn.entry)
+        assertEquals(listOf(stickerPart), parsedEn.parts)
+
+        val missingOffer = requireNotNull(StickerCandidates.select(listOf(peek)))
+        assertNull(StickerBracketFallback.parse(cnLegacy, missingOffer, "姜晚星"))
+        assertEquals(
+            "" to 1,
+            StickerBracketFallback.stripLegacyHistoryStickerLines(cnLegacy, "姜晚星"),
+        )
+        assertEquals(
+            "第一句\n\n",
+            StickerBracketFallback.streamingPrefix("第一句\n\n$cnLegacy\n\n尾巴", null, "姜晚星"),
+        )
+        assertEquals(
+            "第一句\n\n",
+            StickerBracketFallback.streamingPrefix("第一句\n\n$enLegacy\n\n尾巴", null, "姜晚星"),
+        )
+
+        // Pure legacy voice part is dropped completely.
+        val (onlyVoiceCleaned, onlyVoiceDropped) = StickerBracketFallback.stripOrdered(
+            listOf(ReplyPart(cnLegacy, voice = true)),
+            null,
+            "姜晚星",
+        )
+        assertEquals(1, onlyVoiceDropped)
+        assertTrue(onlyVoiceCleaned.isEmpty())
+
+        // Mixed parts drop only the pure legacy voice part and preserve metadata of every other part.
+        val keptVoice = ReplyPart("正常语音", voice = true, voiceTone = "轻柔", voiceGuidance = 2.5, audioOrigin = "tts")
+        val keptText = ReplyPart("正常文字", voice = false)
+        val (mixedCleaned, mixedDropped) = StickerBracketFallback.stripOrdered(
+            listOf(keptText, ReplyPart(cnLegacy, voice = true), keptVoice, stickerPart),
+            null,
+            "姜晚星",
+        )
+        assertEquals(1, mixedDropped)
+        assertEquals(listOf(keptText, keptVoice, stickerPart), mixedCleaned)
+    }
 }

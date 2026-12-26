@@ -125,6 +125,31 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private val deliveredMemories=mutableSetOf<String>()
     private val clarities=mutableMapOf<String,Double>()
     private val recallContent=RecallContentCapture(repo,turn.friendId)
+    private val speakerName:String by lazy {
+        repo.store.readableDatabase.rawQuery("SELECT name FROM friends WHERE id=?",arrayOf(turn.friendId))
+            .use { if(it.moveToFirst()) it.getString(0).orEmpty() else "" }.trim()
+    }
+    private fun stripLegacy(text:String):String =
+        if(text.contains("[历史记录]")) StickerBracketFallback.stripLegacyHistoryStickerLines(text,speakerName).first else text
+    private class HopText(val prose:String,val cleanRaw:String,val followMinutes:Int?)
+    private fun decodeHopText(raw:String):HopText {
+        val tail=FollowupTail.read(ChatDisplayDecoder().append(raw))
+        return HopText(stripLegacy(tail.first),stripLegacy(raw),tail.second)
+    }
+    private fun finishEmptyToolHop(result:TextChatResult.Success,offered:List<Map<String,Any>>):TextChatResult {
+        stickerFallbackAllowed=deferredSticker==null && offered.any{toolNameOf(it)==SendSticker.NAME} && parallelStickerRetries==0
+        val opening=orderedReply
+        if(opening==null && deferredSticker==null)return result.copy(displayReasoning=displayReasoning)
+        val hop=decodeHopText(result.text)
+        val minutes=hop.followMinutes ?: deferredFollowMinutes ?: opening?.followMinutes
+        val merged=deferredStickerLayout(opening?.parts.orEmpty(),hop.prose,minutes)
+            ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+        val mergedBody=OrderedChatReply.body(merged.parts)
+        orderedReply=merged
+        if(deferredSticker!=null)selectedSticker=deferredSticker
+        spokenReply=spokenReply?.let{RequestedVoiceReply(mergedBody,it.target)}
+        return result.copy(text=mergedBody,toolCalls=emptyList(),displayReasoning=displayReasoning)
+    }
     private fun remembered(db:SQLiteDatabase,m:StoredMemory):String {
         val clarity=clarities.getOrPut(m.id){MemoryForgetting.state(db,m,recallAt).clarity(recallAt)}
         return MemoryForgetting.text(m,clarity){repo.describeNatural(m)}
@@ -524,21 +549,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             var hopDeferredCallId:String?=null
             // Thinking is kept across tool rounds: the saved display must match what the user watched.
-            if(result.toolCalls.isEmpty()){
-                stickerFallbackAllowed=deferredSticker==null && offered.any{toolNameOf(it)==SendSticker.NAME} && parallelStickerRetries==0
-                val opening=orderedReply
-                if(opening==null && deferredSticker==null)return result.copy(displayReasoning=displayReasoning)
-                val decoded=ChatDisplayDecoder().append(result.text)
-                val (cleanAnswer,answerMinutes)=FollowupTail.read(decoded)
-                val minutes=answerMinutes ?: deferredFollowMinutes ?: opening?.followMinutes
-                val merged=deferredStickerLayout(opening?.parts.orEmpty(),cleanAnswer,minutes)
-                    ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
-                val mergedBody=OrderedChatReply.body(merged.parts)
-                orderedReply=merged
-                if(deferredSticker!=null)selectedSticker=deferredSticker
-                spokenReply=spokenReply?.let{RequestedVoiceReply(mergedBody,it.target)}
-                return result.copy(text=mergedBody,toolCalls=emptyList(),displayReasoning=displayReasoning)
-            }
+            if(result.toolCalls.isEmpty())return finishEmptyToolHop(result,offered)
             val singleSticker=result.toolCalls.singleOrNull()?.takeIf{it.name==SendSticker.NAME}
             if(singleSticker!=null && parallelStickerRetries<PARALLEL_STICKER_RETRY_LIMIT) {
                 val offeredHere=offered.any{toolNameOf(it)==SendSticker.NAME}
@@ -614,10 +625,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             var canFinish = !hasResearch && hopDeferredCallId==null &&
                 ((stickers.size == 1 && SendSticker.NAME in offeredNames) || withWrite != null)
-            val hopDecoded=ChatDisplayDecoder().append(result.text)
-            val hopTail=FollowupTail.read(hopDecoded)
-            val hopProse=hopTail.first
-            val hopTailMarked=hopTail.second!=null
+            val hop=decodeHopText(result.text)
+            val hopProse=hop.prose
             // Decide before publishing this hop's first tool activity whether its prose is already confirmed.
             val proseShown=if(pureSilentHop&&hopProse.isNotBlank())hopShown() else false
             var beforeTool=hopProse
@@ -799,8 +808,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }else if(pureSilentHop && lockedSilentWrite==null && silentOutcome in setOf(SilentWriteOutcome.FAILED,SilentWriteOutcome.PENDING) &&
                 proseShown && hopProse.isNotBlank()){
                 // Already shown/confirmed prose must be locked before the retry hop reuses the same attempt.
-                onSilentWriteLocked(hopProse,result.text)
-                lockedSilentWrite=LockedSilentWrite(hopProse,result.text,hopTail.second)
+                onSilentWriteLocked(hopProse,hop.cleanRaw)
+                lockedSilentWrite=LockedSilentWrite(hopProse,hop.cleanRaw,hop.followMinutes)
             }
             if (canFinish) {
                 if (withWrite != null) {
@@ -817,11 +826,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             // Pure silent side effects (staged memory writes / scheduled appointments) can close the
             // reply in this same hop when its prose has already been shown or carries a followup tail.
             // Otherwise the not-yet-shown prose stays as a tool draft for the next final reply.
-            if(lockedSilentWrite==null&&silentSideEffect&&hopProse.isNotBlank()&&(hopTailMarked||proseShown)){
+            if(lockedSilentWrite==null&&silentSideEffect&&hopProse.isNotBlank()&&(hop.followMinutes!=null||proseShown)){
                 if(hopLeadActivityId!=null)sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
                 if(deferredSticker!=null){
                     val opening=orderedReply
-                    val merged=deferredStickerLayout(opening?.parts.orEmpty(),hopProse,hopTail.second ?: deferredFollowMinutes ?: opening?.followMinutes)
+                    val merged=deferredStickerLayout(opening?.parts.orEmpty(),hopProse,hop.followMinutes ?: deferredFollowMinutes ?: opening?.followMinutes)
                         ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
                     val body=OrderedChatReply.body(merged.parts)
                     orderedReply=merged
@@ -829,7 +838,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     spokenReply=spokenReply?.let{RequestedVoiceReply(body,it.target)}
                     return result.copy(text=body,toolCalls=emptyList(),displayReasoning=displayReasoning)
                 }
-                return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
+                return result.copy(text=hop.cleanRaw,toolCalls=emptyList(),displayReasoning=displayReasoning)
             }
             val expressionOnly=result.toolCalls.isNotEmpty()&&result.toolCalls.all{it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME}
             if(pureSilentHop){

@@ -1029,7 +1029,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     if(part.isEmpty())old else old.copy(text=old.text+part,phase=ChatReplyPhase.REPLYING)
                 }
             }
-            st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,offer))
+            st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,offer,context.friend.name))
             previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen))
             if(event is TextStreamEvent.Reasoning && event.text.isNotEmpty()){
                 st.partialReasoning=next.reasoning
@@ -1109,7 +1109,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
                     if(old!=null){
                         val next=old.copy(text=old.text+buffered,phase=ChatReplyPhase.REPLYING)
-                        st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,stickerOffer))
+                        st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,stickerOffer,context.friend.name))
                         previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen))
                     }
                 }
@@ -1155,7 +1155,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     private fun jointReserve(recentSize:Int=context.recent.size)=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(recentSize+6)*8 else 0
     private fun withFollowGuide(request:TextChatRequest)=CompanionPrompt.withFollowGuide(request,followEnabled)
     private suspend fun attemptBuild(recent:List<Message>):PromptBuild {
-                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve(recent.size)+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds)
+                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve(recent.size)+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer)
                 val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona,rules.adaptiveContext)else base
                 if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,withFollowGuide(prepared.request))!=null){
                     return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
@@ -1198,7 +1198,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     private suspend fun fitExperiences(refreshAdaptive:Boolean=false){
             if(needsPlan)return
             if(rules.adaptiveContext){if(refreshAdaptive)companionState=replySnapshot();return}
-            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds)
+            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer)
             val empty=replySnapshot(0)
             val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-ConservativeTokens.tokens(empty.prompt)-8 else 0
             companionState=replySnapshot(available.coerceAtLeast(0))
@@ -1276,24 +1276,26 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         return result
     }
     private suspend fun deliverSuccess(result:TextChatResult.Success) {
+                val speaker=context.friend.name
+                val deliveryText=StickerBracketFallback.stripLegacyHistoryStickerLines(result.text,speaker).first
                 var selectedSticker=tools.selectedSticker
                 var ordered=tools.orderedReply?.parts
                 var fromFallback=false
                 var fallbackStripped=0
                 var sameResponseSpoken=emptyList<String>()
                 if(selectedSticker!=null){
-                    val (cleanedSpoken,strippedSpoken)=StickerBracketFallback.stripBubbles(result.text,stickerOffer)
+                    val (cleanedSpoken,strippedSpoken)=StickerBracketFallback.stripBubbles(result.text,stickerOffer,speaker)
                     sameResponseSpoken=cleanedSpoken
                     var strippedOrdered=0
                     if(ordered!=null){
-                        val (cleanedOrdered,count)=StickerBracketFallback.stripOrdered(ordered,stickerOffer)
+                        val (cleanedOrdered,count)=StickerBracketFallback.stripOrdered(ordered,stickerOffer,speaker)
                         ordered=cleanedOrdered
                         strippedOrdered=count
                     }
                     val stripped=strippedSpoken+strippedOrdered
                     if(stripped>0)Diagnostics.event("sticker.bracket_fallback",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"mode" to "strip_extra","stripped" to stripped))
                 }else if(ordered==null && tools.stickerFallbackAllowed && stickerOffer!=null){
-                    val fallback=StickerBracketFallback.parse(result.text,stickerOffer)
+                    val fallback=StickerBracketFallback.parse(result.text,stickerOffer,speaker)
                     val resolved=fallback?.let{withContext(Dispatchers.IO){Stickers.resolve(store,current,it.entry)}}
                     if(fallback!=null && resolved!=null){
                         selectedSticker=resolved
@@ -1301,7 +1303,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         fromFallback=true
                         fallbackStripped=fallback.strippedExtras
                     }
+                }else if(ordered!=null){
+                    val (cleanedOrdered,count)=StickerBracketFallback.stripOrdered(ordered,null,speaker)
+                    ordered=cleanedOrdered
+                    if(count>0)Diagnostics.event("sticker.bracket_fallback",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"mode" to "strip_legacy","stripped" to count))
                 }
+                if(selectedSticker==null && ordered==null && deliveryText.isBlank())
+                    throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
+                if(selectedSticker==null && ordered!=null && ordered.none{it.sticker||it.voice} && ordered.all{it.text.isBlank()})
+                    throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
                 val absorbedBeforeIds=mutableListOf<String>()
                 fun absorbBefore(id:String){if(id.isNotBlank()&&id !in absorbedBeforeIds)absorbedBeforeIds.add(id)}
                 val silentIds=tools.silentWriteActivityIds.toList()
@@ -1320,6 +1330,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
                 var fallbackDropped=false
                 val lockedAnswer=if(st.silentLockedFinal)st.lockedSilent else null
+                val lockedClean=lockedAnswer?.let{StickerBracketFallback.stripLegacyHistoryStickerLines(it.cleanedText,speaker).first}
                 val parts=withContext(Dispatchers.Main.immediate){
                     currentCoroutineContext().ensureActive()
                     st.displaySave?.join()
@@ -1331,7 +1342,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                             selectedSticker?.let{listOf(ReplyPart("",false,sticker=true))}.orEmpty()
                         }
                         if(stickerExtra.any{it.sticker}){
-                            val accepted=st.delivery.finishLockedOrdered(lockedAnswer.cleanedText,lockedAnswer.priorConfirmed,lockedAnswer.confirmed,stickerExtra)
+                            val accepted=st.delivery.finishLockedOrdered(lockedClean.orEmpty(),lockedAnswer.priorConfirmed,lockedAnswer.confirmed,stickerExtra)
                                 ?: throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
                             st.silentLockedFinal=false
                             st.silentRetryGate=false
@@ -1341,7 +1352,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                             }
                             accepted
                         }else{
-                            if(!st.delivery.finishLockedPrefix(lockedAnswer.cleanedText,lockedAnswer.priorConfirmed,lockedAnswer.confirmed))
+                            if(lockedClean.isNullOrBlank()||!st.delivery.finishLockedPrefix(lockedClean,lockedAnswer.priorConfirmed,lockedAnswer.confirmed))
                                 throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
                             st.silentLockedFinal=false
                             st.silentRetryGate=false
@@ -1350,23 +1361,24 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     } else if(planned==null){
                         if(released!=null){
                             // Plain no-tool answer repeating the confirmed prefix: keep shown bubbles once, expose only the unseen tail.
-                            if(!st.delivery.finishLockedPrefix(result.text,released.priorConfirmed,released.confirmed))
-                                st.delivery.update(result.text,final=true)
+                            if(!st.delivery.finishLockedPrefix(deliveryText,released.priorConfirmed,released.confirmed))
+                                st.delivery.update(deliveryText,final=true)
                             st.silentRetryGate=false
-                        }else st.delivery.update(result.text,final=true)
+                        }else st.delivery.update(deliveryText,final=true)
                         null
                     } else {
                         val final=st.delivery.finishOrdered(planned,sameResponseSpoken,fromSameResponse=fromFallback&&released==null)
                         if(final==null && fromFallback){
                             fallbackDropped=true
                             selectedSticker=null
+                            if(deliveryText.isBlank())throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
                             absorbedBeforeIds.clear()
                             silentIds.forEach(::absorbBefore)
-                            if(lead!=null&&lead.text.isNotBlank()&&result.text.isNotBlank())absorbBefore(lead.activityId)
+                            if(lead!=null&&lead.text.isNotBlank()&&deliveryText.isNotBlank())absorbBefore(lead.activityId)
                             if(released!=null){
-                                if(!st.delivery.finishLockedPrefix(result.text,released.priorConfirmed,released.confirmed))
-                                    st.delivery.update(result.text,final=true)
-                            }else st.delivery.update(result.text,final=true)
+                                if(!st.delivery.finishLockedPrefix(deliveryText,released.priorConfirmed,released.confirmed))
+                                    st.delivery.update(deliveryText,final=true)
+                            }else st.delivery.update(deliveryText,final=true)
                             null
                         }else {
                             val accepted=final?:throw CompanionModelFailure(ChatFailure.REPLY_TEXT_INVALID)
@@ -1429,7 +1441,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         val maskedTools=hit.tools.map{activity->
                             if(activity.attempt==current.attempt&&activity.id in absorbed&&activity.before.isNotEmpty())activity.copy(before="") else activity
                         }
-                        previews=previews+(friendId to hit.copy(text=lockedAnswer?.cleanedText?:result.text,phase=ChatReplyPhase.REPLYING,tools=maskedTools,bubbles=st.delivery.pacingSegments,
+                        previews=previews+(friendId to hit.copy(text=lockedClean?:deliveryText,phase=ChatReplyPhase.REPLYING,tools=maskedTools,bubbles=st.delivery.pacingSegments,
                             visible=st.delivery.visible,lastShownAt=st.lastShownAt,sticker=st.sticker,
                             stickerIndex=parts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen))
                     }}

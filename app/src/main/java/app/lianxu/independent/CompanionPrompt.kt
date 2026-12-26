@@ -176,7 +176,7 @@ object CompanionPrompt {
         return if(voiceCount==bodyParts.size)"[历史记录] 上条回复为语音"
             else "[历史记录] 上条回复含 $voiceCount 段语音"
     }
-    fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null,recentVoiceNotes:Map<Long,String> = emptyMap(),orphanAssistantIds:Set<Long> = emptySet(),pendingIds:List<String> = emptyList()):PromptBuild {
+    internal fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null,recentVoiceNotes:Map<Long,String> = emptyMap(),orphanAssistantIds:Set<Long> = emptySet(),pendingIds:List<String> = emptyList(),stickerOffer:StickerCandidates?=null):PromptBuild {
         require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null||inputSticker!=null)
         // Each persisted user input is a summarizable source, including a stopped user-only turn.
         val rounds=recent.count{it.mine&&(it.text.isNotBlank()||it.image!=null||it.sticker!=null)}
@@ -239,33 +239,51 @@ object CompanionPrompt {
         }
         val history=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
         fun buildHistory(items:List<Message>):List<WireMessage> = buildList {
+            val speaker=friend.name.trim()
+            val validUserIndices=items.indices.filter{i->
+                val m=items[i]
+                m.mine&&(m.text.isNotBlank()||m.image!=null||m.sticker!=null)
+            }
+            val stickerWindowStart=if(validUserIndices.size>=6)validUserIndices[validUserIndices.size-6] else 0
             var previous:Message?=null
-            for(m in items){
+            fun emitAnchor(m:Message){
                 val prior=previous
                 if(prior==null||
                     Instant.ofEpochMilli(prior.created).atZone(zone).toLocalDate()!=Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()||
                     m.created-prior.created>=1_800_000L||
                     localSlot(prior.created,zone)!=localSlot(m.created,zone))
                     add(WireMessage("system","[${ProactiveMaterial.currentTime(Instant.ofEpochMilli(m.created),zone)}]",historyNote=true))
+            }
+            for((index,m) in items.withIndex()){
                 if(m.mine){
+                    emitAnchor(m)
                     val quoted=recentQuotes[m.id]?.prefix(persona).orEmpty()
                     val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
                     add(WireMessage("user",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image)))
+                    previous=m
                 }else{
-                    val spoken=m.text.isNotBlank()
-                    if(spoken)add(WireMessage("assistant",m.text,sourceMessageId=m.id.toString()))
-                    val speaker=friend.name.trim()
-                    val stickerNote=m.sticker?.let { sticker ->
-                        val action=if(spoken)"[历史记录] ${speaker}上条回复附发了表情包" else "[历史记录] ${speaker}此时发送了表情包"
-                        "$action（标签：${sticker.label.ifBlank{"未标注"}}）"
-                    }
+                    val cleanedText=if(m.text.isNotEmpty())StickerBracketFallback.stripLegacyHistoryStickerLines(m.text,speaker).first else m.text
+                    val spoken=cleanedText.isNotBlank()
+                    val stickerTag=if(index>=stickerWindowStart&&m.sticker!=null&&stickerOffer!=null){
+                        val norm=StickerCandidates.normalizeLabel(m.sticker.label)
+                        if(norm.isEmpty())null
+                        else {
+                            val winner=stickerOffer.byLabel[StickerCandidates.lookupKey(norm)]
+                            if(winner!=null&&winner.hash==m.sticker.hash&&StickerCandidates.normalizeLabel(winner.label)==norm){
+                                "[${StickerCandidates.displayLabel(winner.label)}]"
+                            }else null
+                        }
+                    }else null
                     val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}?.let{note->
                         if(speaker.isNotEmpty()&&note.startsWith("[历史记录] 上条回复"))"[历史记录] $speaker"+note.removePrefix("[历史记录] ") else note
                     }else null
-                    val combined=listOfNotNull(stickerNote,voiceNote).joinToString("\n").takeIf{it.isNotEmpty()}
-                    if(combined!=null)add(WireMessage("system",combined,historyNote=true))
+                    if(!spoken&&stickerTag==null&&voiceNote==null)continue
+                    emitAnchor(m)
+                    if(spoken)add(WireMessage("assistant",cleanedText,sourceMessageId=m.id.toString()))
+                    if(stickerTag!=null)add(WireMessage("assistant",stickerTag,toolInstructions=listOf(ToolInstruction(0,stickerTag,setOf(SendSticker.NAME)))))
+                    if(voiceNote!=null)add(WireMessage("system",voiceNote,historyNote=true))
+                    previous=m
                 }
-                previous=m
             }
         }
         var currentHistory=history

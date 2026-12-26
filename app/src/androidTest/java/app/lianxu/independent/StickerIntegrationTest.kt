@@ -1128,10 +1128,12 @@ class StickerIntegrationTest {
         withContext(Dispatchers.Main){assertTrue(runner.send(role.id,"下轮确认历史") {})}
         withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
         val nextReq=requireNotNull(secondRequest)
-        val assistantHistory=nextReq.messages.filter { it.role=="assistant" }.joinToString("\n") { it.content }
+        val assistantHistory=nextReq.messages.filter { it.role=="assistant" && it.sourceMessageId.isNotEmpty() }.joinToString("\n") { it.content }
         assertFalse(assistantHistory.contains("[偷瞄]"))
         assertFalse(assistantHistory.contains("[嘿嘿嘿]"))
-        assertTrue(nextReq.messages.any { it.role=="system" && it.content=="[历史记录] 角色上条回复附发了表情包（标签：偷瞄）" })
+        assertTrue(nextReq.messages.none { it.content.contains("[嘿嘿嘿]") })
+        assertTrue(nextReq.messages.any { it.role=="assistant" && it.content=="[偷瞄]" && it.sourceMessageId.isEmpty() })
+        assertTrue(nextReq.messages.none { "上条回复附发了表情包" in it.content || "此时发送了表情包" in it.content })
         assertTrue(nextReq.messages.filter { it.role=="system" && "[历史记录]" in it.content }.none { SendSticker.NAME in it.content })
     }
 
@@ -2326,5 +2328,163 @@ class StickerIntegrationTest {
         val writes=turn.toolActivities.filter{it.tool=="agent_memory_update"}
         assertEquals(listOf("failed","success"),writes.map{it.state})
         assertTrue(writes.all{it.before==""})
+    }
+
+    @Test fun legacyHistoryStickerLinesAreCleanedConvertedOrRejectedEndToEnd():Unit=runBlocking {
+        val peek=item("偷瞄")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+
+        val converted=parallelReply(repo,"旧模板命中目录") {
+            TextChatResult.Success("先说一句\n\n[历史记录] 角色上条回复附发了表情包（标签：偷瞄）\n\n再说一句")
+        }
+        assertStickerReply(converted,peek,"先说一句\n\n再说一句",1)
+
+        val strippedOnly=parallelReply(repo,"旧模板失效保留正文") {
+            TextChatResult.Success("还在呢\n\n[历史记录] 角色此时发送了表情包（标签：不存在）")
+        }
+        assertEquals(TurnState.COMPLETED,strippedOnly.state)
+        val strippedMsg=requireNotNull(store.message(requireNotNull(strippedOnly.assistantMessageId)))
+        assertEquals("还在呢",strippedMsg.text)
+        assertNull(strippedMsg.sticker)
+
+        val rejected=parallelReply(repo,"纯失效旧模板") {
+            TextChatResult.Success("[历史记录] 角色此时发送了表情包（标签：不存在）")
+        }
+        assertEquals(TurnState.FAILED,rejected.state)
+        assertEquals(ChatFailure.REPLY_TEXT_INVALID,rejected.failure)
+
+        val writeInput="我周末喜欢爬山"
+        var step=0
+        val writeTurn=parallelReply(repo,writeInput) { request ->
+            if(++step==1){
+                TextChatResult.Success("记好啦\n\n[历史记录] 角色上条回复附发了表情包（标签：不存在）",listOf(writeCall(writeInput)))
+            }else{
+                TextChatResult.Success("记好啦")
+            }
+        }
+        assertEquals(TurnState.COMPLETED,writeTurn.state)
+        val writeMsg=requireNotNull(store.message(requireNotNull(writeTurn.assistantMessageId)))
+        assertEquals("记好啦",writeMsg.text)
+        assertTrue(writeTurn.toolActivities.none{"上条回复附发了表情包" in it.before})
+    }
+
+    @Test fun legacyParenthesizedLabelRoundTripsAndDeletedLabelStripsAndDoesNotLeakInHistory():Unit=runBlocking {
+        val hug=item("抱抱（安慰）")
+        val repo=ProcessingRepository(store)
+        val legacyLine="[历史记录] 角色上条回复附发了表情包（标签：抱抱（安慰））"
+
+        val converted=parallelReply(repo,"带括号旧模板命中目录") {
+            TextChatResult.Success("抱抱你\n\n$legacyLine\n\n没事的")
+        }
+        assertStickerReply(converted,hug,"抱抱你\n\n没事的",1)
+
+        Stickers.remove(store,setOf(hug.id))
+        val stripped=parallelReply(repo,"删图后带正文保留") {
+            TextChatResult.Success("还在呢\n\n$legacyLine")
+        }
+        assertEquals(TurnState.COMPLETED,stripped.state)
+        val strippedMsg=requireNotNull(store.message(requireNotNull(stripped.assistantMessageId)))
+        assertEquals("还在呢",strippedMsg.text)
+        assertNull(strippedMsg.sticker)
+
+        val rejected=parallelReply(repo,"删图后纯旧模板") {
+            TextChatResult.Success(legacyLine)
+        }
+        assertEquals(TurnState.FAILED,rejected.state)
+        assertEquals(ChatFailure.REPLY_TEXT_INVALID,rejected.failure)
+
+        // Seed a leaked legacy line directly in DB and verify next outgoing request strips it without mutating DB.
+        val seededTurn=ChatLedger(store).begin(role.id,"留存测试","fixture")
+        assertTrue(ChatLedger(store).finish(seededTurn.id,seededTurn.attempt,"好呀\n\n$legacyLine"))
+        val seededId=requireNotNull(ChatLedger(store).all().single{it.id==seededTurn.id}.assistantMessageId)
+        var seenRequest:TextChatRequest?=null
+        val nextTurn=parallelReply(repo,"确认历史不回流") { request ->
+            seenRequest=request
+            TextChatResult.Success("收到")
+        }
+        assertEquals(TurnState.COMPLETED,nextTurn.state)
+        val outgoing=requireNotNull(seenRequest)
+        assertTrue(outgoing.messages.none{"上条回复附发了表情包" in it.content || "抱抱（安慰）" in it.content})
+        assertTrue(outgoing.messages.any{it.role=="assistant" && it.content=="好呀"})
+        assertTrue(requireNotNull(store.message(seededId)).text.contains(legacyLine))
+    }
+
+    @Test fun voiceLegacyTemplatePartIsRejectedOrFilteredWithoutSynthesis():Unit=runBlocking {
+        val repo=ProcessingRepository(store)
+        val oldConnections=AppServices.voiceConnections
+        val synthetic=SyntheticBreezeAccount(app,listOf("v237p7-voice"),listOf(role.id))
+        val account=BreezeVoiceAccount(app)
+        val audio=InstrumentationRegistry.getInstrumentation().context.assets.open("voice/modulated-tone.mp3").use{it.readBytes()}
+        val ttsPayloads=java.util.Collections.synchronizedList(mutableListOf<String>())
+        AppServices.voiceConnections=HttpsConnectionFactory{url:java.net.URL->
+            val data=ByteArrayOutputStream()
+            val speech=url.path.contains("text-to-speech")
+            object:javax.net.ssl.HttpsURLConnection(url){
+                override fun connect(){}
+                override fun disconnect(){}
+                override fun usingProxy()=false
+                override fun getCipherSuite()="fixture"
+                override fun getLocalCertificates():Array<java.security.cert.Certificate>?=null
+                override fun getServerCertificates():Array<java.security.cert.Certificate> = emptyArray()
+                override fun getOutputStream()=data
+                override fun getResponseCode():Int=200
+                override fun getContentType()=if(speech)"audio/mpeg" else "application/json"
+                override fun getInputStream():java.io.InputStream {
+                    if(speech)ttsPayloads.add(String(data.toByteArray(),Charsets.UTF_8))
+                    return when(url.path){
+                        "/v1/models"->"""[{"model_id":"breeze-tts-2"}]""".byteInputStream()
+                        "/v1/voices"->"""{"voices":[{"voice_id":"v","name":"样例"}],"has_more":false}""".byteInputStream()
+                        else->audio.inputStream()
+                    }
+                }
+            }
+        }
+        try{
+            val voice=account.refresh("v237p7-voice").single()
+            account.enable(role.id,true)
+            account.bind(role.id,voice,account.accountId())
+            val legacyLine="[历史记录] 角色此时发送了表情包（标签：抱抱（安慰））"
+
+            // 1. Pure legacy voice segment fails REPLY_TEXT_INVALID with 0 TTS calls.
+            val pureRejected=parallelReply(repo,"纯旧模板语音") { request ->
+                assertTrue(OrderedChatReply.TOOL_NAME in request.tools.map(::toolNameOf))
+                TextChatResult.Success("",listOf(ChatToolCall("v1",OrderedChatReply.TOOL_NAME,
+                    """{"segments":[{"type":"voice","text":"$legacyLine"}]}""")))
+            }
+            delay(300)
+            assertEquals(TurnState.FAILED,pureRejected.state)
+            assertEquals(ChatFailure.REPLY_TEXT_INVALID,pureRejected.failure)
+            assertTrue("expected 0 TTS calls for pure legacy voice, got $ttsPayloads",ttsPayloads.isEmpty())
+
+            // 2. Mixed text + pure legacy voice keeps only text with 0 TTS calls.
+            val mixedText=parallelReply(repo,"文字加旧模板语音") {
+                TextChatResult.Success("",listOf(ChatToolCall("v2",OrderedChatReply.TOOL_NAME,
+                    """{"segments":[{"type":"text","text":"在呢。"},{"type":"voice","text":"$legacyLine"}]}""")))
+            }
+            delay(300)
+            assertEquals(TurnState.COMPLETED,mixedText.state)
+            val mixedTextMsg=requireNotNull(store.message(requireNotNull(mixedText.assistantMessageId)))
+            assertEquals("在呢。",mixedTextMsg.text)
+            assertTrue(ttsPayloads.isEmpty())
+
+            // 3. Mixed normal voice + pure legacy voice synthesizes only the normal voice once.
+            val mixedVoice=parallelReply(repo,"正常语音加旧模板语音") {
+                TextChatResult.Success("",listOf(ChatToolCall("v3",OrderedChatReply.TOOL_NAME,
+                    """{"segments":[{"type":"voice","text":"先说一句。"},{"type":"voice","text":"$legacyLine"}]}""")))
+            }
+            assertEquals(TurnState.COMPLETED,mixedVoice.state)
+            val mixedVoiceMsg=requireNotNull(store.message(requireNotNull(mixedVoice.assistantMessageId)))
+            assertEquals("先说一句。",mixedVoiceMsg.text)
+            withTimeout(5000){while(ttsPayloads.isEmpty())delay(20)}
+            delay(400)
+            assertEquals(1,ttsPayloads.size)
+            assertTrue(ttsPayloads[0].contains("先说一句。"))
+            assertFalse(ttsPayloads[0].contains("此时发送了表情包"))
+            assertFalse(ttsPayloads[0].contains("抱抱（安慰）"))
+        }finally{
+            synthetic.close()
+            AppServices.voiceConnections=oldConnections
+        }
     }
 }
