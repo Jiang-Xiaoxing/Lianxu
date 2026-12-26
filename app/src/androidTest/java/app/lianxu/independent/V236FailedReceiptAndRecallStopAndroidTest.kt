@@ -195,6 +195,7 @@ class V236FailedReceiptAndRecallStopAndroidTest {
             ui.onNodeWithTag("turn-receipt-${mergedTurn.id}").assertIsDisplayed()
             assertTrue(ui.onAllNodesWithText("想起了 9 段回忆", substring = true).fetchSemanticsNodes().isNotEmpty())
             assertTrue(ui.onAllNodesWithText("结果未确认", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(ui.onAllNodesWithText("思考内容", substring = true).fetchSemanticsNodes().isEmpty())
             shot("failed-merged-light")
 
             ui.onNodeWithTag("turn-receipt-${mergedTurn.id}").performClick()

@@ -291,18 +291,22 @@ class StickerWallUiTest {
         val controls=hasAnyAncestor(hasTestTag("turn-state-${turn.id}"))
         val retry=ui.onNode(hasTestTag("retry-turn-${turn.id}") and controls).assertIsDisplayed()
         val label=ui.onNode(hasTestTag("retry-sticker-label-${turn.id}") and controls).assertIsDisplayed()
-        val reason=ui.onNodeWithTag("turn-failure-${turn.id}").assertTextEquals("没发出去，点这里看原因")
+        val bubble=ui.onNodeWithTag("turn-failure-bubble-${turn.id}").assertIsDisplayed()
+        val detail=ui.onNodeWithTag("turn-failure-${turn.id}").assertIsDisplayed().assertTextEquals("查看详情")
         val sticker=ui.onNodeWithTag("sticker-message-${turn.userMessageId}",true).assertIsDisplayed()
         val composer=ui.onNodeWithTag("chat-input-bar")
         val retryBounds=retry.fetchSemanticsNode().boundsInWindow
         val labelBounds=label.fetchSemanticsNode().boundsInWindow
-        assertTrue(sticker.fetchSemanticsNode().boundsInWindow.bottom<=reason.fetchSemanticsNode().boundsInWindow.top)
-        assertTrue(reason.fetchSemanticsNode().boundsInWindow.bottom<=retryBounds.top)
+        val detailBounds=detail.fetchSemanticsNode().boundsInWindow
+        assertTrue(sticker.fetchSemanticsNode().boundsInWindow.bottom<=bubble.fetchSemanticsNode().boundsInWindow.top)
+        assertTrue(bubble.fetchSemanticsNode().boundsInWindow.bottom<=retryBounds.top)
         assertEquals(retryBounds.top,labelBounds.top,1f)
         assertTrue(retryBounds.right<labelBounds.left)
         assertTrue(labelBounds.bottom<composer.fetchSemanticsNode().boundsInWindow.top)
+        assertTrue(detailBounds.bottom<composer.fetchSemanticsNode().boundsInWindow.top)
         retry.assertHeightIsAtLeast(48.dp)
         label.assertHeightIsAtLeast(48.dp)
+        detail.assertHeightIsAtLeast(48.dp)
         ui.onAllNodesWithText("改用标签发送").assertCountEquals(1)
         if(mode!=null){
             ui.waitForIdle()

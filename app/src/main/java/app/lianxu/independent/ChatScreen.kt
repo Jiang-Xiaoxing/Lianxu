@@ -1848,10 +1848,14 @@ private fun FailedTurnThinkingBlock(
     onOpenTurnReceipt: (String) -> Unit,
     modifier: Modifier,
 ) {
+    val hideThinking = turn.state in setOf(TurnState.FAILED, TurnState.INTERRUPTED)
     val turnReceipt = rememberReplyReceipt(inline, null, emptyList())
     val residual = remember(inline) { inline.filterNot { it.belowReply() } }
+    if (hideThinking && turnReceipt.isEmpty && residual.isEmpty()) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChatReasoningPanel("${turn.id}-${turn.attempt}", turn.partialReasoning, false)
+        if (!hideThinking) {
+            ChatReasoningPanel("${turn.id}-${turn.attempt}", turn.partialReasoning, false)
+        }
         if (!turnReceipt.isEmpty) {
             ReceiptChip(
                 receipt = turnReceipt,
