@@ -34,8 +34,9 @@ class StickerIntegrationTest {
     private fun client(answer:(TextChatRequest)->String)=object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success(answer(request))
     }
-    private fun stickerCall(id:String="sticker",choice:String="S1",text:String?="我在。",followMinutes:Int?=null,stickerOnly:Boolean=false):ChatToolCall {
-        val sticker="""{"type":"sticker","id":"$choice"}"""
+    private fun stickerCall(id:String="sticker",choice:String?=null,text:String?="我在。",followMinutes:Int?=null,stickerOnly:Boolean=false):ChatToolCall {
+        val label=choice?:Stickers.list(store.readableDatabase).first().label
+        val sticker="""{"type":"sticker","label":${JSONObject.quote(label)}}"""
         val segments=if(text==null)sticker else """{"type":"text","text":${JSONObject.quote(text)}},$sticker"""
         val extra=(followMinutes?.let { ""","followup_minutes":$it""" }.orEmpty())+
             (if(stickerOnly) ""","sticker_only":true""" else "")
@@ -111,14 +112,14 @@ class StickerIntegrationTest {
         val entry=item("合成标签")
         val labels=listOf("日/夜","<标签>\\/", " \"贴\"\n再贴\u2028后\u0085面 ")
         val offer=requireNotNull(StickerCandidates.select(labels.map{entry.copy(label=it)}))
-        assertEquals("""{"S1":"日\/夜","S2":"<标签>\\\/","S3":"\"贴\"\n再贴\u2028后\u0085面"}""",
+        assertEquals("""["日\/夜","<标签>\\\/","\"贴\" 再贴 后 面"]""",
             SendSticker.candidateGuide(offer).substringAfter("以下标签仅作图片说明："))
     }
     @Test fun roleOfferAndFinalToolPublishOrderedHistoryAndPortableBackups():Unit=runBlocking {
         val e=item("拥抱",true)
         val repo=ProcessingRepository(store)
         val ledger=ChatLedger(store)
-        val art="""{"type":"sticker","id":"S1"}"""
+        val art="""{"type":"sticker","label":"拥抱"}"""
         val word="""{"type":"text","text":"我在。"}"""
         var segments=art
         var offered=false
@@ -197,8 +198,8 @@ class StickerIntegrationTest {
                     assertTrue(request.tools.any { toolNameOf(it)==SendSticker.NAME })
                     if(mode=="unsupported")return TextChatResult.Failure(ChatFailure.UNSUPPORTED_TOOLS)
                     if(mode=="removed")Stickers.remove(store,setOf(entry.id))
-                    val id=if(mode=="unknown") "S9" else "S1"
-                    return TextChatResult.Success("",listOf(ChatToolCall("st",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"$id"}]}""")))
+                    val id=if(mode=="unknown") "不存在" else "拥抱"
+                    return TextChatResult.Success("",listOf(ChatToolCall("st",SendSticker.NAME,"""{"segments":[{"type":"sticker","label":"$id"}]}""")))
                 }
             }
             val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",context.input)),outputLimit=128),transport)
@@ -295,12 +296,12 @@ class StickerIntegrationTest {
 
     @Test fun streamingKeepSpokenWithMemoryWriteAndStickerClearsDuplicatedProse():Unit=runBlocking {
         val paragraphs=listOf("我记下来了","再补一个表情")
-        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,write=true,choice="S2")
+        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,write=true,choice="拥抱")
     }
 
     @Test fun streamingKeepSpokenWithAppointmentAndStickerClearsDuplicatedProse():Unit=runBlocking {
         val paragraphs=listOf("好呀","到点提醒你")
-        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,choice="S1",
+        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,choice="挥手",
             appointment=true,input="半小时后提醒我泡茶")
     }
 
@@ -313,7 +314,7 @@ class StickerIntegrationTest {
     @Test fun shownProseDiscardsARewrittenSecondToolMessage():Unit=runBlocking {
         val paragraphs=listOf("已经开始显示","这一句还没闭合")
         assertStickerWithProse(paragraphs.joinToString("\n\n"),"换一个说法\n\n不另发这句",shown=1,
-            expected=paragraphs,choice="S1")
+            expected=paragraphs,choice="挥手")
     }
 
     @Test fun proseAndStickerOnlyKeepPartialAndFullyShownStreamingText():Unit=runBlocking {
@@ -330,7 +331,7 @@ class StickerIntegrationTest {
 
     @Test fun aParallelWriteAndNaturalStickerCommitWithoutAnExtraRequest():Unit=runBlocking {
         val paragraphs=listOf("我会记下","再给你一个表情")
-        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,write=true,choice="S1")
+        assertStickerWithProse(paragraphs.joinToString("\n\n"),null,shown=1,expected=paragraphs,write=true,choice="挥手")
     }
 
     @Test fun structuredStickerSchedulesFinalTextTailAndHonorsExplicitZero():Unit=runBlocking {
@@ -392,7 +393,7 @@ class StickerIntegrationTest {
     }
 
     private suspend fun assertStickerWithProse(body:String,toolText:String?,shown:Int?,expected:List<String>,
-                                               write:Boolean=false,choice:String="S3",appointment:Boolean=false,
+                                               write:Boolean=false,choice:String="点头",appointment:Boolean=false,
                                                input:String="挥手、拥抱、点头。我喜欢吃意大利面") {
         if(Stickers.list(store.readableDatabase).isEmpty())listOf("挥手","拥抱","点头").forEach { item(it) }
         val repo=ProcessingRepository(store)
@@ -572,8 +573,8 @@ class StickerIntegrationTest {
         val write=writeCall(input)
         val batches=listOf(
             listOf(stickerCall("first"),write.copy(id="write-1"),stickerCall("duplicate")),
-            listOf(write.copy(id="write-2"),stickerCall("invalid-1","S9")),
-            listOf(stickerCall("invalid-2","S9"),write.copy(id="write-3"))
+            listOf(write.copy(id="write-2"),stickerCall("invalid-1","不存在")),
+            listOf(stickerCall("invalid-2","不存在"),write.copy(id="write-3"))
         )
         var requests=0
         val turn=parallelReply(repo,input){request->
@@ -1199,7 +1200,7 @@ class StickerIntegrationTest {
         item("抱抱")
         val invalidStickerTurn=parallelReply(repo,"无效工具调用后不二次兜底") { request ->
             if(request.tools.any { toolNameOf(it)==SendSticker.NAME })
-                TextChatResult.Success("先用文字回你\n\n[抱抱]",listOf(stickerCall(choice="S9",text=null)))
+                TextChatResult.Success("先用文字回你\n\n[抱抱]",listOf(stickerCall(choice="不存在",text=null)))
             else TextChatResult.Success("回退文字\n\n[抱抱]")
         }
         assertEquals(TurnState.COMPLETED,invalidStickerTurn.state)
@@ -1230,7 +1231,7 @@ class StickerIntegrationTest {
         val turn=parallelReply(repo,input) { request ->
             if(++requests==1){
                 assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
-                TextChatResult.Success("",listOf(writeCall(input),stickerCall(id="bad",choice="S9",text=null)))
+                TextChatResult.Success("",listOf(writeCall(input),stickerCall(id="bad",choice="不存在",text=null)))
             }else{
                 assertEquals(2,requests)
                 assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
@@ -1272,7 +1273,7 @@ class StickerIntegrationTest {
         val transport=object:TextChatClient {
             override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
                 requests++
-                return if(requests==1)TextChatResult.Success("",listOf(stickerCall(choice="S99",text=null),lookup))
+                return if(requests==1)TextChatResult.Success("",listOf(stickerCall(choice="不存在",text=null),lookup))
                 else TextChatResult.Success(answer)
             }
         }
@@ -1327,8 +1328,8 @@ class StickerIntegrationTest {
         val request=TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",question)),outputLimit=128)
         val lookup=ChatToolCall("find",ResearchRuntime.TOOL,"""{"question":"几点关门","source":"search"}""")
         val opening=ChatToolCall("wave",SendSticker.NAME,
-            """{"segments":[{"type":"sticker","id":"S1"},{"type":"voice","text":"我来看看。"}]}""")
-        val separateSticker=ChatToolCall("pic",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}]}""")
+            """{"segments":[{"type":"sticker","label":"出发"},{"type":"voice","text":"我来看看。"}]}""")
+        val separateSticker=ChatToolCall("pic",SendSticker.NAME,"""{"segments":[{"type":"sticker","label":"出发"}]}""")
         val separateVoice=ChatToolCall("voice",OrderedChatReply.TOOL_NAME,
             """{"segments":[{"type":"voice","text":"我来看看。"}]}""")
         for(split in listOf(false,true)){

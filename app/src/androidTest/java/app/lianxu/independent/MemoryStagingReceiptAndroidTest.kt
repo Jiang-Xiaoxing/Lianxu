@@ -238,7 +238,7 @@ class MemoryStagingReceiptAndroidTest {
                     ChatToolCall("add","agent_memory_update",JSONObject().put("op","add").put("content",fact)
                         .put("quote",fact).put("evidence",JSONArray().put("S1"))
                         .put("category","PREFERENCE_BOUNDARY").put("about","USER").toString()),
-                    ChatToolCall("sticker",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}]}""")))
+                    ChatToolCall("sticker",SendSticker.NAME,"""{"segments":[{"type":"sticker","label":"点头"}]}""")))
             }else{
                 note=result(request,"agent_memory_update").optString("note")
                 TextChatResult.Success("记着呢。")

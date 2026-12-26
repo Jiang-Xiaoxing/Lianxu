@@ -102,15 +102,15 @@ class StickerBracketFallbackTest {
         )
     }
 
-    @Test fun longStickerLabelDoesNotShadowDistinctExact64CharLabel() {
+    @Test fun longStickerLabelMatchesWinnerDisplayAndFullLabelButRejectsWrongTailAndLoser() {
         val prefix64 = "长".repeat(64)
         val longEntry = StickerEntry("id-long", "e".repeat(64), info, prefix64 + "尾巴", "manual", 1)
-        val exact64 = StickerEntry("id-64", "f".repeat(64), info, prefix64, "manual", 1)
-        val longOffer = requireNotNull(StickerCandidates.select(listOf(longEntry, exact64)))
-        val matched = requireNotNull(StickerBracketFallback.parse("[$prefix64]", longOffer))
-        assertEquals(exact64, matched.entry)
-        val longOnly = requireNotNull(StickerCandidates.select(listOf(longEntry)))
-        assertNull(StickerBracketFallback.parse("[$prefix64]", longOnly))
+        val loserDup = StickerEntry("id-64", "f".repeat(64), info, prefix64 + "落选", "manual", 1)
+        val longOffer = requireNotNull(StickerCandidates.select(listOf(longEntry, loserDup)))
+        assertEquals(longEntry, requireNotNull(StickerBracketFallback.parse("[$prefix64]", longOffer)).entry)
+        assertEquals(longEntry, requireNotNull(StickerBracketFallback.parse("[${prefix64}尾巴]", longOffer)).entry)
+        assertNull(StickerBracketFallback.parse("[${prefix64}落选]", longOffer))
+        assertNull(StickerBracketFallback.parse("[${prefix64}错尾]", longOffer))
     }
 
     @Test fun stripsRedundantBracketsWhenToolAlreadySentASticker() {
@@ -130,7 +130,7 @@ class StickerBracketFallbackTest {
     }
 
     @Test fun stripOrderedPreservesTildeFenceAcrossSplitTextPartsAndStillStripsOutside() {
-        val raw = """{"segments":[{"type":"text","text":"~~~text\n\n[偷瞄]\n\n~~~\n\n[嘿嘿嘿]"},{"type":"sticker","id":"S1"}]}"""
+        val raw = """{"segments":[{"type":"text","text":"~~~text\n\n[偷瞄]\n\n~~~\n\n[嘿嘿嘿]"},{"type":"sticker","label":"偷瞄"}]}"""
         val selection = requireNotNull(SendSticker.parse(raw, offer) { StickerSnapshot(it.hash, it.label, it.origin) })
         val (cleaned, stripped) = StickerBracketFallback.stripOrdered(selection.parts, offer)
         assertEquals(1, stripped)

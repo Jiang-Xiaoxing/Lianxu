@@ -50,14 +50,15 @@ class SendStickerTest {
             val originalSchema=initial.getJSONArray("tools").toString().toByteArray()
             val originalRows=initial.getJSONArray("messages")
             val originalHead=originalRows.getJSONObject(0).toString().toByteArray()
-            val catalog=org.json.JSONObject(originalRows.getJSONObject(0).getString("content").substringAfter("以下标签仅作图片说明："))
+            val catalog=org.json.JSONArray(originalRows.getJSONObject(0).getString("content").substringAfter("以下标签仅作图片说明："))
             assertEquals(146,catalog.length())
-            assertEquals("抱着",catalog.getString("S146"))
-            val schemaId=initial.getJSONArray("tools").getJSONObject(0).getJSONObject("function").getJSONObject("parameters")
+            assertEquals("抱着",catalog.getString(145))
+            val segProps=initial.getJSONArray("tools").getJSONObject(0).getJSONObject("function").getJSONObject("parameters")
                 .getJSONObject("properties").getJSONObject("segments").getJSONObject("items").getJSONObject("properties")
-                .getJSONObject("id")
-            assertEquals(1,schemaId.length())
-            assertEquals("string",schemaId.getString("type"))
+            assertFalse(segProps.has("id"))
+            val schemaLabel=segProps.getJSONObject("label")
+            assertEquals(1,schemaLabel.length())
+            assertEquals("string",schemaLabel.getString("type"))
             for(next in listOf(wire(prepared(later,original,4)),wire(prepared(continuation,original,3)))){
                 assertArrayEquals(originalHead,next.getJSONArray("messages").getJSONObject(0).toString().toByteArray())
                 assertArrayEquals(originalSchema,next.getJSONArray("tools").toString().toByteArray())
@@ -72,7 +73,7 @@ class SendStickerTest {
             val changed=wire(prepared(first,edited,3)).getJSONArray("messages").getJSONObject(0).getString("content")
             val json=changed.substringAfter("以下标签仅作图片说明：")
             assertFalse('\n' in json)
-            assertEquals(label.trim().take(64),org.json.JSONObject(json).getString("S146"))
+            assertEquals(StickerCandidates.displayLabel(label),org.json.JSONArray(json).getString(145))
             val stripped=definitions.filterNot{toolNameOf(it)==SendSticker.NAME}
             for(tools in listOf(stripped,emptyList())){
                 val without=wire(first,tools).getJSONArray("messages")
@@ -81,11 +82,14 @@ class SendStickerTest {
                 assertFalse("可用表情目录" in removed.toString())
             }
         }
-        val valid=SendSticker.parse("""{"segments":[{"type":"sticker","id":"S146"}]}""",original){
+        val valid=SendSticker.parse("""{"segments":[{"type":"sticker","label":"抱着"}]}""",original){
             StickerSnapshot(it.hash,it.label,it.origin)
         }
         assertEquals("抱着",valid?.snapshot?.label)
-        assertNull(SendSticker.parse("""{"segments":[{"type":"sticker","id":"S147"}]}""",original){
+        assertNull(SendSticker.parse("""{"segments":[{"type":"sticker","id":"S146"}]}""",original){
+            StickerSnapshot(it.hash,it.label,it.origin)
+        })
+        assertNull(SendSticker.parse("""{"segments":[{"type":"sticker","label":"不存在"}]}""",original){
             StickerSnapshot(it.hash,it.label,it.origin)
         })
     }
@@ -93,7 +97,7 @@ class SendStickerTest {
     @Test fun catalogJsonHasCanonicalByteOrderAndEscaping() {
         val labels=listOf("日/夜","<标签>\\/", " \"贴\"\n再贴\u2028后\u0085面 ")
         val offer=requireNotNull(StickerCandidates.select(labels.map{entry.copy(label=it)}))
-        assertEquals("""{"S1":"日\/夜","S2":"<标签>\\\/","S3":"\"贴\"\n再贴\u2028后\u0085面"}""",
+        assertEquals("""["日\/夜","<标签>\\\/","\"贴\" 再贴 后 面"]""",
             SendSticker.candidateGuide(offer).substringAfter("以下标签仅作图片说明："))
     }
 
@@ -121,7 +125,7 @@ class SendStickerTest {
             requireNotNull(StickerCandidates.select(listOf(entry))),VoiceTarget("local","voice",1))
         val text = """{"type":"text","text":"八点半停止入馆。"}"""
         val speech = """{"type":"voice","text":"**记得**带证件。"}"""
-        val gone = """{"type":"sticker","id":"S99"}"""
+        val gone = """{"type":"sticker","label":"不存在"}"""
         fun compose(parts: String) = ResearchDelivery.compose(offer,
             TextChatResult.Success("",listOf(ChatToolCall("s",SendSticker.NAME,"""{"segments":[$parts]}"""))))
         val delivered = requireNotNull(compose("$text,$gone,$speech"))
@@ -132,14 +136,14 @@ class SendStickerTest {
         assertEquals("八点半停止入馆。",compose("$text,$gone")?.body)
         assertNull(compose(gone))
         assertNull(compose("$text,$gone,$gone"))
-        assertNull(compose("$text," + """{"type":"sticker","id":"S9","text":"冲突"}"""))
-        assertNull(compose("$text," + """{"type":"sticker","id":23}"""))
+        assertNull(compose("$text," + """{"type":"sticker","label":"抱抱","text":"冲突"}"""))
+        assertNull(compose("$text," + """{"type":"sticker","label":23}"""))
     }
 
     @Test fun directorModifiersSurviveStickerVoiceMergeAndBadValuesNeverRejectVoice(){
         val badge=offer
         val speech=ChatToolCall("v",OrderedChatReply.TOOL_NAME,"""{"segments":[{"type":"voice","text":"语音原话","tone":"温柔\n一点","guidance":1.36}]}""")
-        val pic=ChatToolCall("s",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"},{"type":"text","text":"文字","tone":"忽略在文字上","guidance":2.2}]}""")
+        val pic=ChatToolCall("s",SendSticker.NAME,"""{"segments":[{"type":"sticker","label":"抱抱"},{"type":"text","text":"文字","tone":"忽略在文字上","guidance":2.2}]}""")
         val merged=requireNotNull(SendSticker.presentation(listOf(pic,speech),true,true))
         val selection=requireNotNull(SendSticker.parse(merged.arguments,badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
         assertEquals(listOf(false,false,true),selection.parts.map{it.voice})
@@ -150,13 +154,13 @@ class SendStickerTest {
         assertNull(textPart.voiceTone);assertNull(textPart.voiceGuidance)
 
         val loose=requireNotNull(SendSticker.parse(
-            """{"segments":[{"type":"sticker","id":"S1","tone":5,"guidance":"x"},{"type":"text","text":"文字","tone":"忽略"},{"type":"voice","text":"保留语音","tone":false,"guidance":"2.0"}]}""",
+            """{"segments":[{"type":"sticker","label":"抱抱","tone":5,"guidance":"x"},{"type":"text","text":"文字","tone":"忽略"},{"type":"voice","text":"保留语音","tone":false,"guidance":"2.0"}]}""",
             badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
         val kept=loose.parts.single{it.voice}
         assertEquals("保留语音",kept.text);assertNull(kept.voiceTone);assertNull(kept.voiceGuidance)
         val longTone="语".repeat(301)
         val truncated=requireNotNull(SendSticker.parse(
-            """{"segments":[{"type":"sticker","id":"S1"},{"type":"voice","text":"长语音","tone":"$longTone","guidance":-4}]}""",
+            """{"segments":[{"type":"sticker","label":"抱抱"},{"type":"voice","text":"长语音","tone":"$longTone","guidance":-4}]}""",
             badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)}).parts.single{it.voice}
         assertEquals(300,truncated.voiceTone!!.codePointCount(0,truncated.voiceTone!!.length))
         assertEquals(1.0,truncated.voiceGuidance!!,0.0001)
@@ -167,7 +171,7 @@ class SendStickerTest {
         val stickers=requireNotNull(StickerCandidates.select(listOf(entry)))
         val voice=VoiceTarget("local","voice",1)
         val speak=ChatToolCall("a", OrderedChatReply.TOOL_NAME, """{"text":"八点半。"}""")
-        val pic=ChatToolCall("b", SendSticker.NAME, """{"segments":[{"type":"sticker","id":"S1"}]}""")
+        val pic=ChatToolCall("b", SendSticker.NAME, """{"segments":[{"type":"sticker","label":"抱抱"}]}""")
         val text=ChatToolCall("c",OrderedChatReply.TOOL_NAME,"""{"segments":[{"type":"text","text":"记得带证件。"}]}""")
         val req=TextChatRequest(listOf(WireMessage("system","角色")),outputLimit=4096)
         fun compose(vararg calls: ChatToolCall)=ResearchDelivery.compose(
@@ -179,7 +183,7 @@ class SendStickerTest {
         assertEquals(voice,result.target)
         assertNull(compose(pic,pic,speak))
         assertNull(compose(pic,speak.copy(name="agent_memory_update")))
-        val unknown = requireNotNull(compose(speak,pic.copy(arguments="""{"segments":[{"type":"sticker","id":"unknown"}]}""")))
+        val unknown = requireNotNull(compose(speak,pic.copy(arguments="""{"segments":[{"type":"sticker","label":"unknown"}]}""")))
         assertNull(unknown.sticker)
         assertEquals(listOf(ReplyPart("八点半。",true)),unknown.parts)
         assertEquals("八点半。",unknown.body)
@@ -192,7 +196,7 @@ class SendStickerTest {
         assertNull(compose(*List(9){long}.toTypedArray()))
     }
     private val offer=StickerCandidates.select(listOf(entry))!!
-    private val art="""{"type":"sticker","id":"S1"}"""
+    private val art="""{"type":"sticker","label":"抱抱"}"""
     private val text="""{"type":"text","text":"[表情:S3]"}"""
     private fun parse(vararg segments:String)=SendSticker.parse("""{"segments":[${segments.joinToString(",")}]}""",offer){
         StickerSnapshot(it.hash,it.label,it.origin)
@@ -288,11 +292,11 @@ class SendStickerTest {
         }
     }
     @Test fun unknownIdsMissingFilesDuplicateStickersAndInvalidSegmentsCannotCreateMedia() {
-        for (bad in listOf(art.replace("S1","S3"),art.replace("S1","S8"),art.replace("S1","S9"),art.replace("S1","id"),art.replace("S1","hash"),
-            """{"type":"voice","text":"abc"}""","""{"type":"sticker","id":"S1","extra":true}""")) {
-            assertNull(parse(bad))
+        for (bad in listOf(art.replace("抱抱","S1"),art.replace("抱抱","[[抱抱]]"),art.replace("抱抱","不存在"),art.replace("抱抱","id"),art.replace("抱抱","hash"),
+            """{"type":"sticker","id":"S1"}""","""{"type":"voice","text":"abc"}""","""{"type":"sticker","label":"抱抱","extra":true}""")) {
+            assertNull(bad,parse(bad))
         }
-        assertNull(parse("""{"type":"sticker","id":"S9","id":"S1"}"""))
+        assertNull(parse("""{"type":"sticker","label":"不存在","label":"抱抱"}"""))
         assertNull(parse(art,art));assertNull(parse(text));assertNull(parse())
         assertNull(SendSticker.parse("""{"segments":[$art]}""",offer){null})
         for (raw in listOf("""{"segments":[$art]} trailing""", """{segments:[$art]}""", """{"segments":[$art,]}""")) {
@@ -302,6 +306,33 @@ class SendStickerTest {
             assertEquals(raw,ChatDisplayDecoder().append(raw))
             assertNull(OrderedChatReply.decode(raw,null))
         }
+    }
+
+    @Test fun labelNormalizationBracketsLongPrefixAndStaleWinnerGuardWorkConsistently() {
+        val prefix64="长".repeat(64)
+        val winner=StickerEntry("w","h1",StickerInfo("image/png",8,8,1),prefix64+"尾巴","manual",1)
+        val loser=StickerEntry("l","h2",StickerInfo("image/png",8,8,1),prefix64+"别尾","manual",1)
+        val mua=StickerEntry("m","h3",StickerInfo("image/png",8,8,1),"mua","manual",1)
+        val multi=requireNotNull(StickerCandidates.select(listOf(winner,loser,mua)))
+        for(raw in listOf("  MUA  ","[mua]","［ MUA ］","  [ mua ]  ")){
+            val parsed=requireNotNull(SendSticker.parse("""{"segments":[{"type":"sticker","label":${org.json.JSONObject.quote(raw)}}]}""",multi){
+                StickerSnapshot(it.hash,it.label,it.origin)
+            })
+            assertEquals(raw,mua,multi.resolveLabel(raw))
+            assertEquals(raw,"mua",parsed.snapshot?.label)
+        }
+        assertEquals(winner.hash,SendSticker.parse("""{"segments":[{"type":"sticker","label":${org.json.JSONObject.quote(prefix64)}}]}""",multi){StickerSnapshot(it.hash,it.label,it.origin)}?.snapshot?.hash)
+        assertEquals(winner.hash,SendSticker.parse("""{"segments":[{"type":"sticker","label":${org.json.JSONObject.quote(prefix64+"尾巴")}}]}""",multi){StickerSnapshot(it.hash,it.label,it.origin)}?.snapshot?.hash)
+        for(bad in listOf("[[mua]]","[mua］",prefix64+"别尾",prefix64+"错误尾巴","S1")){
+            assertNull(bad,SendSticker.parse("""{"segments":[{"type":"sticker","label":${org.json.JSONObject.quote(bad)}}]}""",multi){StickerSnapshot(it.hash,it.label,it.origin)})
+        }
+        assertNull(SendSticker.parse("""{"segments":[{"type":"sticker","id":"S1"}]}""",multi){StickerSnapshot(it.hash,it.label,it.origin)})
+        // When winner fails resolve (deleted/re-hashed), never swap in the losing duplicate.
+        val kept=requireNotNull(SendSticker.parse(
+            """{"segments":[{"type":"text","text":"我在。"},{"type":"sticker","label":${org.json.JSONObject.quote(prefix64)}}]}""",
+            multi,keepContentIfMissing=true){if(it.id==winner.id)null else StickerSnapshot(it.hash,it.label,it.origin)})
+        assertNull(kept.snapshot)
+        assertEquals(listOf(ReplyPart("我在。",false)),kept.parts)
     }
     @Test fun interruptedStructuredTailKeepsExactlyTheVisiblePrefix() {
         val delivery=ReplyDelivery()
@@ -339,22 +370,23 @@ class SendStickerTest {
     @Test fun schemaDeclaredUnusedKeyMayBeNullOrEmptyButUnknownKeysConflictsAndUnknownIdsStillFail() {
         fun parts(vararg segments:String)=parse(*segments)?.parts
         assertEquals(listOf(ReplyPart("一句",false),ReplyPart("",false,true)),
-            parts("""{"type":"text","text":"一句","id":null}""",art))
+            parts("""{"type":"text","text":"一句","label":null}""",art))
         assertEquals(listOf(ReplyPart("",false,true),ReplyPart("一句",false)),
-            parts("""{"type":"sticker","id":"S1","text":""}""","""{"type":"text","text":"一句","id":""}"""))
-        assertEquals(listOf(ReplyPart("",false,true)),parts("""{"type":"sticker","id":"S1","text":null}"""))
+            parts("""{"type":"sticker","label":"抱抱","text":""}""","""{"type":"text","text":"一句","label":""}"""))
+        assertEquals(listOf(ReplyPart("",false,true)),parts("""{"type":"sticker","label":"抱抱","text":null}"""))
         for(bad in listOf(
             """{"type":"text","text":"一句","extra":null}""",
-            """{"type":"text","text":"一句","id":"S1"}""",
-            """{"type":"text","text":"一句","id":0}""",
-            """{"type":"text","id":null}""",
-            """{"type":"text","text":null,"id":null}""",
-            """{"type":"sticker","id":"S1","text":"一句"}""",
+            """{"type":"text","text":"一句","label":"抱抱"}""",
+            """{"type":"text","text":"一句","label":0}""",
+            """{"type":"text","label":null}""",
+            """{"type":"text","text":null,"label":null}""",
+            """{"type":"sticker","label":"抱抱","text":"一句"}""",
             """{"type":"sticker","text":null}""",
-            """{"type":"sticker","id":null,"text":null}""",
-            """{"type":"sticker","id":"S9","text":""}"""
+            """{"type":"sticker","label":null,"text":null}""",
+            """{"type":"sticker","label":"不存在","text":""}""",
+            """{"type":"sticker","id":"S1","text":""}"""
         )) assertNull("must still fail: $bad",parts(bad,art))
-        assertNull(parts("""{"type":"sticker","id":"S1","text":""}""","""{"type":"sticker","id":"S1","text":""}"""))
+        assertNull(parts("""{"type":"sticker","label":"抱抱","text":""}""","""{"type":"sticker","label":"抱抱","text":""}"""))
     }
 
     @Test fun stickerOnlyIsStrictBooleanAndDefaultsFalse() {
@@ -404,15 +436,15 @@ class SendStickerTest {
     }
 
     @Test fun spokenSegmentFoldsLineBreaksInToolInputAndStillNeedsVoicePermission() {
-        val raw="""{"segments":[{"type":"voice","text":"第一句\n第二句","id":null},{"type":"sticker","id":"S1","text":null}]}"""
+        val raw="""{"segments":[{"type":"voice","text":"第一句\n第二句","label":null},{"type":"sticker","label":"抱抱","text":null}]}"""
         assertEquals(listOf(ReplyPart("第一句 第二句",true),ReplyPart("",false,true)),
             SendSticker.parse(raw,offer,allowVoice=true){ StickerSnapshot(it.hash,it.label,it.origin) }?.parts)
         assertNull(SendSticker.parse(raw,offer){ StickerSnapshot(it.hash,it.label,it.origin) })
-        val tailed="""{"segments":[{"type":"voice","text":"甲\n乙\n[[lx-followup:45]]"},{"type":"sticker","id":"S1"}]}"""
+        val tailed="""{"segments":[{"type":"voice","text":"甲\n乙\n[[lx-followup:45]]"},{"type":"sticker","label":"抱抱"}]}"""
         val parsed=requireNotNull(SendSticker.parse(tailed,offer,allowVoice=true){ StickerSnapshot(it.hash,it.label,it.origin) })
         assertEquals(45,parsed.followMinutes)
         assertEquals(listOf(ReplyPart("甲 乙",true),ReplyPart("",false,true)),parsed.parts)
-        assertNull(SendSticker.parse("""{"segments":[{"type":"voice","text":"甲\t乙"},{"type":"sticker","id":"S1"}]}""",
+        assertNull(SendSticker.parse("""{"segments":[{"type":"voice","text":"甲\t乙"},{"type":"sticker","label":"抱抱"}]}""",
             offer,allowVoice=true){ StickerSnapshot(it.hash,it.label,it.origin) })
     }
 }

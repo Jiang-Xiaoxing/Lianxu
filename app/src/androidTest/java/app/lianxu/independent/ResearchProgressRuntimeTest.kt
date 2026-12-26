@@ -134,7 +134,7 @@ class ResearchProgressRuntimeTest {
                         assertTrue(request.tools.any { toolNameOf(it) == SendSticker.NAME })
                         assertTrue("找到啦" in input)
                         return TextChatResult.Success("", listOf(ChatToolCall("result", SendSticker.NAME,
-                            """{"segments":[{"type":"sticker","id":"S1"},{"type":"text","text":"周五到九点。"}]}""")))
+                            """{"segments":[{"type":"sticker","label":"找到啦"},{"type":"text","text":"周五到九点。"}]}""")))
                     }
                     return TextChatResult.Success(reply)
                 }

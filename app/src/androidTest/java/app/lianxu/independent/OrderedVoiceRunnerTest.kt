@@ -100,7 +100,7 @@ class OrderedVoiceRunnerTest {
                             val batch=if(missing) {
                                 assertTrue(request.tools.any { toolNameOf(it)==SendSticker.NAME })
                                 val badge = ChatToolCall("s",SendSticker.NAME,
-                                    """{"segments":[{"type":"text","text":"票还有。"},{"type":"sticker","id":"hug"}]}""")
+                                    """{"segments":[{"type":"text","text":"票还有。"},{"type":"sticker","label":"不存在"}]}""")
                                 listOf(badge,speech)
                             } else listOf(speech)
                             return TextChatResult.Success(intro,batch)

@@ -11,12 +11,7 @@ internal object StickerBracketFallback {
 
     private class FenceState(var char: Char? = null, var width: Int = 0)
 
-    fun index(offer: StickerCandidates): Map<String, StickerEntry> = buildMap {
-        for (entry in offer.entries.values) {
-            val label = entry.label.trim()
-            if (label.isNotEmpty()) putIfAbsent(label.lowercase(), entry)
-        }
-    }
+    fun index(offer: StickerCandidates): Map<String, StickerEntry> = offer.byLabel
 
     private fun hasBracket(text: String): Boolean = text.indexOf('[') >= 0 || text.indexOf('［') >= 0
 
@@ -26,9 +21,9 @@ internal object StickerBracketFallback {
         val closed = (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
             (trimmed.startsWith('［') && trimmed.endsWith('］'))
         if (!closed) return null
-        val inner = trimmed.substring(1, trimmed.length - 1).trim()
+        val inner = StickerCandidates.normalizeLabel(trimmed.substring(1, trimmed.length - 1))
         if (inner.isEmpty() || inner.any { it == '[' || it == ']' || it == '［' || it == '］' }) return null
-        return labels[inner.lowercase()]
+        return labels[StickerCandidates.lookupKey(inner)]
     }
 
     private fun scanLines(text: String, state: FenceState = FenceState()): List<LineSpan> {

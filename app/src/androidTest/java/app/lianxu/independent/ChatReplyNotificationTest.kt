@@ -93,7 +93,7 @@ class ChatReplyNotificationTest {
     @Test fun backgroundStickerOnlyReplyPostsSnapshotOnce() = chat(sticker=true) { _,vm ->
         shell("input keyevent KEYCODE_HOME")
         withContext(Dispatchers.Main) { until { !vm.isReadingChat(role) } }
-        result.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}],"sticker_only":true}"""))))
+        result.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[{"type":"sticker","label":"挥手"}],"sticker_only":true}"""))))
         settled(vm,TurnState.COMPLETED,"")
         until { replies().size==1 }
         val entry=replies().single()
@@ -201,7 +201,7 @@ class ChatReplyNotificationTest {
         val lines=(1..10).map { "通知第 $it 句" }
         val segments=org.json.JSONArray().apply {
             lines.forEachIndexed { i,line ->
-                if(i==2)put(org.json.JSONObject().put("type","sticker").put("id","S1"))
+                if(i==2)put(org.json.JSONObject().put("type","sticker").put("label","挥手"))
                 put(org.json.JSONObject().put("type","text").put("text",line))
             }
         }

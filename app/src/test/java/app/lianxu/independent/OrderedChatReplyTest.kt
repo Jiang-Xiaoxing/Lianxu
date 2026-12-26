@@ -256,13 +256,13 @@ class OrderedChatReplyTest {
         assertEquals(gson.toJson(original),gson.toJson(bothFixed))
 
         val stickerOriginal=SendSticker.definition(true)
-        assertEquals(setOf("type","text","id"),segmentProps(stickerOriginal).keys().asSequence().toSet())
+        assertEquals(setOf("type","text","label"),segmentProps(stickerOriginal).keys().asSequence().toSet())
         val stickerAuto=SendSticker.definition(true,VoiceDirectorConfig(true,"",null))
-        assertEquals(setOf("type","text","id","tone","guidance"),segmentProps(stickerAuto).keys().asSequence().toSet())
+        assertEquals(setOf("type","text","label","tone","guidance"),segmentProps(stickerAuto).keys().asSequence().toSet())
         assertEquals(fn(original).getString("description").let{it.isNotBlank()},true)
         assertEquals(fn(stickerOriginal).getString("description"),fn(stickerAuto).getString("description"))
         val stickerNoVoice=SendSticker.definition(false,VoiceDirectorConfig(true,"",null))
-        assertEquals(setOf("type","text","id"),segmentProps(stickerNoVoice).keys().asSequence().toSet())
+        assertEquals(setOf("type","text","label"),segmentProps(stickerNoVoice).keys().asSequence().toSet())
     }
 
     @Test fun directorModifiersParseFragileAndNeverEnterLayoutOrAudioKey(){

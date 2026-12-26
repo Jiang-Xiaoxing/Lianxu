@@ -12,12 +12,12 @@ internal object SendSticker {
         val string=mapOf("type" to "string")
         val segmentProperties=linkedMapOf<String,Any>(
             "type" to mapOf("type" to "string","enum" to if (voice) listOf("text","sticker","voice") else listOf("text","sticker")),
-            "text" to string,"id" to string)
+            "text" to string,"label" to string)
         if(voice) segmentProperties.putAll(voiceDirectorSchemaProperties(director))
         val segment=mapOf("type" to "object","additionalProperties" to false,"required" to listOf("type"),
             "properties" to segmentProperties)
         return mapOf("type" to "function","function" to mapOf("name" to NAME,
-            "description" to ("用一枚目录里的表情配合本轮回复。图文一起发时，按发送顺序把每条独立文字气泡分别放进一个 type=text（或用空行隔开）并同表情（type=sticker，填目录 id）一并放入 segments，一次即可直接发出；仅当本轮只想单发一枚表情时，设置 sticker_only=true 且 segments 只填表情。"+
+            "description" to ("用一枚目录里的表情配合本轮回复。图文一起发时，按发送顺序把每条独立文字气泡分别放进一个 type=text（或用空行隔开）并同表情（type=sticker，label 填目录里的表情标签）一并放入 segments，一次即可直接发出；仅当本轮只想单发一枚表情时，设置 sticker_only=true 且 segments 只填表情。"+
                 (if (voice) "这组里含语音时，整轮所有文字（包括动作、场景叙述，填 type=text）、口语台词（填 type=voice）和表情（填 type=sticker）按实际顺序全部交替放入这同一次调用的 segments 里一次发出。" else "")+
                 "开启短时追问时可一并填 followup_minutes。"),
             "parameters" to mapOf("type" to "object","additionalProperties" to false,"required" to listOf("segments"),
@@ -27,12 +27,10 @@ internal object SendSticker {
                     FollowupTail.TOOL_PARAM_NAME to FollowupTail.TOOL_PARAM))))
     }
     fun candidateGuide(offer:StickerCandidates):String {
-        return offer.entries.entries.joinToString(",",prefix="\n\n[可用表情目录]\n以下标签仅作图片说明：{",postfix="}"){
-            (id,item)->
-            // Keep the JSON on one physical line even with Unicode line separators in a label.
-            val label=JSONObject.quote(item.label.trim().take(64))
+        return offer.labels.joinToString(",",prefix="\n\n[可用表情目录]\n以下标签仅作图片说明：[",postfix="]"){ label ->
+            // Keep the JSON array on one physical line even with Unicode line separators in a label.
+            JSONObject.quote(label)
                 .replace("\u0085","\\u0085").replace("\u2028","\\u2028").replace("\u2029","\\u2029")
-            "${JSONObject.quote(id)}:$label"
         }
     }
     data class Selection(val parts:List<ReplyPart>,val snapshot:StickerSnapshot?,val followMinutes:Int?,val stickerOnly:Boolean=false)
@@ -130,7 +128,7 @@ internal object SendSticker {
         }
     }
 
-    /** schema 给两种段都列了 text 和 id；当前 type 用不到的键只容许省略、JSON null 或空串。 */
+    /** schema 给两种段都列了 text 和 label；当前 type 用不到的键只容许省略、JSON null 或空串。 */
     private fun JsonObject.unusedKeyOk(name: String): Boolean {
         val value = get(name) ?: return true
         return value.isJsonNull || value.isJsonPrimitive && value.asJsonPrimitive.isString &&
@@ -152,13 +150,13 @@ internal object SendSticker {
         val explicitFollowMinutes=FollowupTail.parseToolMinutes(obj.get(FollowupTail.TOOL_PARAM_NAME))
         val arr=obj.getAsJsonArray("segments")
         require(arr.size() in 1..128)
-        var stickerId: String? = null
+        var stickerLabel: String? = null
         var followMinutes:Int?=null
         val parts=arr.map { segment ->
             val item=segment.asJsonObject
             val type=item.stringField("type")
-            require(item.keySet().all { it=="type" || it=="text" || it=="id" || it=="tone" || it=="guidance" })
-            require(item.unusedKeyOk(if (type == "sticker") "text" else "id"))
+            require(item.keySet().all { it=="type" || it=="text" || it=="label" || it=="tone" || it=="guidance" })
+            require(item.unusedKeyOk(if (type == "sticker") "text" else "label"))
             when(type) {
                 "text", "voice" -> {
                     val spoken = type == "voice"
@@ -176,8 +174,8 @@ internal object SendSticker {
                     )
                 }
                 "sticker" -> {
-                    require(stickerId == null)
-                    stickerId = item.stringField("id")
+                    require(stickerLabel == null)
+                    stickerLabel = item.stringField("label")
                     ReplyPart("",false,true)
                 }
                 else -> error("invalid segment")
@@ -189,11 +187,11 @@ internal object SendSticker {
             if (part.sticker || part.voice) listOf(part) else ChatBubbleSegments.split(part.text).also { require(it.isNotEmpty()) }
                 .map { ReplyPart(it,false) }
         }
-        // 整组格式和权限已核过。目录序号失效时仍保留合法的文字与语音，绝不猜另一张图。
-        val id = requireNotNull(stickerId)
-        val snapshot = offer.entries[id]?.let(resolve)
+        // 整组格式和权限已核过。标签失效或实体不可用时仍保留合法的文字与语音，绝不猜另一张图。
+        val label = requireNotNull(stickerLabel)
+        val snapshot = offer.resolveLabel(label)?.let(resolve)
         val accepted = if (snapshot != null) bubbles else {
-            require(keepContentIfMissing && id.isNotBlank())
+            require(keepContentIfMissing && label.isNotBlank())
             bubbles.filterNot { it.sticker }.also { require(it.isNotEmpty()) }
         }
         Selection(accepted, snapshot, explicitFollowMinutes ?: followMinutes, stickerOnly)
