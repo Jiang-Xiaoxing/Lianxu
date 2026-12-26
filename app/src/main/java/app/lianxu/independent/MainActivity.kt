@@ -374,9 +374,7 @@ class MainActivity:ComponentActivity(){
                 val darkMenu=Paper.luminance()<.4f
                 val iconTint=if(darkMenu) Ink else Color(0xFF4A3E33)
                 SoftIconButton(onClick={menu=true},modifier=Modifier.size(UiSpace.action).testTag("add-menu").semantics{contentDescription="添加角色"}){
-                    Box(Modifier.size(36.dp).clip(androidx.compose.foundation.shape.CircleShape).background(SelectedBackground),contentAlignment=Alignment.Center){
-                        ControlIcon("plus",iconTint,17.dp)
-                    }
+                    ControlIcon("plus",iconTint,20.dp)
                 }
                 val launchCardImport = rememberCardImportLauncher(vm) { removalError = it }
                 if(menu) AddRoleSheet(
