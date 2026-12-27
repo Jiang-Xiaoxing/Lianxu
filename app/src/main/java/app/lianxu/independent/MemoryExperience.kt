@@ -210,6 +210,7 @@ internal class MemoryNavigation(
     var starMapPageIndex by rememberSaveable(friend.id){mutableIntStateOf(0)}
     var starMapSelectedId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var starMapDirectoryOpen by rememberSaveable(friend.id){mutableStateOf(false)}
+    val starMapViewState=remember(friend.id){StarMapViewState()}
     LaunchedEffect(friend.id,mode,detailId,vm.processingRevision,vectorState?.configured,vectorState?.indexed,vectorState?.indexable,starMapState.epoch){
         if(mode=="starmap"&&detailId==null)vm.ensureStarMap(friend.id)
     }
@@ -431,7 +432,8 @@ internal class MemoryNavigation(
                 onOpenDetail={memory->detailId=memory.id},
                 onGotoVectors={starMapDirectoryOpen=false;starMapSelectedId=null;mode="vectors"},
                 onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance,vectorsReturn=="manage")},
-                onBack={back()}
+                onBack={back()},
+                viewState=starMapViewState
             )
         }else if(shownMode=="similar"){
             MemorySimilarPanel(

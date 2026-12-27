@@ -114,7 +114,7 @@ class ModelConfigState @JvmOverloads constructor(
         catch(_:Exception) { "" }
     }
     // Ephemeral fingerprint, never persisted or logged.
-    private fun ModelConfig.probeTarget() = copy(name = "", memoryOutputTokens = 0)
+    private fun ModelConfig.probeTarget() = copy(name = "", memoryOutputTokens = 0, historyReasoning = false, historyReasoningRounds = 0)
     private fun stamp(config:ModelConfig,key:String)=MessageDigest.getInstance("SHA-256").digest(listOf(config.probeTarget().toString(),key).joinToString("\u0000").toByteArray()).joinToString(""){"%02x".format(it)}
     fun save(config:ModelConfig,key:String,purpose:ModelPurpose?=null,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],allowSavedKey:Boolean=true,onSaved:()->Unit){
         saveConfig(config,key,purpose,false,original,originalRevision,allowSavedKey,onSaved)

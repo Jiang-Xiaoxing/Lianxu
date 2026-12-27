@@ -376,6 +376,17 @@ internal object ThinkingFields {
         )?.let { "推理参数与当前接口冲突：$it" }
     }
 
+    fun customDisablesThinking(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        return runCatching {
+            val extra = JSONObject(raw.trim())
+            val thinking = extra.optJSONObject("thinking")
+            thinking?.optString("type") == "disabled" ||
+                (extra.has("enable_thinking") && extra.opt("enable_thinking") == false) ||
+                extra.optString("reasoning_effort") == "none"
+        }.getOrDefault(false)
+    }
+
     fun customError(raw: String, anthropic: Boolean = false, responses: Boolean = false): String? =
         customErrorFor(raw, anthropic, responses, legacyInclude = false)
 

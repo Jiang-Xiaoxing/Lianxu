@@ -24,10 +24,10 @@ class RoleStickerUiTest {
             assertFalse("抱着" in tool || "挥手动图" in tool)
             val guide=request.messages.first()
             assertEquals("system",guide.role)
-            val labels=org.json.JSONObject(guide.content.substringAfter("[可用表情目录]\n以下标签仅作图片说明："))
+            val labels=org.json.JSONArray(guide.content.substringAfter("[可用表情目录]\n以下标签仅作图片说明："))
             assertEquals(2,labels.length())
-            val candidate=labels.keys().asSequence().single { labels.getString(it)==label }
-            val sticker="""{"type":"sticker","id":"$candidate"}"""
+            val candidate=(0 until labels.length()).map{labels.getString(it)}.single{it==label}
+            val sticker="""{"type":"sticker","label":"$candidate"}"""
             val parts=if(pure) sticker else """{"type":"text","text":"今天辛苦啦，抱抱你。"},{"type":"text","text":"先歇一会儿，晚点再聊。\n[[lx-followup:60]]"},$sticker"""
             val reasoning=if(pure) "" else "先回应对方今天的疲惫，再顺着她想要抱抱的语气发一张表情。"
             val arguments=if(pure) """{"segments":[$parts],"sticker_only":true}""" else """{"segments":[$parts]}"""

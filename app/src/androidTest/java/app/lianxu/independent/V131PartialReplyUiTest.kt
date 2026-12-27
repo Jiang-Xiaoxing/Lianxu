@@ -38,10 +38,11 @@ class V131PartialReplyUiTest {
         ui.waitUntil(15_000){ui.onAllNodesWithTag("message-$replyId").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("message-$replyId").assertTextContains("已经显示的半段",substring=true)
         assertEquals(1,ui.onAllNodesWithTag("turn-state-${failed.id}").fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithTag("turn-failure-bubble-${failed.id}").fetchSemanticsNodes().size)
         assertEquals(1,ui.onAllNodesWithTag("turn-failure-${failed.id}").fetchSemanticsNodes().size)
-        assertEquals(1,ui.onAllNodesWithText("回复未完成，点这里看原因").fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithText("回复中断了").fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithText("查看详情").fetchSemanticsNodes().size)
         assertEquals(1,ui.onAllNodesWithTag("retry-turn-${failed.id}").fetchSemanticsNodes().size)
-        ui.onAllNodesWithText("回复未完成，点这里看原因").fetchSemanticsNodes().let{assertTrue(it.isNotEmpty())}
         ui.onNodeWithTag("retry-turn-${failed.id}").assertIsDisplayed().assertTextEquals("续答")
         val replyBounds=ui.onNodeWithTag("message-$replyId").getUnclippedBoundsInRoot()
         val controlsBounds=ui.onNodeWithTag("turn-state-${failed.id}").getUnclippedBoundsInRoot()
@@ -73,7 +74,9 @@ class V131PartialReplyUiTest {
         ui.runOnIdle{vm().open("chat","seed-an")}
         ui.waitUntil(15_000){ui.onAllNodesWithTag("turn-state-${noReply.id}").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("turn-state-${noReply.id}").assertExists()
-        ui.onAllNodesWithText("没发出去，点这里看原因").fetchSemanticsNodes().let{assertTrue(it.isNotEmpty())}
+        ui.onNodeWithTag("turn-failure-bubble-${noReply.id}").assertIsDisplayed()
+        ui.onAllNodesWithText("未能收到回复").fetchSemanticsNodes().let{assertTrue(it.isNotEmpty())}
+        ui.onNodeWithTag("turn-failure-${noReply.id}").assertIsDisplayed().assertTextEquals("查看详情")
         ui.onNodeWithTag("retry-turn-${noReply.id}").assertIsDisplayed().assertTextEquals("重试")
         ui.onNodeWithTag("retry-sticker-label-${noReply.id}").assertIsDisplayed().assertTextEquals("改用标签发送")
     }
@@ -98,8 +101,10 @@ class V131PartialReplyUiTest {
         ui.waitUntil(15_000){ui.onAllNodesWithTag("message-$replyId").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("message-$replyId").assertTextContains("已经显示的一半",substring=true)
         assertEquals(1,ui.onAllNodesWithTag("turn-state-${interrupted.id}").fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithTag("turn-failure-bubble-${interrupted.id}").fetchSemanticsNodes().size)
         assertEquals(1,ui.onAllNodesWithTag("turn-failure-${interrupted.id}").fetchSemanticsNodes().size)
-        assertEquals(1,ui.onAllNodesWithText("回复未完成，点这里看原因").fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithText("回复中断了").fetchSemanticsNodes().size)
+        assertEquals(1,ui.onAllNodesWithText("查看详情").fetchSemanticsNodes().size)
         assertEquals(1,ui.onAllNodesWithTag("retry-turn-${interrupted.id}").fetchSemanticsNodes().size)
         ui.onNodeWithTag("retry-turn-${interrupted.id}").assertIsDisplayed().assertTextEquals("续答")
         assertEquals(0,ui.onAllNodesWithTag("retry-sticker-label-${interrupted.id}").fetchSemanticsNodes().size)

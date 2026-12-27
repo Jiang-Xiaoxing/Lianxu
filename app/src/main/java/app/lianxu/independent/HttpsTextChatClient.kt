@@ -157,7 +157,7 @@ class HttpsTextChatClient(
                 val status=active.responseCode;responded=status
                 requestDiagnostics?.phase("read_response_body",mapOf("http_status" to status))
                 Diagnostics.event("http.response",mapOf("status" to status,"content_type" to active.contentType,"content_encoding" to active.contentEncoding,"content_length" to active.contentLengthLong,"stream" to (onEvent!=null)),trace=diagnosticTrace,secrets=listOf(key))
-                val error=if(status !in 200..299)diagnosticErrorBody(active,deadline,diagnosticTrace,key,request.omitPayloadLogs) else ErrorBody("",true)
+                val error=if(status !in 200..299)diagnosticErrorBody(active,deadline,diagnosticTrace,key,request.omitPayloadLogs,request) else ErrorBody("",true)
                 val errorBody=error.text
                 noteBackground()
                 if(status !in 200..299)TextChatResult.Failure(if(request.tools.isNotEmpty()&&status in setOf(400,422)&&explicitToolsUnsupported(errorBody))ChatFailure.UNSUPPORTED_TOOLS else when(status){401->ChatFailure.UNAUTHORIZED;402->ChatFailure.PAYMENT;403->ChatFailure.FORBIDDEN;413->if(ImageWire.hasVideo(request))ChatFailure.VIDEO_PROVIDER_LIMIT else ChatFailure.IMAGE_PROVIDER_LIMIT;429->ChatFailure.RATE_LIMIT;in 300..399->ChatFailure.REDIRECT;in 500..599->ChatFailure.SERVER;else->ChatFailure.REJECTED},status,
@@ -322,16 +322,17 @@ class HttpsTextChatClient(
         Diagnostics.requestState()?.let{it.stop("total_timeout");it.stage("http.total_timeout",mapOf("timeout_ms" to budget))}
         return TextChatResult.Failure(ChatFailure.TIMEOUT,detail="等了 ${budget/1000} 秒仍没有完成回复，已停止等待。")
     }
-    private fun diagnosticErrorBody(connection:HttpsURLConnection,deadline:Long,trace:String,key:String,omitPayloadLogs:Boolean):ErrorBody {
+    private fun diagnosticErrorBody(connection:HttpsURLConnection,deadline:Long,trace:String,key:String,omitPayloadLogs:Boolean,request:TextChatRequest):ErrorBody {
         var complete=false
         val bytes=runCatching{connection.errorStream?.let{Diagnostics.requestState()?.count(it)?:it}?.use{input->
             val out=ByteArrayOutputStream();val buffer=ByteArray(2048)
             while(out.size()<16384){val remaining=((deadline-System.nanoTime())/1_000_000L).toInt();if(remaining<=0)break;connection.readTimeout=minOf(2000,remaining);val n=input.read(buffer,0,minOf(buffer.size,16384-out.size()));if(n<0){complete=true;break};out.write(buffer,0,n)}
             out.toByteArray()
         }?:ByteArray(0)}.getOrElse{Diagnostics.requestState()?.failure("http.error_body.unavailable",it)?:Diagnostics.event("http.error_body.unavailable",mapOf("error_type" to it.javaClass.simpleName),trace=trace);ByteArray(0)}
+        val cleaned=HistoryReasoningIndex.redactErrorEcho(String(bytes,Charsets.UTF_8),request)
         val errorData=if(omitPayloadLogs) mapOf("body_bytes" to bytes.size,"payload_omitted" to true,"limited" to !complete)
-            else mapOf("body" to if(!complete)"[错误响应未完整读取或达到限额，正文已省略]" else Diagnostics.raw(String(bytes,Charsets.UTF_8)), "limited" to !complete)
-        return ErrorBody(String(bytes,Charsets.UTF_8).also{Diagnostics.event("http.error_body",errorData,trace=trace,secrets=listOf(key))},complete)
+            else mapOf("body" to if(!complete)"[错误响应未完整读取或达到限额，正文已省略]" else Diagnostics.raw(cleaned), "limited" to !complete)
+        return ErrorBody(cleaned.also{Diagnostics.event("http.error_body",errorData,trace=trace,secrets=listOf(key))},complete)
     }
     private class StreamRejected(val check:String,val detail:String="",val reason:ChatFailure=streamCheckFailure(check)):Exception()
     private fun usageCounts(response: JSONObject): Map<String, Long>? {
@@ -358,7 +359,7 @@ class HttpsTextChatClient(
         if(responses)return readResponsesSse(reader,onEvent,key,allowedTools,retainContinuation,legacyContentResult,guard,observeVoice,beforeRead,onProgress,onUsage,outputLimit,allowUnknownTools)
         if(anthropic)return readAnthropicSse(reader,onEvent,key,allowedTools,retainContinuation,legacyContentResult,guard,observeVoice,beforeRead,onProgress,onUsage,outputLimit,allowUnknownTools)
         data class Partial(val id:StringBuilder=StringBuilder(),val name:StringBuilder=StringBuilder(),val args:StringBuilder=StringBuilder())
-        val data=StringBuilder();val text=StringBuilder();val reasoning=StringBuilder();val protocolReasoning=StringBuilder();val calls=sortedMapOf<Int,Partial>()
+        val data=StringBuilder();val text=StringBuilder();val reasoning=StringBuilder();val nativeContentReasoning=StringBuilder();val protocolReasoning=StringBuilder();val calls=sortedMapOf<Int,Partial>()
         val refusal=StringBuilder()
         val visibility=StreamVisibleText();val events=TextStreamEventCoalescer(onEvent);var reasoningField:String?=null
         var finished=false;var done=false;var finish=""
@@ -392,6 +393,7 @@ class HttpsTextChatClient(
                 reasoningField=field;reasoning.append(part);guard.parsed(text.length,reasoning.length)
                 if(reasoning.length>256*1024)reject("reasoning_limit","chars=${reasoning.length}")
                 if(reasoning.containsAfterAppend(key,part))reject("secret_leak")
+                if(field=="reasoning_content")nativeContentReasoning.append(part)
                 events.append(TextStreamEvent.Reasoning(part))
             }}
             if(retainContinuation&&allowedTools.isNotEmpty())(delta.opt("reasoning_content") as? String)?.let{
@@ -461,7 +463,8 @@ class HttpsTextChatClient(
         if(result !is TextChatResult.Success)return result
         if(legacyContentResult&&allowedTools.isNotEmpty()&&result.toolCalls.isEmpty())onEvent(TextStreamEvent.Content(result.text))
         return result.copy(text=if(legacyContentResult&&allowedTools.isEmpty())"stream-complete" else result.text,
-            displayReasoning=reasoning.toString(),continuation=protocolReasoning.takeIf{retainContinuation&&result.toolCalls.isNotEmpty()&&it.isNotEmpty()}?.let{ProviderContinuation(it.toString())})
+            displayReasoning=reasoning.toString(),continuation=protocolReasoning.takeIf{retainContinuation&&result.toolCalls.isNotEmpty()&&it.isNotEmpty()}?.let{ProviderContinuation(it.toString())},
+            nativeReasoning=nativeContentReasoning.takeIf{reasoningField=="reasoning_content"&&it.isNotEmpty()}?.let{HistoryReasoningCarry(it.toString())})
     }
     /**
      * Anthropic Messages events. Block order, typed deltas and stop_reason are checked here, then the assembled
@@ -773,7 +776,9 @@ class HttpsTextChatClient(
         if(message==null)return TextChatResult.Failure(ChatFailure.FORMAT)
         if((message.opt("refusal") as? String)?.isNotBlank()==true)return TextChatResult.Failure(ChatFailure.CONTENT_FILTERED,
             detail="模型服务商的内容安全审核拦截了这次回复（message.refusal）。")
-        val displayReasoning=nativeReasoning(message)?.second.orEmpty()
+        val nativePair=nativeReasoning(message)
+        val displayReasoning=nativePair?.second.orEmpty()
+        val nativeCarry=nativePair?.takeIf{it.first=="reasoning_content"&&it.second.isNotEmpty()}?.let{HistoryReasoningCarry(it.second)}
         if(displayReasoning.length>256*1024||displayReasoning.isNotEmpty()&&displayReasoning.contains(key))return TextChatResult.Failure(ChatFailure.FORMAT)
         if(!message.isNull("function_call"))return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
         if(calls!=null&&calls.length()>0){
@@ -793,7 +798,7 @@ class HttpsTextChatClient(
             if(content.contains(key)||content.contains("<think>",true)||content.length>100000)return TextChatResult.Failure(ChatFailure.FORMAT)
             val reasoning=if(retainContinuation)(message.opt("reasoning_content") as? String).orEmpty()else""
             if(reasoning.length>256*1024||reasoning.isNotEmpty()&&reasoning.contains(key))return TextChatResult.Failure(ChatFailure.FORMAT)
-            return TextChatResult.Success(content,parsed,reasoning.takeIf{it.isNotEmpty()}?.let{ProviderContinuation(it)},displayReasoning)
+            return TextChatResult.Success(content,parsed,reasoning.takeIf{it.isNotEmpty()}?.let{ProviderContinuation(it)},displayReasoning,nativeCarry)
         }
         if(normalized!="stop"&&normalized!="end_turn")return TextChatResult.Failure(ChatFailure.FORMAT)
         // Some compatible providers embed thinking in content. Never show or retain it as dialogue.
@@ -801,7 +806,7 @@ class HttpsTextChatClient(
         val visible=text.replace(Regex("(?is)<think>.*?</think>"),"").trim()
         if(visible.contains("<think>",true)||visible.length>100000||visible.contains(key))return TextChatResult.Failure(ChatFailure.FORMAT)
         if(visible.isBlank())return TextChatResult.Failure(ChatFailure.FORMAT,emptyNormalCompletion=true)
-        return TextChatResult.Success(visible,displayReasoning=displayReasoning)
+        return TextChatResult.Success(visible,displayReasoning=displayReasoning,nativeReasoning=nativeCarry)
     }
     /** Field priority adapted from Xingban OpenAIChatProtocol/ThinkingSourceSettings; see provenance. */
     private fun nativeReasoning(value:JSONObject):Pair<String,String>? {

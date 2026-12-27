@@ -66,24 +66,36 @@ class MemoryBatchSheetUiTest {
         assertTrue(rows.zipWithNext().all{(first,second)->first.bottom<=second.top})
         assertEquals(1,ui.onAllNodesWithTag("batch-memory-updated-m2").fetchSemanticsNodes().size)
         assertEquals(1,ui.onAllNodesWithText("已更新旧记忆").fetchSemanticsNodes().size)
+        assertEquals(4,ui.onAllNodesWithText("新记下").fetchSemanticsNodes().size)
+        ui.onNodeWithTag("receipt-total-count").assertIsDisplayed().assertTextEquals("共 5 条")
+        (1..5).forEach{idx->
+            ui.onNodeWithTag("memory-change-index-$idx").assertIsDisplayed().assertTextEquals("$idx")
+            if(idx!=2) ui.onNodeWithTag("batch-memory-added-m$idx").assertIsDisplayed()
+        }
         assertEquals(0,ui.onAllNodesWithText("（已更新）",substring=true).fetchSemanticsNodes().size)
         batchSheetShot("sheet-light-five.png")
+        batchSheetShot("receipt-changes-b-light.png")
     }
     @Test fun darkSmallScreenAtDoubleFontScrollsToTheLastItem(){
         render(MemoryPillDetails.Available((1..30).map{BatchMemoryDetail("m$it",1,"第${it}条合成记忆，内容较长时自然换行，保留完整文字。",it%3==0)}),dark=true,small=true)
+        ui.onNodeWithTag("receipt-total-count").assertIsDisplayed().assertTextEquals("共 30 条")
         batchSheetShot("sheet-dark-small-2x-top.png")
         ui.onNodeWithText("第30条合成记忆，内容较长时自然换行，保留完整文字。").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("batch-memory-updated-m30").assertExists()
+        ui.onNodeWithTag("memory-change-index-30").assertIsDisplayed().assertTextEquals("30")
         assertEquals(0,ui.onAllNodesWithText("（已更新）",substring=true).fetchSemanticsNodes().size)
         batchSheetShot("sheet-dark-small-2x-last.png")
     }
     @Test fun emptyUnavailableAndDeletedStatesContainNoHistoricalBody(){
         render(MemoryPillDetails.Available(emptyList()))
         ui.onNodeWithText("本次没有新增或更新的记忆").assertIsDisplayed()
+        ui.onAllNodesWithTag("memory-change-index-1").assertCountEquals(0)
         ui.runOnIdle{details=MemoryPillDetails.Unavailable}
         ui.onNodeWithText("详情不可用").assertIsDisplayed()
+        ui.onAllNodesWithTag("memory-change-index-1").assertCountEquals(0)
         ui.runOnIdle{details=MemoryPillDetails.Available(listOf(BatchMemoryDetail("gone",1,null,false)))}
         ui.onNodeWithText("已删除").assertIsDisplayed()
+        ui.onAllNodesWithText("新记下").assertCountEquals(0)
         ui.runOnIdle{details=MemoryPillDetails.Available(listOf(BatchMemoryDetail("gone-updated",2,null,true)))}
         ui.onNodeWithText("已更新旧记忆").assertIsDisplayed()
         ui.onNodeWithText("已删除").assertIsDisplayed()

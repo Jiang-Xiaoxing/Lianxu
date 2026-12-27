@@ -6,10 +6,13 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.*
@@ -19,7 +22,9 @@ import java.io.File
 import java.io.IOException
 import java.security.KeyStore
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class BilibiliQrLoginAndroidTest {
     private val instrument get() = InstrumentationRegistry.getInstrumentation()
@@ -320,6 +325,185 @@ class BilibiliQrLoginAndroidTest {
         assertFalse("late cancel after commit loses the race", committedToken.revoke())
         assertTrue("late cancel must not delete committed new key", keyStore().containsAlias(newAlias))
         assertEquals(secret, runBlocking { registry.bilibiliAuth().sessdata })
+    }
+
+    @Test fun backgroundPauseResumesImmediatelyWithoutPollingOrExpiring() {
+        val clock = AtomicLong(10_000L)
+        val loggedIn = AtomicBoolean(false)
+        val allowSuccess = AtomicBoolean(false)
+        val pollCalls = AtomicInteger()
+        val navCalls = AtomicInteger()
+        val client = ControllableQrClient(
+            pollIntervalMs = 5_000L,
+            maxPolls = 10,
+            onPoll = {
+                pollCalls.incrementAndGet()
+                if (allowSuccess.get()) BilibiliQrPollResult.Success(secret) else BilibiliQrPollResult.Waiting
+            },
+            onNav = {
+                navCalls.incrementAndGet()
+                BilibiliNavResult.Ok("合成小号", imgKey, subKey)
+            },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val controller = BilibiliQrSheetController(store, scope, client, nowMs = { clock.get() }) { loggedIn.set(true) }
+            controller.onForeground()
+            ui.waitUntil(5_000) { controller.phase == BilibiliQrPhase.Waiting }
+            assertEquals(0, pollCalls.get())
+
+            // Simulate switching to Bilibili app (ON_STOP): stays Waiting, zero background polls.
+            controller.onBackground()
+            clock.addAndGet(3_000L)
+            SystemClock.sleep(220)
+            assertEquals("ON_STOP must not expire QR", BilibiliQrPhase.Waiting, controller.phase)
+            assertEquals("background must not poll", 0, pollCalls.get())
+
+            // User confirms in Bilibili while we are in background, then returns (ON_START): polls immediately (< 5s).
+            allowSuccess.set(true)
+            val resumedAt = SystemClock.uptimeMillis()
+            controller.onForeground()
+            ui.waitUntil(1_500) { controller.phase == BilibiliQrPhase.Success && loggedIn.get() }
+            val elapsed = SystemClock.uptimeMillis() - resumedAt
+            assertTrue("expected immediate resume poll (<1500ms), took ${elapsed}ms", elapsed < 1_500L)
+            assertEquals(1, pollCalls.get())
+            assertEquals(1, navCalls.get())
+            assertEquals(secret, runBlocking { registry.bilibiliAuth().sessdata })
+            controller.cancel()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun backgroundPausePastWallClockTtlExpiresOnReturn() {
+        val clock = AtomicLong(20_000L)
+        val pollCalls = AtomicInteger()
+        val client = ControllableQrClient(
+            pollIntervalMs = 5_000L,
+            maxPolls = 4, // ttlMs = 20_000L (prevents premature poll before ON_STOP)
+            onPoll = {
+                pollCalls.incrementAndGet()
+                BilibiliQrPollResult.Waiting
+            },
+            onNav = { BilibiliNavResult.Ok("合成小号", imgKey, subKey) },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val controller = BilibiliQrSheetController(store, scope, client, nowMs = { clock.get() }) {}
+            controller.onForeground()
+            ui.waitUntil(5_000) { controller.phase == BilibiliQrPhase.Waiting }
+            controller.onBackground()
+            val pollsAtBg = pollCalls.get()
+            clock.addAndGet(20_050L) // past 20_000ms wall-clock TTL
+            controller.onForeground()
+            ui.waitUntil(5_000) { controller.phase == BilibiliQrPhase.Expired }
+            assertEquals("expired QR must not issue another poll on return", pollsAtBg, pollCalls.get())
+            controller.cancel()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun inFlightPollSuccessWaitsForForegroundBeforeNavAndVerifyingSurvivesOnStopButCancelRevokes() {
+        // Sub-case A: in-flight poll returns Success while backgrounded -> waits for ON_START before nav;
+        // once Verifying starts, ON_STOP still lets the single commit finish.
+        val pollEnteredA = CompletableDeferred<Unit>()
+        val pollReleaseA = CompletableDeferred<Unit>()
+        val navEnteredA = CompletableDeferred<Unit>()
+        val navReleaseA = CompletableDeferred<Unit>()
+        val navCallsA = AtomicInteger()
+        val loggedInA = AtomicBoolean(false)
+        val clientA = ControllableQrClient(
+            pollIntervalMs = 10L,
+            maxPolls = 10,
+            onPoll = {
+                pollEnteredA.complete(Unit)
+                pollReleaseA.await()
+                BilibiliQrPollResult.Success(secret)
+            },
+            onNav = {
+                navCallsA.incrementAndGet()
+                navEnteredA.complete(Unit)
+                navReleaseA.await()
+                BilibiliNavResult.Ok("合成小号", imgKey, subKey)
+            },
+        )
+        val scopeA = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val controller = BilibiliQrSheetController(store, scopeA, clientA) { loggedInA.set(true) }
+            controller.onForeground()
+            runBlocking { pollEnteredA.await() }
+            // Enter background while poll is in flight, then let poll return Success.
+            controller.onBackground()
+            pollReleaseA.complete(Unit)
+            SystemClock.sleep(180)
+            assertEquals("nav must wait for foreground after background poll success", 0, navCallsA.get())
+            assertNotEquals(BilibiliQrPhase.Verifying, controller.phase)
+
+            // Return to foreground -> enters Verifying and calls nav.
+            controller.onForeground()
+            runBlocking { navEnteredA.await() }
+            ui.waitUntil(3_000) { controller.phase == BilibiliQrPhase.Verifying }
+
+            // Another ON_STOP during Verifying must NOT abort the single commit.
+            controller.onBackground()
+            navReleaseA.complete(Unit)
+            ui.waitUntil(5_000) { controller.phase == BilibiliQrPhase.Success && loggedInA.get() }
+            assertEquals(secret, runBlocking { registry.bilibiliAuth().sessdata })
+            controller.cancel()
+        } finally {
+            scopeA.cancel()
+        }
+
+        // Sub-case B: explicit cancel while Verifying revokes token and prevents committing login.
+        runBlocking { registry.logoutBilibili() }
+        val navEnteredB = CompletableDeferred<Unit>()
+        val navReleaseB = CompletableDeferred<Unit>()
+        val loggedInB = AtomicBoolean(false)
+        val clientB = ControllableQrClient(
+            pollIntervalMs = 10L,
+            maxPolls = 10,
+            onPoll = { BilibiliQrPollResult.Success(secret) },
+            onNav = {
+                navEnteredB.complete(Unit)
+                navReleaseB.await()
+                BilibiliNavResult.Ok("合成小号", imgKey, subKey)
+            },
+        )
+        val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val controller = BilibiliQrSheetController(store, scopeB, clientB) { loggedInB.set(true) }
+            controller.onForeground()
+            runBlocking { navEnteredB.await() }
+            ui.waitUntil(3_000) { controller.phase == BilibiliQrPhase.Verifying }
+            controller.cancel()
+            navReleaseB.complete(Unit)
+            SystemClock.sleep(150)
+            assertFalse("explicit cancel must prevent login callback", loggedInB.get())
+            assertNull("explicit cancel must prevent storing credential", runBlocking { registry.bilibiliAuth().sessdata })
+        } finally {
+            scopeB.cancel()
+        }
+    }
+
+    private class ControllableQrClient(
+        pollIntervalMs: Long,
+        maxPolls: Int,
+        private val onPoll: suspend () -> BilibiliQrPollResult,
+        private val onNav: suspend () -> BilibiliNavResult,
+    ) : BilibiliQrClient(pollIntervalMs = pollIntervalMs, maxPolls = maxPolls) {
+        val generateCalls = AtomicInteger()
+
+        override suspend fun generate(): BilibiliQrCode {
+            val n = generateCalls.incrementAndGet()
+            val url = "https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&callback=close&qrcode_key=CTRL_$n" +
+                "&from=main-fe-header&share_source=copy_web&share_medium=android&timestamp=1700000000"
+            return BilibiliQrCode(url, "CTRL_$n")
+        }
+
+        override suspend fun poll(qrcodeKey: String): BilibiliQrPollResult = onPoll()
+
+        override suspend fun nav(sessdata: String): BilibiliNavResult = onNav()
     }
 
     private class FakeQrClient(

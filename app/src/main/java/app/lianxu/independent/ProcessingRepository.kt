@@ -233,12 +233,69 @@ class ProcessingRepository(val store:Store) {
         saveMemory(db,value);value
     }
     suspend fun setLock(friendId:String,id:String,locked:Boolean)=tx{db->store.memorySummary.requireEditable(friendId);val old=memory(db,friendId,id)?:error("Unknown memory");saveMemory(db,old.copy(locked=locked,version=old.version+1))}
-    internal fun candidate(db:SQLiteDatabase,friendId:String,targetId:String?,proposed:StoredMemory,reason:String,id:String){
+    internal fun candidate(db:SQLiteDatabase,friendId:String,targetId:String?,proposed:StoredMemory,reason:String,id:String,receipt:JSONObject?=null){
         check(proposed.friendId==friendId)
         val current=targetId?.let{memory(db,friendId,it)}
-        val data=JSONObject().put("proposed",proposed.json()).put("reason",reason).put("sourceValid",proposed.valid&&proposed.evidence.all{it.source.characterId==friendId&&evidenceValid(db,it)}).put("targetVersion",current?.version?:JSONObject.NULL).toString()
+        val json=JSONObject().put("proposed",proposed.json()).put("reason",reason).put("sourceValid",proposed.valid&&proposed.evidence.all{it.source.characterId==friendId&&evidenceValid(db,it)}).put("targetVersion",current?.version?:JSONObject.NULL)
+        if(receipt!=null)json.put("receipt",receipt)
+        val data=json.toString()
         db.insertWithOnConflict("memory_candidates",null,ContentValues().apply{put("id",id);put("friend_id",friendId);if(targetId==null)putNull("target_id") else put("target_id",targetId);put("json",data);put("created",System.currentTimeMillis())},SQLiteDatabase.CONFLICT_IGNORE)
         Diagnostics.event("memory.candidate.staged",mapOf("character" to friendId,"candidate" to id,"target" to targetId,"reason" to Diagnostics.raw(reason),"proposed" to Diagnostics.raw(proposed.text)))
+    }
+    internal data class CandidateReceiptRef(val userMessageId:Long,val attempt:Int,val operation:String)
+    private data class CandidateReceiptMatch(val turnId:String,val userMessageId:Long,val rows:List<ChatToolActivity>,val indices:Set<Int>)
+    internal fun readCandidateReceiptById(db:SQLiteDatabase,friendId:String,candidateId:String):CandidateReceiptRef? {
+        val raw=db.rawQuery("SELECT json FROM memory_candidates WHERE friend_id=? AND id=? LIMIT 1",arrayOf(friendId,candidateId))
+            .use{if(it.moveToFirst())it.getString(0) else return null}
+        val j=runCatching{JSONObject(raw)}.getOrNull()?:return null
+        val r=j.optJSONObject("receipt")?:return null
+        val userMessageId=r.optLong("user_message_id",0L)
+        val attempt=r.optInt("attempt",0)
+        val operation=r.optString("operation","")
+        if(userMessageId<=0L||attempt<=0||operation.isBlank())return null
+        return CandidateReceiptRef(userMessageId,attempt,operation)
+    }
+    private fun findPendingCandidateReceipt(db:SQLiteDatabase,friendId:String,candidateId:String,receipt:CandidateReceiptRef?):CandidateReceiptMatch? {
+        fun liveMatch(turnId:String,userMessageId:Long):CandidateReceiptMatch? {
+            val rows=ChatToolJournal.read(db,turnId)
+            val indices=rows.indices.filter{i->
+                val row=rows[i]
+                row.tool=="agent_memory_update"&&
+                    row.state=="failed"&&
+                    row.memoryId.isNullOrBlank()&&
+                    row.detail==ChatToolActivity.PENDING_CONFIRM_DETAIL&&
+                    !row.operation.isNullOrBlank()&&
+                    if(receipt!=null)row.attempt==receipt.attempt&&row.operation==receipt.operation
+                    else ("tool-candidate-"+stableDigest(turnId+row.operation).take(40)==candidateId)
+            }.toSet()
+            return if(indices.isNotEmpty())CandidateReceiptMatch(turnId,userMessageId,rows,indices) else null
+        }
+        val baseSql="""
+            SELECT t.id, t.user_message_id
+            FROM chat_turns t
+            WHERE t.friend_id=? AND t.state='COMPLETED' AND t.assistant_message_id IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id=t.user_message_id AND ms.deleted=1)
+              AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id=t.assistant_message_id AND ms.deleted=1)
+        """.trimIndent()
+        if(receipt!=null){
+            return db.rawQuery("$baseSql AND t.user_message_id=? LIMIT 1",arrayOf(friendId,receipt.userMessageId.toString())).use{c->
+                if(c.moveToFirst())liveMatch(c.getString(0),c.getLong(1)) else null
+            }
+        }
+        if(!candidateId.startsWith("tool-candidate-"))return null
+        return db.rawQuery("$baseSql ORDER BY t.user_message_id DESC",arrayOf(friendId)).use{c->
+            while(c.moveToNext()){
+                liveMatch(c.getString(0),c.getLong(1))?.let{return@use it}
+            }
+            null
+        }
+    }
+    internal fun markCandidateReceiptTargetDeleted(db:SQLiteDatabase,friendId:String,candidateId:String,receipt:CandidateReceiptRef?){
+        val match=findPendingCandidateReceipt(db,friendId,candidateId,receipt)?:return
+        val updated=match.rows.mapIndexed{i,row->
+            if(i in match.indices)row.copy(detail=ChatToolActivity.TARGET_DELETED_DETAIL) else row
+        }
+        ChatToolJournal.replaceRows(db,match.turnId,updated)
     }
     data class Candidate(val id:String,val targetId:String?,val proposed:StoredMemory,val reason:String,val valid:Boolean=true,val targetVersion:Int?=null)
     internal fun candidates(db:SQLiteDatabase,friendId:String)=db.rawQuery("SELECT id,target_id,json FROM memory_candidates WHERE friend_id=? AND resolved=0 ORDER BY created,id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
@@ -270,14 +327,63 @@ class ProcessingRepository(val store:Store) {
         store.memorySummary.requireEditable(friendId)
         Diagnostics.event("memory.candidate.resolve",mapOf("character" to friendId,"candidate" to id,"accept" to accept,"expected_version" to expectedTargetVersion))
         val value=candidates(db,friendId).firstOrNull{it.id==id}?:error("Unknown candidate")
+        val candidateReceipt=readCandidateReceiptById(db,friendId,id)
         if(accept){
             rejectUnless(value.valid&&value.proposed.evidence.all{it.source.characterId==friendId&&evidenceValid(db,it)},"CANDIDATE_SOURCE_INVALID")
             val old=value.targetId?.let{memory(db,friendId,it)}
             rejectUnless(value.targetId==null||old!=null&&old.version==(expectedTargetVersion?:value.targetVersion),"SOURCE_CHANGED")
             val accepted=value.proposed.copy(id=old?.id?:"manual-${UUID.randomUUID()}",version=(old?.version?:0)+1,manual=true,core=old?.core?:value.proposed.core,locked=old?.locked?:value.proposed.locked,valid=true)
             if(accepted.life==MemoryLife.RETRACTED){
-                if(old!=null)deleteMemory(db,old)
-            }else saveMemory(db,accepted)
+                if(old!=null){
+                    deleteMemory(db,old,excludeCandidateId=id)
+                    findPendingCandidateReceipt(db,friendId,id,candidateReceipt)?.let{match->
+                        val display=MemoryDates.display(old.text,old.eventDate).trim().take(460)
+                        val targetRow=match.rows[match.indices.first()]
+                        val updated=match.rows.mapIndexed{i,row->
+                            when{
+                                i in match.indices->row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail=display)
+                                row.attempt==targetRow.attempt&&row.tool in ChatToolActivity.RECALL_TOOLS&&!row.recallRefs.isNullOrEmpty()->{
+                                    val remaining=row.recallRefs.filterNot{ref->ref!=null&&ref.kind=="memory"&&ref.id==old.id}
+                                    when{
+                                        remaining.size==row.recallRefs.size->row
+                                        remaining.isNotEmpty()->row.copy(recallRefs=remaining)
+                                        else->row.copy(recallRefs=null,operation=ChatToolActivity.RETRACTED_ONLY_RECALL)
+                                    }
+                                }
+                                else->row
+                            }
+                        }
+                        ChatToolJournal.replaceRows(db,match.turnId,updated)
+                        val oldSourceIds=old.evidence.filter{it.source.characterId==friendId}.map{it.source.turnId}.distinct()
+                        val op=targetRow.operation
+                        if(oldSourceIds.isNotEmpty()&&!op.isNullOrBlank()){
+                            ChatToolJournal.recordRetractedSources(db,friendId,match.turnId,targetRow.attempt,mapOf(op to oldSourceIds))
+                        }
+                    }
+                }
+            }else{
+                saveMemory(db,accepted)
+                findPendingCandidateReceipt(db,friendId,id,candidateReceipt)?.let{match->
+                    val updated=match.rows.mapIndexed{i,row->
+                        if(i in match.indices)row.copy(
+                            state="success",
+                            detail="",
+                            memoryId=accepted.id,
+                            title=if(old!=null)ChatToolActivity.UPDATING_MEMORY else "正在记住",
+                        ) else row
+                    }
+                    ChatToolJournal.replaceRows(db,match.turnId,updated)
+                    MemoryReferenceHistory.appendWritten(db,friendId,match.userMessageId,listOf(accepted.id))
+                }
+            }
+        }else{
+            findPendingCandidateReceipt(db,friendId,id,candidateReceipt)?.let{match->
+                val detail=if(value.proposed.life==MemoryLife.RETRACTED)ChatToolActivity.KEPT_DELETE_DETAIL else ChatToolActivity.KEPT_MODIFY_DETAIL
+                val updated=match.rows.mapIndexed{i,row->
+                    if(i in match.indices)row.copy(detail=detail) else row
+                }
+                ChatToolJournal.replaceRows(db,match.turnId,updated)
+            }
         }
         db.update("memory_candidates",ContentValues().apply{put("resolved",1)},"id=? AND friend_id=?",arrayOf(id,friendId))
     }

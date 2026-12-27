@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,8 +40,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal sealed class BilibiliQrPhase {
     data object Loading : BilibiliQrPhase()
@@ -57,6 +61,7 @@ internal class BilibiliQrSheetController(
     private val store: Store,
     private val scope: CoroutineScope,
     private val client: BilibiliQrClient,
+    private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val onLoggedIn: () -> Unit,
 ) {
     var phase by mutableStateOf<BilibiliQrPhase>(BilibiliQrPhase.Loading)
@@ -64,13 +69,27 @@ internal class BilibiliQrSheetController(
     private var generation = 0
     private var job: Job? = null
     private var loginToken: BilibiliLoginToken? = null
+    private val foreground = MutableStateFlow(false)
+    @Volatile private var bgCount = 0L
+    private var started = false
 
     private fun revokeLogin() {
         loginToken?.revoke()
         loginToken = null
     }
 
+    fun onForeground() {
+        foreground.value = true
+        if (!started) start()
+    }
+
+    fun onBackground() {
+        bgCount++
+        foreground.value = false
+    }
+
     fun start() {
+        started = true
         revokeLogin()
         job?.cancel()
         val mine = ++generation
@@ -80,6 +99,7 @@ internal class BilibiliQrSheetController(
     }
 
     fun cancel() {
+        foreground.value = false
         revokeLogin()
         generation++
         job?.cancel()
@@ -88,15 +108,9 @@ internal class BilibiliQrSheetController(
 
     fun refresh() = start()
 
-    fun stop() {
-        cancel()
-        phase = when (phase) {
-            BilibiliQrPhase.Success, is BilibiliQrPhase.Error -> phase
-            else -> BilibiliQrPhase.Expired
-        }
-    }
-
     private suspend fun run(mine: Int) {
+        foreground.first { it }
+        if (mine != generation) return
         val registry = ToolRegistry(store)
         val snapshot = try {
             withContext(Dispatchers.IO) { registry.bilibiliAuth() }
@@ -112,13 +126,23 @@ internal class BilibiliQrSheetController(
             return
         }
         val expectedRev = snapshot.rev
-        val code = try {
-            client.generate()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            if (mine == generation) phase = BilibiliQrPhase.Error("二维码获取失败，请检查网络后重试")
-            return
+        var code: BilibiliQrCode? = null
+        var genRetried = false
+        while (code == null) {
+            code = try {
+                client.generate()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (!foreground.value && !genRetried) {
+                    genRetried = true
+                    foreground.first { it }
+                    if (mine != generation) return
+                    continue
+                }
+                if (mine == generation) phase = BilibiliQrPhase.Error("二维码获取失败，请检查网络后重试")
+                return
+            }
         }
         if (mine != generation) return
         val encoded = try {
@@ -134,17 +158,55 @@ internal class BilibiliQrSheetController(
             return
         }
         matrix = encoded
+        val ttlMs = (client.pollIntervalMs * client.maxPolls).coerceAtLeast(1L)
+        val deadlineMs = nowMs() + ttlMs
         phase = BilibiliQrPhase.Waiting
         var polls = 0
+        var skipDelay = false
         while (polls < client.maxPolls) {
             if (mine != generation) return
-            delay(client.pollIntervalMs)
+            if (nowMs() >= deadlineMs) {
+                phase = BilibiliQrPhase.Expired
+                return
+            }
+            if (!skipDelay) {
+                val bgBefore = bgCount
+                val wentBg = withTimeoutOrNull(client.pollIntervalMs) { foreground.first { !it }; true } == true
+                if (wentBg || !foreground.value || bgCount != bgBefore) {
+                    foreground.first { it }
+                    if (mine != generation) return
+                    if (polls >= client.maxPolls || nowMs() >= deadlineMs) {
+                        phase = BilibiliQrPhase.Expired
+                        return
+                    }
+                }
+            }
+            skipDelay = false
+            if (!foreground.value) {
+                foreground.first { it }
+                if (mine != generation) return
+                if (polls >= client.maxPolls || nowMs() >= deadlineMs) {
+                    phase = BilibiliQrPhase.Expired
+                    return
+                }
+            }
             if (mine != generation) return
+            polls++
             val result = try {
                 client.poll(code.qrcodeKey)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                if (!foreground.value) {
+                    foreground.first { it }
+                    if (mine != generation) return
+                    if (polls >= client.maxPolls || nowMs() >= deadlineMs) {
+                        phase = BilibiliQrPhase.Expired
+                        return
+                    }
+                    skipDelay = true
+                    continue
+                }
                 if (mine == generation) phase = BilibiliQrPhase.Error("网络未连接，请稍后刷新重试")
                 return
             }
@@ -161,6 +223,10 @@ internal class BilibiliQrSheetController(
                     return
                 }
                 is BilibiliQrPollResult.Success -> {
+                    if (!foreground.value) {
+                        foreground.first { it }
+                        if (mine != generation) return
+                    }
                     phase = BilibiliQrPhase.Verifying
                     revokeLogin()
                     val token = BilibiliLoginToken()
@@ -200,7 +266,6 @@ internal class BilibiliQrSheetController(
                     }
                 }
             }
-            polls++
         }
         if (mine == generation) phase = BilibiliQrPhase.Expired
     }
@@ -221,10 +286,13 @@ internal fun BilibiliQrLoginSheet(
         BilibiliQrSheetController(store, scope, qrClient) { latestLoggedIn() }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(controller) { controller.start() }
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) controller.stop()
+            when (event) {
+                Lifecycle.Event.ON_START -> controller.onForeground()
+                Lifecycle.Event.ON_STOP -> controller.onBackground()
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
@@ -359,8 +427,13 @@ private fun BilibiliQrStatus(controller: BilibiliQrSheetController, amber: Color
             color = Ink, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
             modifier = Modifier.testTag("bilibili-qr-status"),
         )
-        BilibiliQrPhase.Scanned, BilibiliQrPhase.Verifying -> Text(
+        BilibiliQrPhase.Scanned -> Text(
             "已扫码，请在 B 站 App 上点确认",
+            color = amber, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+            modifier = Modifier.testTag("bilibili-qr-status"),
+        )
+        BilibiliQrPhase.Verifying -> Text(
+            "正在确认登录…",
             color = amber, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
             modifier = Modifier.testTag("bilibili-qr-status"),
         )

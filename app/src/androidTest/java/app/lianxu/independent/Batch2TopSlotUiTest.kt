@@ -1,5 +1,7 @@
 package app.lianxu.independent
 
+import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -13,10 +15,12 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
 
 /** Top-slot host behavior on device: shared clearance, research priority, inline companion steps and role isolation. */
 class Batch2TopSlotUiTest {
@@ -185,5 +189,50 @@ class Batch2TopSlotUiTest {
         ui.waitUntil(5000){ui.onAllNodesWithTag("research-capsule").fetchSemanticsNodes().isEmpty()}
         ui.waitUntil(5000){clearance.value==0.dp}
         assertTrue("关闭失败卡后不应残留顶部占位",ui.onAllNodesWithTag("research-close").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun captureTopCapsuleHollowNodesLightAndDark(){
+        val dark=mutableStateOf(false)
+        val sampleRefs=List(5){i->RecallContentRef("memory","m-$i",1,"full","0".repeat(64),0,1)}
+        val steps=listOf(
+            clearTool("s1","翻找回忆","success","agent_recall_search",refs=sampleRefs),
+            clearTool("s2","记下新约定","success","agent_memory_update",memoryId="m-s2"),
+            clearTool("s3","安排联系","running",AppointmentTool.NAME),
+            clearTool("s4","翻找聊天记录","failed","agent_history_search"),
+        )
+        ui.activityRule.scenario.onActivity{activity->
+            activity.setContent{
+                LianxuTheme(dark.value){
+                    Box(Modifier.fillMaxSize().background(ChatBackground)){
+                        ResearchOverlayHost(
+                            null,role,emptyList(),vm,
+                            Modifier.align(Alignment.TopCenter).padding(top=52.dp),
+                            toolActivities=steps,toolKey="hollow-shot:1",toolTurnId="hollow-shot",
+                        )
+                    }
+                }
+            }
+        }
+        fun saveShot(name:String){
+            ui.waitForIdle()
+            val inst=InstrumentationRegistry.getInstrumentation()
+            inst.uiAutomation.waitForIdle(350,4000)
+            SystemClock.sleep(220)
+            val bitmap=inst.uiAutomation.takeScreenshot()
+            try{
+                val folder=File(inst.targetContext.getExternalFilesDir("research-237-shots"),"").apply{mkdirs()}
+                File(folder,"$name.png").outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+            }finally{bitmap.recycle()}
+        }
+        ui.waitUntil(5000){ui.onAllNodesWithTag("top-slot-capsule").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("top-slot-capsule").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("top-slot-card").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("top-slot-step-s1").assertExists()
+        ui.onNodeWithTag("top-slot-step-s2").assertExists()
+        ui.onNodeWithTag("top-slot-step-s3").assertExists()
+        ui.onNodeWithTag("top-slot-step-s4").assertExists()
+        saveShot("top-capsule-hollow-light")
+        ui.runOnIdle{dark.value=true}
+        saveShot("top-capsule-hollow-dark")
     }
 }

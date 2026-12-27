@@ -9,14 +9,33 @@ import org.junit.rules.TemporaryFolder
 class ChatFailureGuidanceTest {
     @get:Rule val temp=TemporaryFolder()
 
-    @Test fun autoPromptTargetsOnlyActionableInterruptionsAndTruncation(){
-        assertTrue(ChatFailureGuidance.shouldAutoPrompt(ChatFailure.CONNECTION_INTERRUPTED))
-        assertTrue(ChatFailureGuidance.shouldAutoPrompt(ChatFailure.RESPONSE_BROKEN))
-        assertTrue(ChatFailureGuidance.shouldAutoPrompt(ChatFailure.FOREGROUND_UNAVAILABLE))
-        assertTrue(ChatFailureGuidance.shouldAutoPrompt(ChatFailure.TRUNCATED))
-        assertFalse(ChatFailureGuidance.shouldAutoPrompt(ChatFailure.RATE_LIMIT))
-        assertFalse(ChatFailureGuidance.shouldAutoPrompt(ChatFailure.UNKNOWN))
+    @Test fun autoPromptIsDisabledForAllFailures(){
+        for(failure in ChatFailure.entries){
+            assertFalse("shouldAutoPrompt must be false for $failure",ChatFailureGuidance.shouldAutoPrompt(failure))
+        }
         assertFalse(ChatFailureGuidance.shouldAutoPrompt(null))
+    }
+
+    @Test fun inlineSummaryReturnsConciseSingleLineReasons(){
+        assertEquals("服务未接受请求，请检查模型 ID 和兼容接口。",ChatFailureGuidance.inlineSummary(ChatFailure.REJECTED,"HTTP 400"))
+        assertEquals("辅助看图发送时连接中断，期间应用曾切到后台。",ChatFailureGuidance.inlineSummary(
+            ChatFailure.CONNECTION_INTERRUPTED,"",ChatFailureMeta(route="aux_vision",stage="connect_or_write",sawBackground=true)
+        ))
+        assertEquals("读到一半连接断了，可检查网络后重试。",ChatFailureGuidance.inlineSummary(
+            ChatFailure.RESPONSE_BROKEN,"",ChatFailureMeta(route="chat",stage="read_response_body",sawBackground=false)
+        ))
+        assertEquals("辅助看图达到输出上限，可在配置中调高。",ChatFailureGuidance.inlineSummary(
+            ChatFailure.TRUNCATED,"finish_reason=length",ChatFailureMeta(route="aux_vision")
+        ))
+        assertEquals("数据流未完整结束，可重试。",ChatFailureGuidance.inlineSummary(
+            ChatFailure.TRUNCATED,"incomplete",ChatFailureMeta(route="chat",sawBackground=false)
+        ))
+        assertEquals("服务商内容安全审核拦截了这次回复。",ChatFailureGuidance.inlineSummary(ChatFailure.CONTENT_FILTERED,"SAFETY"))
+        assertEquals("上次请求因应用退出而中断，未自动重发。",ChatFailureGuidance.inlineSummary(ChatFailure.INTERRUPTED,""))
+        assertEquals("认证失败，请检查服务商、地域和 API Key。",ChatFailureGuidance.inlineSummary(ChatFailure.UNAUTHORIZED,""))
+        assertEquals("等待回复超时，可重试。",ChatFailureGuidance.inlineSummary(ChatFailure.TIMEOUT,""))
+        assertEquals("网络连不上，请检查网络或代理。",ChatFailureGuidance.inlineSummary(ChatFailure.NETWORK,""))
+        assertEquals("出了点意外，原消息已保留，可重试。",ChatFailureGuidance.inlineSummary(null,""))
     }
 
     @Test fun contentFilterGuidesToTagTextAndModelInsteadOfNetworkSettings(){

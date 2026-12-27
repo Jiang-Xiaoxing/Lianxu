@@ -128,7 +128,7 @@ class VoiceNotificationAndroidTest {
                 val entry = Stickers.list(store.readableDatabase).single()
                 assertTrue(Stickers.update(store.writableDatabase, entry, "挥手"))
                 assertEquals(1, Stickers.list(store.readableDatabase).size)
-                stickerId = "S1"
+                stickerId = "挥手"
             }
             val client = object : TextChatClient {
                 override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult = model(request)
@@ -198,7 +198,7 @@ class VoiceNotificationAndroidTest {
         val arguments = if (!withSticker) {
             """{"text":"$body"}"""
         } else {
-            """{"segments":[{"type":"text","text":"先说"},{"type":"voice","text":"语音一"},{"type":"sticker","id":"$stickerId"},{"type":"voice","text":"语音二"},{"type":"text","text":"收尾"}]}"""
+            """{"segments":[{"type":"text","text":"先说"},{"type":"voice","text":"语音一"},{"type":"sticker","label":"$stickerId"},{"type":"voice","text":"语音二"},{"type":"text","text":"收尾"}]}"""
         }
         return TextChatResult.Success("", listOf(ChatToolCall("v", if (withSticker) SendSticker.NAME else OrderedChatReply.TOOL_NAME, arguments)))
     }

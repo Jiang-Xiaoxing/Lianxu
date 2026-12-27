@@ -26,12 +26,76 @@ internal data class FailureGuidance(
  * and an optional one-tap settings shortcut so users know what failed and how to fix it.
  */
 internal object ChatFailureGuidance {
-    fun shouldAutoPrompt(failure:ChatFailure?):Boolean = failure in setOf(
-        ChatFailure.CONNECTION_INTERRUPTED,
-        ChatFailure.RESPONSE_BROKEN,
-        ChatFailure.FOREGROUND_UNAVAILABLE,
-        ChatFailure.TRUNCATED,
-    )
+    fun shouldAutoPrompt(failure:ChatFailure?):Boolean = false
+
+    fun inlineSummary(failure:ChatFailure?,detail:String,meta:ChatFailureMeta?=null):String {
+        val isAuxVision=meta?.route=="aux_vision"||(meta==null&&detail.contains("阶段：辅助看图"))
+        val sawBackground=meta?.sawBackground==true||(meta==null&&detail.contains("切到过后台"))
+        return when(failure){
+            ChatFailure.CONNECTION_INTERRUPTED,ChatFailure.RESPONSE_BROKEN -> {
+                val stageCode=meta?.stage.orEmpty().ifBlank{
+                    when{
+                        failure==ChatFailure.RESPONSE_BROKEN -> "read_response_body"
+                        detail.contains("发送请求时") -> "connect_or_write"
+                        else -> "await_response_headers"
+                    }
+                }
+                val prefix=when(stageCode){
+                    "connect_or_write" -> if(isAuxVision)"辅助看图发送时连接中断" else "发送请求时连接中断"
+                    "read_response_body" -> if(isAuxVision)"辅助看图读到一半断了" else "读到一半连接断了"
+                    else -> if(isAuxVision)"辅助看图等待响应时连接中断" else "等待响应时连接中断"
+                }
+                if(sawBackground)"${prefix}，期间应用曾切到后台。" else "${prefix}，可检查网络后重试。"
+            }
+            ChatFailure.FOREGROUND_UNAVAILABLE -> "系统阻止了后台等待服务，请求尚未发出。"
+            ChatFailure.TRUNCATED -> {
+                val streamCutShort=detail.contains("done_before_finish")||detail.contains("incomplete")
+                if(streamCutShort){
+                    if(isAuxVision)"辅助看图数据流中途结束。" else "数据流未完整结束，可重试。"
+                } else {
+                    if(isAuxVision)"辅助看图达到输出上限，可在配置中调高。" else "达到输出上限，可在配置中调高。"
+                }
+            }
+            ChatFailure.CONTENT_FILTERED -> "服务商内容安全审核拦截了这次回复。"
+            ChatFailure.REJECTED -> "服务未接受请求，请检查模型 ID 和兼容接口。"
+            ChatFailure.UNAUTHORIZED -> "认证失败，请检查服务商、地域和 API Key。"
+            ChatFailure.FORBIDDEN -> "服务拒绝访问，请检查模型权限。"
+            ChatFailure.PAYMENT -> "服务账户余额不足（HTTP 402），请充值或更换。"
+            ChatFailure.RATE_LIMIT -> "请求受限，请稍后重试。"
+            ChatFailure.TIMEOUT -> "等待回复超时，可重试。"
+            ChatFailure.NETWORK -> "网络连不上，请检查网络或代理。"
+            ChatFailure.TLS -> "HTTPS 证书校验失败。"
+            ChatFailure.REDIRECT -> "服务返回重定向，已停止请求。"
+            ChatFailure.SERVER -> "服务暂时不可用，请稍后重试。"
+            ChatFailure.MISSING_CONFIG -> "请先在模型配置中选择聊天模型。"
+            ChatFailure.MISSING_VISION_MODEL -> "请先选择辅助看图模型并保存密钥。"
+            ChatFailure.INVALID_CONFIG -> "模型配置不完整，请检查地址、模型和密钥。"
+            ChatFailure.CONTEXT_CAPACITY -> "内容超出当前模型容量，请调整记忆规则或换模型。"
+            ChatFailure.CONTEXT_NEEDS_MEMORY -> "聊天记录太长，请先完成总结记忆。"
+            ChatFailure.UNSUPPORTED_TOOLS -> "当前模型不支持工具调用。"
+            ChatFailure.TOOLS_UNAVAILABLE -> "服务请求了尚未启用的工具。"
+            ChatFailure.INTERRUPTED -> "上次请求因应用退出而中断，未自动重发。"
+            ChatFailure.FORMAT,ChatFailure.STREAM_PROTOCOL -> "服务没有返回可解析的回复。"
+            ChatFailure.STREAM_LIMIT -> "服务单次返回内容过长，未采用。"
+            ChatFailure.STRUCTURED_FORMAT,ChatFailure.REPLY_TEXT_INVALID -> "回复格式校验未通过，可重试。"
+            ChatFailure.STORAGE -> "本地保存失败，原消息已保留。"
+            ChatFailure.SOURCE_CHANGED -> "对话来源已变化，本次回复未写入。"
+            ChatFailure.MEMORY_CAPACITY -> "记忆模型装不下当前批次，未推进。"
+            ChatFailure.MISSING_MEMORY_MODEL -> "请先在设置中选择记忆模型。"
+            ChatFailure.MEMORY_FAILED -> "总结记忆尚未成功，可到记忆页重试。"
+            ChatFailure.MEMORY_PAYMENT -> "记忆服务余额不足（HTTP 402）。"
+            ChatFailure.MEMORY_STREAM_LIMIT,ChatFailure.MEMORY_STREAM_PROTOCOL -> "记忆服务返回异常，本轮未发出。"
+            ChatFailure.MEMORY_RETRY -> "上一批记忆总结未完成，确认后可重试。"
+            ChatFailure.CORE_CAPACITY -> "固定提示与核心记忆超出当前模型容量。"
+            ChatFailure.IMAGE_LIMIT -> "图片超过本机处理上限，未自动降质。"
+            ChatFailure.IMAGE_PROVIDER_LIMIT -> "服务商拒绝了请求体大小（HTTP 413）。"
+            ChatFailure.VIDEO_PREPARATION -> "无法准备完整视频请求，未压缩原件。"
+            ChatFailure.VIDEO_PROVIDER_LIMIT -> "服务商拒绝了视频请求体大小（HTTP 413）。"
+            ChatFailure.GO_ENDPOINT_UNVERIFIED -> "当前服务地址尚未通过核验。"
+            ChatFailure.PROMPT_UNCONFIRMED -> "提示词运行规格尚未确认。"
+            ChatFailure.UNKNOWN,null -> "出了点意外，原消息已保留，可重试。"
+        }
+    }
 
     fun build(failure:ChatFailure?,detail:String,background:BackgroundAccessState=BackgroundAccessState(),meta:ChatFailureMeta?=null):FailureGuidance {
         val isAuxVision=meta?.route=="aux_vision"||(meta==null&&detail.contains("阶段：辅助看图"))

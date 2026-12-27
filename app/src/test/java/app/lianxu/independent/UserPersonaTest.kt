@@ -46,6 +46,8 @@ class UserPersonaTest {
     @Test fun macrosUseTheCallingNameWithoutMutatingOrRecursivelyExpandingSource(){
         val source="{{character}}称呼{{user}}";assertEquals("同伴称呼小星",UserPersona.expand(source,"同伴",persona));assertEquals("{{character}}称呼{{user}}",source)
         assertEquals("{{user}}与小星",UserPersona.expand("{{character}}与{{user}}","{{user}}",persona))
+        assertEquals("同伴问小星：<USER>与<BOT>",UserPersona.expand("{{Char}}问{{User}}：<USER>与<BOT>","同伴",persona))
+        assertEquals("同伴",UserPersona.expand("{{CHARACTER}}","同伴",persona))
     }
     @Test fun openingIsExplicitlyInitialAndIsNeverInventedAsUserEvidence(){
         val p=RolePrompts(opening="开场哨兵{{user}}")

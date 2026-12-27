@@ -25,7 +25,7 @@ class CompanionPromptTest {
         val history=listOf(Message(1,"a","近期原话",true,0),Message(2,"a","近期回复",false,1))
         val result=CompanionPrompt.build(f,p,history,"当前\n用户原文",listOf(PromptReference("记忆","有效事实",true,"M1")),listOf("待确认"),Instant.parse("2026-10-25T12:00:00Z"),ZoneId.of("Asia/Shanghai")) as PromptBuild.Ready
         val m=result.request.messages
-        assertTrue(m[0].content.contains("角色固定要求"));assertTrue(m[0].content.contains("自定义表达 合成甲"));assertFalse(m[0].content.contains(CompanionPrompt.DEFAULT_EXPRESSION))
+        assertTrue(m[0].content.contains("角色固定要求"));assertTrue(m[0].content.contains("自定义表达 合成甲"))
         assertFalse(m.any{"语气示例" in it.content||it.content in setOf("示例用户","示例回复")})
         assertEquals("近期原话",m[4].content);assertEquals("近期回复",m[5].content);assertEquals(0,m[4].sourcePrefix);assertTrue(m[3].historyNote);assertEquals("[1970年1月1日 星期四 08:00]",m[3].content)
         assertTrue(m[1].content.contains("有效事实"));assertTrue(m[2].content.contains("待确认"))
@@ -148,7 +148,7 @@ class CompanionPromptTest {
     }
     @Test fun proactiveRecallGuidanceStaysPositiveAndOnlyShowsWithSearchTools(){
         val guidance=CompanionPrompt.REMEMBERING_GUIDANCE
-        for(phrase in listOf("具体的过往","由来","细节","换不同关键词","翻记忆","翻聊天记录","确认后再回应"))assertTrue("positive guidance should include '$phrase'",guidance.contains(phrase))
+        for(phrase in listOf("具体的过往","由来","细节","换关键词","翻记忆","查清脉络","记忆里没写细","当时原话","翻聊天记录","确认后再回应"))assertTrue("positive guidance should include '$phrase'",guidance.contains(phrase))
         for(negative in listOf("别编","不要编","不能编","瞎编","胡编","乱编","别瞎"))assertFalse("positive guidance must not include '$negative'",guidance.contains(negative))
         assertTrue(CompanionPrompt.REMEMBERING_EMPTY.contains("以前的事"))
         val ready=(CompanionPrompt.build(f,RolePrompts(),emptyList(),"聊聊以前") as PromptBuild.Ready).request
@@ -202,5 +202,18 @@ class CompanionPromptTest {
         assertTrue(polish.messages.first().content.contains("不补写空白字段"))
         @Suppress("UNCHECKED_CAST") val voiceDesc=(OrderedChatReply.definition["function"] as Map<String,Any>)["description"] as String
         assertTrue(voiceDesc.contains("自然口语化"))
+    }
+    @Test fun blankExpressionOmitsSectionAndCustomExpressionPassesVerbatimInBothModes(){
+        val dailyBlank=(CompanionPrompt.build(f,RolePrompts(expression="   ",cardStyleMode=""),emptyList(),"你好") as PromptBuild.Ready).request.messages.first().content
+        assertFalse(dailyBlank.contains("[表达方式]"))
+        assertFalse(dailyBlank.contains("像真人在手机上聊天一样"))
+        val cardBlank=(CompanionPrompt.build(f,RolePrompts(expression="",cardStyleMode="card",cardSystemPrompt="原卡引导"),emptyList(),"你好") as PromptBuild.Ready).request.messages.first().content
+        assertFalse(cardBlank.contains("[表达方式]"))
+        assertTrue(cardBlank.contains("[原卡系统引导]"))
+        val custom="说话短句利落，不爱用感叹号。"
+        val dailyCustom=(CompanionPrompt.build(f,RolePrompts(expression=custom,cardStyleMode=""),emptyList(),"你好") as PromptBuild.Ready).request.messages.first().content
+        assertTrue(dailyCustom.contains("[表达方式]\n$custom\n"))
+        val cardCustom=(CompanionPrompt.build(f,RolePrompts(expression=custom,cardStyleMode="card",cardSystemPrompt="原卡引导"),emptyList(),"你好") as PromptBuild.Ready).request.messages.first().content
+        assertTrue(cardCustom.contains("[表达方式]\n$custom\n"))
     }
 }

@@ -133,7 +133,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         listOf("inner_evidence","inner_events","inner_legacy","companion_action_learning","companion_receipts","companion_opportunities","companion_uses","companion_blocks","companion_sources","companion_vectors","companion_state").forEach{db.delete(it,"role=?",arrayOf(id))}
         db.delete("relationship_snapshots","role=?",arrayOf(id))
         db.delete("memory_recall_state","friend_id=?",arrayOf(id))
-        listOf(ReplyAccountingQueue.LOCAL_PREFIX+id,LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id",ChatToolJournal.retractedSourceKey(id)).forEach{db.delete("preferences","key=?",arrayOf(it))}
+        listOf(ReplyAccountingQueue.LOCAL_PREFIX+id,LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id",ChatToolJournal.retractedSourceKey(id),HistoryReasoningIndex.key(id)).forEach{db.delete("preferences","key=?",arrayOf(it))}
         // No old message IDs: a baseline at epoch zero preserves the effective personality for all imported records.
         RelationStorage.write(db,id,RelationHistory(changes=listOf(RelationChange(0,view.parameters,view.parameters,view.label))))
         clearJobs(db,id)
@@ -169,7 +169,7 @@ internal class RoleArchiveRepository(private val store:Store) {
                 "chat_turns"->{row.addProperty("id",UUID.randomUUID().toString());row.addProperty("user_message_id",msg(row["user_message_id"].asLong));if(!row["assistant_message_id"].isJsonNull)row.addProperty("assistant_message_id",msg(row["assistant_message_id"].asLong));row.addProperty("config_id","");row.addProperty("owner_session","")}
                 "message_state"->row.addProperty("message_id",msg(row["message_id"].asLong))
                 "memory_current"->{row.addProperty("id",newMemory(row["id"].asString));row.addProperty("json",memory(row["json"].asString))}
-                "memory_candidates"->{row.addProperty("id",UUID.randomUUID().toString());if(!row["target_id"].isJsonNull)row.addProperty("target_id",newMemory(row["target_id"].asString));val j=JSONObject(row["json"].asString);j.put("proposed",JSONObject(memory(j.getJSONObject("proposed").toString())));row.addProperty("json",j.toString())}
+                "memory_candidates"->{row.addProperty("id",UUID.randomUUID().toString());if(!row["target_id"].isJsonNull)row.addProperty("target_id",newMemory(row["target_id"].asString));val j=JSONObject(row["json"].asString);j.remove("receipt");j.put("proposed",JSONObject(memory(j.getJSONObject("proposed").toString())));row.addProperty("json",j.toString())}
                 "memory_retired"->{row.addProperty("source_user_id",msg(row["source_user_id"].asLong));row.addProperty("batch_id","archive-"+UUID.randomUUID())}
                 "memory_progress"->row.addProperty("cursor",msg(row["cursor"].asLong))
             }

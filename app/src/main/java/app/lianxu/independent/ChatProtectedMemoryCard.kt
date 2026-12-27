@@ -25,11 +25,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +56,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +68,41 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun buildProposedDiffAnnotated(
+    original: String,
+    proposed: String,
+    highlightBg: Color,
+    highlightInk: Color,
+): AnnotatedString {
+    if (original.isEmpty() || proposed.isEmpty() || original == proposed) return AnnotatedString(proposed)
+    val minLen = minOf(original.length, proposed.length)
+    var prefix = 0
+    while (prefix < minLen) {
+        val cpA = original.codePointAt(prefix)
+        val cpB = proposed.codePointAt(prefix)
+        if (cpA != cpB) break
+        prefix += Character.charCount(cpA)
+    }
+    var suffix = 0
+    val maxSuffix = minLen - prefix
+    while (suffix < maxSuffix) {
+        val cpA = original.codePointBefore(original.length - suffix)
+        val cpB = proposed.codePointBefore(proposed.length - suffix)
+        if (cpA != cpB) break
+        suffix += Character.charCount(cpA)
+    }
+    val diffEnd = proposed.length - suffix
+    if ((prefix == 0 && suffix == 0) || diffEnd <= prefix) return AnnotatedString(proposed)
+    return buildAnnotatedString {
+        append(proposed)
+        addStyle(
+            SpanStyle(background = highlightBg, color = highlightInk),
+            start = prefix,
+            end = diffEnd,
+        )
+    }
+}
 
 private data class ProtectedMemoryItem(
     val candidate: ProcessingRepository.Candidate,
@@ -116,6 +157,7 @@ internal fun ChatProtectedMemoryOverlay(
     ) {
         val item = current ?: return@AnimatedVisibility
         ChatProtectedMemoryCard(
+            friendId = friend.id,
             friendName = friend.name,
             item = item,
             total = items.size,
@@ -151,6 +193,7 @@ internal fun ChatProtectedMemoryOverlay(
 
 @Composable
 private fun ChatProtectedMemoryCard(
+    friendId: String,
     friendName: String,
     item: ProtectedMemoryItem,
     total: Int,
@@ -161,12 +204,26 @@ private fun ChatProtectedMemoryCard(
     val dark = Paper.luminance() < 0.5f
     val shape = RoundedCornerShape(18.dp)
     val isDelete = item.candidate.proposed.life == MemoryLife.RETRACTED
+    var expanded by remember(friendId, item.candidate.id) { mutableStateOf(false) }
+    var originalOverflow by remember(friendId, item.candidate.id) { mutableStateOf(false) }
+    var proposedOverflow by remember(friendId, item.candidate.id) { mutableStateOf(false) }
+    val hasOverflow = if (isDelete) originalOverflow else (originalOverflow || proposedOverflow)
+    val scrollState = rememberScrollState()
+    LaunchedEffect(friendId, item.candidate.id, expanded) {
+        scrollState.scrollTo(0)
+    }
     val kindLabel = when {
         item.target.locked && item.target.core -> "已锁定核心记忆"
         item.target.locked -> "已锁定记忆"
         else -> "核心记忆"
     }
     val title = "${friendName}想${if (isDelete) "删除" else "修改"}这条$kindLabel"
+    val diffBg = if (dark) Color(0xFF3D3120) else Color(0xFFFBF0DC)
+    val diffInk = if (dark) Color(0xFFF7E8D0) else Color(0xFF3B2D1E)
+    val proposedText = remember(item.target.text, item.candidate.proposed.text, diffBg, diffInk, isDelete) {
+        if (isDelete) AnnotatedString(item.candidate.proposed.text)
+        else buildProposedDiffAnnotated(item.target.text, item.candidate.proposed.text, diffBg, diffInk)
+    }
 
     val breath = if (animationsEnabled) {
         val transition = rememberInfiniteTransition(label = "protected-memory-breath")
@@ -232,78 +289,110 @@ private fun ChatProtectedMemoryCard(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .background(Line, RoundedCornerShape(1.dp)),
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+        val bodyModifier = Modifier
+            .fillMaxWidth()
+            .then(if (expanded) Modifier.heightIn(max = 220.dp).verticalScroll(scrollState).testTag("protected-memory-body-scroll") else Modifier)
+            .then(if (hasOverflow || expanded) Modifier.clickable { expanded = !expanded } else Modifier)
+        Box(bodyModifier) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (isDelete) {
-                    Text(
-                        text = item.target.text,
-                        modifier = Modifier.testTag("protected-memory-original"),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                        color = Ink,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Text(
-                        text = item.target.text,
-                        modifier = Modifier.testTag("protected-memory-original"),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
-                            textDecoration = TextDecoration.LineThrough,
-                        ),
-                        color = Muted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = item.candidate.proposed.text,
-                        modifier = Modifier.testTag("protected-memory-proposed"),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                        color = Ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Box(
+                    Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(Line, RoundedCornerShape(1.dp)),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isDelete) {
+                        Text(
+                            text = item.target.text,
+                            modifier = Modifier.testTag("protected-memory-original"),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                            color = Ink,
+                            maxLines = if (expanded) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded) originalOverflow = it.hasVisualOverflow },
+                        )
+                    } else {
+                        Text(
+                            text = item.target.text,
+                            modifier = Modifier.testTag("protected-memory-original"),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                textDecoration = TextDecoration.LineThrough,
+                            ),
+                            color = Muted,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded) originalOverflow = it.hasVisualOverflow },
+                        )
+                        Text(
+                            text = proposedText,
+                            modifier = Modifier.testTag("protected-memory-proposed"),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                            color = Ink,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded) proposedOverflow = it.hasVisualOverflow },
+                        )
+                    }
                 }
             }
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CrystalBreathPill(
-                label = "保留",
-                beadColor = keepColor,
-                dark = dark,
-                enabled = !acting,
-                breath = breath,
-                tag = "protected-memory-keep",
-                onClick = { onResolve(false) },
-            )
-            CrystalBreathPill(
-                label = acceptLabel,
-                beadColor = acceptColor,
-                dark = dark,
-                enabled = !acting,
-                breath = breath,
-                tag = "protected-memory-accept",
-                onClick = { onResolve(true) },
-            )
+            if (hasOverflow || expanded) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .testTag("protected-memory-expand")
+                        .heightIn(min = 36.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (expanded) "收起 ∧" else "展开全文 ∨",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                        color = Muted,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CrystalBreathPill(
+                    label = "保留",
+                    beadColor = keepColor,
+                    dark = dark,
+                    enabled = !acting,
+                    breath = breath,
+                    tag = "protected-memory-keep",
+                    onClick = { onResolve(false) },
+                )
+                CrystalBreathPill(
+                    label = acceptLabel,
+                    beadColor = acceptColor,
+                    dark = dark,
+                    enabled = !acting,
+                    breath = breath,
+                    tag = "protected-memory-accept",
+                    onClick = { onResolve(true) },
+                )
+            }
         }
     }
 }

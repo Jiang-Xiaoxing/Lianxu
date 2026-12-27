@@ -105,11 +105,26 @@ internal fun isPureSilentWriteCall(call:ChatToolCall):Boolean=when(call.name){
     AppointmentTool.NAME->runCatching{JSONObject(call.arguments).optString("action") in setOf("set","update","cancel")}.getOrDefault(false)
     else->false
 }
+internal fun isSilentWithPendingPresentationHop(calls:List<ChatToolCall>,hasResearch:Boolean):Boolean {
+    if(hasResearch||calls.isEmpty())return false
+    return calls.any(::isPureSilentWriteCall) &&
+        calls.any{it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME} &&
+        calls.all{isPureSilentWriteCall(it)||it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME}
+}
+private fun computeSilentOutcome(quietWriteHop:Boolean,pendingConfirmation:Boolean,writesOk:Boolean):SilentWriteOutcome? =
+    if(!quietWriteHop)null else when{
+        pendingConfirmation->SilentWriteOutcome.PENDING
+        writesOk->SilentWriteOutcome.SUCCESS
+        else->SilentWriteOutcome.FAILED
+    }
+private fun isValidWriteSource(proof:MemoryEvidence,valid:List<MemoryEvidence>):Boolean = valid.any{
+    it.side=="user"&&it.source==proof.source&&it.snapshot==proof.snapshot&&it.sourceAt==proof.sourceAt&&it.zone==proof.zone
+}
 
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
     private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val recordNeedsExperience:Boolean=false,private val contactChanged:(suspend()->Unit)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val contactPolicyVersion:Long?=null,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val researchTargets:()->List<ResearchTarget> = { emptyList() },private val research:(suspend (String,ResearchTarget,ResearchReadPlan?)->ResearchInlineResult)?=null,
-    private val startRecallRevokeEpoch:Long=repo.recallRevokeEpoch(),private val startWriteRevokeEpoch:Long=repo.writeRevokeEpoch(),private val voiceDirector:()->VoiceDirectorConfig={VoiceDirectorConfig()},private val hopShown:suspend()->Boolean={false},
+    private val startRecallRevokeEpoch:Long=repo.recallRevokeEpoch(),private val startWriteRevokeEpoch:Long=repo.writeRevokeEpoch(),private val voiceDirector:()->VoiceDirectorConfig={VoiceDirectorConfig()},private val allowQuotes:Boolean=true,private val hopShown:suspend()->Boolean={false},
     private val onSilentWriteLocked:suspend (cleanedText:String,rawText:String)->Unit={_,_->},
     private val onSilentWriteFinal:suspend ()->Unit={},
     private val onSilentWriteReleased:suspend (flushBuffered:Boolean,plainFinal:Boolean)->Unit={_,_->},
@@ -125,6 +140,31 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private val deliveredMemories=mutableSetOf<String>()
     private val clarities=mutableMapOf<String,Double>()
     private val recallContent=RecallContentCapture(repo,turn.friendId)
+    private val speakerName:String by lazy {
+        repo.store.readableDatabase.rawQuery("SELECT name FROM friends WHERE id=?",arrayOf(turn.friendId))
+            .use { if(it.moveToFirst()) it.getString(0).orEmpty() else "" }.trim()
+    }
+    private fun stripLegacy(text:String):String =
+        if(text.contains("[历史记录]")) StickerBracketFallback.stripLegacyHistoryStickerLines(text,speakerName).first else text
+    private class HopText(val prose:String,val cleanRaw:String,val followMinutes:Int?)
+    private fun decodeHopText(raw:String):HopText {
+        val tail=FollowupTail.read(ChatDisplayDecoder().append(raw))
+        return HopText(stripLegacy(tail.first),stripLegacy(raw),tail.second)
+    }
+    private fun finishEmptyToolHop(result:TextChatResult.Success,offered:List<Map<String,Any>>):TextChatResult {
+        stickerFallbackAllowed=deferredSticker==null && offered.any{toolNameOf(it)==SendSticker.NAME} && parallelStickerRetries==0
+        val opening=orderedReply
+        if(opening==null && deferredSticker==null)return result.copy(displayReasoning=displayReasoning)
+        val hop=decodeHopText(result.text)
+        val minutes=hop.followMinutes ?: deferredFollowMinutes ?: opening?.followMinutes
+        val merged=deferredStickerLayout(opening?.parts.orEmpty(),hop.prose,minutes)
+            ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+        val mergedBody=OrderedChatReply.body(merged.parts)
+        orderedReply=merged
+        if(deferredSticker!=null)selectedSticker=deferredSticker
+        spokenReply=spokenReply?.let{RequestedVoiceReply(mergedBody,it.target)}
+        return result.copy(text=mergedBody,toolCalls=emptyList(),displayReasoning=displayReasoning)
+    }
     private fun remembered(db:SQLiteDatabase,m:StoredMemory):String {
         val clarity=clarities.getOrPut(m.id){MemoryForgetting.state(db,m,recallAt).clarity(recallAt)}
         return MemoryForgetting.text(m,clarity){repo.describeNatural(m)}
@@ -259,7 +299,14 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets()):List<Map<String,Any>> {
         val live=liveRules()
         val director=voiceDirector()
-        return listOfNotNull(SendSticker.definition(target != null, director).takeIf { stickerOffer!=null && selectedSticker==null },ResearchRuntime.definition(sources).takeIf{research!=null && researchCalls<RESEARCH_CALL_LIMIT})+(if(target!=null)listOf(OrderedChatReply.definition(director, withStickers = stickerOffer != null && selectedSticker == null))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
+        val offerSticker=stickerOffer!=null && selectedSticker==null
+        val offerVoice=target!=null
+        val offerQuote=allowQuotes
+        return listOfNotNull(
+            SendSticker.definition(offerVoice, director, withQuotes = offerQuote).takeIf { offerSticker },
+            ResearchRuntime.definition(sources).takeIf { research!=null && researchCalls<RESEARCH_CALL_LIMIT },
+            AssistantReplyQuotes.definition(withStickers = offerSticker, withVoice = offerVoice).takeIf { offerQuote },
+        )+(if(offerVoice)listOf(OrderedChatReply.definition(director, withStickers = offerSticker, withQuotes = offerQuote))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
     }
     internal fun reservedTokens():Int {
         val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
@@ -305,7 +352,18 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private var displayReasoning=""
     private var parallelStickerRetries=0
     private var deferredSticker:StickerSnapshot?=null
+    private var deferredQuoteText:String?=null
     private var deferredFollowMinutes:Int?=null
+    private var lastOutgoingMessages:List<WireMessage> = emptyList()
+    internal var finalReasoningSpan:HistoryReasoningSpan?=null
+        private set
+    private var currentHopReasoningSpan:HistoryReasoningSpan?=null
+    private var spanResolved=false
+    private fun captureNativeSpan(start:Int,result:TextChatResult.Success):HistoryReasoningSpan? {
+        val raw=result.nativeReasoning?.wireValue().orEmpty()
+        if(raw.isEmpty()||raw!=result.displayReasoning)return null
+        return HistoryReasoningSpan(start,start+raw.length,stableDigest(raw))
+    }
     private val seenResearch=mutableSetOf<String>()
     private var voiceWasOffered=false
     var researchUsed=false
@@ -317,7 +375,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     /** 同轮联网结果只走工具消息,不再保留系统背景便签。 */
     private fun noTools(eligibility:VoiceEligibility=voiceEligibility()):Boolean {
         val live=liveRules()
-        return (research==null || researchCalls>=RESEARCH_CALL_LIMIT || researchTargets().isEmpty())&&stickerOffer==null&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!recallCurrent()&&!(writeCurrent()&&writeSourceAllowed)
+        return (research==null || researchCalls>=RESEARCH_CALL_LIMIT || researchTargets().isEmpty())&&stickerOffer==null&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!allowQuotes&&!recallCurrent()&&!(writeCurrent()&&writeSourceAllowed)
     }
     private fun messageMaps(messages:List<WireMessage>)=messages.map{m->buildMap<String,Any>{
         put("role",m.role);put("content",m.content)
@@ -382,15 +440,23 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
     private suspend fun withoutTools(eligibility: VoiceEligibility):TextChatResult {
             if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
+            val start=displayReasoning.length
             val result=send(CompanionPrompt.forSend(runRequest!!,emptyList()), eligibility)
-            return if(result is TextChatResult.Success&&result.toolCalls.isNotEmpty())TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE) else result
+            if(result is TextChatResult.Success&&result.toolCalls.isNotEmpty())return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+            if(result is TextChatResult.Success){spanResolved=true;finalReasoningSpan=captureNativeSpan(start,result)}
+            return result
         }
     private fun visibleProse(text:String)=FollowupTail.parse(ChatDisplayDecoder().append(text)).first.isNotBlank()
+    private fun bindQuotes(parts:List<ReplyPart>):List<ReplyPart> {
+        if(!allowQuotes || parts.none{it.quoteText!=null})return parts
+        val candidates=AssistantReplyQuotes.collectQuotableCandidates(repo,turn.friendId,lastOutgoingMessages)
+        return AssistantReplyQuotes.resolveParts(parts,candidates)
+    }
     private fun parseSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?):SendSticker.Selection? {
             val offer=stickerOffer?:return null
             return SendSticker.parse(call.arguments,offer,allowVoice=offeredVoice!=null,
                 keepContentIfMissing=result.toolCalls.all {
-                    it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==ResearchRuntime.TOOL
+                    it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME||it.name==ResearchRuntime.TOOL
                 }
             ){ Stickers.resolve(repo.store,turn,it) }
         }
@@ -399,9 +465,22 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val offer=stickerOffer?:return null
             return SendSticker.parse(call.arguments,offer,allowVoice=offeredVoice!=null,
                 keepContentIfMissing=result.toolCalls.all {
-                    it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==ResearchRuntime.TOOL
+                    it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME||it.name==ResearchRuntime.TOOL
                 }
             ){ StickerSnapshot(it.hash,it.label,it.origin) }
+        }
+    private fun finishQuote(result:TextChatResult.Success,call:ChatToolCall,attachDeferredSticker:Boolean=true):TextChatResult? {
+            if(!allowQuotes)return null
+            val parsed=AssistantReplyQuotes.parse(call.arguments)?:return null
+            val opening=orderedReply
+            val tailSticker=if(attachDeferredSticker) deferredSticker?.let{listOf(ReplyPart("",false,sticker=true,quoteText=deferredQuoteText))}.orEmpty() else emptyList()
+            val combined=bindQuotes(opening?.parts.orEmpty()+parsed.parts+tailSticker)
+            val body=OrderedChatReply.body(combined)
+            if(body.length>16_000||OrderedChatReply.decode(body,OrderedChatReply.encode(combined))==null)return null
+            if(tailSticker.isNotEmpty())selectedSticker=deferredSticker
+            orderedReply=OrderedChatReply.Parsed(combined,parsed.followMinutes ?: (if(attachDeferredSticker) deferredFollowMinutes else null) ?: opening?.followMinutes)
+            spokenReply=spokenReply?.let{RequestedVoiceReply(body,it.target)}
+            return result.copy(text=body,toolCalls=emptyList(),continuation=null,displayReasoning=displayReasoning)
         }
     private fun finishSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?,preparsed:SendSticker.Selection?=null):TextChatResult.Success? {
             val selection = preparsed ?: parseSticker(result,call,offeredVoice) ?: return null
@@ -410,7 +489,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val currentVoice=voiceEligibility().target
             val voiceTarget=spokenReply?.target?.takeIf{it==currentVoice} ?: offeredVoice?.takeIf { it==currentVoice }
             val keepVoice=rawCombined.any{it.voice}&&voiceTarget!=null
-            val combined=if(rawCombined.any{it.voice}&&!keepVoice)rawCombined.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it } else rawCombined
+            val combined=bindQuotes(if(rawCombined.any{it.voice}&&!keepVoice)rawCombined.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it } else rawCombined)
             val body=OrderedChatReply.body(combined)
             if(body.length>16_000)return null
             if (keepVoice && voiceTarget != null) {
@@ -433,10 +512,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val voiceActive=voiceNext!=null
             // Withdrawn or changed voice permission falls back to ordinary text bubbles, never an error turn.
             val next=if(voiceActive) nextRaw else nextRaw.copy(parts=nextRaw.parts.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it })
-            val tailSticker=if(attachDeferredSticker) deferredSticker?.let{listOf(ReplyPart("",false,sticker=true))}.orEmpty() else emptyList()
-            if(opening!=null || tailSticker.isNotEmpty()){
+            val tailSticker=if(attachDeferredSticker) deferredSticker?.let{listOf(ReplyPart("",false,sticker=true,quoteText=deferredQuoteText))}.orEmpty() else emptyList()
+            if(opening!=null || tailSticker.isNotEmpty() || next.parts.any{it.quoteText!=null}){
                 val combinedRaw=opening?.parts.orEmpty()+next.parts+tailSticker
-                val combined=if(voiceActive) combinedRaw else combinedRaw.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it }
+                val combined=bindQuotes(if(voiceActive) combinedRaw else combinedRaw.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it })
                 val body=OrderedChatReply.body(combined)
                 if(body.length<=16_000 && OrderedChatReply.decode(body,OrderedChatReply.encode(combined))!=null){
                     val deferredMinutes=if(attachDeferredSticker) deferredFollowMinutes else null
@@ -509,13 +588,68 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
     /** Shared merge for deferred sticker + prose: validates complete ordered layout before delivery. */
     private fun deferredStickerLayout(base:List<ReplyPart>,prose:String,minutes:Int?):OrderedChatReply.Parsed? {
-            val parts=base+(if(prose.isNotBlank())ChatBubbleSegments.split(prose).map{ReplyPart(it,false)} else emptyList())+
-                listOfNotNull(deferredSticker?.let{ReplyPart("",false,sticker=true)})
+            val parts=bindQuotes(base+(if(prose.isNotBlank())ChatBubbleSegments.split(prose).map{ReplyPart(it,false)} else emptyList())+
+                listOfNotNull(deferredSticker?.let{ReplyPart("",false,sticker=true,quoteText=deferredQuoteText)}))
             if(parts.isEmpty())return null
             val body=OrderedChatReply.body(parts)
             if(body.length>16_000||OrderedChatReply.decode(body,OrderedChatReply.encode(parts))==null)return null
             return OrderedChatReply.Parsed(parts,minutes)
         }
+    private fun findWithWrite(calls:List<ChatToolCall>,hasResearch:Boolean,offeredNames:Set<String>):ChatToolCall? {
+        if(hasResearch || calls.size<=1)return null
+        val allowed=calls.all{
+            it.name=="agent_memory_update" || it.name==OrderedChatReply.TOOL_NAME || it.name==AssistantReplyQuotes.TOOL_NAME
+        }
+        if(!allowed)return null
+        val voiceCalls=calls.filter{it.name==OrderedChatReply.TOOL_NAME}
+        val quoteCalls=calls.filter{it.name==AssistantReplyQuotes.TOOL_NAME}
+        return when {
+            voiceCalls.size==1 && quoteCalls.isEmpty() && OrderedChatReply.TOOL_NAME in offeredNames ->
+                voiceCalls[0].takeIf{OrderedChatReply.parse(it.arguments)!=null}
+            quoteCalls.size==1 && voiceCalls.isEmpty() && allowQuotes && AssistantReplyQuotes.TOOL_NAME in offeredNames ->
+                quoteCalls[0].takeIf{AssistantReplyQuotes.parse(it.arguments)!=null}
+            else -> null
+        }
+    }
+    private fun acceptResearchExpressions(result:TextChatResult.Success,offeredNames:Set<String>,offeredVoice:VoiceTarget?):Set<String> {
+        val expressions=result.toolCalls.filter{
+            it.name==SendSticker.NAME || it.name==OrderedChatReply.TOOL_NAME || it.name==AssistantReplyQuotes.TOOL_NAME
+        }
+        if(expressions.isEmpty())return emptySet()
+        val presentation=SendSticker.presentation(
+            expressions,
+            SendSticker.NAME in offeredNames,
+            OrderedChatReply.TOOL_NAME in offeredNames,
+            quotes=allowQuotes && AssistantReplyQuotes.TOOL_NAME in offeredNames,
+        )
+        val ok=when(presentation?.name){
+            SendSticker.NAME -> SendSticker.NAME in offeredNames &&
+                finishSticker(result.copy(toolCalls=expressions),presentation,offeredVoice)!=null
+            OrderedChatReply.TOOL_NAME -> OrderedChatReply.TOOL_NAME in offeredNames &&
+                finishSpeech(result.copy(toolCalls=listOf(presentation)),presentation,offeredVoice,attachDeferredSticker=false) is TextChatResult.Success
+            AssistantReplyQuotes.TOOL_NAME -> allowQuotes && AssistantReplyQuotes.TOOL_NAME in offeredNames &&
+                finishQuote(result.copy(toolCalls=listOf(presentation)),presentation,attachDeferredSticker=false) is TextChatResult.Success
+            else -> false
+        }
+        return if(ok) expressions.map{it.id}.toSet() else emptySet()
+    }
+    private fun tryFinishPresentationHop(result:TextChatResult.Success,offeredNames:Set<String>,offeredVoice:VoiceTarget?):TextChatResult? {
+        val group=SendSticker.presentation(
+            result.toolCalls,
+            SendSticker.NAME in offeredNames,
+            OrderedChatReply.TOOL_NAME in offeredNames,
+            quotes=allowQuotes && AssistantReplyQuotes.TOOL_NAME in offeredNames,
+        )
+        if(group?.name==SendSticker.NAME && parallelStickerRetries<PARALLEL_STICKER_RETRY_LIMIT)
+            finishSticker(result,group,offeredVoice)?.let{return it}
+        if(group?.name==OrderedChatReply.TOOL_NAME) return finishSpeech(result,group,offeredVoice)
+        if(group?.name==AssistantReplyQuotes.TOOL_NAME) finishQuote(result,group)?.let{return it}
+        if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME})
+            trace(offeredVoice).rejected(offeredVoice,VoiceReason.INVALID_CALL)
+        return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+    }
+    private fun isPresentationTool(name:String):Boolean =
+        name==SendSticker.NAME || name==OrderedChatReply.TOOL_NAME || name==AssistantReplyQuotes.TOOL_NAME
     private suspend fun handleSuccessHop(result:TextChatResult.Success,eligibility:VoiceEligibility,sources:List<ResearchTarget>,offered:List<Map<String,Any>>,offeredVoice:VoiceTarget?,availableWriteEvidence:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>,stepStagedMemories:Map<String,String>,stepStagedTexts:Map<String,String>,actor:String):TextChatResult? {
             val pureSilentHop=result.toolCalls.isNotEmpty()&&result.toolCalls.all(::isPureSilentWriteCall)
             if(lockedSilentWrite!=null && !pureSilentHop){
@@ -524,21 +658,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             var hopDeferredCallId:String?=null
             // Thinking is kept across tool rounds: the saved display must match what the user watched.
-            if(result.toolCalls.isEmpty()){
-                stickerFallbackAllowed=deferredSticker==null && offered.any{toolNameOf(it)==SendSticker.NAME} && parallelStickerRetries==0
-                val opening=orderedReply
-                if(opening==null && deferredSticker==null)return result.copy(displayReasoning=displayReasoning)
-                val decoded=ChatDisplayDecoder().append(result.text)
-                val (cleanAnswer,answerMinutes)=FollowupTail.read(decoded)
-                val minutes=answerMinutes ?: deferredFollowMinutes ?: opening?.followMinutes
-                val merged=deferredStickerLayout(opening?.parts.orEmpty(),cleanAnswer,minutes)
-                    ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
-                val mergedBody=OrderedChatReply.body(merged.parts)
-                orderedReply=merged
-                if(deferredSticker!=null)selectedSticker=deferredSticker
-                spokenReply=spokenReply?.let{RequestedVoiceReply(mergedBody,it.target)}
-                return result.copy(text=mergedBody,toolCalls=emptyList(),displayReasoning=displayReasoning)
-            }
+            if(result.toolCalls.isEmpty())return finishEmptyToolHop(result,offered)
             val singleSticker=result.toolCalls.singleOrNull()?.takeIf{it.name==SendSticker.NAME}
             if(singleSticker!=null && parallelStickerRetries<PARALLEL_STICKER_RETRY_LIMIT) {
                 val offeredHere=offered.any{toolNameOf(it)==SendSticker.NAME}
@@ -548,6 +668,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 if(offeredHere && selection!=null && pureSticker && !visibleProse(result.text) && deferredSticker==null){
                     hopDeferredCallId=singleSticker.id
                     deferredSticker=selection.snapshot
+                    deferredQuoteText=selection.parts.firstOrNull{it.sticker}?.quoteText
                     deferredFollowMinutes=selection.followMinutes
                     selectedSticker=selection.snapshot
                 }else{
@@ -568,7 +689,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     if(parsed!=null){
                         val plain=parsed.parts.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it }
                         val opening=orderedReply
-                        val combined=if(opening!=null)opening.parts+plain else plain
+                        val combined=bindQuotes(if(opening!=null)opening.parts+plain else plain)
                         orderedReply=OrderedChatReply.Parsed(combined,parsed.followMinutes ?: opening?.followMinutes)
                         spokenReply=null
                         trace(offeredVoice).rejected(offeredVoice,VoiceReason.NOT_OFFERED)
@@ -580,17 +701,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             val hasResearch=result.toolCalls.any{it.name==ResearchRuntime.TOOL}
             val stickers=result.toolCalls.filter{it.name==SendSticker.NAME}
-            // 一批当场记录可附一条语音回复。每条依据都成立后才发，否则先把原因交还模型。
-            // 含查资料时不走终答早退，必须把查询结果交回模型组织最终回复。
-            val withWrite = if (!hasResearch && result.toolCalls.size > 1 && result.toolCalls.all {
-                    it.name == "agent_memory_update" || it.name == OrderedChatReply.TOOL_NAME
-                } && OrderedChatReply.TOOL_NAME in offeredNames)
-                result.toolCalls.singleOrNull { it.name == OrderedChatReply.TOOL_NAME }
-                    ?.takeIf { OrderedChatReply.parse(it.arguments) != null }
-            else null
+            val withWrite = findWithWrite(result.toolCalls,hasResearch,offeredNames)
             val uniqueSticker=stickers.singleOrNull()
             if(!hasResearch && hopDeferredCallId==null && deferredSticker==null && uniqueSticker!=null &&
-                SendSticker.NAME in offeredNames && result.toolCalls.none{it.name==OrderedChatReply.TOOL_NAME} && !visibleProse(result.text)){
+                SendSticker.NAME in offeredNames && result.toolCalls.none{it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME} && !visibleProse(result.text)){
                 val probe=peekSticker(result,uniqueSticker,offeredVoice)
                 if(probe!=null && probe.snapshot!=null && probe.parts.isNotEmpty() &&
                     probe.parts.all{it.sticker} && !probe.stickerOnly){
@@ -599,31 +713,26 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                         selection.parts.all{it.sticker} && !selection.stickerOnly){
                         hopDeferredCallId=uniqueSticker.id
                         deferredSticker=selection.snapshot
+                        deferredQuoteText=selection.parts.firstOrNull{it.sticker}?.quoteText
                         deferredFollowMinutes=selection.followMinutes
                         selectedSticker=selection.snapshot
                     }
                 }
             }
-            if (!hasResearch && withWrite == null && result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME }) {
-                val group = SendSticker.presentation(result.toolCalls, SendSticker.NAME in offeredNames, OrderedChatReply.TOOL_NAME in offeredNames)
-                if (group?.name == SendSticker.NAME && parallelStickerRetries < PARALLEL_STICKER_RETRY_LIMIT)
-                    finishSticker(result, group, offeredVoice)?.let { return it }
-                if (group?.name == OrderedChatReply.TOOL_NAME) return finishSpeech(result, group, offeredVoice)
-                trace(offeredVoice).rejected(offeredVoice, VoiceReason.INVALID_CALL)
-                return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+            if (!hasResearch && withWrite == null && result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME || it.name == AssistantReplyQuotes.TOOL_NAME }) {
+                return tryFinishPresentationHop(result,offeredNames,offeredVoice)
             }
             var canFinish = !hasResearch && hopDeferredCallId==null &&
                 ((stickers.size == 1 && SendSticker.NAME in offeredNames) || withWrite != null)
-            val hopDecoded=ChatDisplayDecoder().append(result.text)
-            val hopTail=FollowupTail.read(hopDecoded)
-            val hopProse=hopTail.first
-            val hopTailMarked=hopTail.second!=null
+            val quietWriteHop=pureSilentHop || isSilentWithPendingPresentationHop(result.toolCalls,hasResearch)
+            val hop=decodeHopText(result.text)
+            val hopProse=hop.prose
             // Decide before publishing this hop's first tool activity whether its prose is already confirmed.
-            val proseShown=if(pureSilentHop&&hopProse.isNotBlank())hopShown() else false
+            val proseShown=if(quietWriteHop&&hopProse.isNotBlank())hopShown() else false
             var beforeTool=hopProse
             val hopActivities=mutableListOf<ChatToolActivity>()
             var hopLeadActivityId:String?=null
-            var silentSideEffect=pureSilentHop
+            var silentSideEffect=quietWriteHop
             var pendingConfirmation=false
             // Display metadata only: even two responses at the same thinking offset stay separate.
             val recallDisplayGroup=java.util.UUID.randomUUID().toString()
@@ -633,27 +742,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             // exchange is folded into a short note. A rejected record keeps the normal tool result so
             // the model can read the error code and try once more.
             val recordOnly=result.toolCalls.size==1&&result.toolCalls[0].name==CompanionRecord.NAME
-            // 含查资料时先只对表达子集（表情/语音）验证并执行一次搜前表达，其余调用交给原序循环逐个处理。
-            var expressionAcceptedIds:Set<String> = emptySet()
-            if(hasResearch){
-                val expressions=result.toolCalls.filter{it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME}
-                if(expressions.isNotEmpty()){
-                    val presentation=SendSticker.presentation(expressions,SendSticker.NAME in offeredNames,OrderedChatReply.TOOL_NAME in offeredNames)
-                    when(presentation?.name){
-                        SendSticker.NAME->if(SendSticker.NAME in offeredNames){
-                            if(finishSticker(result.copy(toolCalls=expressions),presentation,offeredVoice)!=null)expressionAcceptedIds=expressions.map{it.id}.toSet()
-                        }
-                        OrderedChatReply.TOOL_NAME->if(OrderedChatReply.TOOL_NAME in offeredNames){
-                            if(finishSpeech(result.copy(toolCalls=listOf(presentation)),presentation,offeredVoice,attachDeferredSticker=false) is TextChatResult.Success)expressionAcceptedIds=expressions.map{it.id}.toSet()
-                        }
-                    }
-                }
-            }
+            // 含查资料时先只对表达子集（表情/语音/引用）验证并执行一次搜前表达，其余调用交给原序循环逐个处理。
+            val expressionAcceptedIds=if(hasResearch) acceptResearchExpressions(result,offeredNames,offeredVoice) else emptySet()
             messages+=WireMessage("assistant",result.text,result.toolCalls,continuation=result.continuation)
             for(call in result.toolCalls){
                 currentCoroutineContext().ensureActive()
                 if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-                if(hasResearch&&(call.name==SendSticker.NAME||call.name==OrderedChatReply.TOOL_NAME)){
+                if(hasResearch && isPresentationTool(call.name)){
                     val offeredHere=call.name in offeredNames
                     val accepted=offeredHere&&call.id in expressionAcceptedIds
                     val output=if(accepted) mapOf("success" to true,"status" to "accepted")
@@ -664,7 +759,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     continue
                 }
                 if (call == withWrite) {
-                    val output = mapOf("success" to false, "error" to "voice_deferred", "note" to "请结合记忆处理结果重新组织这次回复。")
+                    val err=if(call.name==AssistantReplyQuotes.TOOL_NAME)"quote_deferred" else "voice_deferred"
+                    val output = mapOf("success" to false, "error" to err, "note" to "请结合记忆处理结果重新组织这次回复。")
                     messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
                     continue
                 }
@@ -700,10 +796,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     continue
                 }
                 // Memory writes show the same human receipt as every other tool; nothing is hidden.
-                // Pure silent write hops never expose hop prose as a tool receipt beforeText.
-                val activity=ChatToolJournal.start(call,turn.attempt,if(pureSilentHop)"" else beforeTool,recallDisplayGroup)
-                if((if(pureSilentHop) hopProse.isNotBlank() else beforeTool.isNotBlank()) && hopLeadActivityId==null)hopLeadActivityId=activity.id
-                if(pureSilentHop)silentWriteActivityIds+=activity.id
+                // Pure silent write hops and silent-write + pending-presentation hops never expose hop prose as activity.before.
+                val activity=ChatToolJournal.start(call,turn.attempt,if(quietWriteHop)"" else beforeTool,recallDisplayGroup)
+                if((if(quietWriteHop) hopProse.isNotBlank() else beforeTool.isNotBlank()) && hopLeadActivityId==null)hopLeadActivityId=activity.id
+                if(quietWriteHop)silentWriteActivityIds+=activity.id
                 beforeTool=""
                 runOnToolActivity?.invoke(activity)
                 Diagnostics.event("tool.call",mapOf("character" to turn.friendId,"turn" to turn.id,"step" to step,"call_id" to call.id,"name" to call.name,"arguments" to Diagnostics.raw(call.arguments)))
@@ -716,7 +812,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 val outbound=if(executed is RawToolResult.Output)executed.outbound else output
                 val rawRecallRows=executed.recallRows
                 val rawRecallOrigins=executed.recallOrigins
-                if(pureSilentHop && output["pending_confirmation"]==true)pendingConfirmation=true
+                if(quietWriteHop && output["pending_confirmation"]==true)pendingConfirmation=true
                 canFinish = canFinish && successfulStickerSideEffect(call.name,output)
                 silentSideEffect = silentSideEffect && successfulStickerSideEffect(call.name,output)
                 // A failed add/update with explicit field problems is an internal retry, never the final receipt.
@@ -752,7 +848,14 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                         if(active())ReplyAccountingQueue.rememberReads(db,turn.id,CompanionRepository(repo.store).relationshipInputs(db,turn.friendId).filter{it.source.turnId in ids}.map{it.source})
                     }
                 }
-                if(call.name in setOf("agent_recall_search","agent_memory_read"))(rawRecallRows?:returned).mapNotNull{it["id"]?.toString()}.forEach{recalled[it]=RecallSource.TOOL_HIT}
+                if(call.name in setOf("agent_recall_search","agent_memory_read") &&
+                    resultActivity.state=="success" &&
+                    output["recall_stopped"]!=true &&
+                    output["success"]!=false){
+                    val shownIds=returned.mapNotNull{it["id"]?.toString()}+
+                        shown.recallRefs.orEmpty().filterNotNull().filter{it.kind=="memory"}.map{it.id}
+                    shownIds.toSet().forEach{recalled[it]=RecallSource.TOOL_HIT}
+                }
                 if(call.name in setOf("agent_history_search","agent_history_read")){
                     val ids=returned.mapNotNull{(it["message_id"]?:it["id"])?.toString()?.toLongOrNull()}.toSet()
                     repo.read{db->val sources=repo.sources(db,turn.friendId).filter{it.user.id in ids||it.assistant?.id in ids}.map{it.source}.toSet()
@@ -760,11 +863,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }
                 Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"output" to Diagnostics.rawJson(output)))
             }
-            val silentOutcome=if(pureSilentHop) when{
-                pendingConfirmation->SilentWriteOutcome.PENDING
-                silentSideEffect->SilentWriteOutcome.SUCCESS
-                else->SilentWriteOutcome.FAILED
-            }else null
+            val silentOutcome=computeSilentOutcome(quietWriteHop,pendingConfirmation,silentSideEffect)
             val hadLockedSilentWrite=lockedSilentWrite!=null
             if(pureSilentHop && hadLockedSilentWrite){
                 when(silentOutcome){
@@ -772,6 +871,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                         val locked=lockedSilentWrite!!
                         lockedSilentWrite=null
                         onSilentWriteFinal()
+                        spanResolved=true;finalReasoningSpan=null
                         if(deferredSticker!=null){
                             val merged=deferredStickerLayout(emptyList(),locked.cleanedText,locked.followMinutes ?: deferredFollowMinutes ?: orderedReply?.followMinutes)
                                 ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
@@ -789,15 +889,17 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     }
                     else->Unit
                 }
-            }else if(pureSilentHop && lockedSilentWrite==null && silentOutcome in setOf(SilentWriteOutcome.FAILED,SilentWriteOutcome.PENDING) &&
+            }else if(quietWriteHop && lockedSilentWrite==null && silentOutcome in setOf(SilentWriteOutcome.FAILED,SilentWriteOutcome.PENDING) &&
                 proseShown && hopProse.isNotBlank()){
                 // Already shown/confirmed prose must be locked before the retry hop reuses the same attempt.
-                onSilentWriteLocked(hopProse,result.text)
-                lockedSilentWrite=LockedSilentWrite(hopProse,result.text,hopTail.second)
+                onSilentWriteLocked(hopProse,hop.cleanRaw)
+                lockedSilentWrite=LockedSilentWrite(hopProse,hop.cleanRaw,hop.followMinutes)
             }
             if (canFinish) {
                 if (withWrite != null) {
-                    val finished=finishSpeech(result,withWrite,offeredVoice)
+                    val finished=if(withWrite.name==AssistantReplyQuotes.TOOL_NAME)
+                        finishQuote(result,withWrite) ?: TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
+                    else finishSpeech(result,withWrite,offeredVoice)
                     if(finished is TextChatResult.Success&&hopProse.isNotBlank()&&hopLeadActivityId!=null)
                         sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
                     return finished
@@ -810,11 +912,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             // Pure silent side effects (staged memory writes / scheduled appointments) can close the
             // reply in this same hop when its prose has already been shown or carries a followup tail.
             // Otherwise the not-yet-shown prose stays as a tool draft for the next final reply.
-            if(lockedSilentWrite==null&&silentSideEffect&&hopProse.isNotBlank()&&(hopTailMarked||proseShown)){
+            if(pureSilentHop&&lockedSilentWrite==null&&silentSideEffect&&hopProse.isNotBlank()&&(hop.followMinutes!=null||proseShown)){
                 if(hopLeadActivityId!=null)sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
                 if(deferredSticker!=null){
                     val opening=orderedReply
-                    val merged=deferredStickerLayout(opening?.parts.orEmpty(),hopProse,hopTail.second ?: deferredFollowMinutes ?: opening?.followMinutes)
+                    val merged=deferredStickerLayout(opening?.parts.orEmpty(),hopProse,hop.followMinutes ?: deferredFollowMinutes ?: opening?.followMinutes)
                         ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
                     val body=OrderedChatReply.body(merged.parts)
                     orderedReply=merged
@@ -822,9 +924,9 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     spokenReply=spokenReply?.let{RequestedVoiceReply(body,it.target)}
                     return result.copy(text=body,toolCalls=emptyList(),displayReasoning=displayReasoning)
                 }
-                return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
+                return result.copy(text=hop.cleanRaw,toolCalls=emptyList(),displayReasoning=displayReasoning)
             }
-            val expressionOnly=result.toolCalls.isNotEmpty()&&result.toolCalls.all{it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME}
+            val expressionOnly=result.toolCalls.isNotEmpty()&&result.toolCalls.all{isPresentationTool(it.name)}
             if(pureSilentHop){
                 // Keep the last successful draft across failed/pending attempts; a failed draft never becomes the draft.
                 if(silentOutcome==SilentWriteOutcome.SUCCESS&&hopProse.isNotBlank()&&hopLeadActivityId!=null&&lockedSilentWrite==null)
@@ -843,7 +945,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         stagedMemoryTexts.clear()
         deliveredMemories.clear();deliveredMemories.addAll(request.messages.flatMap{it.memoryIds})
         requestNumber=0L;writeBatches=0;step=0L;displayReasoning="";parallelStickerRetries=0
-        deferredSticker=null;deferredFollowMinutes=null
+        deferredSticker=null;deferredQuoteText=null;deferredFollowMinutes=null;lastOutgoingMessages=emptyList()
+        finalReasoningSpan=null;currentHopReasoningSpan=null;spanResolved=false
         progress=RecallProgress();failedRecords.clear();seenResearch.clear();voiceWasOffered=false
         voiceEligibility().let { if(noTools(it))return withoutTools(it) }
         messages=initialMessages(runRequest!!).toMutableList()
@@ -906,29 +1009,42 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             if(requestCost(outgoing,offered)>config.contextTokens)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
             val availableWriteEvidence=writeEvidence.filter{(alias,proof)->ImmediateMemoryEvidence.visible(proof,outgoing.messages,alias=="S1")}
+            lastOutgoingMessages=outgoing.messages
             // One batch span per model request so its reasoning, tool calls and reply can be tied
             // back to the same turn even when the tool loop runs several requests.
+            val hopStart=displayReasoning.length
             val result=Diagnostics.span("model.batch",mapOf("turn" to turn.id,"attempt" to turn.attempt,"step" to step,"offered_tools" to offered.map(::toolNameOf))){send(outgoing,eligibility)}
+            currentHopReasoningSpan=if(result is TextChatResult.Success)captureNativeSpan(hopStart,result) else null
             if(result is TextChatResult.Success&&result.displayReasoning.isNotEmpty())displayReasoning+=result.displayReasoning
             currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
             if(step==0L&&offered.isNotEmpty()&&result is TextChatResult.Failure&&result.reason==ChatFailure.UNSUPPORTED_TOOLS){
                 if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
+                val fbStart=displayReasoning.length
                 val fallback=send(CompanionPrompt.forSend(request,emptyList()),eligibility,fallback=true)
                 if(fallback is TextChatResult.Success&&fallback.toolCalls.isNotEmpty())return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-                return if(fallback is TextChatResult.Success)fallback.copy(displayReasoning=displayReasoning+fallback.displayReasoning)else fallback
+                if(fallback is TextChatResult.Success){finalReasoningSpan=captureNativeSpan(fbStart,fallback);return fallback.copy(displayReasoning=displayReasoning+fallback.displayReasoning)}
+                return fallback
             }
             if(result is TextChatResult.Failure && result.emptyNormalCompletion && deferredSticker!=null){
                 val opening=orderedReply
-                val merged=opening?.parts.orEmpty()+ReplyPart("",false,sticker=true)
+                val merged=bindQuotes(opening?.parts.orEmpty()+ReplyPart("",false,sticker=true,quoteText=deferredQuoteText))
                 val body=OrderedChatReply.body(merged)
                 if(body.length>16_000 || OrderedChatReply.decode(body,OrderedChatReply.encode(merged))==null)return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
                 orderedReply=OrderedChatReply.Parsed(merged,deferredFollowMinutes ?: opening?.followMinutes)
                 selectedSticker=deferredSticker
+                finalReasoningSpan=null
                 return TextChatResult.Success("",displayReasoning=displayReasoning)
             }
             if(result !is TextChatResult.Success)return result
+            spanResolved=false;finalReasoningSpan=null
             val handled=handleSuccessHop(result,eligibility,sources,offered,offeredVoice,availableWriteEvidence,stepTargets,stepVisibleTargets,stepStagedMemories,stepStagedTexts,actor)
-            if(handled!=null)return handled
+            if(handled!=null){
+                if(handled is TextChatResult.Success&&!spanResolved){
+                    val spoken=orderedReply?.let{OrderedChatReply.body(it.parts)}?:handled.text
+                    finalReasoningSpan=if(spoken.isNotBlank())currentHopReasoningSpan else null
+                }
+                return handled
+            }
             step++
         }
     }
@@ -1023,12 +1139,12 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                             else {
                                 completedReads++
                                 recallOrigins=recall.displayOrigins
+                                @Suppress("UNCHECKED_CAST")
+                                if(call.name in ChatToolActivity.RECALL_TOOLS){
+                                    recallRows=((raw["results"]?:raw["messages"]) as? List<Map<String,Any>>)
+                                }
                                 raw
                             }
-                        }
-                        @Suppress("UNCHECKED_CAST")
-                        if(call.name in ChatToolActivity.RECALL_TOOLS){
-                            recallRows=((finalInternal["results"]?:finalInternal["messages"]) as? List<Map<String,Any>>)
                         }
                         outboundOverride=projectRecallAfterBudget(call.name,finalInternal)
                         finalInternal
@@ -1047,16 +1163,23 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             )
             else return RawToolResult.ContextCapacity
         }catch(e:Exception){
-            ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,available,turn.userMessageId)
+            ToolArgumentDiagnosis.writeFailure(call.name,call.arguments,input,stepTargets.keys,mapOf("success" to false,"error" to ((e as? ProcessingRejected)?.code?:"invalid_arguments")),e,available,turn.userMessageId,batchRange=batchRange())
         }
         return RawToolResult.Output(output,outboundOverride?:output,recallRows,recallOrigins)
     }
-    private suspend fun stage(call:ChatToolCall,args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>):Map<String,Any> = repo.tx{db->
-        // A forget request remains visible for this reply, but is not a new memory source.
+    private fun batchRange():LongRange {
+        val raw=pref(ReplyDelay.BATCH_PREFIX+turn.id)?.toLongOrNull()?:turn.userMessageId
+        return minOf(raw,turn.userMessageId)..turn.userMessageId
+    }
+    private suspend fun stage(call:ChatToolCall,args:JSONObject,available:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>):Map<String,Any> {
         rejectUnless(writeCurrent(),"TOOLS_DISABLED")
-        rejectUnless(pending(db)&&CompanionRepository.aiAllowed(db,turn.friendId,turn.userMessageId),"SOURCE_CHANGED")
-        val proof=ImmediateMemoryEvidence.select(args,available)
-        rejectUnless(proof in validWriteEvidence(db),"SOURCE_CHANGED")
+        val selectedEvidence=ImmediateMemoryEvidence.quoteSelected(ImmediateMemoryEvidence.selectWithBatch(args,available,batchRange()),args)
+        return repo.tx{db->
+            // A forget request remains visible for this reply, but is not a new memory source.
+            rejectUnless(writeCurrent(),"TOOLS_DISABLED")
+            rejectUnless(pending(db)&&CompanionRepository.aiAllowed(db,turn.friendId,turn.userMessageId),"SOURCE_CHANGED")
+            val validSources=validWriteEvidence(db)
+            rejectUnless(selectedEvidence.all.all{isValidWriteSource(it,validSources)},"SOURCE_CHANGED")
         val op=args.getString("op");rejectUnless(op in setOf("add","update","cancel","complete","retract"))
         fun text(key:String)=if(args.isNull(key))"" else args.optString(key)
         val rawTarget=text("target").trim()
@@ -1086,11 +1209,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val content=text("content").ifBlank{base?.text.orEmpty()};rejectUnless(content.isNotBlank()&&content.length<=4000)
         val category=text("category").ifBlank{base?.category?.name.orEmpty()};val parsedCategory=MemoryCategory.valueOf(category);if(op!="retract")rejectUnless(parsedCategory.modern)
         val about=text("about").ifBlank{base?.about?.name.orEmpty()};if(op!="retract"||about.isNotBlank())MemoryAbout.valueOf(about)
-        val evidence=ImmediateMemoryEvidence.quote(proof,args)
         val dateArgs=ImmediateMemoryEvidence.withDateType(args,base?.dateType)
-        ImmediateMemoryEvidence.dates(dateArgs,evidence)
+        ImmediateMemoryEvidence.dates(dateArgs,selectedEvidence.primary)
         rejectUnless(dateArgs.optString("date_type","day") in setOf("day","habit","birthday"))
-        val data=ImmediateMemoryEvidence.stamp(evidence,dateArgs).put("content_supplied",text("content").isNotBlank()).put("category_supplied",text("category").isNotBlank()).put("about_supplied",text("about").isNotBlank()).put("content",content).put("category",category).put("about",about).put("target_id",target?.id?:JSONObject.NULL).put("target_version",target?.version?:0).put("candidate",target?.candidate?:JSONObject.NULL)
+        val data=ImmediateMemoryEvidence.stampAll(selectedEvidence,dateArgs).put("content_supplied",text("content").isNotBlank()).put("category_supplied",text("category").isNotBlank()).put("about_supplied",text("about").isNotBlank()).put("content",content).put("category",category).put("about",about).put("target_id",target?.id?:JSONObject.NULL).put("target_version",target?.version?:0).put("candidate",target?.candidate?:JSONObject.NULL)
         if(lowClarity)data.put("low_clarity",true)
         val digest=stableDigest(canonicalJson(data));data.put("digest",digest)
         val stages=JSONArray(pref(stageKey)?:"[]");rejectUnless(stages.length()<16,"TOOL_LIMIT")
@@ -1110,6 +1232,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
         if((0 until stages.length()).none{stages.getJSONObject(it).getString("digest")==digest}){stages.put(data);savePref(stageKey,stages.toString())}
         result
+        }
     }
     private fun stagedId(digest:String)="tool-"+stableDigest(turn.id+digest).take(40)
     private fun pending(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM chat_turns t JOIN messages m ON m.id=t.user_message_id WHERE t.id=? AND t.friend_id=? AND t.attempt=? AND t.state='PENDING' AND m.body=?",arrayOf(turn.id,turn.friendId,turn.attempt.toString(),input)).use{it.moveToFirst()}
@@ -1152,10 +1275,12 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val retractedTexts=mutableMapOf<String,String>()
         val retractedMemoryIds=mutableSetOf<String>()
         val retractedSources=mutableMapOf<String,List<Long>>()
+        val updatedDigests=mutableSetOf<String>()
+        val addedDigests=mutableSetOf<String>()
         val committedWritten=mutableListOf<String>()
         val validSources=validWriteEvidence(db)
         for(i in 0 until stages.length()){
-            val op=stages.getJSONObject(i);val evidence=ImmediateMemoryEvidence.revalidate(op,validSources);val target=if(op.isNull("target_id"))null else op.getString("target_id");var old=target?.let{repo.memory(db,turn.friendId,it)}
+            val op=stages.getJSONObject(i);val selectedEvidence=ImmediateMemoryEvidence.revalidateAll(op,validSources);val evidence=selectedEvidence.primary;val allEvidence=selectedEvidence.all;val target=if(op.isNull("target_id"))null else op.getString("target_id");var old=target?.let{repo.memory(db,turn.friendId,it)}
             val candidate=if(op.isNull("candidate"))null else (resolved[op.getString("candidate")]?:repo.candidates(db,turn.friendId).firstOrNull{it.id==op.getString("candidate")&&it.valid})?:throw ProcessingRejected("SOURCE_CHANGED")
             if(target!=null&&old!=null)rejectUnless(old.version==(written[target]?:op.getInt("target_version")),"SOURCE_CHANGED")
             if(target!=null&&old==null)rejectUnless(candidate!=null&&candidate.targetId==null,"SOURCE_CHANGED")
@@ -1171,11 +1296,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val about=if(!op.optBoolean("about_supplied")&&base!=null)base.about else op.optString("about").takeIf{it.isNotBlank()}?.let(MemoryAbout::valueOf)
             val id=old?.id?:candidate?.proposed?.id?:stagedId(op.getString("digest"))
             val tags=op.optJSONArray("tags")?.let{a->MemoryFacets.tags((0 until a.length()).map{a.getString(it)})}?:old?.tags?:emptyList()
-            var value=StoredMemory(id,turn.friendId,category,content,when(kind){"cancel"->MemoryLife.CANCELLED;"complete"->MemoryLife.COMPLETED;"retract"->MemoryLife.RETRACTED;else->old?.life?:MemoryLife.ACTIVE},old?.core?:false,old?.locked?:false,false,(old?.version?:0)+1,true,expression,eventDate,MemoryEvidenceRules.merge(base?.evidence.orEmpty(),listOf(evidence)),about,tags,old?.dueExpression,old?.dueDate,old?.expiresAt,dateType,dates.second)
+            var value=StoredMemory(id,turn.friendId,category,content,when(kind){"cancel"->MemoryLife.CANCELLED;"complete"->MemoryLife.COMPLETED;"retract"->MemoryLife.RETRACTED;else->old?.life?:MemoryLife.ACTIVE},old?.core?:false,old?.locked?:false,false,(old?.version?:0)+1,true,expression,eventDate,MemoryEvidenceRules.merge(base?.evidence.orEmpty(),allEvidence),about,tags,old?.dueExpression,old?.dueDate,old?.expiresAt,dateType,dates.second)
             value=MemoryForgetting.metadata(value,op,old)
             if(kind=="add"&&old==null&&candidate==null){
-                old=repo.memories(db,turn.friendId).firstOrNull{it.valid&&MemoryEvidenceRules.sameFact(it,value)&&MemoryEvidenceRules.overlaps(it.evidence,listOf(evidence))}
-                old?.let{value=value.copy(id=it.id,version=it.version+1,evidence=MemoryEvidenceRules.merge(it.evidence,listOf(evidence)))}
+                old=repo.memories(db,turn.friendId).firstOrNull{it.valid&&MemoryEvidenceRules.sameFact(it,value)&&MemoryEvidenceRules.overlaps(it.evidence,allEvidence)}
+                old?.let{value=value.copy(id=it.id,version=it.version+1,evidence=MemoryEvidenceRules.merge(it.evidence,allEvidence))}
             }
             val digest=op.getString("digest")
             val doubt=if(op.isNull("doubt"))"" else op.optString("doubt")
@@ -1183,11 +1308,12 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val protected=old?.locked==true||old?.core==true||lowClarity||doubt.isNotBlank()
             // 已失效或非进行中的旧记忆不再直接改写，先交给人确认；暂存时的说明与此一致。
             val keepsProtection=protected||(kind in setOf("add","update")&&!memoryStageWritesDirectly(kind,old?.locked==true||lowClarity,old?.core==true,doubt,old?.life))
-            if(kind!="retract"&&candidate==null&&doubt.isBlank()&&old!=null&&MemoryEvidenceRules.repeated(old,value,listOf(evidence))){
-                written[old.id]=old.version;linked[digest]=old.id
+            if(kind!="retract"&&candidate==null&&doubt.isBlank()&&old!=null&&MemoryEvidenceRules.repeated(old,value,allEvidence)){
+                written[old.id]=old.version;linked[digest]=old.id;updatedDigests.add(digest)
             }else if(keepsProtection){
                 val reason=if(lowClarity)"锁定、核心或低清晰残影记忆受保护；$doubt".trimEnd('；') else "锁定或核心记忆受保护；$doubt".trimEnd('；')
-                repo.candidate(db,turn.friendId,target,value,reason,"tool-candidate-"+stableDigest(turn.id+digest).take(40))
+                val receipt=JSONObject().put("user_message_id",turn.userMessageId).put("attempt",turn.attempt).put("operation",digest)
+                repo.candidate(db,turn.friendId,target,value,reason,"tool-candidate-"+stableDigest(turn.id+digest).take(40),receipt)
             }else{
                 if(kind=="retract"){
                     // 真正撤回只删除记忆行，原聊天保留；同批指向这一行的回执一并改成已撤回。
@@ -1207,6 +1333,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     retracted.add(digest)
                 }else{
                     repo.saveMemory(db,value);written[value.id]=value.version;linked[digest]=value.id
+                    if(old!=null)updatedDigests.add(digest) else addedDigests.add(digest)
                     committedWritten+=value.id
                 }
                 if(candidate!=null){db.update("memory_candidates",ContentValues().apply{put("resolved",1)},"id=? AND friend_id=?",arrayOf(candidate.id,turn.friendId));resolved[candidate.id]=candidate}
@@ -1218,7 +1345,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
         db.delete("preferences","key=?",arrayOf(stageKey))
         // The receipt may only offer the row this transaction really wrote.
-        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted,recoveredWrites,retractedTexts,retractedMemoryIds)
+        ChatToolJournal.linkMemory(db,turn.id,turn.attempt,linked,retracted,recoveredWrites,retractedTexts,retractedMemoryIds,updatedDigests,addedDigests)
         if(retractedSources.isNotEmpty())ChatToolJournal.recordRetractedSources(db,turn.friendId,turn.id,turn.attempt,retractedSources)
         if(committedWritten.isNotEmpty())MemoryReferenceHistory.appendWritten(db,turn.friendId,turn.userMessageId,committedWritten)
         return true

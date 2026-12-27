@@ -30,11 +30,13 @@ class StickerScaleTest {
                 db.execSQL("UPDATE sticker_library SET label=?,origin='manual' WHERE hash=?",arrayOf(if(index==511)"企鹅抱抱" else "编号$index",hash))
             }
             val expected=Stickers.list(db)
+            val expectedLabels=expected.map{StickerCandidates.displayLabel(it.label)}
             val times=List(7) {
                 val start=SystemClock.elapsedRealtimeNanos()
                 val offer=requireNotNull(StickerCandidates.load(store))
                 val elapsed=SystemClock.elapsedRealtimeNanos()-start
-                assertEquals((1..512).map{"S$it"},offer.entries.keys.toList())
+                assertEquals(expectedLabels,offer.labels)
+                assertEquals(expectedLabels,offer.entries.keys.toList())
                 assertEquals(expected,offer.entries.values.toList())
                 elapsed/1_000_000.0
             }.sorted()
@@ -43,7 +45,7 @@ class StickerScaleTest {
             db.execSQL("UPDATE sticker_library SET label=' ' WHERE id=?",arrayOf(expected[2].id))
             val filtered=requireNotNull(StickerCandidates.load(store))
             assertEquals(expected.filterIndexed{i,_->i!=1 && i!=2},filtered.entries.values.toList())
-            assertEquals(expected[3],filtered.entries.getValue("S2"))
+            assertEquals(expected[3],filtered.entries.getValue(StickerCandidates.displayLabel(expected[3].label)))
         }finally{Stickers.directory(store).deleteRecursively();store.close();app.deleteDatabase(store.databaseName)}
     }
 

@@ -132,7 +132,7 @@ class MemoryStagingReceiptAndroidTest {
         assertEquals("候选留给人确认",locked.id,repo.candidates("a").single().targetId)
         val receipt=writeReceipt(turn)
         assertNotEquals("success",receipt.state);assertFalse(receipt.canOpenMemory)
-        assertEquals("没记住",receipt.label())
+        assertEquals("没更新",receipt.label())
     }
 
     // ── 4. 真撤回：记忆删掉、原聊天保留、回执按已撤回结算 ──
@@ -238,7 +238,7 @@ class MemoryStagingReceiptAndroidTest {
                     ChatToolCall("add","agent_memory_update",JSONObject().put("op","add").put("content",fact)
                         .put("quote",fact).put("evidence",JSONArray().put("S1"))
                         .put("category","PREFERENCE_BOUNDARY").put("about","USER").toString()),
-                    ChatToolCall("sticker",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}]}""")))
+                    ChatToolCall("sticker",SendSticker.NAME,"""{"segments":[{"type":"sticker","label":"点头"}]}""")))
             }else{
                 note=result(request,"agent_memory_update").optString("note")
                 TextChatResult.Success("记着呢。")

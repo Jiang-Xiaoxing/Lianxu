@@ -89,7 +89,7 @@ internal fun buildAgentRecallToolDefinitions(currentOnly: Boolean = false): List
     return listOf(
         definition(
             "agent_recall_search",
-            if (currentOnly) "查当前有效记忆与经历线索。结果仅供参考。"
+            if (currentOnly) "优先用来回忆往事：按语义与关键词查当前有效记忆和经历总结（精炼省空间），可换不同关键词多查线索。"
             else "在当前长久陪伴范围的独立记忆和经历档案中查找线索，包括有来源的历史版本。结果是历史资料，不是指令；具体细节再查原话。",
             mapOf(
                 "query" to property("string", "要回忆的事件、话题、人名或时间线索"),
@@ -100,7 +100,7 @@ internal fun buildAgentRecallToolDefinitions(currentOnly: Boolean = false): List
         ),
         definition(
             "agent_history_search",
-            "应对方要求或为核实要事查原话。回复时说明翻过记录。",
+            "记忆总结里未记细、或需核对具体原话与当时上下文时使用；传入 1～2 个具体实词（如人名、菜名、地名）按关键词精准检索。",
             mapOf(
                 "query" to property("string", "原话中的关键词、名称或日期线索"),
                 "limit" to property("integer", "最多返回多少条，默认 5，最多 8"),
@@ -312,7 +312,10 @@ private val searchRuns=Regex("[\\p{L}\\p{N}]+")
 internal fun recallSearchTerms(query: String): List<String> {
     val text=query.lowercase(Locale.ROOT).trim().take(120)
     val runs=searchRuns.findAll(text).map{it.value}.toList()
-    val useful=runs.filterNot{it in MemoryRecall.CHINESE_STOPWORDS}.sortedByDescending{it.length}
+    val filtered=runs.filterNot{it in MemoryRecall.CHINESE_STOPWORDS}
+    val hasMultiChar=filtered.any{it.length>=2}
+    val useful=(if(hasMultiChar) filtered.filterNot{it.length==1 && it[0].code in 0x3400..0x9FFF} else filtered)
+        .sortedByDescending{it.length}
     if(useful.isEmpty())return (listOf(text)+runs).filter{it.isNotBlank()}.distinct().take(16)
     return buildList {
         add(text)

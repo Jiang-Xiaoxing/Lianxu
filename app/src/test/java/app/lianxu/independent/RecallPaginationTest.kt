@@ -66,4 +66,13 @@ class RecallPaginationTest {
         val page=handler.execute("agent_history_search",mapOf("query" to "面试","offset" to 65))
         assertEquals(false,page["more_candidates"]);assertTrue((page["results"] as List<*>).isEmpty())
     }
+    @Test fun chatStopwordsAndIsolatedSingleCharFiltering(){
+        val eatWhere=recallSearchTerms("在哪吃饭")
+        assertTrue("在哪" !in eatWhere && "吃饭" in eatWhere)
+        val dinnerHome=recallSearchTerms("晚饭 在家")
+        assertTrue("在家" !in dinnerHome && "晚饭" in dinnerHome)
+        val grandparents=recallSearchTerms("爷爷奶奶 饭")
+        assertTrue("爷爷奶奶" in grandparents && "饭" !in grandparents)
+        assertTrue("猫" in recallSearchTerms("猫"))
+    }
 }

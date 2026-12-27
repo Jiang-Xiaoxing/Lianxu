@@ -141,6 +141,8 @@ internal object ChatImages {
         return committed
     }
     fun setEnabled(db:SQLiteDatabase,value:Boolean){ setEnabledIf(db,value){true} }
-    fun redact(value:String)=value.replace(Regex("""data(?::|\\u003a)image(?:\\*/|\\u002f)[^\s"'<>]*""",RegexOption.IGNORE_CASE),"[图片数据已省略]")
-        .replace(Regex("""data(?::|\\u003a)video(?:\\*/|\\u002f)[^\s"'<>]*""",RegexOption.IGNORE_CASE),"[视频数据已省略]")
+    private val IMAGE_DATA_REGEX=Regex("""data(?::|\\u003a)image(?:\\*/|\\u002f)[^\s"'<>]*""",RegexOption.IGNORE_CASE)
+    private val VIDEO_DATA_REGEX=Regex("""data(?::|\\u003a)video(?:\\*/|\\u002f)[^\s"'<>]*""",RegexOption.IGNORE_CASE)
+    fun redact(value:String)=value.replace(IMAGE_DATA_REGEX,"[图片数据已省略]")
+        .replace(VIDEO_DATA_REGEX,"[视频数据已省略]")
 }

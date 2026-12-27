@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -121,6 +122,8 @@ private val chatPurposeLabels = listOf(
     var budgets by remember {mutableStateOf(ModelBudgetDraft())}
     var thinkingMode by remember {mutableStateOf(ThinkingMode.DEFAULT)}
     var streamReplies by remember { mutableStateOf(true) }
+    var historyReasoning by remember { mutableStateOf(false) }
+    var historyReasoningRoundsText by remember { mutableStateOf("") }
     var thinkingCustom by remember {mutableStateOf("")}
     var thinkingPair by remember { mutableStateOf<ThinkingPair?>(ThinkingPair()) }
     fun loadThinking(raw: String) {
@@ -128,7 +131,8 @@ private val chatPurposeLabels = listOf(
         thinkingPair = ThinkingPair.from(raw)
     }
     fun draft():ModelConfig{
-        val raw=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),ContextSize.parse(budgets.context)?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false,embedding=embeddingEditor)
+        val rounds = historyReasoningRoundsText.toIntOrNull()?.takeIf { it in 0..99 } ?: 0
+        val raw=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),ContextSize.parse(budgets.context)?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false,embedding=embeddingEditor,historyReasoning=historyReasoning,historyReasoningRounds=rounds)
         return state.bindCatalog(raw)
     }
     fun customIssue(): String? {
@@ -170,9 +174,9 @@ private val chatPurposeLabels = listOf(
             if(directReturn)onBack() else screen="overview"
         } else onBack()
     }
-    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyRetainAllowed=false;keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft().withShortContext();resetThinking();loadThinking("");query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
+    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyRetainAllowed=false;keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;historyReasoning=false;historyReasoningRoundsText="";draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft().withShortContext();resetThinking();loadThinking("");query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
     fun sharedWithOtherPurposes(id:String)=saveForPurpose==ModelPurpose.CHAT&&state.purposes.any{(purpose,value)->purpose!=ModelPurpose.CHAT&&value==id}
-    fun edit(config:ModelConfig){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";keyRetainAllowed=true;embeddingEditor=ProviderCatalog.isEmbedding(config);original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config).withShortContext();key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.mode(config.thinkingMode);loadThinking(config.thinkingCustom);state.clearResult();screen="edit"
+    fun edit(config:ModelConfig){if(sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";keyRetainAllowed=true;embeddingEditor=ProviderCatalog.isEmbedding(config);original=config;streamReplies=config.streamReplies;historyReasoning=config.historyReasoning;historyReasoningRoundsText=if(config.historyReasoningRounds in 1..99)config.historyReasoningRounds.toString() else "";originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config).withShortContext();key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.mode(config.thinkingMode);loadThinking(config.thinkingCustom);state.clearResult();screen="edit"
         moreOpen = false
         keyDraft.invalidate()
         val ticket=keyDraft.ticket()
@@ -507,9 +511,17 @@ private val chatPurposeLabels = listOf(
                         thinkingCustom = thinkingCustom,
                         thinkingPair = thinkingPair,
                         streamReplies = streamReplies,
+                        showHistoryReasoning = !embeddingEditor && ChatWireProtocol.of(draftNow) == ChatWireProtocol.OPENAI_CHAT,
+                        historyReasoning = historyReasoning,
+                        historyReasoningRoundsText = historyReasoningRoundsText,
                         onModeChange = { thinkingMode = it; changed() },
                         onCustomChange = { raw, pair -> thinkingCustom = raw; thinkingPair = pair; changed() },
                         onStreamChange = { streamReplies = it; changed() },
+                        onHistoryReasoningChange = { historyReasoning = it },
+                        onHistoryReasoningRoundsChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(2)
+                            historyReasoningRoundsText = if (digits.isNotEmpty() && digits.all { it == '0' }) "" else digits
+                        },
                     )
                 }
 
@@ -883,9 +895,14 @@ private fun ThinkingConfigCard(
     thinkingCustom: String,
     thinkingPair: ThinkingPair?,
     streamReplies: Boolean,
+    showHistoryReasoning: Boolean = false,
+    historyReasoning: Boolean = false,
+    historyReasoningRoundsText: String = "",
     onModeChange: (ThinkingMode) -> Unit,
     onCustomChange: (String, ThinkingPair?) -> Unit,
     onStreamChange: (Boolean) -> Unit,
+    onHistoryReasoningChange: (Boolean) -> Unit = {},
+    onHistoryReasoningRoundsChange: (String) -> Unit = {},
 ) {
     var customOpen by remember(configKey) { mutableStateOf(thinkingCustom.isNotBlank()) }
     var thinkingHelp by remember(configKey) { mutableStateOf(false) }
@@ -947,7 +964,7 @@ private fun ThinkingConfigCard(
                     modes.forEach { mode ->
                         val selected = shownMode == mode
                         val pillBg by animateColorAsState(
-                            if (selected) Paper else Color.Transparent,
+                            if (selected) Paper else Paper.copy(alpha = 0f),
                             tween(160),
                             label = "思考档位底色",
                         )
@@ -960,7 +977,12 @@ private fun ThinkingConfigCard(
                             Modifier.weight(1f).heightIn(min = 38.dp)
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(pillBg)
-                                .selectable(selected, role = Role.RadioButton) {
+                                .selectable(
+                                    selected = selected,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.RadioButton,
+                                ) {
                                     onModeChange(mode)
                                 }.testTag("thinking-${mode.key}")
                                 .padding(horizontal = 2.dp, vertical = 6.dp),
@@ -1005,8 +1027,107 @@ private fun ThinkingConfigCard(
                 ) { raw, pair -> onCustomChange(raw, pair) }
             }
         }
+        if (showHistoryReasoning) {
+            ModelCardDivider()
+            HistoryReasoningSection(
+                configKey = configKey,
+                enabled = historyReasoning,
+                roundsText = historyReasoningRoundsText,
+                onEnabledChange = onHistoryReasoningChange,
+                onRoundsChange = onHistoryReasoningRoundsChange,
+            )
+        }
         ModelCardDivider()
         ReplyModeRow(streamReplies) { next -> if (next != streamReplies) onStreamChange(next) }
+    }
+}
+
+@Composable
+private fun HistoryReasoningSection(
+    configKey: String,
+    enabled: Boolean,
+    roundsText: String,
+    onEnabledChange: (Boolean) -> Unit,
+    onRoundsChange: (String) -> Unit,
+) {
+    var explain by remember(configKey) { mutableStateOf(false) }
+    val showUnit = (roundsText.toIntOrNull() ?: 0) in 1..99
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = if (explain) "收起说明" else "查看说明") { explain = !explain }
+                    .testTag("history-reasoning-info"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("带回历史思考", style = MaterialTheme.typography.bodyMedium, color = ConfigInk)
+                ControlIcon("info", ConfigMuted, 16.dp)
+            }
+            LianxuInkSwitch(
+                checked = enabled,
+                onCheckedChange = onEnabledChange,
+                modifier = Modifier.testTag("history-reasoning-switch"),
+            )
+        }
+        AnimatedVisibility(explain) {
+            Text(
+                "发新消息时一并带回历史思考；留空按安全余量自动带回，也可填数字指定最近几轮，不挤占聊天正文。",
+                Modifier.testTag("history-reasoning-note").padding(bottom = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = ConfigMuted,
+            )
+        }
+        AnimatedVisibility(enabled) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ConfigBackground)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("带回轮数", style = MaterialTheme.typography.bodyMedium, color = ConfigInk)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier.widthIn(min = 56.dp, max = 72.dp).heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Paper)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val shownInput = if (roundsText == "0") "" else roundsText
+                        if (shownInput.isEmpty()) {
+                            Text(
+                                "自动",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                ),
+                                color = ConfigMuted,
+                            )
+                        }
+                        BasicTextField(
+                            value = shownInput,
+                            onValueChange = onRoundsChange,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = ConfigInk,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            ),
+                            cursorBrush = SolidColor(ConfigInk),
+                            modifier = Modifier.fillMaxWidth().testTag("history-reasoning-rounds"),
+                        )
+                    }
+                    if (showUnit) {
+                        Text("轮", style = MaterialTheme.typography.bodySmall, color = ConfigMuted)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1062,7 +1183,13 @@ private fun ReplyModeRow(streaming: Boolean, onChange: (Boolean) -> Unit) {
                         val selected = stream == streaming
                         val tone by animateColorAsState(if (selected) ConfigInk else ConfigMuted, tween(150), label = "回复方式文字")
                         Box(Modifier.width(width).heightIn(min = 48.dp).fillMaxHeight()
-                            .selectable(selected, role = Role.RadioButton) { onChange(stream) }
+                            .clip(CircleShape)
+                            .selectable(
+                                selected = selected,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.RadioButton,
+                            ) { onChange(stream) }
                             .testTag(if (stream) "reply-mode-stream" else "reply-mode-complete")
                             .padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                             Text(if (stream) "流式" else "非流式", style = MaterialTheme.typography.labelLarge, color = tone)

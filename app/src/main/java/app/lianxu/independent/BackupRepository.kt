@@ -60,8 +60,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     // Research journals are keyed by a regenerated task id and the done receipt already carries
     // its sources and layout, so they are rebuilt/omitted rather than exported as loose prefs.
     private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX,BackgroundModelAlerts.PREFIX)
-    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX)
-    private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX,HistoryReasoningIndex.PREFIX,ModelVault.ORIGIN_GEN_PREFIX)
+    private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX,AssistantReplyQuotes.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
         val tables=JsonObject();order.forEach{table->tables.add(table,if(table=="companion_uses")JsonArray() else rows(db,table,id))}
@@ -136,11 +136,22 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun modelJson(row:BackupModel,includeKeys:Boolean)=JsonObject().apply{add("config",Gson().toJsonTree(row.config).asJsonObject.apply{
         if(!row.config.stickerTextOnly)remove("stickerTextOnly")
         if(!row.config.embedding)remove("embedding")
+        if(!row.config.historyReasoning)remove("historyReasoning")
+        if(row.config.historyReasoningRounds==0)remove("historyReasoningRounds")
     });if(includeKeys)addProperty("key",row.secret.orEmpty())}
-    private fun models(root:JsonObject)=root["models"].asJsonArray.map{v->val j=v.asJsonObject;require(j.keySet()==if(root["includesKeys"].asBoolean&&!BackupKeySeal.sealed(root))setOf("config","key")else setOf("config"));val fields=j["config"].asJsonObject.keySet();val required=setOf("id","name","providerId","baseUrl","modelId","contextTokens","outputTokens");val optional=setOf("memoryOutputTokens","thinkingMode","thinkingCustom","streamReplies","stickerTextOnly","embedding");require(fields.containsAll(required)&&optional.containsAll(fields-required));val cfg=j["config"].asJsonObject.deepCopy();for((k,d) in listOf("thinkingMode" to "default","thinkingCustom" to "")){if(cfg.has(k))require(cfg.get(k).isJsonPrimitive&&cfg.get(k).asJsonPrimitive.isString){"模型配置无效"}else cfg.addProperty(k,d)}
-        for (flag in listOf("stickerTextOnly", "embedding")) {
-            if(cfg.has(flag))require(cfg[flag].isJsonPrimitive && cfg[flag].asJsonPrimitive.isBoolean)
+    private fun models(root:JsonObject)=root["models"].asJsonArray.map{v->val j=v.asJsonObject;require(j.keySet()==if(root["includesKeys"].asBoolean&&!BackupKeySeal.sealed(root))setOf("config","key")else setOf("config"));val fields=j["config"].asJsonObject.keySet();val required=setOf("id","name","providerId","baseUrl","modelId","contextTokens","outputTokens");val optional=setOf("memoryOutputTokens","thinkingMode","thinkingCustom","streamReplies","stickerTextOnly","embedding","historyReasoning","historyReasoningRounds");require(fields.containsAll(required)&&optional.containsAll(fields-required));val cfg=j["config"].asJsonObject.deepCopy();for((k,d) in listOf("thinkingMode" to "default","thinkingCustom" to "")){if(cfg.has(k))require(cfg.get(k).isJsonPrimitive&&cfg.get(k).asJsonPrimitive.isString){"模型配置无效"}else cfg.addProperty(k,d)}
+        for (flag in listOf("stickerTextOnly", "embedding", "historyReasoning")) {
+            if(cfg.has(flag))require(cfg[flag].isJsonPrimitive && cfg[flag].asJsonPrimitive.isBoolean){"模型配置无效"}
         }
+        if (cfg.has("historyReasoningRounds")) {
+            val raw = cfg["historyReasoningRounds"]
+            require(raw.isJsonPrimitive && raw.asJsonPrimitive.isNumber) { "模型历史思考轮数无效" }
+            val bd = runCatching { raw.asBigDecimal }.getOrNull() ?: throw IllegalArgumentException("模型历史思考轮数无效")
+            require(bd.stripTrailingZeros().scale() <= 0 && raw.asString.none { it == '.' || it == 'e' || it == 'E' }) { "模型历史思考轮数须为整数" }
+            val n = runCatching { bd.intValueExact() }.getOrNull() ?: throw IllegalArgumentException("模型历史思考轮数无效")
+            require(n in 0..99) { "模型历史思考轮数须在 0..99" }
+        } else cfg.addProperty("historyReasoningRounds", 0)
+        if (!cfg.has("historyReasoning")) cfg.addProperty("historyReasoning", false)
         if (cfg.has("streamReplies")) require(cfg["streamReplies"].isJsonPrimitive && cfg["streamReplies"].asJsonPrimitive.isBoolean) { "模型回复方式无效" }
         else cfg.addProperty("streamReplies", true)
         val config=Gson().fromJson(cfg,ModelConfig::class.java)
@@ -175,6 +186,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             role["preferences"].asJsonObject.entrySet().forEach{(k,value)->require(roleKey(k,id,turns,batches)&&value.isJsonPrimitive&&value.asJsonPrimitive.isString);RoleArchive.parse(("{\"value\":"+value.asString+"}").toByteArray())
                 if(k==MemoryBatchRepository.PAUSE_PREFIX+id)require(value.asString in setOf("1","true")){"记忆暂停标记无效"}
                 if(k.startsWith(ChatReplyQuote.PREFIX))require(ChatReplyQuote.decode(value.asString)?.messageId in messageIds){"引用消息不属于包内角色"}
+                if(k.startsWith(AssistantReplyQuotes.PREFIX))require(AssistantReplyQuotes.validRaw(value.asString)){"角色引用数据格式无效"}
                 if(k.startsWith(ChatImageOriginals.PREFIX))require(value.asString=="1"){"发原图标记无效"}
                 if(k==LearningControls.key(id))LearningControls.decode(value.asString)
                 if(k==RoleCardStore.key(id))RoleCardStore.validateBackup(value.asString)
@@ -456,7 +468,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
-        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key==MemoryBatchRepository.FAILURE_PREFIX+id||key==MemoryBatchRepository.PAUSE_PREFIX+id||key=="memory-core-set:$id"||key==ChatToolJournal.retractedSourceKey(id)||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key==MemoryBatchRepository.FAILURE_PREFIX+id||key==MemoryBatchRepository.PAUSE_PREFIX+id||key=="memory-core-set:$id"||key==ChatToolJournal.retractedSourceKey(id)||key==HistoryReasoningIndex.key(id)||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
         companionTables.reversed().forEach{db.delete(it,ownerFilter(it),arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             db.delete(table,ownerFilter(table),arrayOf(id))
@@ -507,7 +519,15 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             db.insertOrThrow(table,null,cv(row))
         }}
         ResearchBackup.restore(db,id,tables,role["assets"].asJsonArray,files,messages,strings)
-        role["preferences"].asJsonObject.entrySet().forEach{(key,value)->pref(db,map.preferenceKey(key),if(key.startsWith(ChatToolJournal.PREFIX))map.toolDisplayValue(value.asString) else map.preferenceValue(value.asString))}
+        role["preferences"].asJsonObject.entrySet().forEach{(key,value)->
+            val mappedKey=map.preferenceKey(key)
+            val mappedValue=when{
+                key.startsWith(ChatToolJournal.PREFIX)->map.toolDisplayValue(value.asString)
+                key.startsWith(AssistantReplyQuotes.PREFIX)->map.assistantQuoteValue(value.asString)
+                else->map.preferenceValue(value.asString)
+            }
+            if(mappedValue!=null)pref(db,mappedKey,mappedValue)
+        }
         ChatUnread.markRestored(db,id)
         if(!tables.has("inner_legacy"))InnerEvents.markLegacy(db,id)
         InnerArchive.verify(db,id,tables)
@@ -541,17 +561,19 @@ internal class BackupRemapper(private val old:String,private val id:String,priva
         if(key.startsWith("memory-recall-usage:"))return "memory-recall-usage:"+(strings[key.removePrefix("memory-recall-usage:")]?:error("轮次引用缺失"))
         if(key.startsWith("memory-dropped:"))return "memory-dropped:"+(strings[key.removePrefix("memory-dropped:")]?:error("批次引用缺失"))
         if(key.startsWith(ChatReplyQuote.PREFIX))return ChatReplyQuote.PREFIX+(strings[key.removePrefix(ChatReplyQuote.PREFIX)]?:error("引用轮次缺失"))
+        if(key.startsWith(AssistantReplyQuotes.PREFIX))return AssistantReplyQuotes.PREFIX+(strings[key.removePrefix(AssistantReplyQuotes.PREFIX)]?:error("角色引用轮次缺失"))
         if(key.startsWith(OrderedChatReply.PREFIX))return OrderedChatReply.PREFIX+(strings[key.removePrefix(OrderedChatReply.PREFIX)]?:error("轮次引用缺失"))
         if(key.startsWith(ChatImageOriginals.PREFIX))return ChatImageOriginals.PREFIX+(strings[key.removePrefix(ChatImageOriginals.PREFIX)]?:error("轮次引用缺失"))
         if(key.startsWith(ChatToolJournal.PREFIX))return ChatToolJournal.key(strings[key.removePrefix(ChatToolJournal.PREFIX)]?:error("轮次引用缺失"))
         error("不支持的角色设置")
     }
     fun toolDisplayValue(raw:String)=runCatching{ChatToolJournal.remapBackup(raw,strings,messages)}.getOrElse{error("角色设置格式无效")}
+    fun assistantQuoteValue(raw:String):String? = AssistantReplyQuotes.remapBackupValue(raw,messages)
     fun preferenceValue(raw:String)=runCatching{json(JsonParser.parseString(raw)).toString()}.getOrElse{error("角色设置格式无效")}
 }
 
 private val turnPreferencePrefixes = listOf("memory-recall-usage:", ChatToolJournal.PREFIX,
-    ChatReplyQuote.PREFIX, OrderedChatReply.PREFIX, ReplyAccountingQueue.PREFIX, ReplyAccountingQueue.READ_PREFIX,
+    ChatReplyQuote.PREFIX, OrderedChatReply.PREFIX, AssistantReplyQuotes.PREFIX, ReplyAccountingQueue.PREFIX, ReplyAccountingQueue.READ_PREFIX,
     ChatImageOriginals.PREFIX)
 internal fun storedTurnKey(key:String,turns:Set<String>)=turnPreferencePrefixes.any{prefix->key.startsWith(prefix) && key.removePrefix(prefix) in turns}
 

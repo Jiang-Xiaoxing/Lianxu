@@ -45,10 +45,11 @@ suspend fun ProcessingRepository.deleteMemory(friend:String,id:String)=tx{db->
     deleteMemory(db,old)
 }
 
-internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemory){
+internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemory,excludeCandidateId:String?=null){
     ContactSchedule.cancelMemory(db,old.friendId,old.id)
     val friend=old.friendId
     val id=old.id
+    HistoryReasoningIndex.clearRole(db,friend)
     db.delete("memory_current","friend_id=? AND id=?",arrayOf(friend,id))
     val roleBatches="batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
     db.delete("memory_batch_reviews","memory_id=? AND $roleBatches",arrayOf(id,friend))
@@ -71,6 +72,9 @@ internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemor
     db.update("preferences",ContentValues().apply{put("value",kept)},"key=?",arrayOf(MemoryAssociations.key(friend)))
     val pending=candidates(db,friend).filter{it.targetId==id||it.proposed.id==id}
     pending.forEach{candidate->
+        if(candidate.id!=excludeCandidateId){
+            markCandidateReceiptTargetDeleted(db,friend,candidate.id,readCandidateReceiptById(db,friend,candidate.id))
+        }
         db.delete("candidate_injections","friend_id=? AND candidate_id=?",arrayOf(friend,candidate.id))
         db.delete("memory_candidates","friend_id=? AND id=?",arrayOf(friend,candidate.id))
         if(memory(db,friend,candidate.proposed.id)==null)detach(candidate.proposed.id)

@@ -65,8 +65,8 @@ class V133DeferredStickerAndroidTest {
         return entry
     }
     private fun snap(entry:StickerEntry)=StickerSnapshot(entry.hash,entry.label,entry.origin)
-    private fun stickerArguments(followMinutes:Int?=null,choice:String="S1"):String = JSONObject()
-        .put("segments",JSONArray().put(JSONObject().put("type","sticker").put("id",choice)))
+    private fun stickerArguments(followMinutes:Int?=null,choice:String?=null):String = JSONObject()
+        .put("segments",JSONArray().put(JSONObject().put("type","sticker").put("label",choice?:requireNotNull(StickerCandidates.load(store)).labels.first())))
         .apply{followMinutes?.let{put(FollowupTail.TOOL_PARAM_NAME,it)}}
         .toString()
     private fun writeCall(quote:String)=ChatToolCall("write","agent_memory_update",JSONObject()

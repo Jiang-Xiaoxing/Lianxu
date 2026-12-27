@@ -38,6 +38,11 @@ import androidx.compose.ui.unit.IntOffset
     var extra by rememberSaveable { mutableStateOf("") }
     var relationship by rememberSaveable { mutableStateOf("") }
     var thinking by rememberSaveable { mutableStateOf<String?>(null) }
+    var cardStyleMode by rememberSaveable { mutableStateOf("") }
+    var initialCardMode by rememberSaveable { mutableStateOf(false) }
+    var cardSystemPrompt by rememberSaveable { mutableStateOf("") }
+    var cardPostHistory by rememberSaveable { mutableStateOf("") }
+    var cardMesExample by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(friend.id) {
         if (!loaded) {
             val p = vm.rolePrompts(friend.id)
@@ -47,14 +52,24 @@ import androidx.compose.ui.unit.IntOffset
             extra = p.extra
             relationship = p.initialRelationship
             thinking = p.thinkingPrompt.takeIf { it.isNotBlank() }
+            cardStyleMode = p.cardStyleMode
+            initialCardMode = p.cardStyleMode == "card"
+            cardSystemPrompt = p.cardSystemPrompt
+            cardPostHistory = p.cardPostHistory
+            cardMesExample = p.cardMesExample
             loaded = true
         }
     }
+    val hasCardStyleContext = initialCardMode || cardStyleMode == "card" || cardSystemPrompt.isNotBlank() ||
+        cardPostHistory.isNotBlank() || cardMesExample.isNotBlank()
     val tabs = rememberPageTabs(4)
     Column(Modifier.fillMaxSize().background(Chrome)) {
         AppTopBar("角色设定", { vm.back() }, extra = {
             CompactSaveAction(loaded && !vm.busy) {
-                vm.saveCharacter(friend.id,name,definition,expression,opening,extra,relationship,thinking.orEmpty())
+                vm.saveCharacter(
+                    friend.id, name, definition, expression, opening, extra, relationship, thinking.orEmpty(),
+                    cardStyleMode = if (hasCardStyleContext) cardStyleMode.ifBlank { "daily" } else null,
+                )
             }
         })
         RoleTabs(tabs)
@@ -68,7 +83,16 @@ import androidx.compose.ui.unit.IntOffset
                         RoleField("角色设定", "role-definition", definition, { definition=it }, 8000, minLines=5)
                     }
                     1 -> {
-                        RoleField("说话方式", "role-expression", expression, { expression=it }, 8000, hint="留空跟随默认")
+                        if (hasCardStyleContext) {
+                            CardStyleDiffCard(
+                                cardMode = cardStyleMode == "card",
+                                cardSystemPrompt = cardSystemPrompt,
+                                cardMesExample = cardMesExample,
+                                cardPostHistory = cardPostHistory,
+                                onChange = { isCard -> cardStyleMode = if (isCard) "card" else "daily" },
+                            )
+                        }
+                        RoleField("说话方式", "role-expression", expression, { expression=it }, 8000, hint="可选")
                         RoleField("开场白", "role-opening", opening, { opening=it }, 8000, hint="可选")
                         RoleField("思考提示词", "role-thinking", thinking ?: CompanionPrompt.DEFAULT_THINKING_BODY,
                             { thinking=it }, 8000, minLines=3, action={

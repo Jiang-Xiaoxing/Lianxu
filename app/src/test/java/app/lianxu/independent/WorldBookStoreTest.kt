@@ -39,12 +39,22 @@ class WorldBookStoreTest {
         assertThrows(IllegalArgumentException::class.java) {
             WorldBookStore.encodeBook(WorldBook("b1", "超长", entries = listOf(WorldBookEntry("e1", "t", content = hugeContent))))
         }
+        val exactly1000 = (1..WorldBookStore.MAX_ENTRIES_PER_BOOK).map { i -> WorldBookEntry("e$i", "t$i", content = "ok") }
+        val encoded1000 = WorldBookStore.encodeBook(WorldBook("b1", "一千条", entries = exactly1000))
+        assertEquals(1000, WorldBookStore.decodeBook(encoded1000).entries.size)
+
         val tooMany = (0..WorldBookStore.MAX_ENTRIES_PER_BOOK).map { i -> WorldBookEntry("e$i", "t", content = "ok") }
         assertThrows(IllegalArgumentException::class.java) {
             WorldBookStore.encodeBook(WorldBook("b1", "太多", entries = tooMany))
         }
-        // Over 256 KiB total JSON bytes across 20 entries (< 200 entries, each < 16000 chars)
-        val heavyEntries = (1..20).map { i -> WorldBookEntry("e$i", "重$i", content = "中".repeat(5000)) }
+        // ~360 KiB (< 2 MiB) now encodes and decodes cleanly.
+        val mediumEntries = (1..24).map { i -> WorldBookEntry("e$i", "中$i", content = "中".repeat(5000)) }
+        val encodedMedium = WorldBookStore.encodeBook(WorldBook("b1", "大体积可用", entries = mediumEntries))
+        assertTrue(encodedMedium.toByteArray(Charsets.UTF_8).size > 256 * 1024)
+        assertEquals(24, WorldBookStore.decodeBook(encodedMedium).entries.size)
+
+        // Over 2 MiB total JSON bytes across 150 entries (< 1000 entries, each < 16000 chars) is rejected.
+        val heavyEntries = (1..150).map { i -> WorldBookEntry("e$i", "重$i", content = "中".repeat(5000)) }
         assertThrows(IllegalArgumentException::class.java) {
             WorldBookStore.encodeBook(WorldBook("b1", "超体积", entries = heavyEntries))
         }

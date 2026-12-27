@@ -39,7 +39,7 @@ class PacedStickerReplyUiTest {
         }
         ui.runOnIdle{vm.open("chat",role);assertTrue(vm.send("合成会话，发一张挥手表情"))}
         val segments=JSONArray(parts.map { part ->
-            if(part.sticker)JSONObject().put("type","sticker").put("id","S1")
+            if(part.sticker)JSONObject().put("type","sticker").put("label","挥手")
             else JSONObject().put("type","text").put("text",part.text)
         })
         answer.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,

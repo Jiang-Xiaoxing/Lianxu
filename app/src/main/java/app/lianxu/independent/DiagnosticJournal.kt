@@ -1,7 +1,10 @@
 package app.lianxu.independent
 
 import com.google.gson.*
+import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStreamWriter
 import java.net.URI
 import java.net.URLEncoder
 import java.util.UUID
@@ -16,6 +19,9 @@ internal class DiagnosticRedactor {
     private val secrets=linkedSetOf<String>()
     private var saturated=false
     private var longestFirst = emptyList<String>()
+    @Volatile private var generation = 0L
+    private var cachedKeyGen = -1L
+    private val safeKeyCache = HashMap<String, String>()
     /** A bounded or interrupted stream can stop part way through a registered credential. */
     @Synchronized fun protectTail(value: String): String {
         if (saturated) return "[凭据脱敏容量已满]"
@@ -35,6 +41,7 @@ internal class DiagnosticRedactor {
         variants.forEach{secrets.remove(it);secrets.add(it)}
         if(secrets.size>2048){saturated=true;secrets.clear()}
         longestFirst=secrets.sortedByDescending { it.length }
+        generation++
     }}
     private val credentialName = """(?:(?:[a-z0-9]+[_-])*(?:(?:x[_-]?)?api[_-]?key|(?:access|refresh|auth|bearer|session|id)[_-]?token|(?:client[_-]?)?secret(?:[_-]?key)?|password|credentials?|private[_-]?key)|token|key)"""
     private val protectedName = "(?:$credentialName|reasoning(?:_content)?|thinking(?:_content)?|displayReasoning|(?:proxy-)?authorization|(?:set-)?cookies?)"
@@ -50,6 +57,24 @@ internal class DiagnosticRedactor {
     private val mediaPayloadField = Regex(""""data"\s*:""")
     private val mediaData=Regex("""(?i)data(?:\:|\\u003a)(?:video|audio|application)(?:\\*/|\\u002f)[^\s"'<>]*""")
     private val tokenPattern=Regex("""(?i)\b(?:sk|sess|ghp|gho|github_pat)[-_][A-Za-z0-9_-]+""")
+    private val embeddedCredentialObjectRegex = Regex("""(?i)(?<![a-z0-9_])$textField["']?\s*[:=]\s*(?:\{|\[(?!已脱敏\]))""")
+    private val thinkTagRegex = Regex("""(?is)<think(?:ing)?\b[^>]*>.*?(?:</think(?:ing)?\s*>|$)""")
+    private val headerCredentialRegex = Regex("""(?im)(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*["']?\s*[:=]\s*[^\r\n]*""")
+    private val kvCredentialRegex = Regex("""(?i)((?<![a-z0-9_])["']?$textField["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)""")
+    private val authSchemeRegex = Regex("""(?i)\b(Bearer|Basic)\s+[A-Za-z0-9+/=._~-]+""")
+    private val urlRegex = Regex("""(?i)https?://[^\s"<>]+""")
+
+    @Synchronized private fun cachedSafeKey(key: String): String {
+        if (key.length > 64) return text(key)
+        if (cachedKeyGen != generation) {
+            safeKeyCache.clear()
+            cachedKeyGen = generation
+        }
+        return safeKeyCache[key] ?: text(key).also {
+            if (safeKeyCache.size < 512) safeKeyCache[key] = it
+        }
+    }
+
     @Synchronized fun text(raw:String):String {
         if(saturated)return "[凭据脱敏容量已满]"
         var value=raw
@@ -65,15 +90,15 @@ internal class DiagnosticRedactor {
         if (value.contains("\\\"") && encodedCredential.containsMatchIn(value)) return "[含凭据的编码片段已省略]"
         if (mediaTypeField.containsMatchIn(value) && mediaPayloadField.containsMatchIn(value)) return "[媒体载荷已省略]"
         // Embedded or incomplete JSON can have a whole object/array as its credential value.
-        if (Regex("""(?i)(?<![a-z0-9_])$textField["']?\s*[:=]\s*(?:\{|\[(?!已脱敏\]))""").containsMatchIn(value))
+        if (embeddedCredentialObjectRegex.containsMatchIn(value))
             return "[含凭据的结构片段已省略]"
         value=ChatImages.redact(value).replace(mediaData,"[媒体数据已省略]").replace(pem,"[私钥已脱敏]")
-        value=value.replace(Regex("""(?is)<think(?:ing)?\b[^>]*>.*?(?:</think(?:ing)?\s*>|$)"""),"[模型思考内容已省略]")
-        value=value.replace(Regex("""(?im)(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*["']?\s*[:=]\s*[^\r\n]*"""),"$1: [已脱敏]")
-        value=value.replace(Regex("""(?i)((?<![a-z0-9_])["']?$textField["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)"""),"$1[已脱敏]")
-        value=value.replace(Regex("""(?i)\b(Bearer|Basic)\s+[A-Za-z0-9+/=._~-]+"""),"$1 [已脱敏]")
-        value=value.replace(tokenPattern,"[已脱敏]")
-        return value.replace(Regex("""(?i)https?://[^\s"<>]+""")){m->runCatching{val u=URI(m.value);require(u.host!=null);u.scheme+"://"+u.rawAuthority.substringAfterLast('@')+u.rawPath+if(u.rawQuery!=null||u.rawFragment!=null)"?[参数已脱敏]" else ""}.getOrDefault("[地址已脱敏]")}
+        value=thinkTagRegex.replace(value,"[模型思考内容已省略]")
+        value=headerCredentialRegex.replace(value,"$1: [已脱敏]")
+        value=kvCredentialRegex.replace(value,"$1[已脱敏]")
+        value=authSchemeRegex.replace(value,"$1 [已脱敏]")
+        value=tokenPattern.replace(value,"[已脱敏]")
+        return urlRegex.replace(value){m->runCatching{val u=URI(m.value);require(u.host!=null);u.scheme+"://"+u.rawAuthority.substringAfterLast('@')+u.rawPath+if(u.rawQuery!=null||u.rawFragment!=null)"?[参数已脱敏]" else ""}.getOrDefault("[地址已脱敏]")}
     }
     fun clean(value:JsonElement,encodedDepth:Int=0):JsonElement=when{
         value.isJsonObject->JsonObject().apply{
@@ -86,15 +111,17 @@ internal class DiagnosticRedactor {
                         JsonPrimitive("[媒体载荷已省略，共${if(v.isJsonPrimitive)v.asString.length else 0}字符]")
                     else -> clean(v,encodedDepth)
                 }
-                add(text(k),safe)
+                add(cachedSafeKey(k),safe)
             }
         }
         value.isJsonArray->JsonArray().apply{value.asJsonArray.forEach{add(clean(it,encodedDepth))}}
         value.isJsonPrimitive&&value.asJsonPrimitive.isString->{
             val raw=value.asString
-            val input=if(raw.trimStart().startsWith("%") && encodedStructure.containsMatchIn(raw) && encodedDepth<4)
+            val trimmed=raw.trimStart()
+            val input=if(trimmed.startsWith("%") && encodedStructure.containsMatchIn(raw) && encodedDepth<4)
                 runCatching{java.net.URLDecoder.decode(raw,"UTF-8")}.getOrDefault(raw) else raw
-            val nested=if(input.trimStart().firstOrNull() in listOf('{','['))runCatching{strictJson.fromJson(input,JsonElement::class.java)}.getOrNull() else null
+            val trimmedInput=if(input===raw)trimmed else input.trimStart()
+            val nested=if(trimmedInput.firstOrNull() in listOf('{','['))runCatching{strictJson.fromJson(input,JsonElement::class.java)}.getOrNull() else null
             if(nested!=null && (nested.isJsonArray||nested.isJsonObject)){
                 if(encodedDepth>=4)JsonPrimitive("[深层编码载荷已省略]") else JsonPrimitive(clean(nested,encodedDepth+1).toString())
             }else JsonPrimitive(text(raw))
@@ -106,6 +133,7 @@ internal class DiagnosticRedactor {
 internal class DiagnosticJournal(private val directory:File,private val version:String,private val segmentBytes:Int=2*1024*1024,private val segments:Int=5,private val keepMillis:Long=7L*24*60*60*1000,queueCapacity:Int=128,val redactor:DiagnosticRedactor=DiagnosticRedactor()):AutoCloseable {
     private data class Pending(val event:String,val trace:String,val data:JsonObject,val bytes:Long,val elapsed:Long?,val wall:Long=0,val mono:Long?=null,val barrier:CountDownLatch?=null)
     private companion object {
+        private val SEGMENT_NAME_REGEX = Regex("""events-([0-9]+)\.jsonl""")
         /** Small fields that tie an event to its turn, attempt and request; never truncated away. */
         val CORRELATION_KEYS=setOf("request_number","request_role","voice_tool_provided","http_status","request_id","span","parent_span","purpose","turn","attempt","step","status",
             "batch","attempt_id","model_attempt","stage","cancel_source","terminal_status","cause_relation","after_terminal_decision","response_bytes","first_byte_ms","last_byte_ms","commit_state","transport_phase","client_write_completed_bytes","write_attempted_bytes","cancel_origin","default_network","activity_visibility","elapsed_realtime_ns","version_code","apk_sha256",
@@ -168,7 +196,7 @@ internal class DiagnosticJournal(private val directory:File,private val version:
         var next=Long.MAX_VALUE
         currentStartedAt=0
         directory.listFiles().orEmpty().forEach { file ->
-            val index=Regex("""events-([0-9]+)\.jsonl""").matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull() ?: return@forEach
+            val index=SEGMENT_NAME_REGEX.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull() ?: return@forEach
             val first=runCatching { file.bufferedReader().use { JsonParser.parseString(it.readLine()).asJsonObject["at"].asLong } }.getOrNull()
             val start=minOf(first ?: file.lastModified(), file.lastModified(), now)
             if(index>=segments || now-start>=keepMillis) {
@@ -189,30 +217,59 @@ internal class DiagnosticJournal(private val directory:File,private val version:
         if(currentStartedAt==0L) { currentStartedAt=minOf(now,row["at"].asLong); nextExpiry=minOf(nextExpiry,currentStartedAt+keepMillis) }
         current.appendText(text,Charsets.UTF_8)
     }
+    private data class ExportSnapshot(val segments:List<ByteArray>,val processRows:List<JsonObject>,val estBytes:Long,val header:Map<String,Any?>)
     fun flush():Boolean {if(closed)return queue.isEmpty();val latch=CountDownLatch(1);return queue.offer(Pending("","",JsonObject(),0,null,barrier=latch),2,TimeUnit.SECONDS)&&latch.await(3,TimeUnit.SECONDS)}
     fun export(detailed:Boolean):ByteArray {
         val complete=flush()
-        return synchronized(lock){prune();buildString{
-            append(gson.toJson(mapOf("format" to "lianxu-diagnostics","version" to 1,"detailed" to detailed,"flush_complete" to complete,"dropped_events" to dropped.get(),"session_truncated_events" to truncated.get(),"drop_count_scope" to "current_process", "prior_process_unflushed_events" to "unknown", "session_started" to started,"session_rotations" to rotations.get(),"session_removed_segments" to expired.get(),"history_window_bounded" to true,"process_record_max_bytes" to 4096,"retention_days" to keepMillis/(24*60*60*1000),"max_disk_bytes" to segmentBytes.toLong()*segments,"notice" to "仅包含限额内仍保留的本机记录；轮转前历史可能已清理，截断或丢失均有标记。"))).append('\n')
-            for(i in segments-1 downTo 0)File(directory,"events-$i.jsonl").takeIf{it.exists()}?.forEachLine(Charsets.UTF_8){line->
-                val row=runCatching{JsonParser.parseString(line).asJsonObject}.getOrNull()
-                if(row==null)append("{\"event\":\"diagnostic.corrupt_line\"}\n") else {
-                    if(!detailed){
-                        val data=row.remove("data");row.remove("data_excerpt")
-                        if (data?.isJsonObject == true) BasicDiagnosticFields.project(row["event"]?.asString.orEmpty(),data.asJsonObject)?.let { row.add("data",it) }
+        val snapshot=synchronized(lock){
+            prune()
+            val segmentSnapshots=(segments-1 downTo 0).mapNotNull{idx->
+                val file=File(directory,"events-$idx.jsonl")
+                if(file.exists()) file.readBytes() else null
+            }
+            val processRows=ProcessEvidence.rows(File(directory,"process"))
+            val estBytes=segmentSnapshots.sumOf{it.size.toLong()}+4096L
+            val header=mapOf(
+                "format" to "lianxu-diagnostics","version" to 1,"detailed" to detailed,"flush_complete" to complete,
+                "dropped_events" to dropped.get(),"session_truncated_events" to truncated.get(),
+                "drop_count_scope" to "current_process","prior_process_unflushed_events" to "unknown",
+                "session_started" to started,"session_rotations" to rotations.get(),"session_removed_segments" to expired.get(),
+                "history_window_bounded" to true,"process_record_max_bytes" to 4096,
+                "retention_days" to keepMillis/(24*60*60*1000),"max_disk_bytes" to segmentBytes.toLong()*segments,
+                "notice" to "仅包含限额内仍保留的本机记录；轮转前历史可能已清理，截断或丢失均有标记。",
+            )
+            ExportSnapshot(segmentSnapshots,processRows,estBytes,header)
+        }
+        val initialCap=snapshot.estBytes.coerceIn(4096L,16L*1024L*1024L).toInt()
+        val out=ByteArrayOutputStream(initialCap)
+        BufferedWriter(OutputStreamWriter(out,Charsets.UTF_8),64*1024).use{writer->
+            writer.write(gson.toJson(snapshot.header));writer.write("\n")
+            for(bytes in snapshot.segments){
+                java.io.BufferedReader(java.io.InputStreamReader(java.io.ByteArrayInputStream(bytes),Charsets.UTF_8),64*1024).useLines{lines->
+                    lines.forEach{line->
+                        val row=runCatching{JsonParser.parseString(line).asJsonObject}.getOrNull()
+                        if(row==null){
+                            writer.write("{\"event\":\"diagnostic.corrupt_line\"}\n")
+                        }else{
+                            if(!detailed){
+                                val data=row.remove("data");row.remove("data_excerpt")
+                                if(data?.isJsonObject==true)BasicDiagnosticFields.project(row["event"]?.asString.orEmpty(),data.asJsonObject)?.let{row.add("data",it)}
+                            }
+                            if(row.has("data_excerpt")&&!row.has("redaction_version")){
+                                row.addProperty("data_excerpt","[旧版截断片段已省略]")
+                            }
+                            // Existing segments can predate the current redactor or credential registration.
+                            writer.write(redactor.clean(row).toString());writer.write("\n")
+                        }
                     }
-                    if (row.has("data_excerpt") && !row.has("redaction_version")) {
-                        row.addProperty("data_excerpt","[旧版截断片段已省略]")
-                    }
-                    // Existing segments can predate the current redactor or credential registration.
-                    append(redactor.clean(row)).append('\n')
                 }
             }
-            ProcessEvidence.rows(File(directory,"process")).forEach {
-                if (!detailed) it.remove("error_summary")
-                append(redactor.clean(it)).append('\n')
+            snapshot.processRows.forEach{
+                if(!detailed)it.remove("error_summary")
+                writer.write(redactor.clean(it).toString());writer.write("\n")
             }
-        }.toByteArray(Charsets.UTF_8)}
+        }
+        return out.toByteArray()
     }
     override fun close(){flush();closed=true;worker.interrupt();worker.join(4000)}
 }

@@ -275,7 +275,7 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
                     val bubble=Modifier.testTag("bubble-draft-$owner-$index").onGloballyPositioned{
                         val bounds=androidx.compose.ui.geometry.Rect(it.localToWindow(androidx.compose.ui.geometry.Offset.Zero),androidx.compose.ui.geometry.Size(it.size.width.toFloat(),it.size.height.toFloat()))
                         val overlap=viewport!=androidx.compose.ui.geometry.Rect.Zero&&bounds.overlaps(viewport)
-                        if(overlap)onShown(index+1,sticker!=null)
+                        if(overlap)onShown(index+1,current?.ordered==true)
                     }.then(bubbleEntrance(owner,index,draft=true) { entrance?.draft(owner,index)==true && index>=(current?.visible ?: 0) })
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
                         Avatar(friend,32,Modifier.testTag(avatarTag))
@@ -328,7 +328,7 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
         TimelineToolCapsule(item.tool, expanded, resultColor, Modifier.testTag("tool-receipt-toggle-${item.id}")
             .semantics{contentDescription=if(canOpen){if(expanded)"收起这条记忆"else"查看这条记忆"}else{if(expanded)"收起工具详情"else"查看工具详情"};stateDescription=if(expanded)"已展开"else"已收起"},
             toggle={if(!expanded)peek=null;expanded=!expanded}){
-            ChatCapsuleLabel(item.label(),reveal,MaterialTheme.typography.labelSmall.copy(fontSize=13.sp,lineHeight=18.sp),resultColor,Modifier.weight(1f,fill=false),loading=if(memoryWrite)"正在记住"else"正在处理…")
+            ChatCapsuleLabel(item.label(),reveal,MaterialTheme.typography.labelSmall.copy(fontSize=13.sp,lineHeight=18.sp),resultColor,Modifier.weight(1f,fill=false),loading=if(item.isMemoryUpdate)"正在更新记忆" else if(memoryWrite)"正在记住" else "正在处理…")
         }
         }
         if(item.state in setOf("running","staged")&&item.detail.isNotBlank())Text(item.detail,style=MaterialTheme.typography.bodySmall,color=Muted)
@@ -371,9 +371,13 @@ internal fun memoryPeekOf(saved:StoredMemory?):ChatMemoryPeek = when{
     if(before.isEmpty())return
     Column(modifier,verticalArrangement=Arrangement.spacedBy(12.dp)){
         before.forEach{item->
-            RoleBubbleRow(friend,width,"tool-avatar-$avatarPrefix-${item.id}"){
-                Surface(Modifier.testTag("tool-before-bubble-${item.id}"),shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
-                    Text(item.before,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+            val segments=ChatBubbleSegments.split(item.before).ifEmpty{listOf(item.before)}
+            segments.forEachIndexed{segIndex,segment->
+                val suffix=if(segIndex==0)"" else "-$segIndex"
+                RoleBubbleRow(friend,width,"tool-avatar-$avatarPrefix-${item.id}$suffix"){
+                    Surface(Modifier.testTag("tool-before-bubble-${item.id}$suffix"),shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
+                        Text(segment,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}$suffix"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                    }
                 }
             }
         }
@@ -384,8 +388,16 @@ internal fun memoryPeekOf(saved:StoredMemory?):ChatMemoryPeek = when{
     if(items.isEmpty())return
     Column(modifier){
         items.forEachIndexed{index,item->
-            if(renderBefore&&item.before.isNotBlank())Surface(shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
-                Text(item.before,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+            if(renderBefore&&item.before.isNotBlank()){
+                val segments=ChatBubbleSegments.split(item.before).ifEmpty{listOf(item.before)}
+                Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    segments.forEachIndexed{segIndex,segment->
+                        val suffix=if(segIndex==0)"" else "-$segIndex"
+                        Surface(shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
+                            Text(segment,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}$suffix"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                        }
+                    }
+                }
             }
             if(capsules && !(completedReply && item.belowReply()))ChatToolReceipt(item,loadMemory=loadMemory,loadRecall=loadRecall,first=index==0,last=index==items.lastIndex)
         }

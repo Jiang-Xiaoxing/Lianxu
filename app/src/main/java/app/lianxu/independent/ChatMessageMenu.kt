@@ -25,13 +25,13 @@ import androidx.compose.ui.unit.*
 import kotlin.math.roundToInt
 
 internal data class BubbleAction(val anchor:Any,val message:Message,val rect:Rect,val text:String,val kind:String,
-    val expanded:Boolean,val transcript:(()->Unit)?, val segmentIndex:Int=0, val isVoiceBar:Boolean=false)
+    val expanded:Boolean,val transcript:(()->Unit)?, val segmentIndex:Int=0, val isVoiceBar:Boolean=false, val cutoutShape:Shape?=null)
 internal val LocalBubbleMessage=compositionLocalOf<Message?> { null }
 internal val LocalOpenBubble=staticCompositionLocalOf<(BubbleAction)->Unit> { {} }
 internal val LocalFocusedBubble=compositionLocalOf<Any?> { null }
 
 internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Boolean=false, transcript:(()->Unit)?=null,
-    segmentIndex:Int=0, fallback:(()->Unit)?=null, click:()->Unit={}, isVoiceBar:Boolean=false):Modifier=composed {
+    segmentIndex:Int=0, fallback:(()->Unit)?=null, click:()->Unit={}, isVoiceBar:Boolean=false, shadowShape:Shape?=null):Modifier=composed {
     val message=LocalBubbleMessage.current
     val open=LocalOpenBubble.current
     val haptic=LocalHapticFeedback.current
@@ -48,11 +48,11 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
         message==null -> fallback
         message.deleted || kind=="text" && text.isBlank() -> null
         else -> ({ haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            open(BubbleAction(anchor,message,rect,text,kind,expanded,transcript,segmentIndex,isVoiceBar)) })
+            open(BubbleAction(anchor,message,rect,text,kind,expanded,transcript,segmentIndex,isVoiceBar,shadowShape)) })
     }
     this.onGloballyPositioned { rect=it.boundsInWindow() }
         .graphicsLayer { scaleX=bounce.value;scaleY=bounce.value }
-        .then(if(focused && !isVoiceBar) Modifier.shadow(3.dp,RoundedCornerShape(14.dp)) else Modifier)
+        .then(if(focused && shadowShape != null) Modifier.shadow(3.dp,shadowShape) else Modifier)
         .combinedClickable(role=Role.Button,onClick=click,onLongClick=longPress,hapticFeedbackEnabled=false)
 }
 
@@ -81,8 +81,28 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
         val y=(if(above) rect.top-gap-measured.height else rect.bottom+gap).roundToInt()
             .coerceIn(0,(constraints.maxHeight-measured.height).coerceAtLeast(0))
         Box(Modifier.fillMaxSize().drawBehind {
-            clipPath(Path().apply { addRoundRect(RoundRect(rect,CornerRadius(if(item.isVoiceBar) rect.height/2f else 12.dp.toPx()))) },ClipOp.Difference) {
-                drawRect(veil.copy(alpha=veil.alpha*progress.value.coerceIn(0f,1f)))
+            val cutout = Path().apply {
+                val shape = item.cutoutShape
+                when {
+                    item.isVoiceBar -> addRoundRect(RoundRect(rect, CornerRadius(rect.height / 2f)))
+                    shape != null -> when (val outline = shape.createOutline(rect.size, layoutDirection, this@drawBehind)) {
+                        is Outline.Rectangle -> addRect(outline.rect.translate(rect.topLeft))
+                        is Outline.Rounded -> {
+                            val rr = outline.roundRect
+                            addRoundRect(RoundRect(
+                                rr.left + rect.left, rr.top + rect.top,
+                                rr.right + rect.left, rr.bottom + rect.top,
+                                rr.topLeftCornerRadius, rr.topRightCornerRadius,
+                                rr.bottomRightCornerRadius, rr.bottomLeftCornerRadius,
+                            ))
+                        }
+                        is Outline.Generic -> addPath(outline.path, rect.topLeft)
+                    }
+                    else -> addRoundRect(RoundRect(rect, CornerRadius(12.dp.toPx())))
+                }
+            }
+            clipPath(cutout, ClipOp.Difference) {
+                drawRect(veil.copy(alpha = veil.alpha * progress.value.coerceIn(0f, 1f)))
             }
         }.clickable(interactionSource=remember { MutableInteractionSource() },indication=null,onClick=dismiss).testTag("chat-menu-dismiss"))
         val shape=RoundedCornerShape(50)
