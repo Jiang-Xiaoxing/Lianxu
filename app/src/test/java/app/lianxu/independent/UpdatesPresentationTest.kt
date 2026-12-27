@@ -24,7 +24,7 @@ class UpdatesPresentationTest {
         assertEquals(note.changes,summary)
         assertTrue(note.changes.any{".charx" in it&&".webp" in it&&"50/50 暖细横线风格切换卡" in it&&"实体档案大卡左右横滑" in it&&"1000 条 / 2 MB" in it&&"一键精简" in it})
         assertTrue(note.changes.any{"移除内置默认表达兜底" in it&&"说话方式" in it&&"自然表达" in it&&"移除内置默认表达行" in it})
-        assertTrue(note.changes.any{"思考强度" in it&&"回复方式" in it&&"闪影" in it})
+        assertTrue(note.changes.any{"思考强度" in it&&"回复方式" in it&&"闪影" in it&&"带回历史思考" in it&&"自由轮数" in it})
         assertTrue(note.changes.any{"分层回查引导" in it&&"停用词表" in it})
         assertTrue(note.changes.any{"真 3D 四元数星球" in it&&"直达传送胶囊" in it&&"共鸣伴星支持跟手横滑" in it&&"后台刷新与详情返回不再整屏重载或重置星图视角" in it})
         assertTrue(note.changes.any{"暖纸气泡" in it&&"自动隐藏半截思考内容" in it&&"居中轻弹窗" in it&&"粗灰框" in it})
