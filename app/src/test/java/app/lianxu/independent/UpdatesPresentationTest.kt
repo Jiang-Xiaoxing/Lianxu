@@ -30,7 +30,7 @@ class UpdatesPresentationTest {
         assertTrue(note.changes.any{"暖纸气泡" in it&&"自动隐藏半截思考内容" in it&&"居中轻弹窗" in it&&"粗灰框" in it})
         assertTrue(note.changes.any{"无编号纯标签" in it&&"彻底移除 S1/S2 编号" in it&&"最近 6 轮" in it&&"旧注记" in it})
         assertTrue(note.changes.any{"记忆记录抽屉" in it&&"左侧手账序号" in it&&"新记下" in it&&"已更新旧记忆" in it&&"原地展开全文与改动高亮" in it&&"同步更新记忆记录抽屉状态" in it&&"纯净无框细线" in it&&"暖纸气泡菜单" in it})
-        assertTrue(note.changes.any{"详情不可用" in it&&"空心圆描边" in it&&"提速诊断日志" in it&&"B 站同手机截屏扫码" in it})
+        assertTrue(note.changes.any{"详情不可用" in it&&"空心圆描边" in it&&"提速诊断日志" in it&&"B 站同手机截屏扫码" in it&&"主动引用用户消息回复" in it&&"按空行拆气泡" in it&&"连发跨行写记忆" in it})
         assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
         assertTrue(note.limits.any{"角色编辑页" in it&&"保留原卡提示词" in it})
         assertEquals(228L,UpdatesPresentation.history(latest,note).first().code)
