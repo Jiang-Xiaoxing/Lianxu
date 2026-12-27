@@ -381,4 +381,32 @@ class HistoryReasoningTest {
         assertEquals(65, picked.size)
         assertEquals((1..65).toSet(), picked.keys)
     }
+
+    @Test
+    fun mergedTextAndStickerProducesSingleAssistantWithReasoningContent() {
+        val snap = StickerSnapshot("a".repeat(64), "捂脸猫", "manual")
+        val info = StickerInfo("image/png", 8, 8, 1)
+        val offer = requireNotNull(StickerCandidates.select(listOf(StickerEntry("id-1", snap.hash, info, snap.label, "manual", 1))))
+        val friend = Friend("a", "角色", "测试")
+        val history = listOf(
+            Message(1, "a", "早安", true, 0),
+            Message(2, "a", "早安呀，睡得好吗？", false, 1000, sticker = snap),
+        )
+        val built = (CompanionPrompt.build(friend, RolePrompts(), history, "刚醒", now = java.time.Instant.ofEpochMilli(2000), stickerOffer = offer) as PromptBuild.Ready).request
+        val attached = built.copy(
+            messages = built.messages.map { m ->
+                if (m.sourceMessageId == "2") m.copy(historyReasoning = HistoryReasoningCarry("本轮原生思考")) else m
+            },
+        )
+        val outgoing = ImageWire.body(customChat, attached, false).getJSONArray("messages")
+        val assistants = buildList {
+            for (i in 0 until outgoing.length()) {
+                val obj = outgoing.getJSONObject(i)
+                if (obj.getString("role") == "assistant") add(obj)
+            }
+        }
+        assertEquals(1, assistants.size)
+        assertEquals("早安呀，睡得好吗？\n\n[捂脸猫]", assistants.single().getString("content"))
+        assertEquals("本轮原生思考", assistants.single().getString("reasoning_content"))
+    }
 }

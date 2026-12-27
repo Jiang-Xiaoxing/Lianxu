@@ -278,8 +278,15 @@ object CompanionPrompt {
                     }else null
                     if(!spoken&&stickerTag==null&&voiceNote==null)continue
                     emitAnchor(m)
-                    if(spoken)add(WireMessage("assistant",cleanedText,sourceMessageId=m.id.toString()))
-                    if(stickerTag!=null)add(WireMessage("assistant",stickerTag,toolInstructions=listOf(ToolInstruction(0,stickerTag,setOf(SendSticker.NAME)))))
+                    if(spoken&&stickerTag!=null){
+                        val suffix="\n\n$stickerTag"
+                        add(WireMessage("assistant",cleanedText+suffix,sourceMessageId=m.id.toString(),
+                            toolInstructions=listOf(ToolInstruction(cleanedText.length,suffix,setOf(SendSticker.NAME)))))
+                    }else if(spoken){
+                        add(WireMessage("assistant",cleanedText,sourceMessageId=m.id.toString()))
+                    }else if(stickerTag!=null){
+                        add(WireMessage("assistant",stickerTag,toolInstructions=listOf(ToolInstruction(0,stickerTag,setOf(SendSticker.NAME)))))
+                    }
                     if(voiceNote!=null)add(WireMessage("system",voiceNote,historyNote=true))
                     previous=m
                 }
