@@ -696,8 +696,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val researchReduced=rememberReducedMotion()
     // The attempt owns delivered bubbles, so switching pages never releases an unseen tail.
     val pacedTurn=preview?.turnId
-    var pacedShown by remember(friend.id,preview?.turnId,preview?.attempt,preview?.sticker,preview?.responseGen){mutableIntStateOf(preview?.visible?:0)}
-    LaunchedEffect(pacedTurn,preview?.attempt,preview?.responseGen,preview?.bubbles?.size,preview?.visible,pacedShown,lifecycleState,preview?.sticker,preview?.lastShownAt){
+    var pacedShown by remember(friend.id,preview?.turnId,preview?.attempt,preview?.sticker,preview?.ordered,preview?.responseGen){mutableIntStateOf(preview?.visible?:0)}
+    LaunchedEffect(pacedTurn,preview?.attempt,preview?.responseGen,preview?.bubbles?.size,preview?.visible,pacedShown,lifecycleState,preview?.sticker,preview?.ordered,preview?.lastShownAt){
         val p=preview?:return@LaunchedEffect
         if(pacedShown<p.visible)pacedShown=p.visible
         if(vm.isReadingChat(friend.id)&&pacedShown<p.bubbles.size&&pacedShown<=p.visible){
@@ -1022,7 +1022,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                         Spacer(Modifier.width(8.dp))
                                                         Column(Modifier.weight(1f,fill=false).widthIn(max=width),horizontalAlignment=Alignment.Start) {
                                                             OrderedAssistantBubblePart(part,index,voiceTurn,single.text,voicePlayback,speech,vm.processing.store,single.sticker,
-                                                                shape,bubbleHighlight,{}) { false }
+                                                                shape,bubbleHighlight,{},visible={ false })
                                                         }
                                                     }
                                                 }
@@ -1134,7 +1134,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 shape,colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in cd.aHighlightIds)cd.aHighlightAlpha else 0f),
                                                 {}, motion={ index -> bubbleEntrance(message.id,index) { cd.aEntrance.saved(message,"${voiceTurn.id}-${voiceTurn.attempt}",index) } },
                                                 visible={ rect -> vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !rect.isEmpty && rect.overlaps(viewport) },
-                                                friend=friend,width=width,messageId=message.id)
+                                                friend=friend,width=width,messageId=message.id,
+                                                assistantQuotes=voiceTurn.assistantQuotes,
+                                                resolveQuote={ qid -> resolveAssistantQuote(qid,cd.aMessageById,cd.aDeletedIds) },
+                                                onQuoteClick={ qid -> jumpToQuotedMessage(qid,cd.aTimeline,cd.aDeletedIds,cd.aList,imageScope,focusManager,keyboardController,jumpJob,{jumpJob=it},{quoteHighlight=it}){notice=System.nanoTime() to "原消息已删除"} })
                                         }
                                     } else if(voiceFile!=null) {
                                         RoleBubbleRow(friend,width,"reply-avatar-${message.id}"){ Box(Modifier.widthIn(max=width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);recordBounds(Rect(p,it.size.toSize()))}.testTag("message-${message.id}")){ChatVoiceBubble(voiceFile,message.text,voicePlayback,manage=null,anchor=VoiceAnchor(message.id,0)) { status,reason ->
@@ -1168,19 +1171,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                     val quote=replyQuote
                                                     val shownQuote=if(quote.messageId in cd.aDeletedIds)quote.copy(snippet="原消息已删除",mediaKind="text") else quote
                                                     QuoteStrip(shownQuote,friend.name,Modifier.widthIn(max = width).testTag("message-quote-${message.id}"),false) {
-                                                        val index=cd.aTimeline.indexOfFirst { it is ChatRow.Group && it.value.messages.any { m->m.id==quote.messageId } }
-                                                        if(index>=0) {
-                                                            focusManager.clearFocus()
-                                                            keyboardController?.hide()
-                                                            jumpJob?.cancel()
-                                                            jumpJob=imageScope.launch {
-                                                                quoteHighlight=null
-                                                                cd.aList.animateScrollToItem(index)
-                                                                quoteHighlight=quote.messageId
-                                                                kotlinx.coroutines.delay(1500)
-                                                                quoteHighlight=null
-                                                            }
-                                                        } else if(quote.messageId in cd.aDeletedIds)notice=System.nanoTime() to "原消息已删除"
+                                                        jumpToQuotedMessage(quote.messageId,cd.aTimeline,cd.aDeletedIds,cd.aList,imageScope,focusManager,keyboardController,jumpJob,{jumpJob=it},{quoteHighlight=it}){notice=System.nanoTime() to "原消息已删除"}
                                                     }
                                                     message.sticker?.let{st->StickerArt(vm.processing.store,st.hash,st.summary,Modifier.size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(st.summary,"sticker").testTag("sticker-message-"+message.id),360)}
                                                     message.image?.let{ref->MessagePicture(vm,ref){data->openMedia(data,ref.mime)}}

@@ -27,7 +27,7 @@ internal fun Message.resendAction(latest:ChatTurn?):MessageResend? {
     return MessageResend.SEND_TEXT.takeIf{text.isNotBlank()}
 }
 
-data class ChatTurn(val id:String,val friendId:String,val userMessageId:Long,val assistantMessageId:Long?,val state:TurnState,val attempt:Int,val configId:String,val failure:ChatFailure?,val toolActivities:List<ChatToolActivity> = emptyList(),val failureDetail:String="",val replyLayout:String?=null,val failureMeta:ChatFailureMeta?=null,val replyQuote:ChatReplyQuote?=null,val partialReasoning:String="")
+data class ChatTurn(val id:String,val friendId:String,val userMessageId:Long,val assistantMessageId:Long?,val state:TurnState,val attempt:Int,val configId:String,val failure:ChatFailure?,val toolActivities:List<ChatToolActivity> = emptyList(),val failureDetail:String="",val replyLayout:String?=null,val failureMeta:ChatFailureMeta?=null,val replyQuote:ChatReplyQuote?=null,val partialReasoning:String="",val assistantQuotes:Map<Int,Long> = emptyMap())
 
 /** Local exactly-once persistence, not a promise of remote provider billing idempotency. */
 class ChatLedger(private val store:Store,private val session:String=processSession) {
@@ -85,12 +85,17 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     private fun queryAll():List<ChatTurn> {
         val details=mutableMapOf<String,String>()
         val metas=mutableMapOf<String,ChatFailureMeta>()
+        val assistantQuotesMap=mutableMapOf<String,Map<Int,Long>>()
         store.readableDatabase.rawQuery("SELECT key,value FROM preferences WHERE key LIKE ?",arrayOf("$ERROR_PREFIX%")).use{c->while(c.moveToNext()){
             val key=c.getString(0);val value=c.getString(1)
             if(key.startsWith(ERROR_META_PREFIX))ChatFailureMeta.decode(value)?.let{metas[key.removePrefix(ERROR_META_PREFIX)]=it}
             else details[key.removePrefix(ERROR_PREFIX)]=value
         }}
-        return store.readableDatabase.rawQuery("SELECT id,friend_id,user_message_id,assistant_message_id,state,attempt,config_id,error_code,p.value AS reply_layout,q.value AS reply_quote,CASE WHEN length(CAST(j.value AS BLOB))<262144 THEN j.value END AS tool_journal,j.key,r.value FROM chat_turns LEFT JOIN preferences r ON r.key='${PARTIAL_REASONING_PREFIX}'||chat_turns.id AND state!='PENDING' AND assistant_message_id IS NULL LEFT JOIN preferences p ON p.key='${OrderedChatReply.PREFIX}'||chat_turns.id LEFT JOIN preferences q ON q.key='${ChatReplyQuote.PREFIX}'||chat_turns.id LEFT JOIN preferences j ON j.key='${ChatToolJournal.PREFIX}'||chat_turns.id ORDER BY user_message_id",null).use{c->buildList{while(c.moveToNext()){val t=read(c);add(t.copy(partialReasoning=c.getString(12).orEmpty(),replyQuote=ChatReplyQuote.decode(c.getString(9)),replyLayout=c.getString(c.getColumnIndexOrThrow("reply_layout")),toolActivities=(c.getString(10)?:c.getString(11)?.let{preferenceText(store.readableDatabase,it)})?.let(ChatToolJournal::rows).orEmpty().map{if(t.state!=TurnState.PENDING&&it.state=="running")it.copy(state="unknown")else it},failureDetail=if(t.state==TurnState.FAILED)details[t.id].orEmpty() else "",failureMeta=if(t.state==TurnState.FAILED)metas[t.id] else null))}}}
+        store.readableDatabase.rawQuery("SELECT key,value FROM preferences WHERE key LIKE ?",arrayOf("${AssistantReplyQuotes.PREFIX}%")).use{c->while(c.moveToNext()){
+            val decoded=AssistantReplyQuotes.decode(c.getString(1))
+            if(decoded.isNotEmpty())assistantQuotesMap[c.getString(0).removePrefix(AssistantReplyQuotes.PREFIX)]=decoded
+        }}
+        return store.readableDatabase.rawQuery("SELECT id,friend_id,user_message_id,assistant_message_id,state,attempt,config_id,error_code,p.value AS reply_layout,q.value AS reply_quote,CASE WHEN length(CAST(j.value AS BLOB))<262144 THEN j.value END AS tool_journal,j.key,r.value FROM chat_turns LEFT JOIN preferences r ON r.key='${PARTIAL_REASONING_PREFIX}'||chat_turns.id AND state!='PENDING' AND assistant_message_id IS NULL LEFT JOIN preferences p ON p.key='${OrderedChatReply.PREFIX}'||chat_turns.id LEFT JOIN preferences q ON q.key='${ChatReplyQuote.PREFIX}'||chat_turns.id LEFT JOIN preferences j ON j.key='${ChatToolJournal.PREFIX}'||chat_turns.id ORDER BY user_message_id",null).use{c->buildList{while(c.moveToNext()){val t=read(c);add(t.copy(partialReasoning=c.getString(12).orEmpty(),replyQuote=ChatReplyQuote.decode(c.getString(9)),replyLayout=c.getString(c.getColumnIndexOrThrow("reply_layout")),toolActivities=(c.getString(10)?:c.getString(11)?.let{preferenceText(store.readableDatabase,it)})?.let(ChatToolJournal::rows).orEmpty().map{if(t.state!=TurnState.PENDING&&it.state=="running")it.copy(state="unknown")else it},failureDetail=if(t.state==TurnState.FAILED)details[t.id].orEmpty() else "",failureMeta=if(t.state==TurnState.FAILED)metas[t.id] else null,assistantQuotes=assistantQuotesMap[t.id].orEmpty()))}}}
     }
     /** A checkpoint can only replace the snapshot of its own live attempt. */
     internal suspend fun checkpointReasoning(turn:ChatTurn,text:String)=withContext(Dispatchers.IO){
@@ -378,10 +383,17 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
         if(preserveWait && ChatImages.setting(db,ReplyDelay.WAIT_PREFIX+t.friendId).startsWith(t.id+":"))return@atomic false
         val position=parts?.indexOfFirst { it.sticker }?.takeIf { it>=0 && sticker!=null }
+        val hasQuotes=parts?.any { it.quoteMessageId != null } == true
         val message=saveSpoken(db,t,spoken,allowEmpty=position!=null)
         if(position!=null){
             Stickers.attachAssistant(db,t.friendId,requireNotNull(message),position,requireNotNull(sticker))
             OrderedChatReply.save(db,id,OrderedChatReply.encode(requireNotNull(parts)))
+        } else if(message!=null && hasQuotes && parts!=null){
+            OrderedChatReply.save(db,id,OrderedChatReply.encode(parts))
+        }
+        if(message!=null && parts!=null){
+            val savedQuotes=AssistantReplyQuotes.fromParts(parts)
+            if(savedQuotes.isNotEmpty())AssistantReplyQuotes.save(db,id,savedQuotes)
         }
         db.update("chat_turns",ContentValues().apply{
             put("state",TurnState.SUPERSEDED.name);putNull("error_code")
@@ -441,6 +453,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val message = t.assistantMessageId ?: saveSpoken(db, t, text, allowEmpty = true) ?: return
         Stickers.attachAssistant(db, t.friendId, message, prefix.indexOfFirst { it.sticker }, sticker)
         OrderedChatReply.save(db, id, OrderedChatReply.encode(prefix))
+        val prefixQuotes = reply.assistantQuotes.orEmpty().filterKeys { it < prefix.size }
+        if (prefixQuotes.isNotEmpty()) AssistantReplyQuotes.save(db, id, prefixQuotes)
     }
 
     private suspend fun transition(id:String,attempt:Int,state:TurnState,error:ChatFailure?,detail:String="",meta:ChatFailureMeta?=null,partialReasoning:String="")=withContext(Dispatchers.IO){

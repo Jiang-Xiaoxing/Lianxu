@@ -22,7 +22,8 @@ import androidx.compose.ui.unit.toSize
 
 @Composable
 internal fun OrderedAssistantBubblePart(part:ReplyPart,index:Int,turn:ChatTurn,body:String,playback:ChatVoicePlayback,speech:ChatBubbleSpeech,
-    store:Store,sticker:StickerSnapshot?,shape:Shape,highlight:Color,manage:()->Unit,motion:@Composable (Int)->Modifier={Modifier},visible:(Rect)->Boolean) {
+    store:Store,sticker:StickerSnapshot?,shape:Shape,highlight:Color,manage:()->Unit,motion:@Composable (Int)->Modifier={Modifier},visible:(Rect)->Boolean,
+    friendName:String="",messageId:Long=turn.assistantMessageId ?: 0L,quoteId:Long?=null,shownQuote:ChatReplyQuote?=null,onQuoteClick:(Long)->Unit={}) {
     val context=LocalContext.current
     val fileFor=LocalChatVoiceFile.current
     val revision by ChatVoiceDelivery.revision.collectAsState()
@@ -32,12 +33,35 @@ internal fun OrderedAssistantBubblePart(part:ReplyPart,index:Int,turn:ChatTurn,b
         val waiting=id!=null && id in pending
         val file=remember(id,revision,waiting,fileFor,context){id?.let{fileFor(context,it)}?.takeIf{it.isFile}}
         var bounds by remember { mutableStateOf(Rect.Zero) }
+        val quoteActive=quoteId!=null && shownQuote!=null
         Box(Modifier.onGloballyPositioned { bounds=Rect(it.localToWindow(Offset.Zero),it.size.toSize()) }) {
             when {
-                part.sticker && sticker!=null -> StickerArt(store,sticker.hash,"表情包：${sticker.label}",
+                part.sticker && sticker!=null -> if(quoteActive){
+                    Column(horizontalAlignment=Alignment.Start,verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        QuoteStrip(shownQuote!!,friendName,Modifier.testTag("assistant-quote-$messageId-$index"),false){onQuoteClick(quoteId!!)}
+                        StickerArt(store,sticker.hash,"表情包：${sticker.label}",
+                            motion(index).size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(sticker.summary,"sticker",segmentIndex=index)
+                                .testTag("sticker-message-${turn.assistantMessageId}"),360)
+                    }
+                } else StickerArt(store,sticker.hash,"表情包：${sticker.label}",
                     motion(index).size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(sticker.summary,"sticker",segmentIndex=index)
                         .testTag("sticker-message-${turn.assistantMessageId}"),360)
-                file!=null -> Box(motion(index)){
+                file!=null -> if(quoteActive){
+                    Column(
+                        motion(index)
+                            .bubbleActions(part.text,"voice",segmentIndex=index,fallback=manage,shadowShape=shape)
+                            .clip(shape).background(ChatRoleBubble).background(highlight)
+                            .padding(horizontal=12.dp,vertical=10.dp),
+                        horizontalAlignment=Alignment.Start,
+                        verticalArrangement=Arrangement.spacedBy(6.dp),
+                    ){
+                        QuoteStrip(shownQuote!!,friendName,Modifier.testTag("assistant-quote-$messageId-$index"),false){onQuoteClick(quoteId!!)}
+                        ChatVoiceBubble(file,part.text,playback,manage,index,
+                            anchor=turn.assistantMessageId?.let{VoiceAnchor(it,index)}) { status,reason ->
+                            ObserveVoiceRow(turn,status,reason,index){ visible(bounds) }
+                        }
+                    }
+                } else Box(motion(index)){
                     ChatVoiceBubble(file,part.text,playback,manage,index,
                         anchor=turn.assistantMessageId?.let{VoiceAnchor(it,index)}) { status,reason ->
                         ObserveVoiceRow(turn,status,reason,index){ visible(bounds) }
@@ -47,7 +71,20 @@ internal fun OrderedAssistantBubblePart(part:ReplyPart,index:Int,turn:ChatTurn,b
                 else -> {
                     if(part.voice && ChatVoiceDiagnostics.known(turn,index))
                         ObserveVoiceRow(turn,VoiceStatus.TEXT_RENDERED,null,index){ visible(bounds) }
-                    Text(part.text,motion(index).testTag("reply-part-$index")
+                    if(quoteActive){
+                        Column(
+                            motion(index)
+                                .bubbleActions(part.text,segmentIndex=index,fallback=manage,shadowShape=shape)
+                                .clip(shape).background(ChatRoleBubble).background(highlight)
+                                .padding(horizontal=12.dp,vertical=10.dp),
+                            horizontalAlignment=Alignment.Start,
+                            verticalArrangement=Arrangement.spacedBy(6.dp),
+                        ){
+                            QuoteStrip(shownQuote!!,friendName,Modifier.testTag("assistant-quote-$messageId-$index"),false){onQuoteClick(quoteId!!)}
+                            Text(part.text,Modifier.testTag("reply-part-$index"),
+                                style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                        }
+                    } else Text(part.text,motion(index).testTag("reply-part-$index")
                         .bubbleActions(part.text,segmentIndex=index,fallback=manage,shadowShape=shape)
                         .clip(shape).background(ChatRoleBubble).background(highlight).padding(UiSpace.bubble),
                         style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
@@ -61,14 +98,18 @@ internal fun OrderedAssistantBubblePart(part:ReplyPart,index:Int,turn:ChatTurn,b
 @Composable
 internal fun OrderedAssistantBubbles(parts:List<ReplyPart>,turn:ChatTurn,body:String,playback:ChatVoicePlayback,speech:ChatBubbleSpeech,
     store:Store,sticker:StickerSnapshot?,shape:Shape,highlight:Color,manage:()->Unit,motion:@Composable (Int)->Modifier={Modifier},visible:(Rect)->Boolean,
-    friend:Friend,width:Dp,messageId:Long) {
+    friend:Friend,width:Dp,messageId:Long,
+    assistantQuotes:Map<Int,Long> = emptyMap(),resolveQuote:(Long)->ChatReplyQuote? = { null },onQuoteClick:(Long)->Unit = {}) {
     parts.forEachIndexed { index, part ->
         val avatarTag=if(index==0) "reply-avatar-$messageId" else "reply-avatar-$messageId-$index"
+        val quoteId=assistantQuotes[index]
+        val shownQuote=quoteId?.let(resolveQuote)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top) {
             Avatar(friend,32,Modifier.testTag(avatarTag))
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f,fill=false).widthIn(max=width),horizontalAlignment=Alignment.Start,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                OrderedAssistantBubblePart(part,index,turn,body,playback,speech,store,sticker,shape,highlight,manage,motion,visible)
+                OrderedAssistantBubblePart(part,index,turn,body,playback,speech,store,sticker,shape,highlight,manage,motion,visible,
+                    friendName=friend.name,messageId=messageId,quoteId=quoteId,shownQuote=shownQuote,onQuoteClick=onQuoteClick)
             }
         }
     }

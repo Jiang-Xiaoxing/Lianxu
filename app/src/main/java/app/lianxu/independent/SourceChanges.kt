@@ -210,6 +210,10 @@ class SourceChanges(private val repo:ProcessingRepository){
             val key=OrderedChatReply.PREFIX+turn
             if(edit.layout==null)db.delete("preferences","key=?",arrayOf(key))
             else db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,edit.layout))
+            edit.keptOldIndices?.let { kept ->
+                val remapped=AssistantReplyQuotes.remapAfterDelete(AssistantReplyQuotes.read(db,turn),kept)
+                AssistantReplyQuotes.save(db,turn,remapped)
+            }
         }
         if (target.turn == null && current.layout != null) researchId(db, target.id)?.let { id ->
             ResearchDelivery.write(db, id, edit.layout?.let { org.json.JSONObject().put("layout", it).toString() })
@@ -371,7 +375,7 @@ class SourceChanges(private val repo:ProcessingRepository){
             val marks=fresh.batchUserMessageIds.joinToString(","){"?"}
             db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE role=? AND kind='followup' AND source_id IN ($marks) AND state IN ('queued','running')",arrayOf(role)+fresh.batchUserMessageIds.map{it.toString()})
         }
-        val removedKeys=listOf(OrderedChatReply.PREFIX+turn.id,ChatToolJournal.key(turn.id),ChatLedger.PARTIAL_REASONING_PREFIX+turn.id,ChatLedger.ERROR_PREFIX+turn.id,ChatLedger.ERROR_META_PREFIX+turn.id)
+        val removedKeys=listOf(OrderedChatReply.PREFIX+turn.id,AssistantReplyQuotes.key(turn.id),ChatToolJournal.key(turn.id),ChatLedger.PARTIAL_REASONING_PREFIX+turn.id,ChatLedger.ERROR_PREFIX+turn.id,ChatLedger.ERROR_META_PREFIX+turn.id)
         removedKeys.chunked(400).forEach{part->db.delete("preferences","key IN (${part.joinToString(","){"?"}})",part.toTypedArray())}
         ChatToolJournal.scrubRetractedBySources(db,role,fresh.batchUserMessageIds)
         ChatToolJournal.scrubRetractedDetails(db,listOf(turn.id),role)

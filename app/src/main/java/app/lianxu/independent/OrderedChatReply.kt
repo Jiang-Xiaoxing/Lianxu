@@ -13,6 +13,9 @@ internal data class ReplyPart(
     /** Transient director modifiers; never written into layout, audio keys or backups. */
     val voiceTone: String? = null,
     val voiceGuidance: Double? = null,
+    /** Transient proactive quote text before binding, and resolved target id before persistence. */
+    val quoteText: String? = null,
+    val quoteMessageId: Long? = null,
 )
 
 internal const val VOICE_TONE_DESCRIPTION =
@@ -41,13 +44,19 @@ internal object OrderedChatReply {
     const val TOOL_NAME = "send_short_voice"
     const val PREFIX = "chat-reply-layout:"
     val definition = definition(VoiceDirectorConfig())
-    fun definition(director: VoiceDirectorConfig, withStickers: Boolean = false): Map<String, Any> {
+    fun definition(director: VoiceDirectorConfig, withStickers: Boolean = false, withQuotes: Boolean = false): Map<String, Any> {
         val stickerGuide = if (withStickers) "本轮若一并发表情包，改用 send_sticker 一次提交整组文字、表情和语音。" else ""
         val segmentProperties = linkedMapOf<String, Any>(
             "type" to mapOf("type" to "string", "enum" to listOf("text", "voice")),
             "text" to mapOf("type" to "string"),
         )
         segmentProperties.putAll(voiceDirectorSchemaProperties(director))
+        if (withQuotes) {
+            segmentProperties["quote"] = mapOf(
+                "type" to "string",
+                "description" to "可选，引用对方发过的某条原话里的连续原文片段",
+            )
+        }
         return mapOf("type" to "function", "function" to mapOf(
             "name" to TOOL_NAME,
             "description" to "根据角色、上下文和对方当下的偏好决定怎么说。全部用文字时直接自然回复；不方便听时用文字。想发语音或对方希望听你说时，用这个工具一次提交整轮回复：segments 按实际发送顺序列出每条文字或语音，条数和顺序随对话需要。需要文字和语音穿插（如动作、神态或场景叙述配口语台词）时，在同一组 segments 里按顺序交替放入 type=text（写叙述、动作或普通文字）与 type=voice（写直接说出口的台词），整轮回复全部装进 segments 一次发完。语音段贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。只写要发出的原话，不另发正文，不写类型标签。${stickerGuide}开启短时追问时可一并填 followup_minutes。",
@@ -75,11 +84,13 @@ internal object OrderedChatReply {
         fun part(rawText:String,voice:Boolean,item:JSONObject?=null):ReplyPart {
             val (text,minutes)=FollowupTail.read(rawText)
             followMinutes=minutes
+            val quoteText = if (item != null && item.has("quote")) AssistantReplyQuotes.sanitizeOrgJsonQuote(item.opt("quote")) else null
             return ReplyPart(
                 if(voice) foldSpoken(text) else text,
                 voice,
                 voiceTone = if(voice) sanitizeVoiceToneModifier(item?.opt("tone")) else null,
                 voiceGuidance = if(voice) sanitizeVoiceGuidanceModifier(item?.opt("guidance")) else null,
+                quoteText = quoteText,
             )
         }
         val parts = if (obj.has("segments")) {
@@ -88,7 +99,7 @@ internal object OrderedChatReply {
             require(array.length() in 1..128)
             List(array.length()) { index ->
                 val item = array.getJSONObject(index)
-                require(item.keys().asSequence().all { it == "type" || it == "text" || it == "tone" || it == "guidance" })
+                require(item.keys().asSequence().all { it == "type" || it == "text" || it == "tone" || it == "guidance" || it == "quote" })
                 val type = item.get("type")
                 require(type == "text" || type == "voice")
                 part(item.get("text") as String, type == "voice", item)

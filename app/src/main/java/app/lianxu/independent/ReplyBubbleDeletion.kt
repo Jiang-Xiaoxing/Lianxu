@@ -1,6 +1,11 @@
 package app.lianxu.independent
 
-internal data class ReplyBubbleEdit(val body: String, val layout: String?, val stickerPosition: Int?)
+internal data class ReplyBubbleEdit(
+    val body: String,
+    val layout: String?,
+    val stickerPosition: Int?,
+    val keptOldIndices: List<Int>? = null,
+)
 
 /** Null means the tapped bubble is the whole message. Indices follow the layout used by the chat. */
 internal fun removeReplyBubble(message: Message, hasTurn: Boolean, layout: String?, index: Int, kind: String): ReplyBubbleEdit? =
@@ -30,17 +35,25 @@ internal fun removeReplyBubbles(
             )
         }
         if (ordered.size <= 1 || removed.size >= ordered.size) return null
+        val keptOldIndices = mutableListOf<Int>()
         val remaining = ordered.mapIndexedNotNull { position, value ->
             when {
                 position in removed -> null
-                value.voice && value.audioOrigin == null -> value.copy(audioOrigin = OrderedChatReply.audioOrigin(message.text, position))
-                else -> value
+                value.voice && value.audioOrigin == null -> {
+                    keptOldIndices += position
+                    value.copy(audioOrigin = OrderedChatReply.audioOrigin(message.text, position))
+                }
+                else -> {
+                    keptOldIndices += position
+                    value
+                }
             }
         }
         return ReplyBubbleEdit(
             OrderedChatReply.body(remaining),
             OrderedChatReply.encode(remaining),
-            remaining.indexOfFirst { it.sticker }.takeIf { it >= 0 }
+            remaining.indexOfFirst { it.sticker }.takeIf { it >= 0 },
+            keptOldIndices,
         )
     }
     // A legacy voice file represents the entire reply, even if its transcript has blank lines.

@@ -273,7 +273,9 @@ internal object StickerBracketFallback {
                     else -> {
                         val (bubbles, count) = stripBubbles(part.text, labels, fence, full)
                         stripped += count
-                        for (bubble in bubbles) add(ReplyPart(bubble, false))
+                        bubbles.forEachIndexed { idx, bubble ->
+                            add(if (idx == 0) part.copy(text = bubble) else ReplyPart(bubble, false))
+                        }
                     }
                 }
             }

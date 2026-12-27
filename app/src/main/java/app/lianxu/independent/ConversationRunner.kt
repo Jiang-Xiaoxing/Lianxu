@@ -747,12 +747,12 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
         val body=reply.bubbles.joinToString("\n\n")
         st.sticker=reply.sticker
-        if(reply.sticker==null)st.delivery.restoreFinal(reply.bubbles)
+        if(reply.sticker==null && reply.assistantQuotes.isNullOrEmpty())st.delivery.restoreFinal(reply.bubbles)
         else st.delivery.restoreSticker(requireNotNull(OrderedChatReply.decode(body,reply.replyLayout)),st.initialSpoken,reply.stickerShown)
-        val pace=displayReplies && config.streamReplies && (reply.replyLayout==null || (reply.sticker!=null && st.delivery.orderedParts?.none { it.voice } == true))
+        val pace=displayReplies && config.streamReplies && (reply.replyLayout==null || (st.delivery.orderedParts?.none { it.voice } == true && (reply.sticker!=null || !reply.assistantQuotes.isNullOrEmpty())))
         if(pace)previews=previews+(turn.friendId to ChatReplyPreview(turn.id,turn.attempt,text=body,reasoning=reply.reasoning,
             phase=ChatReplyPhase.REPLYING,tools=activities,bubbles=st.delivery.pacingSegments,visible=st.delivery.visible,
-            sticker=st.sticker,stickerIndex=st.delivery.orderedParts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen))
+            sticker=st.sticker,stickerIndex=st.delivery.orderedParts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
         val transcript=finalTranscript(turn,st,pace,::current){ReferenceStamp.until(referencesStamp)}
         var committedReply:CommittedReply?=null
         val saved=ledger.finishWithMemory(turn.id,turn.attempt,transcript,lease,reply.contextStamp,{db->
@@ -771,6 +771,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     // link their staged receipts first so observers of COMPLETED always see the final result.
     private fun finishDelivery(db: SQLiteDatabase, turn: ChatTurn, reply: ReceivedChatReply, memorySaved: Boolean):CommittedReply? {
         OrderedChatReply.save(db, turn.id, reply.replyLayout)
+        AssistantReplyQuotes.save(db, turn.id, reply.assistantQuotes.orEmpty())
         ContactSchedule.followup(db, turn, reply.followMinutes, AppServices.companionClock(), reply.companion.policyVersion)
         reply.absorbedBeforeIds.orEmpty().distinct().forEach{id->ChatToolJournal.clearBefore(db,turn.id,turn.attempt,id)}
         ChatToolJournal.settle(db, turn.id, turn.attempt, committed = true,
@@ -920,7 +921,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         current=turn
         val previousTools=ledger.activities(current.id)
         withContext(Dispatchers.Main.immediate){
-            if(leases[friendId]===lease&&lease.isActive())previews=previews+(friendId to ChatReplyPreview(current.id,current.attempt,tools=previousTools,bubbles=st.delivery.bubbles,visible=st.delivery.visible,responseGen=st.delivery.responseGen))
+            if(leases[friendId]===lease&&lease.isActive())previews=previews+(friendId to ChatReplyPreview(current.id,current.attempt,tools=previousTools,bubbles=st.delivery.bubbles,visible=st.delivery.visible,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
         }
         credentials=when(val outcome=auth(current.configId,st.boundRecordStamp)){
             is AuthOutcome.Ready->outcome.auth
@@ -1012,7 +1013,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 st.delivery.nextResponse()
                 st.hopShown=false
                 st.inflightVisible=st.delivery.visible
-                previews=previews+(friendId to ChatReplyPreview(current.id,current.attempt,tools=old?.tools.orEmpty(),reasoning=old?.reasoning.orEmpty(),thinkingBreaks=old?.thinkingBreaks.orEmpty(),bubbles=st.delivery.bubbles,visible=old?.visible?:0,lastShownAt=old?.lastShownAt,responseGen=st.delivery.responseGen))
+                previews=previews+(friendId to ChatReplyPreview(current.id,current.attempt,tools=old?.tools.orEmpty(),reasoning=old?.reasoning.orEmpty(),thinkingBreaks=old?.thinkingBreaks.orEmpty(),bubbles=st.delivery.bubbles,visible=old?.visible?:0,lastShownAt=old?.lastShownAt,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
             }
         }
     private suspend fun receive(event:TextStreamEvent,decoder:ChatDisplayDecoder?=null,plainText:Boolean=false,offer:StickerCandidates?=null)=withContext(Dispatchers.Main.immediate){
@@ -1030,7 +1031,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
             }
             st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,offer,context.friend.name))
-            previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen))
+            previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
             if(event is TextStreamEvent.Reasoning && event.text.isNotEmpty()){
                 st.partialReasoning=next.reasoning
                 val now=android.os.SystemClock.elapsedRealtime()
@@ -1063,7 +1064,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     // The receipt is cut into the thinking stream at the point the tool was called;
                     // later reasoning keeps appending after it.
                     val breaks=if(inserted)old.thinkingBreaks+ChatThinkingBreak(placed.reasoningAt,placed.id)else old.thinkingBreaks
-                    previews=previews+(friendId to old.copy(text="",tools=items,thinkingBreaks=breaks,phase=ChatReplyPhase.REQUESTING,responseGen=st.delivery.responseGen))
+                    previews=previews+(friendId to old.copy(text="",tools=items,thinkingBreaks=breaks,phase=ChatReplyPhase.REQUESTING,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
                 }
             }
             changed()
@@ -1110,7 +1111,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     if(old!=null){
                         val next=old.copy(text=old.text+buffered,phase=ChatReplyPhase.REPLYING)
                         st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,stickerOffer,context.friend.name))
-                        previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen))
+                        previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
                     }
                 }
             }
@@ -1129,7 +1130,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     st.inflightVisible=st.delivery.visible
                     if(leases[friendId]===lease){
                         previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?.let{preview->
-                            previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles,visible=st.delivery.visible,responseGen=st.delivery.responseGen))
+                            previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles,visible=st.delivery.visible,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
                         }
                     }
                     ChatReplyTestProbe.onHopShownMiss?.invoke()
@@ -1348,7 +1349,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                             st.silentRetryGate=false
                             if(selectedSticker!=null)previews[friendId]?.let { preview ->
                                 val visible=st.delivery.visible
-                                previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles.take(visible),visible=visible))
+                                previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles.take(visible),visible=visible,ordered=st.delivery.orderedParts!=null))
                             }
                             accepted
                         }else{
@@ -1385,7 +1386,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                             if(selectedSticker!=null)previews[friendId]?.let { preview ->
                                 // Stop pacing the old draft while the ordered reply is being saved.
                                 val visible=st.delivery.visible
-                                previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles.take(visible),visible=visible))
+                                previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles.take(visible),visible=visible,ordered=st.delivery.orderedParts!=null))
                             }
                             accepted
                         }
@@ -1401,7 +1402,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     sameHopAbsorbId(tools.sameHopLead,finalTextBubbles)?.let(::absorbBefore)
                 }
                 st.sticker=selectedSticker
-                val pace=displayReplies && credentials.config.streamReplies && (parts==null || (st.sticker!=null && parts.none { it.voice }))
+                val pace=displayReplies && credentials.config.streamReplies && (parts==null || (parts.none { it.voice } && (st.sticker!=null || parts.any { it.quoteMessageId != null })))
                 val savedPriorSticker=priorSticker
                 val savedParts = if (savedPriorSticker == null) parts else {
                     val continued = parts ?: st.delivery.bubbles.map { ReplyPart(it, false) }
@@ -1410,13 +1411,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     }
                 }
                 val voiceParts=savedParts.orEmpty().filter{it.voice}
+                val assistantQuotes=AssistantReplyQuotes.fromParts(savedParts.orEmpty()).takeIf{it.isNotEmpty()}
                 val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.legacyStamp,refs.stamp,
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
                     imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,savedParts?.let(OrderedChatReply::encode),tools.spokenReply?.target,selectedSticker,followMinutes,
                     research=tools.researchJournal.snapshot(current.attempt),
                     voiceTones=voiceParts.map{it.voiceTone},voiceGuidances=voiceParts.map{it.voiceGuidance},
                     absorbedBeforeIds=absorbedBeforeIds.takeIf{it.isNotEmpty()},
-                    recoveredWrites=tools.recoveredWrites().takeIf{it.isNotEmpty()})
+                    recoveredWrites=tools.recoveredWrites().takeIf{it.isNotEmpty()},
+                    assistantQuotes=assistantQuotes)
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 val pendingVoice=receipt.voiceTarget!=null&&parts?.any{it.voice}==true
@@ -1443,7 +1446,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                         }
                         previews=previews+(friendId to hit.copy(text=lockedClean?:deliveryText,phase=ChatReplyPhase.REPLYING,tools=maskedTools,bubbles=st.delivery.pacingSegments,
                             visible=st.delivery.visible,lastShownAt=st.lastShownAt,sticker=st.sticker,
-                            stickerIndex=parts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen))
+                            stickerIndex=parts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
                     }}
                 }
 

@@ -145,7 +145,10 @@ internal class ReplyDelivery {
         // 混合语音和表情时保留已展示的前缀，后面的语音仍按模型指定的顺序发送。
         val keepSpoken=sticker!=null && parts.none { it.voice } && sameResponseSpoken.isNotEmpty() && (shown>0 || parts.size==1)
         val sameResponse=keepSpoken || (fromSameResponse && sticker!=null)
-        val chosen=if(keepSpoken) sameResponseSpoken.map { ReplyPart(it,false) } + requireNotNull(sticker) else parts
+        val textParts=if(keepSpoken) parts.filterNot { it.sticker } else emptyList()
+        val chosen=if(keepSpoken) sameResponseSpoken.mapIndexed { idx, txt ->
+            ReplyPart(txt,false,quoteMessageId=textParts.getOrNull(idx)?.takeIf { it.text==txt }?.quoteMessageId)
+        } + requireNotNull(sticker) else parts
         // 工具接在已显示的气泡之后，即使没有表情也要保存前缀。下方只消除前缀和工具开头的重合。
         if (!sameResponse && shown>0) nextResponse()
         val lastTextIndex=chosen.indexOfLast { !it.sticker }
@@ -176,12 +179,12 @@ internal class ReplyDelivery {
         }
         val (repeated,overlap,tail)=selected ?: return null
         val planned=chosen.drop(repeated)
-        val finalTail=if(sameResponse) published.map { ReplyPart(it,false) } + tail.drop(shown) else tail
+        val finalTail=if(sameResponse) published.mapIndexed { idx, txt -> ReplyPart(txt,false,quoteMessageId=tail[idx].quoteMessageId) } + tail.drop(shown) else tail
         val finalParts=earlier.dropLast(overlap).map { ReplyPart(it,false) } + if(sameResponse) finalTail else planned
         if(OrderedChatReply.body(finalParts).length>16000)return null
         // The streamed prefix is already visible. Stickers join the same sequence at their final position.
         current=finalTail.filterNot { it.sticker }.map { it.text }
-        if(sticker!=null) {
+        if(sticker!=null || finalParts.any { it.quoteMessageId != null }) {
             orderedShown = earlier.size + shown
             orderedParts = finalParts
         }
