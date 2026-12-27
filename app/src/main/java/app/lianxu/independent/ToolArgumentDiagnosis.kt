@@ -65,7 +65,7 @@ internal object ToolArgumentDiagnosis {
         // RoleUnderstandingContract lenient parts and both relation contracts swallow issues: do not report them.
         return out
     }
-    fun writeFailure(name:String,raw:String,input:String,knownTargets:Set<String>,base:Map<String,Any>,error:Exception,memoryEvidence:Map<String,MemoryEvidence>?=null,contactSource:Long?=null):Map<String,Any> {
+    fun writeFailure(name:String,raw:String,input:String,knownTargets:Set<String>,base:Map<String,Any>,error:Exception,memoryEvidence:Map<String,MemoryEvidence>?=null,contactSource:Long?=null,batchRange:LongRange?=null):Map<String,Any> {
         if(name==AppointmentTool.NAME && error is ProcessingRejected && error.detail.isNotBlank())return base+("detail" to error.detail)
         if(name !in setOf("agent_memory_update",CompanionRecord.NAME))return base
         // MemoryTools.stage state guards are not argument errors; never diagnose them as fields.
@@ -73,14 +73,15 @@ internal object ToolArgumentDiagnosis {
         if(error is ProcessingRejected&&error.code=="DATE_EVIDENCE"&&error.detail.isNotBlank())return base+mapOf("detail" to "这次调用没有通过检查。${error.detail}")
         if(base["error"]=="AMBIGUOUS_TARGET")return base
         if(base["error"] !in setOf("invalid_arguments","FORMAT","EVIDENCE","USER_EVIDENCE","DATE_EVIDENCE","UNKNOWN_TARGET"))return base
-        return failure(base,error){when(name){CompanionRecord.NAME->diagnoseRecord(raw,input,false);else->diagnoseMemoryUpdate(org.json.JSONObject(raw),input,knownTargets,memoryEvidence)}}
+        return failure(base,error){when(name){CompanionRecord.NAME->diagnoseRecord(raw,input,false);else->diagnoseMemoryUpdate(org.json.JSONObject(raw),input,knownTargets,memoryEvidence,batchRange)}}
     }
-    fun diagnoseMemoryUpdate(args:org.json.JSONObject,input:String,knownTargets:Set<String>,memoryEvidence:Map<String,MemoryEvidence>?=null):List<Problem> {
+    fun diagnoseMemoryUpdate(args:org.json.JSONObject,input:String,knownTargets:Set<String>,memoryEvidence:Map<String,MemoryEvidence>?=null,batchRange:LongRange?=null):List<Problem> {
         val out=mutableListOf<Problem>()
         val json=JsonParser.parseString(args.toString()).asJsonObject
         fun check(key:String,expected:String,ok:Boolean){if(!ok)out+=Problem(key,expected,actual(json[key]))}
         val available=memoryEvidence?:mapOf("S1" to MemoryEvidence(SourceRef("diagnosis",1,1),"user",input,input.ifBlank{ "（非文字消息）" },0,"UTC"))
-        val proof=runCatching{ImmediateMemoryEvidence.select(args,available)}.getOrNull()
+        val selected=runCatching{ImmediateMemoryEvidence.selectWithBatch(args,available,batchRange)}.getOrNull()
+        val proof=selected?.primary
         check("evidence","可省略不填（系统按 quote 自动定位可见用户原话）；若显式填写，只能是包含一个有效 S 编号的数组",proof!=null)
         // MemoryTools.stage op getString and FORMAT enum; org.json string coercion stays authoritative.
         val op=runCatching{args.getString("op")}.getOrNull()
@@ -99,7 +100,7 @@ internal object ToolArgumentDiagnosis {
         // Missing update fields are not provable errors without that base; only check supplied values.
         val content=if(args.isNull("content"))"" else args.optString("content")
         if(op=="add"||content.isNotBlank())check("content","为非空内容，最多 4000 字",content.isNotBlank()&&content.length<=4000)
-        val fact=proof?.let{runCatching{ImmediateMemoryEvidence.quote(it,args)}.getOrNull()}
+        val fact=selected?.let{runCatching{ImmediateMemoryEvidence.quoteSelected(it,args).primary}.getOrNull()}
         if(proof!=null&&fact==null)check("quote","逐字引用本次可见用户原话中的非空片段；content可以概括，quote不能改写、跨条拼接或来自助手话语",false)
         val category=if(args.isNull("category"))"" else args.optString("category")
         if(op=="add"||category.isNotBlank())check("category","为有效现代分类："+MemoryCategory.entries.filter{it.modern}.joinToString{it.name},runCatching{MemoryCategory.valueOf(category).modern}.getOrDefault(false))

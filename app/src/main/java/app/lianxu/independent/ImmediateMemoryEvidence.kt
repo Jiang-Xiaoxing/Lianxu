@@ -2,6 +2,13 @@ package app.lianxu.independent
 
 import org.json.JSONObject
 
+internal data class SelectedEvidence(
+    val primary:MemoryEvidence,
+    val extras:List<MemoryEvidence> = emptyList(),
+) {
+    val all:List<MemoryEvidence> get() = listOf(primary)+extras
+}
+
 /** Only numbered, verbatim user messages actually supplied in this request can be cited. */
 internal object ImmediateMemoryEvidence {
     fun base(old:StoredMemory?,proposed:StoredMemory?,alreadyResolved:Boolean=false):StoredMemory?=
@@ -30,6 +37,62 @@ internal object ImmediateMemoryEvidence {
         return available.asSequence().filter{(alias,proof)->alias!="S1" && usable(proof)!=null && quote in proof.snapshot}
             .map{it.value}.maxByOrNull{it.source.turnId}
     }
+    fun batchSources(available:Map<String,MemoryEvidence>,batchRange:LongRange?):List<MemoryEvidence> {
+        if(batchRange==null)return emptyList()
+        return available.values.asSequence()
+            .filter{it.side=="user"&&it.snapshot.isNotBlank()&&it.source.turnId in batchRange}
+            .distinctBy{it.source}
+            .sortedBy{it.source.turnId}
+            .toList()
+    }
+    private const val MAX_MATCH_STEPS = 4096
+    private fun matchAdjacentLines(
+        lines:List<String>,
+        batch:List<MemoryEvidence>,
+        msgIdx:Int,
+        lineIdx:Int,
+        acc:MutableList<MemoryEvidence>,
+        failed:BooleanArray,
+        steps:IntArray,
+    ):Boolean {
+        if(lineIdx==lines.size)return acc.size>=2
+        if(msgIdx>=batch.size)return false
+        val stateIdx=msgIdx*(lines.size+1)+lineIdx
+        if(failed[stateIdx])return false
+        if(++steps[0]>MAX_MATCH_STEPS){failed[stateIdx]=true;return false}
+        val msg=batch[msgIdx]
+        for(end in lines.size downTo lineIdx+1){
+            val segment=lines.subList(lineIdx,end).joinToString("\n")
+            if(segment in msg.snapshot){
+                acc.add(msg.copy(quote=segment))
+                if(matchAdjacentLines(lines,batch,msgIdx+1,end,acc,failed,steps))return true
+                acc.removeAt(acc.lastIndex)
+            }
+        }
+        failed[stateIdx]=true
+        return false
+    }
+    private fun matchBatchLines(quote:String,args:JSONObject,batch:List<MemoryEvidence>):SelectedEvidence? {
+        if('\n' !in quote || batch.size<2)return null
+        val lines=quote.split('\n').map{it.removeSuffix("\r")}.filter{it.isNotBlank()}
+        if(lines.size<2)return null
+        val failed=BooleanArray(batch.size*(lines.size+1))
+        val steps=IntArray(1)
+        var matched:List<MemoryEvidence>?=null
+        for(startIdx in batch.lastIndex downTo 0){
+            if(steps[0]>=MAX_MATCH_STEPS)break
+            val acc=mutableListOf<MemoryEvidence>()
+            if(matchAdjacentLines(lines,batch,startIdx,0,acc,failed,steps)){matched=acc;break}
+        }
+        val hits=matched?:return null
+        val expression=optionalText(args,"time_text")
+        val primary=if(expression.isNotBlank()){
+            val timeHits=hits.filter{expression in it.quote && app.lianxu.independent.time.TimeWordEngine.isValidInSource(expression,it.snapshot,it.quote)}
+            if(timeHits.size!=1)throw ProcessingRejected("DATE_EVIDENCE","time_text：应逐字引用所选用户原话中的完整时间词，且在本次跨行引用中只落在唯一一条消息里")
+            timeHits.single()
+        }else hits.maxBy{it.source.turnId}
+        return SelectedEvidence(primary,hits.filterNot{it.source==primary.source})
+    }
     fun select(args:JSONObject,available:Map<String,MemoryEvidence>):MemoryEvidence {
         val e=args.optJSONArray("evidence")
         val quote=args.opt("quote") as? String
@@ -42,6 +105,36 @@ internal object ImmediateMemoryEvidence {
             return matchByQuote(quote,available) ?: selected
         return selected
     }
+    fun selectWithBatch(args:JSONObject,available:Map<String,MemoryEvidence>,batchRange:LongRange?=null):SelectedEvidence {
+        val e=args.optJSONArray("evidence")
+        val quote=args.opt("quote") as? String
+        val omitted=!args.has("evidence") || e?.length()==0
+        if(omitted){
+            quote?.let{matchByQuote(it,available)?.let{hit->return SelectedEvidence(hit)}}
+            if(quote!=null && '\n' in quote){
+                matchBatchLines(quote,args,batchSources(available,batchRange))?.let{return it}
+            }
+            return SelectedEvidence(usable(available["S1"])?:throw ProcessingRejected("EVIDENCE"))
+        }
+        rejectUnless(e?.length()==1,"EVIDENCE")
+        val alias=e!!.opt(0) as? String?:throw ProcessingRejected("EVIDENCE")
+        val selected=usable(available[alias])
+        if(selected==null){
+            if(alias=="S1" && quote!=null && '\n' in quote){
+                matchBatchLines(quote,args,batchSources(available,batchRange))?.let{return it}
+            }
+            throw ProcessingRejected("EVIDENCE")
+        }
+        if(alias=="S1" && !quote.isNullOrBlank() && quote !in selected.snapshot){
+            matchByQuote(quote,available)?.let{return SelectedEvidence(it)}
+            if('\n' in quote){
+                matchBatchLines(quote,args,batchSources(available,batchRange))?.let{return it}
+            }
+        }
+        return SelectedEvidence(selected)
+    }
+    fun quoteSelected(selected:SelectedEvidence,args:JSONObject):SelectedEvidence =
+        if(selected.extras.isNotEmpty())selected else SelectedEvidence(quote(selected.primary,args))
     fun quote(proof:MemoryEvidence,args:JSONObject):MemoryEvidence {
         if(!args.has("quote"))return proof
         val op=args.optString("op")
@@ -85,8 +178,26 @@ internal object ImmediateMemoryEvidence {
     }
     fun stamp(proof:MemoryEvidence,op:JSONObject):JSONObject=op.put("source_role",proof.source.characterId).put("source_turn",proof.source.turnId).put("source_version",proof.source.version)
         .put("source_digest",stableDigest(proof.snapshot)).put("source_at",proof.sourceAt).put("source_zone",proof.zone).put("source_quote",proof.quote)
+    fun stampAll(selected:SelectedEvidence,op:JSONObject):JSONObject {
+        stamp(selected.primary,op)
+        if(selected.extras.isNotEmpty()){
+            val arr=org.json.JSONArray()
+            selected.extras.forEach{arr.put(stamp(it,JSONObject()))}
+            op.put("extra_sources",arr)
+        }else op.remove("extra_sources")
+        return op
+    }
     fun revalidate(op:JSONObject,valid:List<MemoryEvidence>):MemoryEvidence = valid.singleOrNull{
         it.side=="user"&&it.source.characterId==op.optString("source_role")&&it.source.turnId==op.optLong("source_turn",-1)&&it.source.version==op.optLong("source_version",-1)&&
             stableDigest(it.snapshot)==op.optString("source_digest")&&it.sourceAt==op.optLong("source_at",-1)&&it.zone==op.optString("source_zone")
     }?.let{source->val quote=op.optString("source_quote");rejectUnless(quote.isNotBlank()&&quote in source.snapshot,"SOURCE_CHANGED");source.copy(quote=quote)}?:throw ProcessingRejected("SOURCE_CHANGED")
+    fun revalidateAll(op:JSONObject,valid:List<MemoryEvidence>):SelectedEvidence {
+        val primary=revalidate(op,valid)
+        val arr=op.optJSONArray("extra_sources")?:return SelectedEvidence(primary)
+        val extras=(0 until arr.length()).map{i->
+            val entry=arr.optJSONObject(i)?:throw ProcessingRejected("SOURCE_CHANGED")
+            revalidate(entry,valid)
+        }
+        return SelectedEvidence(primary,extras)
+    }
 }

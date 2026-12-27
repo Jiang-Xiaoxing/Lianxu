@@ -293,4 +293,128 @@ class ImmediateMemoryEvidenceTest {
         val twoDates=proof(14,"5月20日和6月1日")
         assertEquals(null to null,ImmediateMemoryEvidence.dates(dayArgs("5月20日和6月1日","birthday"),twoDates))
     }
+    @Test fun batchCrossLineQuoteMatchesAdjacentSourcesAndNeverUsesBlankSticker(){
+        val m9=proof(9,"周六我想去植物园","2026-11-14T10:00:00Z")
+        val m10=proof(10,"顺便带一壶桂花乌龙","2026-11-14T10:01:00Z")
+        val m11=proof(11,"就在北门集合吧","2026-11-14T10:02:00Z")
+        val sticker12=proof(12,"","2026-11-14T10:03:00Z")
+        val stickerWire=WireMessage("user","",sourceMessageId="12",imageRefs=listOf(ChatImageRef("role",12,"a/s.png","image/png","h-cat",1,1)))
+        val wireList=listOf(wire(m9),wire(m10),wire(m11),stickerWire)
+        val available=ImmediateMemoryEvidence.aliases(sticker12,listOf(m9,m10,m11),wireList)
+        assertFalse("blank sticker S1 must stay excluded",available.containsKey("S1"))
+
+        val batchRange=9L..12L
+        for(evArg in listOf(null,org.json.JSONArray().put("S1"))){
+            val op=JSONObject().put("op","add").put("content","周六去植物园带桂花乌龙")
+                .put("quote","周六我想去植物园\n顺便带一壶桂花乌龙")
+                .put("category","EXPERIENCE_MEMORY").put("about","USER")
+            if(evArg!=null)op.put("evidence",evArg)
+            val selected=ImmediateMemoryEvidence.quoteSelected(
+                ImmediateMemoryEvidence.selectWithBatch(op,available,batchRange),op
+            )
+            assertEquals(m10.source,selected.primary.source)
+            assertEquals("顺便带一壶桂花乌龙",selected.primary.quote)
+            assertEquals(listOf(m9.source),selected.extras.map{it.source})
+            assertEquals("周六我想去植物园",selected.extras.single().quote)
+            assertTrue(selected.all.none{it.source==sticker12.source})
+
+            val staged=ImmediateMemoryEvidence.stampAll(selected,JSONObject(op.toString()))
+            assertTrue(staged.has("extra_sources"))
+            val verified=ImmediateMemoryEvidence.revalidateAll(staged,listOf(m9,m10,m11,sticker12))
+            assertEquals(selected,verified)
+        }
+    }
+    @Test fun batchCrossLineQuoteAcrossMidnightSelectsUniqueTimeWordSource(){
+        val m9=proof(9,"明天我要去医院复查","2026-11-14T15:59:00Z","Asia/Shanghai") // Nov 14 23:59 CST
+        val m10=proof(10,"记得带病历本","2026-11-14T16:01:00Z","Asia/Shanghai") // Nov 15 00:01 CST
+        val available=ImmediateMemoryEvidence.aliases(m10,listOf(m9),listOf(wire(m9),wire(m10)))
+        val batchRange=9L..10L
+        val op=JSONObject().put("op","add").put("content","明天去医院复查记得带病历本")
+            .put("quote","明天我要去医院复查\n记得带病历本")
+            .put("time_text","明天").put("date_type","day")
+            .put("category","COMMITMENT_OPEN").put("about","USER")
+        val selected=ImmediateMemoryEvidence.quoteSelected(
+            ImmediateMemoryEvidence.selectWithBatch(op,available,batchRange),op
+        )
+        assertEquals(m9.source,selected.primary.source)
+        assertEquals("2026-11-15" to null,ImmediateMemoryEvidence.dates(op,selected.primary))
+        assertEquals(listOf(m10.source),selected.extras.map{it.source})
+
+        // Both messages carry "明天" -> ambiguous, must reject DATE_EVIDENCE instead of guessing.
+        val m10Dup=proof(10,"明天记得带病历本","2026-11-14T16:01:00Z","Asia/Shanghai")
+        val dupAvailable=ImmediateMemoryEvidence.aliases(m10Dup,listOf(m9),listOf(wire(m9),wire(m10Dup)))
+        val dupOp=JSONObject(op.toString()).put("quote","明天我要去医院复查\n明天记得带病历本")
+        rejected("DATE_EVIDENCE"){ImmediateMemoryEvidence.selectWithBatch(dupOp,dupAvailable,batchRange)}
+
+        // Neither message carries "明天" -> must reject DATE_EVIDENCE.
+        val missOp=JSONObject(op.toString()).put("time_text","后天")
+        rejected("DATE_EVIDENCE"){ImmediateMemoryEvidence.selectWithBatch(missOp,available,batchRange)}
+    }
+    @Test fun batchCrossLineExtraSourceModifiedOrDeletedFailsRevalidateAll(){
+        val m9=proof(9,"周六去公园")
+        val m10=proof(10,"带一张野餐垫")
+        val available=ImmediateMemoryEvidence.aliases(m10,listOf(m9),listOf(wire(m9),wire(m10)))
+        val op=JSONObject().put("op","add").put("content","周六带野餐垫去公园")
+            .put("quote","周六去公园\n带一张野餐垫")
+        val selected=ImmediateMemoryEvidence.quoteSelected(
+            ImmediateMemoryEvidence.selectWithBatch(op,available,9L..10L),op
+        )
+        val staged=ImmediateMemoryEvidence.stampAll(selected,JSONObject(op.toString()))
+        assertEquals(selected,ImmediateMemoryEvidence.revalidateAll(staged,listOf(m9,m10)))
+        rejected("SOURCE_CHANGED"){ImmediateMemoryEvidence.revalidateAll(staged,listOf(m10))}
+        listOf(
+            m9.copy(snapshot="周六不去公园"),
+            m9.copy(source=m9.source.copy(version=2)),
+            m9.copy(sourceAt=m9.sourceAt+1),
+            m9.copy(zone="UTC"),
+        ).forEach{tampered->
+            rejected("SOURCE_CHANGED"){ImmediateMemoryEvidence.revalidateAll(staged,listOf(tampered,m10))}
+        }
+    }
+    @Test fun nonBatchOldTurnOrSkippedMessageCrossLineQuoteIsRejected(){
+        val old5=proof(5,"旧轮次第一句")
+        val m9=proof(9,"连发第一句")
+        val m10=proof(10,"连发中间句")
+        val m11=proof(11,"连发第三句")
+        val available=ImmediateMemoryEvidence.aliases(m11,listOf(old5,m9,m10),listOf(wire(old5),wire(m9),wire(m10),wire(m11)))
+        val batchRange=9L..11L
+
+        // Crosses non-batch old turn (5 -> 9)
+        val oldOp=JSONObject().put("op","add").put("quote","旧轮次第一句\n连发第一句")
+        val oldSel=ImmediateMemoryEvidence.selectWithBatch(oldOp,available,batchRange)
+        rejected("USER_EVIDENCE"){ImmediateMemoryEvidence.quoteSelected(oldSel,oldOp)}
+
+        // Skips middle message (9 -> 11)
+        val skipOp=JSONObject().put("op","add").put("quote","连发第一句\n连发第三句")
+        val skipSel=ImmediateMemoryEvidence.selectWithBatch(skipOp,available,batchRange)
+        rejected("USER_EVIDENCE"){ImmediateMemoryEvidence.quoteSelected(skipSel,skipOp)}
+
+        // Reversed order (10 -> 9)
+        val revOp=JSONObject().put("op","add").put("quote","连发中间句\n连发第一句")
+        val revSel=ImmediateMemoryEvidence.selectWithBatch(revOp,available,batchRange)
+        rejected("USER_EVIDENCE"){ImmediateMemoryEvidence.quoteSelected(revSel,revOp)}
+    }
+    @Test fun toolArgumentDiagnosisUsesBatchRangeForCrossLineQuotes(){
+        val m9=proof(9,"周六去公园")
+        val m10=proof(10,"带一张野餐垫")
+        val available=ImmediateMemoryEvidence.aliases(m10,listOf(m9),listOf(wire(m9),wire(m10)))
+        val valid=JSONObject().put("op","add").put("content","周六带野餐垫去公园")
+            .put("quote","周六去公园\n带一张野餐垫")
+            .put("category","EXPERIENCE_MEMORY").put("about","USER")
+        assertTrue(ToolArgumentDiagnosis.diagnoseMemoryUpdate(valid,m10.snapshot,emptySet(),available,9L..10L).isEmpty())
+        assertFalse(ToolArgumentDiagnosis.diagnoseMemoryUpdate(valid,m10.snapshot,emptySet(),available,null).isEmpty())
+    }
+    @Test fun batchCrossLineMatchDoesNotExplodeOnRepeatedLines(){
+        val repeated=List(60){"好"}.joinToString("\n")
+        val msgs=(1L..8L).map{id->proof(id,repeated)}
+        val blankS1=proof(9L,"")
+        val stickerWire=WireMessage("user","",sourceMessageId="9",imageRefs=listOf(ChatImageRef("role",9L,"a/s.png","image/png","h-cat",1,1)))
+        val available=ImmediateMemoryEvidence.aliases(blankS1,msgs,msgs.map(::wire)+stickerWire)
+        val failingQuote=List(60){"好"}.joinToString("\n")+"\n错"
+        val args=JSONObject().put("op","add").put("quote",failingQuote)
+        val startNs=System.nanoTime()
+        rejected("EVIDENCE"){ImmediateMemoryEvidence.selectWithBatch(args,available,1L..9L)}
+        val elapsedMs=(System.nanoTime()-startNs)/1_000_000L
+        assertTrue("expected fast pruning (< 500ms), got ${elapsedMs}ms",elapsedMs<500L)
+    }
 }
