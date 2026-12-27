@@ -355,6 +355,15 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private var deferredQuoteText:String?=null
     private var deferredFollowMinutes:Int?=null
     private var lastOutgoingMessages:List<WireMessage> = emptyList()
+    internal var finalReasoningSpan:HistoryReasoningSpan?=null
+        private set
+    private var currentHopReasoningSpan:HistoryReasoningSpan?=null
+    private var spanResolved=false
+    private fun captureNativeSpan(start:Int,result:TextChatResult.Success):HistoryReasoningSpan? {
+        val raw=result.nativeReasoning?.wireValue().orEmpty()
+        if(raw.isEmpty()||raw!=result.displayReasoning)return null
+        return HistoryReasoningSpan(start,start+raw.length,stableDigest(raw))
+    }
     private val seenResearch=mutableSetOf<String>()
     private var voiceWasOffered=false
     var researchUsed=false
@@ -431,8 +440,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
     private suspend fun withoutTools(eligibility: VoiceEligibility):TextChatResult {
             if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
+            val start=displayReasoning.length
             val result=send(CompanionPrompt.forSend(runRequest!!,emptyList()), eligibility)
-            return if(result is TextChatResult.Success&&result.toolCalls.isNotEmpty())TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE) else result
+            if(result is TextChatResult.Success&&result.toolCalls.isNotEmpty())return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+            if(result is TextChatResult.Success){spanResolved=true;finalReasoningSpan=captureNativeSpan(start,result)}
+            return result
         }
     private fun visibleProse(text:String)=FollowupTail.parse(ChatDisplayDecoder().append(text)).first.isNotBlank()
     private fun bindQuotes(parts:List<ReplyPart>):List<ReplyPart> {
@@ -859,6 +871,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                         val locked=lockedSilentWrite!!
                         lockedSilentWrite=null
                         onSilentWriteFinal()
+                        spanResolved=true;finalReasoningSpan=null
                         if(deferredSticker!=null){
                             val merged=deferredStickerLayout(emptyList(),locked.cleanedText,locked.followMinutes ?: deferredFollowMinutes ?: orderedReply?.followMinutes)
                                 ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
@@ -933,6 +946,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         deliveredMemories.clear();deliveredMemories.addAll(request.messages.flatMap{it.memoryIds})
         requestNumber=0L;writeBatches=0;step=0L;displayReasoning="";parallelStickerRetries=0
         deferredSticker=null;deferredQuoteText=null;deferredFollowMinutes=null;lastOutgoingMessages=emptyList()
+        finalReasoningSpan=null;currentHopReasoningSpan=null;spanResolved=false
         progress=RecallProgress();failedRecords.clear();seenResearch.clear();voiceWasOffered=false
         voiceEligibility().let { if(noTools(it))return withoutTools(it) }
         messages=initialMessages(runRequest!!).toMutableList()
@@ -998,14 +1012,18 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             lastOutgoingMessages=outgoing.messages
             // One batch span per model request so its reasoning, tool calls and reply can be tied
             // back to the same turn even when the tool loop runs several requests.
+            val hopStart=displayReasoning.length
             val result=Diagnostics.span("model.batch",mapOf("turn" to turn.id,"attempt" to turn.attempt,"step" to step,"offered_tools" to offered.map(::toolNameOf))){send(outgoing,eligibility)}
+            currentHopReasoningSpan=if(result is TextChatResult.Success)captureNativeSpan(hopStart,result) else null
             if(result is TextChatResult.Success&&result.displayReasoning.isNotEmpty())displayReasoning+=result.displayReasoning
             currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
             if(step==0L&&offered.isNotEmpty()&&result is TextChatResult.Failure&&result.reason==ChatFailure.UNSUPPORTED_TOOLS){
                 if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
+                val fbStart=displayReasoning.length
                 val fallback=send(CompanionPrompt.forSend(request,emptyList()),eligibility,fallback=true)
                 if(fallback is TextChatResult.Success&&fallback.toolCalls.isNotEmpty())return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
-                return if(fallback is TextChatResult.Success)fallback.copy(displayReasoning=displayReasoning+fallback.displayReasoning)else fallback
+                if(fallback is TextChatResult.Success){finalReasoningSpan=captureNativeSpan(fbStart,fallback);return fallback.copy(displayReasoning=displayReasoning+fallback.displayReasoning)}
+                return fallback
             }
             if(result is TextChatResult.Failure && result.emptyNormalCompletion && deferredSticker!=null){
                 val opening=orderedReply
@@ -1014,11 +1032,19 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 if(body.length>16_000 || OrderedChatReply.decode(body,OrderedChatReply.encode(merged))==null)return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
                 orderedReply=OrderedChatReply.Parsed(merged,deferredFollowMinutes ?: opening?.followMinutes)
                 selectedSticker=deferredSticker
+                finalReasoningSpan=null
                 return TextChatResult.Success("",displayReasoning=displayReasoning)
             }
             if(result !is TextChatResult.Success)return result
+            spanResolved=false;finalReasoningSpan=null
             val handled=handleSuccessHop(result,eligibility,sources,offered,offeredVoice,availableWriteEvidence,stepTargets,stepVisibleTargets,stepStagedMemories,stepStagedTexts,actor)
-            if(handled!=null)return handled
+            if(handled!=null){
+                if(handled is TextChatResult.Success&&!spanResolved){
+                    val spoken=orderedReply?.let{OrderedChatReply.body(it.parts)}?:handled.text
+                    finalReasoningSpan=if(spoken.isNotBlank())currentHopReasoningSpan else null
+                }
+                return handled
+            }
             step++
         }
     }

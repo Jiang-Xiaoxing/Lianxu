@@ -36,7 +36,9 @@ object ProviderPresets {
 data class ModelConfig(val id:String,val name:String,val providerId:String,val baseUrl:String,val modelId:String,val contextTokens:Int=ModelTokenPolicy.DEFAULT_CONTEXT,val outputTokens:Int=65536,val memoryOutputTokens:Int=0,
     /** 思考设置：default 跟随服务商、off 关闭、on 开启；老配置缺这两个字段时按默认读。 */
     val thinkingMode:String="default",val thinkingCustom:String="",val streamReplies:Boolean=true,val stickerTextOnly:Boolean=false,
-    val embedding:Boolean=false) {
+    val embedding:Boolean=false,
+    val historyReasoning:Boolean=false,
+    val historyReasoningRounds:Int=0) {
     /** Immutable directory capability bound for this request instance only; not part of equality, toString, copy or backups. */
     @Transient internal var catalogEntry:ModelDirectoryEntry?=null
     internal fun withCatalog(entry:ModelDirectoryEntry?):ModelConfig=copy().also{
@@ -46,8 +48,13 @@ data class ModelConfig(val id:String,val name:String,val providerId:String,val b
     internal fun matchesReceivedStamp(stamp: String): Boolean {
         val current = toString()
         if (stableDigest(current) == stamp) return true
+        val base = if (!historyReasoning && historyReasoningRounds == 0) {
+            val stripped = current.removeSuffix(", historyReasoning=false, historyReasoningRounds=0)") + ")"
+            if (stableDigest(stripped) == stamp) return true
+            stripped
+        } else return false
         if (embedding) return false
-        val beforeEmbedding = current.removeSuffix(", embedding=false)") + ")"
+        val beforeEmbedding = base.removeSuffix(", embedding=false)") + ")"
         if (stableDigest(beforeEmbedding) == stamp) return true
         if (stickerTextOnly) return false
         if (stableDigest(beforeEmbedding.removeSuffix(", stickerTextOnly=false)") + ")") == stamp) return true
@@ -71,6 +78,7 @@ internal fun validModelMetadata(config:ModelConfig)=
         && ThinkingMode.entries.any{it.key==config.thinkingMode}
         && config.thinkingCustom.length<=4000
         && ThinkingFields.persistedCustomError(config.thinkingCustom, ChatWireProtocol.staticOf(config) == ChatWireProtocol.ANTHROPIC_MESSAGES, ChatWireProtocol.staticOf(config) == ChatWireProtocol.OPENAI_RESPONSES)==null
+        && config.historyReasoningRounds in 0..99
 
 object ConfigRules {
     fun urlError(value:String):String? = try {

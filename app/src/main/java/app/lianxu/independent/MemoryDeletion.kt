@@ -49,6 +49,7 @@ internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemor
     ContactSchedule.cancelMemory(db,old.friendId,old.id)
     val friend=old.friendId
     val id=old.id
+    HistoryReasoningIndex.clearRole(db,friend)
     db.delete("memory_current","friend_id=? AND id=?",arrayOf(friend,id))
     val roleBatches="batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
     db.delete("memory_batch_reviews","memory_id=? AND $roleBatches",arrayOf(id,friend))

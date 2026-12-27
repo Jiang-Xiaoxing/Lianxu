@@ -71,6 +71,17 @@ class ModelVault(private val context:Context,private val namespace:String="model
         decryptRecord(AtomicFile(file(id)).readFully(), id, alias(id), keyStore).also { Diagnostics.registerSecret(it.getString("key")) }
 
     companion object {
+        const val ORIGIN_GEN_PREFIX = "history-reasoning-origin-gen:"
+        internal fun originGenKey(namespace: String, configId: String) = "$ORIGIN_GEN_PREFIX$namespace:$configId"
+        internal fun canonicalOriginUrl(raw: String): String = runCatching {
+            val u = java.net.URI(raw.trim())
+            val scheme = u.scheme.orEmpty().lowercase(java.util.Locale.ROOT)
+            val host = u.host.orEmpty().lowercase(java.util.Locale.ROOT)
+            val port = if (u.port == -1 || (scheme == "https" && u.port == 443)) "" else ":${u.port}"
+            val path = u.rawPath.orEmpty().trimEnd('/')
+            "$scheme://$host$port$path"
+        }.getOrDefault(raw.trim().trimEnd('/'))
+
         /** Read a single standalone encrypted record without creating a vault or migrating selections. */
         internal fun existingSecret(noBackupDir: File, namespace: String, id: String): String? = AppMutationGate.read {
             val safeName = Regex("[a-zA-Z0-9-]{1,80}")
@@ -111,7 +122,7 @@ class ModelVault(private val context:Context,private val namespace:String="model
             // default, so it is lifted to the current default (capped by a checked model's real ceiling);
             // any other saved value stays exactly as the user set it.
             val (liftedContext,liftedOutput)=ModelTokenPolicy.liftLegacy(context,output,provider,base,model)
-            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true),j.optBoolean("stickerTextOnly",false),j.optBoolean("embedding",false))
+            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true),j.optBoolean("stickerTextOnly",false),j.optBoolean("embedding",false),j.optBoolean("historyReasoning",false),j.optInt("historyReasoningRounds",0))
             val secret=j.getString("key")
             require(validModelMetadata(config))
             val bound=if(config.providerId=="opencode-go"&&ProviderRequestMetadata.verifiedGoBase(config.baseUrl))config.withCatalog(catalog.find(config.modelId))else config
@@ -136,17 +147,45 @@ class ModelVault(private val context:Context,private val namespace:String="model
     fun save(config:ModelConfig,secret:String):Unit = AppMutationGate.write {
         Diagnostics.registerSecret(secret)
         require(ConfigRules.validate(config,secret)==null)
+        val prev=runCatching{snapshot().configs.firstOrNull{it.id==config.id} to snapshot().secrets[config.id]}.getOrNull()
+        val old=prev?.first
+        val oldKey=prev?.second
+        val rotateOrigin=old==null || old.providerId!=config.providerId || old.baseUrl!=config.baseUrl || old.modelId!=config.modelId || oldKey!=secret
+        if(rotateOrigin) rotateHistoryReasoningOrigin(config.id)
         writeAt(directory,config,secret)
         ModelVaultCache.configChanged(namespace,config.id)
         ModelVaultCache.invalidate(namespace)
         // New configurations require an explicit purpose selection; an embedding must not become chat by saving it.
+    }
+    private fun rotateHistoryReasoningOrigin(configId:String){
+        store?.writableDatabase?.replaceOrThrow(
+            "preferences", null,
+            android.content.ContentValues().apply {
+                put("key", originGenKey(namespace, configId))
+                put("value", java.util.UUID.randomUUID().toString())
+            },
+        )
+    }
+    internal fun historyReasoningOriginGen(configId:String):String = AppMutationGate.read {
+        store?.readableDatabase?.rawQuery(
+            "SELECT value FROM preferences WHERE key=?",
+            arrayOf(originGenKey(namespace, configId)),
+        )?.use { if (it.moveToFirst()) it.getString(0) else "" }.orEmpty().ifEmpty { "0" }
+    }
+    internal fun historyReasoningOriginStamp(friendId:String, config:ModelConfig):String = AppMutationGate.read {
+        if (config.embedding || ChatWireProtocol.of(config) != ChatWireProtocol.OPENAI_CHAT) return@read ""
+        val gen = historyReasoningOriginGen(config.id)
+        stableDigest(
+            listOf("v1", friendId, config.id, "openai_chat", config.providerId, canonicalOriginUrl(config.baseUrl), config.modelId, gen)
+                .joinToString("\u0000"),
+        )
     }
     /** Per-config edit/stamp generation; editing or switching an unrelated config never changes it. */
     fun configVersion(id:String):Long = AppMutationGate.read { ModelVaultCache.configVersion(namespace,id) }
     private fun writeAt(destination:File,config:ModelConfig,secret:String){
         Diagnostics.registerSecret(secret)
         destination.mkdirs()
-        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).put("stickerTextOnly",config.stickerTextOnly).put("embedding",config.embedding).toString().toByteArray(Charsets.UTF_8)
+        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).put("stickerTextOnly",config.stickerTextOnly).put("embedding",config.embedding).put("historyReasoning",config.historyReasoning).put("historyReasoningRounds",config.historyReasoningRounds).toString().toByteArray(Charsets.UTF_8)
         val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key(config.id));cipher.updateAAD(config.id.toByteArray(Charsets.UTF_8))
         val encrypted=byteArrayOf(1)+cipher.iv+cipher.doFinal(data); data.fill(0)
         val atomic=AtomicFile(File(destination,"${config.id}.enc"));val stream=atomic.startWrite()
@@ -154,6 +193,7 @@ class ModelVault(private val context:Context,private val namespace:String="model
     }
     fun delete(id:String) = AppMutationGate.write {
         keyStore.deleteEntry(alias(id)); AtomicFile(file(id)).delete()
+        store?.writableDatabase?.delete("preferences", "key=?", arrayOf(originGenKey(namespace, id)))
         val selections=ModelPurpose.entries.associateWith{purposeId(it)}
         selections.filterValues{it==id}.keys.forEach{setPurpose(it, "")}
         ModelVaultCache.configChanged(namespace,id)
@@ -232,6 +272,7 @@ class ModelVault(private val context:Context,private val namespace:String="model
     }
     internal fun finishRestore(prepared:Prepared){
         check(isActive(prepared)==true){"密钥记录尚未完成切换"}
+        store?.writableDatabase?.delete("preferences", "key GLOB ?", arrayOf("$ORIGIN_GEN_PREFIX$namespace:*"))
         ModelVaultCache.allConfigsChanged(namespace)
         ModelVaultCache.invalidate(namespace)
         // Cleanup is best-effort after publication. Failure cannot turn a successful restore into failure.

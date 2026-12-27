@@ -778,6 +778,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             recordSaved = reply.recordAccepted, memorySaved = memorySaved)
         return db.rawQuery("SELECT assistant_message_id,source_revision FROM chat_turns WHERE id=? AND attempt=?",
             arrayOf(turn.id,turn.attempt.toString())).use{if(it.moveToFirst()&&!it.isNull(0))CommittedReply(it.getLong(0),it.getLong(1))else null}
+            ?.also{committed->
+                HistoryReasoningIndex.record(db,turn.friendId,committed.messageId,reply.reasoning,reply.historyReasoningSpan,reply.historyReasoningOrigin.orEmpty())
+            }
     }
 
     private class Settlement {
@@ -1412,6 +1415,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
                 val voiceParts=savedParts.orEmpty().filter{it.voice}
                 val assistantQuotes=AssistantReplyQuotes.fromParts(savedParts.orEmpty()).takeIf{it.isNotEmpty()}
+                val reasoningOrigin=vault.historyReasoningOriginStamp(friendId,credentials.config).takeIf{it.isNotEmpty()}
+                val reasoningSpan=tools.finalReasoningSpan.takeIf{reasoningOrigin!=null && !st.silentLockedFinal}
                 val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.legacyStamp,refs.stamp,
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
                     imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,savedParts?.let(OrderedChatReply::encode),tools.spokenReply?.target,selectedSticker,followMinutes,
@@ -1419,7 +1424,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     voiceTones=voiceParts.map{it.voiceTone},voiceGuidances=voiceParts.map{it.voiceGuidance},
                     absorbedBeforeIds=absorbedBeforeIds.takeIf{it.isNotEmpty()},
                     recoveredWrites=tools.recoveredWrites().takeIf{it.isNotEmpty()},
-                    assistantQuotes=assistantQuotes)
+                    assistantQuotes=assistantQuotes,
+                    historyReasoningSpan=reasoningSpan,
+                    historyReasoningOrigin=reasoningOrigin)
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 val pendingVoice=receipt.voiceTarget!=null&&parts?.any{it.voice}==true

@@ -60,7 +60,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     // Research journals are keyed by a regenerated task id and the done receipt already carries
     // its sources and layout, so they are rebuilt/omitted rather than exported as loose prefs.
     private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX,BackgroundModelAlerts.PREFIX)
-    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX)
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX,HistoryReasoningIndex.PREFIX,ModelVault.ORIGIN_GEN_PREFIX)
     private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX,AssistantReplyQuotes.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
@@ -136,11 +136,22 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun modelJson(row:BackupModel,includeKeys:Boolean)=JsonObject().apply{add("config",Gson().toJsonTree(row.config).asJsonObject.apply{
         if(!row.config.stickerTextOnly)remove("stickerTextOnly")
         if(!row.config.embedding)remove("embedding")
+        if(!row.config.historyReasoning)remove("historyReasoning")
+        if(row.config.historyReasoningRounds==0)remove("historyReasoningRounds")
     });if(includeKeys)addProperty("key",row.secret.orEmpty())}
-    private fun models(root:JsonObject)=root["models"].asJsonArray.map{v->val j=v.asJsonObject;require(j.keySet()==if(root["includesKeys"].asBoolean&&!BackupKeySeal.sealed(root))setOf("config","key")else setOf("config"));val fields=j["config"].asJsonObject.keySet();val required=setOf("id","name","providerId","baseUrl","modelId","contextTokens","outputTokens");val optional=setOf("memoryOutputTokens","thinkingMode","thinkingCustom","streamReplies","stickerTextOnly","embedding");require(fields.containsAll(required)&&optional.containsAll(fields-required));val cfg=j["config"].asJsonObject.deepCopy();for((k,d) in listOf("thinkingMode" to "default","thinkingCustom" to "")){if(cfg.has(k))require(cfg.get(k).isJsonPrimitive&&cfg.get(k).asJsonPrimitive.isString){"模型配置无效"}else cfg.addProperty(k,d)}
-        for (flag in listOf("stickerTextOnly", "embedding")) {
-            if(cfg.has(flag))require(cfg[flag].isJsonPrimitive && cfg[flag].asJsonPrimitive.isBoolean)
+    private fun models(root:JsonObject)=root["models"].asJsonArray.map{v->val j=v.asJsonObject;require(j.keySet()==if(root["includesKeys"].asBoolean&&!BackupKeySeal.sealed(root))setOf("config","key")else setOf("config"));val fields=j["config"].asJsonObject.keySet();val required=setOf("id","name","providerId","baseUrl","modelId","contextTokens","outputTokens");val optional=setOf("memoryOutputTokens","thinkingMode","thinkingCustom","streamReplies","stickerTextOnly","embedding","historyReasoning","historyReasoningRounds");require(fields.containsAll(required)&&optional.containsAll(fields-required));val cfg=j["config"].asJsonObject.deepCopy();for((k,d) in listOf("thinkingMode" to "default","thinkingCustom" to "")){if(cfg.has(k))require(cfg.get(k).isJsonPrimitive&&cfg.get(k).asJsonPrimitive.isString){"模型配置无效"}else cfg.addProperty(k,d)}
+        for (flag in listOf("stickerTextOnly", "embedding", "historyReasoning")) {
+            if(cfg.has(flag))require(cfg[flag].isJsonPrimitive && cfg[flag].asJsonPrimitive.isBoolean){"模型配置无效"}
         }
+        if (cfg.has("historyReasoningRounds")) {
+            val raw = cfg["historyReasoningRounds"]
+            require(raw.isJsonPrimitive && raw.asJsonPrimitive.isNumber) { "模型历史思考轮数无效" }
+            val bd = runCatching { raw.asBigDecimal }.getOrNull() ?: throw IllegalArgumentException("模型历史思考轮数无效")
+            require(bd.stripTrailingZeros().scale() <= 0 && raw.asString.none { it == '.' || it == 'e' || it == 'E' }) { "模型历史思考轮数须为整数" }
+            val n = runCatching { bd.intValueExact() }.getOrNull() ?: throw IllegalArgumentException("模型历史思考轮数无效")
+            require(n in 0..99) { "模型历史思考轮数须在 0..99" }
+        } else cfg.addProperty("historyReasoningRounds", 0)
+        if (!cfg.has("historyReasoning")) cfg.addProperty("historyReasoning", false)
         if (cfg.has("streamReplies")) require(cfg["streamReplies"].isJsonPrimitive && cfg["streamReplies"].asJsonPrimitive.isBoolean) { "模型回复方式无效" }
         else cfg.addProperty("streamReplies", true)
         val config=Gson().fromJson(cfg,ModelConfig::class.java)
@@ -457,7 +468,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
-        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key==MemoryBatchRepository.FAILURE_PREFIX+id||key==MemoryBatchRepository.PAUSE_PREFIX+id||key=="memory-core-set:$id"||key==ChatToolJournal.retractedSourceKey(id)||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key==MemoryBatchRepository.FAILURE_PREFIX+id||key==MemoryBatchRepository.PAUSE_PREFIX+id||key=="memory-core-set:$id"||key==ChatToolJournal.retractedSourceKey(id)||key==HistoryReasoningIndex.key(id)||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
         companionTables.reversed().forEach{db.delete(it,ownerFilter(it),arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             db.delete(table,ownerFilter(table),arrayOf(id))

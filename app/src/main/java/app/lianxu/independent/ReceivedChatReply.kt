@@ -28,7 +28,10 @@ internal data class ReceivedChatReply(
     /** Runtime same-fact correction proof: failed write activity id -> committed operation digest. */
     val recoveredWrites:Map<String,String>?=null,
     /** Proactive assistant quote bindings by final bubble index (saved in preferences, SQLite v28). */
-    val assistantQuotes:Map<Int,Long>?=null
+    val assistantQuotes:Map<Int,Long>?=null,
+    /** Lightweight native reasoning_content span & origin stamp for local indexing (never stores raw reasoning text). */
+    val historyReasoningSpan:HistoryReasoningSpan?=null,
+    val historyReasoningOrigin:String?=null
 ) {
     companion object {
         fun create(db:SQLiteDatabase){

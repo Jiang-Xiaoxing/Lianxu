@@ -221,6 +221,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         }
         val ids=setOfNotNull(target.source,target.id)
         ids.forEach{db.delete("companion_vectors","role=? AND source_id=?",arrayOf(role,it.toString()))}
+        HistoryReasoningIndex.invalidateMessages(db,role,ids)
         target.source?.let{ChatToolJournal.scrubRetractedBySources(db,role,listOf(it))}
         target.source?.takeIf{it !in wholeSourceIds}?.let { id ->
             db.execSQL("""INSERT OR IGNORE INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
@@ -379,6 +380,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         removedKeys.chunked(400).forEach{part->db.delete("preferences","key IN (${part.joinToString(","){"?"}})",part.toTypedArray())}
         ChatToolJournal.scrubRetractedBySources(db,role,fresh.batchUserMessageIds)
         ChatToolJournal.scrubRetractedDetails(db,listOf(turn.id),role)
+        HistoryReasoningIndex.invalidateMessages(db,role,affectedIds)
         (fresh.batchTurnIds+turn.id).distinct().forEach{id->db.delete("preferences","key=?",arrayOf(ReplyAccountingQueue.readsKey(id)))}
         fresh.candidates.forEach{repo.invalidateCandidate(db,role,it.id)}
         val choice=if(retractMemories)SourceMemoryChoice.INVALIDATE else SourceMemoryChoice.KEEP
@@ -436,6 +438,7 @@ class SourceChanges(private val repo:ProcessingRepository){
             if(applyBubbleEdit(db,role,entry,userSources[entry.snapshot.target.id],wholeTurnIds,wholeSourceIds)) removedSticker=true
         }
         if(wholeSourceIds.isNotEmpty())ChatToolJournal.scrubRetractedBySources(db,role,wholeSourceIds)
+        if(wholeTargets.isNotEmpty()||current.edits.isNotEmpty())HistoryReasoningIndex.clearRole(db,role)
         CompanionRepository.bump(db,role)
         CompanionRepository(repo.store).relationship(db,role)
         removedSticker
@@ -469,6 +472,7 @@ class SourceChanges(private val repo:ProcessingRepository){
         db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(old.requestId))
         if(impact.retract)ChatToolJournal.scrubRetractedDetails(db,listOf(old.requestId),old.source.characterId)
         ChatToolJournal.scrubRetractedBySources(db,old.source.characterId,listOf(old.source.turnId))
+        HistoryReasoningIndex.clearRole(db,old.source.characterId)
         CompanionRepository.bump(db,old.source.characterId)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))
         impact.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}

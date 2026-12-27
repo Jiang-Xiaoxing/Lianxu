@@ -14,6 +14,12 @@ internal object StructuredResponsePolicy {
         return config.modelId in setOf("deepseek-reasoner","deepseek-chat") ||
             ModelTokenPolicy.capability("deepseek",endpoint,config.modelId)?.reasoning==true
     }
+    fun shouldSendHistoryReasoning(config:ModelConfig):Boolean =
+        config.historyReasoning && !config.embedding &&
+            ChatWireProtocol.of(config) == ChatWireProtocol.OPENAI_CHAT &&
+            ThinkingFields.effectiveMode(config) != ThinkingMode.OFF &&
+            !ThinkingFields.customDisablesThinking(config.thinkingCustom)
+
     // Tool calling and final JSON are separate protocol stages; joint support is not assumed.
     fun jsonMode(config:ModelConfig,request:TextChatRequest)=request.jsonObject&&request.tools.isEmpty()&&supportsJsonObject(config)
 }

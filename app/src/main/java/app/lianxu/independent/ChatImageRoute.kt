@@ -22,6 +22,15 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
     /** Cold-restore snapshot captured on an IO thread so received validation never decrypts on main. */
     @Volatile internal var configSnapshot:List<ModelConfig>?=null
     private val auxStampChecks=mutableMapOf<String,Boolean>()
+    private var historyReasoningAllowedIds:Set<Long>?=null
+    private val historyReasoningOrigin by lazy { vault.historyReasoningOriginStamp(turn.friendId,chat) }
+    private fun attachHistoryReasoning(request:TextChatRequest):TextChatRequest {
+        if(!StructuredResponsePolicy.shouldSendHistoryReasoning(chat))return request
+        val (attached,chosen)=HistoryReasoningIndex.attachIfFits(store,turn.friendId,chat,request,historyReasoningOrigin,historyReasoningAllowedIds)
+        // Strictly monotonic shrinking across hops inside the same turn.
+        historyReasoningAllowedIds=chosen
+        return attached
+    }
     private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id BETWEEN ? AND ? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,batchFirst.toString(),turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}.toMutableMap()
     private var sensitive=false
     private var auxAttempted=false
@@ -393,10 +402,12 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
     }
 
     override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult = withSticker(request,key){
-        val result=delegate.complete(config,key,it);requireCurrent();result
+        val sent=attachHistoryReasoning(it)
+        val result=delegate.complete(config,key,sent);requireCurrent();result
     }
     override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult = withSticker(request,key){
-        val result=delegate.streamEvents(config,key,it){event->requireCurrent();onEvent(event)};requireCurrent();result
+        val sent=attachHistoryReasoning(it)
+        val result=delegate.streamEvents(config,key,sent){event->requireCurrent();onEvent(event)};requireCurrent();result
     }
     fun receivedEffects():ReceivedImageEffects {
         val aux=if(auxAttempted&&auxiliary&&auxConfigId.isNotEmpty()) (auxSnapshot?:vault.cachedConfigs()?.find{it.id==auxConfigId}) else null
