@@ -4,13 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
-    @Test fun release229(){
-        val latest=InstalledBuild("app.lianxu.independent","2.3.7",229)
+    @Test fun release230(){
+        val latest=InstalledBuild("app.lianxu.independent","2.4.0",230)
         val note=requireNotNull(UpdatesPresentation.current(latest))
-        assertEquals(note,LocalReleaseNotes.forRelease("2.3.7"))
-        assertEquals(229L,note.code)
-        assertEquals("2.3.7",note.version)
-        assertEquals("恋叙 2.3.7",note.title)
+        assertEquals(note,LocalReleaseNotes.forRelease("2.4.0"))
+        assertEquals(230L,note.code)
+        assertEquals("2.4.0",note.version)
+        assertEquals("恋叙 2.4.0",note.title)
         val highlights=UpdatesPresentation.noticeSummary(note)
         assertEquals(9,highlights.size)
         assertTrue(highlights.all{it.isNotBlank()})
@@ -28,7 +28,7 @@ class UpdatesPresentationTest {
         assertTrue(note.changes.any{"分层回查引导" in it&&"停用词表" in it})
         assertTrue(note.changes.any{"真 3D 四元数星球" in it&&"直达传送胶囊" in it&&"共鸣伴星支持跟手横滑" in it&&"后台刷新与详情返回不再整屏重载或重置星图视角" in it})
         assertTrue(note.changes.any{"暖纸气泡" in it&&"自动隐藏半截思考内容" in it&&"居中轻弹窗" in it&&"粗灰框" in it})
-        assertTrue(note.changes.any{"无编号纯标签" in it&&"彻底移除 S1/S2 编号" in it&&"最近 6 轮" in it&&"旧注记" in it})
+        assertTrue(note.changes.any{"无编号纯标签" in it&&"彻底移除 S1/S2 编号" in it&&"最近 6 轮" in it&&"旧注记" in it&&"同轮文字与表情合并投影避免历史拆条" in it})
         assertTrue(note.changes.any{"记忆记录抽屉" in it&&"左侧手账序号" in it&&"新记下" in it&&"已更新旧记忆" in it&&"原地展开全文与改动高亮" in it&&"同步更新记忆记录抽屉状态" in it&&"纯净无框细线" in it&&"暖纸气泡菜单" in it})
         assertTrue(note.changes.any{"详情不可用" in it&&"空心圆描边" in it&&"提速诊断日志" in it&&"B 站同手机截屏扫码" in it&&"主动引用用户消息回复" in it&&"按空行拆气泡" in it&&"连发跨行写记忆" in it})
         assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
