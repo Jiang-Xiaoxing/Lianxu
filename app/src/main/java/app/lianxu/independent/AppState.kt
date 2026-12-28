@@ -1375,9 +1375,30 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun saveRoleCard(id:String,card:RoleCard){
         save{store.saveRoleCard(id,card);reload();back()}
     }
-    fun saveCharacter(id:String,name:String,definition:String,expression:String,opening:String,extra:String,initialRelationship:String,thinkingPrompt:String,cardStyleMode:String?=null){
+    fun saveCharacter(
+        id:String,name:String,definition:String,expression:String,opening:String,extra:String,
+        initialRelationship:String,thinkingPrompt:String,cardStyleMode:String?=null,
+        livingEnabled:Boolean?=null,livingOverride:String?=null,livingOverrideSet:Boolean=false,
+        wechatEnabled:Boolean?=null,wechatOverride:String?=null,wechatOverrideSet:Boolean=false,
+        thinkingEnabled:Boolean?=null,thinkingCleared:Boolean?=null,
+        tailAnchorEnabled:Boolean?=null,tailAnchorOverride:String?=null,tailAnchorOverrideSet:Boolean=false,
+        customTail:String?=null,
+    ){
         if(name.isBlank()||definition.isBlank()){error="请填写名字和角色设定。";return}
-        save{store.saveConfigured(id,name){old->old.copy(characterDefinition=definition,expression=expression,opening=opening,extra=extra,initialRelationship=initialRelationship,thinkingPrompt=thinkingPrompt.ifBlank{""},cardStyleMode=cardStyleMode?:old.cardStyleMode)};reload();back()}
+        save{store.saveConfigured(id,name){old->old.copy(
+            characterDefinition=definition,expression=expression,opening=opening,extra=extra,
+            initialRelationship=initialRelationship,thinkingPrompt=thinkingPrompt.ifBlank{""},
+            cardStyleMode=cardStyleMode?:old.cardStyleMode,
+            livingEnabled=livingEnabled?:old.livingEnabled,
+            livingOverride=if(livingOverrideSet)livingOverride else old.livingOverride,
+            wechatEnabled=wechatEnabled?:old.wechatEnabled,
+            wechatOverride=if(wechatOverrideSet)wechatOverride else old.wechatOverride,
+            thinkingEnabled=thinkingEnabled?:old.thinkingEnabled,
+            thinkingCleared=thinkingCleared?:old.thinkingCleared,
+            tailAnchorEnabled=tailAnchorEnabled?:old.tailAnchorEnabled,
+            tailAnchorOverride=if(tailAnchorOverrideSet)tailAnchorOverride else old.tailAnchorOverride,
+            customTail=customTail?:old.customTail,
+        )};reload();back()}
     }
     fun setRoleAvatar(id:String,mime:String,bytes:ByteArray){
         if(friends.none{it.id==id})return
