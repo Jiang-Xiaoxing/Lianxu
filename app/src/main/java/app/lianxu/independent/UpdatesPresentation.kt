@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        234L->listOf(
+            "修正 2.4.3 内置默认提示词中诱导编造现实作息与肉身日常的表述，身份完全忠于角色设定，只保留真实灵魂、情绪拉扯与自然口语。",
+            "未改写过默认提示词的角色升级即生效；曾手动改过的角色可在「提示词」页点「恢复全部默认」切至新版。"
+        )
         233L->listOf(
             "重构角色「提示词」页为「对话前 3 条 ＋ 新消息前 2 条」可开关模块，新增「尾部补充」空白后置槽位与离线「图解说明」矢量动图手册。",
             "升级真人伴侣默认提示词底座：去审计腔、删空回忆打断、关思考自动收起思考引导、克制历史时间锚点，并打通 OpenAI / Anthropic / Responses 三协议尾槽。",
@@ -242,6 +246,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        234L->listOf(
+            "修正 2.4.3 内置默认提示词中诱导 AI 编造现实作息与肉身日常的表述：移除「活人感」「微信口吻」「内心独白」里的假作息、饥饱与拿手机等描写，明确存在方式与身份完全以角色设定和真实相处为准，只保留真实的独立心性、情绪拉扯与自然口语节奏。",
+            "同步微调角色「提示词」页「活人感」与「内心独白」副标题文案，与新版默认提示词保持一致。"
+        )
         233L->listOf(
             "重构角色「提示词」页为「对话前 3 条 ＋ 新消息前 2 条」清晰模块结构：内置「活人感」「微信口吻」「内心独白」「临门回神」四项可独立开关、全文改写与一键恢复默认的新一代伴侣提示词，并新增默认空白的「尾部补充」高权重后置槽位；页面内附「图解说明」原生矢量动图手册，一目了然。",
             "全面优化前台真人伴侣对话体验与三类接口协议：精简主提示词中的生硬审计表述并移除空回忆打断，关闭模型思考时自动收起长思考引导，历史时间锚点改为仅在跨日或间隔满 30 分钟时出现，首轮连发完整保留开场白语境，并同步打通 OpenAI、Anthropic 与 Responses 三类协议的历史后尾槽送达。",

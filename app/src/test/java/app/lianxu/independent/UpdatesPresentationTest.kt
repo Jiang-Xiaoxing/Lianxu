@@ -4,6 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release234(){
+        val latest=InstalledBuild("app.lianxu.independent","2.4.4",234)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.4.4"))
+        assertEquals(234L,note.code)
+        assertEquals("2.4.4",note.version)
+        assertEquals("恋叙 2.4.4",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"假作息" in it&&"角色设定" in it&&"情绪拉扯" in it})
+        assertTrue(note.changes.any{"副标题" in it&&"活人感" in it&&"内心独白" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
+        assertTrue(note.limits.any{"恢复全部默认" in it&&"2.4.3" in it})
+        assertEquals(233L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.4.3",LocalReleaseNotes.forVersion(233)?.version)
+        assertEquals(233L,LocalReleaseNotes.forRelease("2.4.3")?.code)
+    }
+
     @Test fun release233(){
         val latest=InstalledBuild("app.lianxu.independent","2.4.3",233)
         val note=requireNotNull(UpdatesPresentation.current(latest))

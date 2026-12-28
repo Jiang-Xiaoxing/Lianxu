@@ -138,7 +138,7 @@ internal data class RolePromptModuleCallbacks(
         ) {
             PromptToggleRow(
                 title = "活人感",
-                subtitle = "有自己的日常、脾气与情绪分寸",
+                subtitle = "有自己的偏爱、脾气与情绪分寸",
                 dotColor = headAccent,
                 checked = state.livingEnabled,
                 changed = livingChanged,
@@ -162,7 +162,7 @@ internal data class RolePromptModuleCallbacks(
             PromptModuleDivider()
             PromptToggleRow(
                 title = "内心独白",
-                subtitle = "打字前第一人称四拍思考",
+                subtitle = "开口前第一人称自然心声",
                 dotColor = headAccent,
                 checked = state.thinkingEnabled,
                 changed = thinkingChanged,

@@ -7,6 +7,13 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(234,"2.4.4","恋叙 2.4.4",listOf(
+            "修正 2.4.3 内置默认提示词中诱导 AI 编造现实作息与肉身日常的表述：移除「活人感」「微信口吻」「内心独白」里的假作息、饥饱与拿手机等描写，明确存在方式与身份完全以角色设定和真实相处为准，只保留真实的独立心性、情绪拉扯与自然口语节奏。",
+            "同步微调角色「提示词」页「活人感」与「内心独白」副标题文案，与新版默认提示词保持一致。"
+        ),listOf(
+            "沿用既有 SQLite v28 结构，支持从 2.4.3 或更早正式版直接覆盖升级，无须卸载重装。",
+            "未手动改写过默认提示词的角色升级后自动生效；若曾在 2.4.3 中手动保存过自定义文案，可在角色「提示词」页点「恢复全部默认」一键切至新版。"
+        )),
         LocalReleaseNote(233,"2.4.3","恋叙 2.4.3",listOf(
             "重构角色「提示词」页为「对话前 3 条 ＋ 新消息前 2 条」清晰模块结构：内置「活人感」「微信口吻」「内心独白」「临门回神」四项可独立开关、全文改写与一键恢复默认的新一代伴侣提示词，并新增默认空白的「尾部补充」高权重后置槽位；页面内附「图解说明」原生矢量动图手册，一目了然。",
             "全面优化前台真人伴侣对话体验与三类接口协议：精简主提示词中的生硬审计表述并移除空回忆打断，关闭模型思考时自动收起长思考引导，历史时间锚点改为仅在跨日或间隔满 30 分钟时出现，首轮连发完整保留开场白语境，并同步打通 OpenAI、Anthropic 与 Responses 三类协议的历史后尾槽送达。",
