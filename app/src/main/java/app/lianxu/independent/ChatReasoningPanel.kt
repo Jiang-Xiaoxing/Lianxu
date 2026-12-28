@@ -284,7 +284,7 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
                             if(index==stickerIndex && sticker!=null && store!=null) {
                                 StickerArt(store,sticker.hash,"表情包：${sticker.label}",bubble.size(116.dp).clip(RoundedCornerShape(12.dp)),360)
                             } else Surface(modifier=bubble,shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
-                                Text(segment,Modifier.padding(UiSpace.bubble).clearAndSetSemantics{},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                                ChatInlineBubbleText(segment,Modifier.padding(UiSpace.bubble).clearAndSetSemantics{},ChatRoleText)
                             }
                         }
                     }
@@ -376,7 +376,7 @@ internal fun memoryPeekOf(saved:StoredMemory?):ChatMemoryPeek = when{
                 val suffix=if(segIndex==0)"" else "-$segIndex"
                 RoleBubbleRow(friend,width,"tool-avatar-$avatarPrefix-${item.id}$suffix"){
                     Surface(Modifier.testTag("tool-before-bubble-${item.id}$suffix"),shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
-                        Text(segment,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}$suffix"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                        ChatInlineBubbleText(segment,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}$suffix"),ChatRoleText)
                     }
                 }
             }
@@ -394,7 +394,7 @@ internal fun memoryPeekOf(saved:StoredMemory?):ChatMemoryPeek = when{
                     segments.forEachIndexed{segIndex,segment->
                         val suffix=if(segIndex==0)"" else "-$segIndex"
                         Surface(shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
-                            Text(segment,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}$suffix"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                            ChatInlineBubbleText(segment,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}$suffix"),ChatRoleText)
                         }
                     }
                 }
