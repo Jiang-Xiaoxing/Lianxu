@@ -1,10 +1,11 @@
 {
-  "versionCode": 232,
-  "versionName": "2.4.2",
+  "versionCode": 233,
+  "versionName": "2.4.3",
   "highlights": [
-    "修复 AI 画图异步等待期间因单次网络波动或读超时被直接判失败的问题：只读查进度轮询支持瞬时断网、超时与网关波动（502/503/504/52x）自动退避重试，最长等待放宽至 8 分钟；发起画图请求仍严禁自动重发。",
-    "补充 AI 画图失败阶段的脱敏诊断记录（区分发起与轮询阶段及状态码），便于后续快速定位连接与超时原因。"
+    "重构角色「提示词」页为「对话前 3 条 ＋ 新消息前 2 条」可开关模块，新增「尾部补充」空白后置槽位与离线「图解说明」矢量动图手册。",
+    "升级真人伴侣默认提示词底座：去审计腔、删空回忆打断、关思考自动收起思考引导、克制历史时间锚点，并打通 OpenAI / Anthropic / Responses 三协议尾槽。",
+    "原卡风格导入默认关闭「微信口吻」，完整保留 8000 字内心独白、旧版附加提示与 2.4.2 首轮连发跨版本冷恢复兼容。"
   ],
   "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
-  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.4.2.apk"
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.4.3.apk"
 }
