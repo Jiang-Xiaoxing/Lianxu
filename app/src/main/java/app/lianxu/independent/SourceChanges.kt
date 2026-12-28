@@ -381,6 +381,10 @@ class SourceChanges(private val repo:ProcessingRepository){
         ChatToolJournal.scrubRetractedBySources(db,role,fresh.batchUserMessageIds)
         ChatToolJournal.scrubRetractedDetails(db,listOf(turn.id),role)
         HistoryReasoningIndex.invalidateMessages(db,role,affectedIds)
+        ImageGenJobs.invalidateByTurn(db,turn.id)
+        ImageGenJobs.invalidateBySource(db,role,fresh.batchUserMessageIds.toSet())
+        ImageGenJobs.clearDescAndSourceByUserMessages(db,role,fresh.batchUserMessageIds.toSet())
+        affectedIds.forEach{ImageGenJobs.cleanupAssistantImage(db,role,it)}
         (fresh.batchTurnIds+turn.id).distinct().forEach{id->db.delete("preferences","key=?",arrayOf(ReplyAccountingQueue.readsKey(id)))}
         fresh.candidates.forEach{repo.invalidateCandidate(db,role,it.id)}
         val choice=if(retractMemories)SourceMemoryChoice.INVALIDATE else SourceMemoryChoice.KEEP
@@ -439,6 +443,12 @@ class SourceChanges(private val repo:ProcessingRepository){
         }
         if(wholeSourceIds.isNotEmpty())ChatToolJournal.scrubRetractedBySources(db,role,wholeSourceIds)
         if(wholeTargets.isNotEmpty()||current.edits.isNotEmpty())HistoryReasoningIndex.clearRole(db,role)
+        wholeTargets.filter{!it.mine}.forEach{ImageGenJobs.cleanupAssistantImage(db,role,it.id)}
+        wholeTurnIds.forEach{ImageGenJobs.invalidateByTurn(db,it)}
+        if(wholeSourceIds.isNotEmpty()){
+            ImageGenJobs.invalidateBySource(db,role,wholeSourceIds)
+            ImageGenJobs.clearDescAndSourceByUserMessages(db,role,wholeSourceIds)
+        }
         CompanionRepository.bump(db,role)
         CompanionRepository(repo.store).relationship(db,role)
         removedSticker
@@ -473,6 +483,8 @@ class SourceChanges(private val repo:ProcessingRepository){
         if(impact.retract)ChatToolJournal.scrubRetractedDetails(db,listOf(old.requestId),old.source.characterId)
         ChatToolJournal.scrubRetractedBySources(db,old.source.characterId,listOf(old.source.turnId))
         HistoryReasoningIndex.clearRole(db,old.source.characterId)
+        ImageGenJobs.invalidateBySource(db,old.source.characterId,setOf(old.source.turnId))
+        ImageGenJobs.clearDescAndSourceByUserMessages(db,old.source.characterId,setOf(old.source.turnId))
         CompanionRepository.bump(db,old.source.characterId)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))
         impact.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}

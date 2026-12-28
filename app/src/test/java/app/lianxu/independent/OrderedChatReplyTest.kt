@@ -72,8 +72,8 @@ class OrderedChatReplyTest {
             .getJSONObject("function").getString("description")
         val sticker = JSONObject(gson.toJson(SendSticker.definition(true)))
             .getJSONObject("function").getString("description")
-        val orderedGuide = "需要文字和语音穿插（如动作、神态或场景叙述配口语台词）时，在同一组 segments 里按顺序交替放入 type=text（写叙述、动作或普通文字）与 type=voice（写直接说出口的台词），整轮回复全部装进 segments 一次发完。语音段贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。只写要发出的原话，不另发正文，不写类型标签。"
-        val stickerGuide = "这组里含语音时，整轮所有文字（包括动作、场景叙述，填 type=text）、口语台词（填 type=voice）和表情（填 type=sticker）按实际顺序全部交替放入这同一次调用的 segments 里一次发出。"
+        val orderedGuide = "需要文字和语音穿插（如动作、神态或场景叙述配口语台词）时，在同一组 segments 里按顺序交替放入 type=text（写叙述、动作或普通文字）与 type=voice（写直接说出口的台词），整轮回复全部装进 segments 一次发完。语音段贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。文字段与语音段前后顺着往下接话，各自承担不同的句子，合起来构成这一轮完整的一遍回复。只写要发出的原话，不另发正文，不写类型标签。"
+        val stickerGuide = "这组里含语音时，整轮所有文字（包括动作、场景叙述，填 type=text）、口语台词（填 type=voice）和表情（填 type=sticker）按实际顺序全部交替放入这同一次调用的 segments 里一次发出。文字段与语音段前后顺着往下接话，各自承担不同的句子，合起来构成这一轮完整的一遍回复。"
         assertTrue("语音回复工具需要正向说明文字/语音交替混排", orderedGuide in ordered)
         assertTrue("带语音表情工具需要正向说明文字/语音/表情交替混排", stickerGuide in sticker)
         for (desc in listOf(ordered, sticker)) {

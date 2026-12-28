@@ -82,8 +82,11 @@ class CompanionSendPromptTest {
         val original=request.messages.first();val originalRange=original.capabilityRange!!
         for(tools in listOf(emptyList(),listOf(read),listOf(recall),listOf(write),listOf(read,write))){
             val sent=CompanionPrompt.forSend(request,tools);val head=sent.messages.first();val range=head.capabilityRange!!
+            val offeredNames=tools.map{toolNameOf(it)}.toSet()
             val expected=original.content.removeRange(originalRange).let { text ->
-                if(read in tools||recall in tools) text else text.removeSuffix("\n").removeSuffix(original.toolInstructions.single().text)+"\n"
+                var out=text
+                for(part in original.toolInstructions) if(part.tools.none{it in offeredNames}) out=out.replace(part.text,"")
+                out
             }
             assertEquals(expected,head.content.removeRange(range))
             assertTrue(head.content.contains(profile));assertEquals(result,sent.messages.single{it.role=="tool"})

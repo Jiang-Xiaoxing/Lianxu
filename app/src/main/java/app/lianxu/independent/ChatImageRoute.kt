@@ -34,6 +34,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
     private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id BETWEEN ? AND ? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,batchFirst.toString(),turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}.toMutableMap()
     private var sensitive=false
     private var auxAttempted=false
+    private var assistantInspectConsumed=false
     private var stickerRevisionsBound=false
     private var stickerTail:Set<Long>?=null
     private val stickerUsed=linkedSetOf<Long>()
@@ -101,7 +102,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             val ref=ChatImages.ref(db,quotedId)?:return null
             if(ref.friendId!=turn.friendId||VideoPolicy.isVideo(ref.mime))return null
             if(!CompanionRepository.aiAllowed(db,turn.friendId,quotedId))return null
-            val alive=db.rawQuery("SELECT 1 FROM messages m LEFT JOIN message_state ms ON ms.message_id=m.id WHERE m.id=? AND m.friend_id=? AND COALESCE(ms.deleted,0)=0",arrayOf(quotedId.toString(),turn.friendId)).use{it.moveToFirst()}
+            val alive=db.rawQuery("SELECT 1 FROM messages m LEFT JOIN message_state ms ON ms.message_id=m.id WHERE m.id=? AND m.friend_id=? AND m.mine=1 AND COALESCE(ms.deleted,0)=0",arrayOf(quotedId.toString(),turn.friendId)).use{it.moveToFirst()}
             return if(alive)ref else null
         }
         // 当前未答组（当前轮 + 同批/尾部未答 SUPERSEDED 轮）每条引用消息 → 校验后的非视频引用图。
@@ -401,13 +402,48 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         } finally {files.forEach { it.delete() }}
     }
 
+    private suspend fun sendWithOptionalInspect(
+        config:ModelConfig,
+        key:String,
+        request:TextChatRequest,
+        emittedAny:()->Boolean,
+        invoke:suspend(TextChatRequest)->TextChatResult,
+    ):TextChatResult {
+        if(assistantInspectConsumed)return invoke(attachHistoryReasoning(request))
+        assistantInspectConsumed=true
+        val candidate=runCatching{AssistantImageInspect.findLatestCandidate(store.readableDatabase,turn.friendId,batchFirst,request)}.getOrNull()
+            ?:return invoke(attachHistoryReasoning(request))
+        return if(!auxiliary){
+            AssistantImageInspect.sendDirectOrPlain(
+                store,turn.friendId,chat,candidate,request,
+                capacityOk={req->capacity(chat,req)},
+                valid={requireCurrent()},
+                emittedAny=emittedAny,
+                dispatch={req->invoke(attachHistoryReasoning(req))},
+            )
+        } else if(auxConfigId.isNotEmpty()){
+            AssistantImageInspect.sendAuxOrPlain(
+                store,vault,delegate,turn.friendId,chat,auxConfigId,candidate,request,
+                capacityOk={cfg,req->capacity(cfg,req)},
+                valid={requireCurrent()},
+                dispatch={req->invoke(attachHistoryReasoning(req))},
+            )
+        } else {
+            invoke(attachHistoryReasoning(request))
+        }
+    }
+
     override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult = withSticker(request,key){
-        val sent=attachHistoryReasoning(it)
-        val result=delegate.complete(config,key,sent);requireCurrent();result
+        val result=sendWithOptionalInspect(config,key,it,{false}){sent->requireCurrent();delegate.complete(config,key,sent)}
+        requireCurrent();result
     }
     override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult = withSticker(request,key){
-        val sent=attachHistoryReasoning(it)
-        val result=delegate.streamEvents(config,key,sent){event->requireCurrent();onEvent(event)};requireCurrent();result
+        var emitted=false
+        val result=sendWithOptionalInspect(config,key,it,{emitted}){sent->
+            requireCurrent()
+            delegate.streamEvents(config,key,sent){event->requireCurrent();emitted=true;onEvent(event)}
+        }
+        requireCurrent();result
     }
     fun receivedEffects():ReceivedImageEffects {
         val aux=if(auxAttempted&&auxiliary&&auxConfigId.isNotEmpty()) (auxSnapshot?:vault.cachedConfigs()?.find{it.id==auxConfigId}) else null

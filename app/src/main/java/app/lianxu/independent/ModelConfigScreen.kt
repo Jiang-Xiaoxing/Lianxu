@@ -30,7 +30,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
@@ -74,7 +78,7 @@ private val chatPurposeLabels = listOf(
     ModelPurpose.AUX_VISION to "看图"
 )
 
-@Composable fun ModelConfigScreen(
+@Composable internal fun ModelConfigScreen(
     onBack:()->Unit,
     state:ModelConfigState=viewModel(),
     saveForPurpose:ModelPurpose?=null,
@@ -88,6 +92,8 @@ private val chatPurposeLabels = listOf(
     onSpotlightTargetBounds:((Rect)->Unit)?=null,
     spotlightTriggerTick:Int=0,
     onOpenVectorBackfill:(()->Unit)?=null,
+    imageGenAccount:ImageGenAccount?=null,
+    onCancelImageGenService:(String)->Unit={},
 ) {
     LaunchedEffect(state.vaultVersion){state.refresh()}
     val catalogRevision=state.catalogVersion
@@ -95,6 +101,13 @@ private val chatPurposeLabels = listOf(
     var screen by rememberSaveable(stateSaver = androidx.compose.runtime.saveable.Saver<String, String>(
         save = { if (it == "purposes") it else "overview" }, restore = { it }
     )) { mutableStateOf(if(startAtPurposes)"purposes" else "overview") }
+    var editingImageGen by remember { mutableStateOf<ImageGenService?>(null) }
+    var imageGenServices by remember { mutableStateOf(emptyList<ImageGenService>()) }
+    LaunchedEffect(screen, imageGenAccount) {
+        if (screen == "overview" && imageGenAccount != null) {
+            imageGenServices = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { imageGenAccount.listServices() }
+        }
+    }
     var openedDirectlyToEdit by remember {mutableStateOf(false)}
     var directPurposes by rememberSaveable {mutableStateOf(false)}
     SideEffect { ProcessDiagnostics.view(when(screen) {
@@ -126,21 +139,28 @@ private val chatPurposeLabels = listOf(
     var historyReasoningRoundsText by remember { mutableStateOf("") }
     var thinkingCustom by remember {mutableStateOf("")}
     var thinkingPair by remember { mutableStateOf<ThinkingPair?>(ThinkingPair()) }
+    var useCustomThinking by remember { mutableStateOf(false) }
     fun loadThinking(raw: String) {
         thinkingCustom = raw
         thinkingPair = ThinkingPair.from(raw)
+        useCustomThinking = raw.isNotBlank()
     }
-    fun draft():ModelConfig{
+    fun rawDraft(custom: String): ModelConfig {
         val rounds = historyReasoningRoundsText.toIntOrNull()?.takeIf { it in 0..99 } ?: 0
-        val raw=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),ContextSize.parse(budgets.context)?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly=false,embedding=embeddingEditor,historyReasoning=historyReasoning,historyReasoningRounds=rounds)
+        val raw = ModelConfig(draftId, name.trim(), provider, base.trim().trimEnd('/'), model.trim(),
+            ContextSize.parse(budgets.context) ?: 0, budgets.chat.toIntOrNull() ?: 0, budgets.memory.toIntOrNull() ?: -1,
+            thinkingMode.key, custom, streamReplies, stickerTextOnly = false, embedding = embeddingEditor,
+            historyReasoning = historyReasoning, historyReasoningRounds = rounds)
         return state.bindCatalog(raw)
     }
+    fun draft(): ModelConfig = rawDraft(if (useCustomThinking) thinkingCustom.trim() else "")
     fun customIssue(): String? {
+        if (!useCustomThinking) return null
         val fields = thinkingPair
         if (thinkingCustom.length > 4000) return "推理参数最多 4000 字。"
         if (fields != null && fields.encode() == null) return "请填完整的字段名和值。多项或嵌套参数可在 JSON 中填写。"
-        val protocol=ChatWireProtocol.of(state.bindCatalog(draft()))
-        return ThinkingFields.customError(thinkingCustom, protocol==ChatWireProtocol.ANTHROPIC_MESSAGES, protocol==ChatWireProtocol.OPENAI_RESPONSES)
+        val protocol = ChatWireProtocol.of(rawDraft(thinkingCustom.trim()))
+        return ThinkingFields.customError(thinkingCustom, protocol == ChatWireProtocol.ANTHROPIC_MESSAGES, protocol == ChatWireProtocol.OPENAI_RESPONSES)
     }
     fun ModelBudgetDraft.withShortContext() = copy(context = ContextSize.label(context))
     var moreOpen by remember { mutableStateOf(false) }
@@ -226,6 +246,16 @@ private val chatPurposeLabels = listOf(
         BreezeStudioScreen { screen = "overview" }
         return@SoftPage
     }
+    if (panel == "image-gen-edit" && imageGenAccount != null) {
+        BackHandler { editingImageGen = null; screen = "overview" }
+        ImageGenServiceEditorScreen(
+            existing = editingImageGen,
+            account = imageGenAccount,
+            onCancelRunningForService = onCancelImageGenService,
+            onDone = { editingImageGen = null; screen = "overview" },
+        )
+        return@SoftPage
+    }
     BackHandler{back()}
     val preset=ProviderPresets.get(provider)
     Surface(Modifier.fillMaxSize(),color=ConfigBackground){Column {
@@ -258,6 +288,9 @@ private val chatPurposeLabels = listOf(
                 onImageNotice = { imageNotice = true },
                 onAddBounds = onSpotlightTargetBounds,
                 onOpenVectorBackfill = onOpenVectorBackfill,
+                imageGenServices = if (imageGenAccount != null) imageGenServices else null,
+                onAddImageGen = { editingImageGen = null; screen = "image-gen-edit" },
+                onEditImageGen = { editingImageGen = it; screen = "image-gen-edit" },
             )
         }else if(panel=="purposes"){
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
@@ -268,6 +301,8 @@ private val chatPurposeLabels = listOf(
                     onChatPurposeBounds = onSpotlightTargetBounds,
                     openChatPurposeTick = spotlightTriggerTick,
                     onOpenVectorBackfill = onOpenVectorBackfill,
+                    imageGenAccount = imageGenAccount,
+                    onCancelImageGenService = onCancelImageGenService,
                 )
             }
         }else if(panel=="providers"){
@@ -511,10 +546,12 @@ private val chatPurposeLabels = listOf(
                         thinkingCustom = thinkingCustom,
                         thinkingPair = thinkingPair,
                         streamReplies = streamReplies,
+                        useCustom = useCustomThinking,
                         showHistoryReasoning = !embeddingEditor && ChatWireProtocol.of(draftNow) == ChatWireProtocol.OPENAI_CHAT,
                         historyReasoning = historyReasoning,
                         historyReasoningRoundsText = historyReasoningRoundsText,
                         onModeChange = { thinkingMode = it; changed() },
+                        onUseCustomChange = { useCustomThinking = it; changed() },
                         onCustomChange = { raw, pair -> thinkingCustom = raw; thinkingPair = pair; changed() },
                         onStreamChange = { streamReplies = it; changed() },
                         onHistoryReasoningChange = { historyReasoning = it },
@@ -729,6 +766,9 @@ private fun ModelOverviewPanel(
     onImageNotice: () -> Unit,
     onAddBounds: ((Rect) -> Unit)? = null,
     onOpenVectorBackfill: (() -> Unit)? = null,
+    imageGenServices: List<ImageGenService>? = null,
+    onAddImageGen: () -> Unit = {},
+    onEditImageGen: (ImageGenService) -> Unit = {},
 ) {
     if (saveForPurpose == null) SlidingPageTabs(tabs, listOf("聊天", "向量", "语音", "画图"),
         listOf("config-tab-chat", "config-tab-embedding", "config-tab-voice", "config-tab-image"),
@@ -797,8 +837,16 @@ private fun ModelOverviewPanel(
                     }
                     else -> {
                         item("img-list") {
-                            ModelCard {
-                                ModelRowShell(icon = "design", title = "画图服务", value = "尚未接入", tag = "config-add-image") { onImageNotice() }
+                            if (imageGenServices != null) {
+                                ImageGenServicesSection(
+                                    services = imageGenServices,
+                                    onAdd = onAddImageGen,
+                                    onEdit = onEditImageGen,
+                                )
+                            } else {
+                                ModelCard {
+                                    ModelRowShell(icon = "design", title = "画图服务", value = "尚未接入", tag = "config-add-image") { onImageNotice() }
+                                }
                             }
                         }
                     }
@@ -895,74 +943,89 @@ private fun ThinkingConfigCard(
     thinkingCustom: String,
     thinkingPair: ThinkingPair?,
     streamReplies: Boolean,
+    useCustom: Boolean = false,
     showHistoryReasoning: Boolean = false,
     historyReasoning: Boolean = false,
     historyReasoningRoundsText: String = "",
     onModeChange: (ThinkingMode) -> Unit,
+    onUseCustomChange: (Boolean) -> Unit = {},
     onCustomChange: (String, ThinkingPair?) -> Unit,
     onStreamChange: (Boolean) -> Unit,
     onHistoryReasoningChange: (Boolean) -> Unit = {},
     onHistoryReasoningRoundsChange: (String) -> Unit = {},
 ) {
-    var customOpen by remember(configKey) { mutableStateOf(thinkingCustom.isNotBlank()) }
+    var customOpen by remember(configKey) { mutableStateOf(useCustom || thinkingCustom.isNotBlank()) }
     var thinkingHelp by remember(configKey) { mutableStateOf(false) }
-    val directCustom = modes.size <= 1
-    val showCustom = directCustom || customOpen || (thinkingCustom.isNotBlank() && issue != null)
+    val singleMode = modes.size <= 1
+    val showCustom = customOpen || (useCustom && thinkingCustom.isNotBlank() && issue != null)
+    val hasCustomDraft = thinkingCustom.isNotBlank() || (thinkingPair != null && (thinkingPair.name.isNotBlank() || thinkingPair.value.isNotBlank()))
     ModelCard {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).testTag("thinking-picker"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (!directCustom) {
+            val presetDimmed = useCustom
+            val customDimmed = !useCustom
+            val activateCustom = { if (customDimmed) onUseCustomChange(true) }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button, onClickLabel = if (thinkingHelp) "收起说明" else "查看说明") { thinkingHelp = !thinkingHelp }
+                        .testTag("thinking-info"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Button, onClickLabel = if (thinkingHelp) "收起说明" else "查看说明") { thinkingHelp = !thinkingHelp }
-                            .testTag("thinking-info"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            "思考方式",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = ConfigInk,
-                        )
-                        ControlIcon("info", ConfigMuted, 16.dp)
-                    }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .clickable(role = Role.Button) { customOpen = !customOpen }
-                            .testTag("thinking-custom-toggle")
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            if (showCustom) "收起自定义" else "自定义参数",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ConfigGreen,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                AnimatedVisibility(thinkingHelp) {
                     Text(
-                        ThinkingFields.describe(draft),
-                        Modifier.testTag("thinking-note"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ConfigMuted,
+                        "思考方式",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = ConfigInk,
+                    )
+                    ControlIcon("info", ConfigMuted, 16.dp)
+                }
+                Box(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .clickable(role = Role.Button) {
+                            if (showCustom) {
+                                customOpen = false
+                                if (useCustom && !hasCustomDraft) onUseCustomChange(false)
+                            } else {
+                                customOpen = true
+                            }
+                        }
+                        .testTag("thinking-custom-toggle")
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        if (showCustom) "收起自定义 ⌄" else "自定义参数 ›",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ConfigGreen,
+                        maxLines = 1,
                     )
                 }
+            }
+            AnimatedVisibility(thinkingHelp) {
+                Text(
+                    ThinkingFields.describe(draft),
+                    Modifier.testTag("thinking-note"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ConfigMuted,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth()
+                        .graphicsLayer { alpha = if (presetDimmed) 0.36f else 1f }
+                        .clip(RoundedCornerShape(12.dp))
                         .background(ConfigBackground).padding(3.dp).selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     modes.forEach { mode ->
-                        val selected = shownMode == mode
+                        val selected = !presetDimmed && shownMode == mode
                         val pillBg by animateColorAsState(
                             if (selected) Paper else Paper.copy(alpha = 0f),
                             tween(160),
@@ -983,6 +1046,7 @@ private fun ThinkingConfigCard(
                                     indication = null,
                                     role = Role.RadioButton,
                                 ) {
+                                    onUseCustomChange(false)
                                     onModeChange(mode)
                                 }.testTag("thinking-${mode.key}")
                                 .padding(horizontal = 2.dp, vertical = 6.dp),
@@ -999,32 +1063,57 @@ private fun ThinkingConfigCard(
                         }
                     }
                 }
-                AnimatedVisibility(showCustom) {
-                    Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .background(ConfigBackground).padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                if (presetDimmed) {
+                    Text(
+                        if (singleMode) "已用自定义参数，无需选上方；点默认可切回" else "已用自定义参数，无需选上方；点任意档位可切回",
+                        Modifier.testTag("thinking-preset-dimmed-hint").padding(horizontal = 2.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ConfigMuted,
+                    )
+                }
+            }
+            AnimatedVisibility(showCustom) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ConfigBackground.copy(alpha = if (customDimmed) 0.72f else 1f))
+                            .then(
+                                if (customDimmed) Modifier.activateOnTap(activateCustom) else Modifier,
+                            )
+                            .padding(12.dp),
                     ) {
-                        CustomThinkingEditor(
-                            raw = thinkingCustom,
-                            pair = thinkingPair,
-                            error = issue,
-                            protocol = protocol,
-                            inlineMode = false,
-                        ) { raw, pair -> onCustomChange(raw, pair) }
+                        Column(
+                            Modifier.fillMaxWidth().graphicsLayer { alpha = if (customDimmed) 0.36f else 1f },
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CustomThinkingEditor(
+                                raw = thinkingCustom,
+                                pair = thinkingPair,
+                                error = if (customDimmed) null else issue,
+                                protocol = protocol,
+                                onInteract = activateCustom,
+                                onClear = {
+                                    onCustomChange("", ThinkingPair())
+                                    onUseCustomChange(false)
+                                },
+                            ) { raw, pair ->
+                                activateCustom()
+                                onCustomChange(raw, pair)
+                            }
+                        }
+                    }
+                    if (customDimmed) {
+                        Text(
+                            if (singleMode) "已用默认，无需填自定义；点此处可切换" else "已用上方档位，无需填自定义；点此处可切换",
+                            Modifier.testTag("thinking-custom-dimmed-hint")
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { activateCustom() }
+                                .padding(horizontal = 2.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ConfigMuted,
+                        )
                     }
                 }
-            } else {
-                CustomThinkingEditor(
-                    raw = thinkingCustom,
-                    pair = thinkingPair,
-                    error = issue,
-                    protocol = protocol,
-                    inlineMode = true,
-                    description = ThinkingFields.describe(draft),
-                    helpExpanded = thinkingHelp,
-                    onToggleHelp = { thinkingHelp = !thinkingHelp },
-                ) { raw, pair -> onCustomChange(raw, pair) }
             }
         }
         if (showHistoryReasoning) {
@@ -1039,6 +1128,42 @@ private fun ThinkingConfigCard(
         }
         ModelCardDivider()
         ReplyModeRow(streamReplies) { next -> if (next != streamReplies) onStreamChange(next) }
+    }
+}
+
+@Composable
+private fun Modifier.activateOnTap(onTap: () -> Unit): Modifier {
+    val currentOnTap by rememberUpdatedState(onTap)
+    return pointerInput(Unit) {
+        awaitPointerEventScope {
+            val slop = viewConfiguration.touchSlop
+            var activeId: PointerId? = null
+            var start = Offset.Zero
+            var moved = false
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val id = activeId
+                if (id == null) {
+                    val down = ev.changes.firstOrNull { !it.previousPressed && it.pressed }
+                    if (down != null) {
+                        activeId = down.id
+                        start = down.position
+                        moved = false
+                    }
+                } else {
+                    val tracked = ev.changes.firstOrNull { it.id == id }
+                    if (tracked == null) {
+                        activeId = null
+                    } else {
+                        if ((tracked.position - start).getDistance() > slop) moved = true
+                        if (tracked.previousPressed && !tracked.pressed) {
+                            if (!moved) currentOnTap()
+                            activeId = null
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1230,10 +1355,8 @@ private fun CustomThinkingEditor(
     pair: ThinkingPair?,
     error: String?,
     protocol: ChatWireProtocol,
-    inlineMode: Boolean,
-    description: String = "",
-    helpExpanded: Boolean = false,
-    onToggleHelp: () -> Unit = {},
+    onInteract: () -> Unit = {},
+    onClear: (() -> Unit)? = null,
     update: (String, ThinkingPair?) -> Unit,
 ) {
     val recovered = remember(raw) { ThinkingPair.from(raw) }
@@ -1244,35 +1367,19 @@ private fun CustomThinkingEditor(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (inlineMode) {
-            Row(
-                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                    .clickable(role = Role.Button, onClickLabel = if (helpExpanded) "收起说明" else "查看说明") { onToggleHelp() }
-                    .testTag("thinking-info"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    "思考方式",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = ConfigInk,
-                )
-                ControlIcon("info", ConfigMuted, 16.dp)
-            }
-        } else {
-            Text(
-                "推理参数",
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = ConfigInk,
-            )
-        }
+        Text(
+            "推理参数",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = ConfigInk,
+        )
         if (hasContent) {
             Box(
                 Modifier.clip(RoundedCornerShape(50))
-                    .clickable(role = Role.Button) { update("", ThinkingPair()) }
+                    .clickable(role = Role.Button) {
+                        if (onClear != null) onClear() else update("", ThinkingPair())
+                    }
                     .testTag("thinking-custom-clear")
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             ) {
@@ -1283,6 +1390,7 @@ private fun CustomThinkingEditor(
         Box(
             Modifier.clip(RoundedCornerShape(50))
                 .clickable(enabled = canSwitch, role = Role.Button) {
+                    onInteract()
                     if (pair == null) update(raw, recovered) else update(pair.editorJson(), null)
                 }
                 .testTag("thinking-switch-format")
@@ -1296,16 +1404,6 @@ private fun CustomThinkingEditor(
             )
         }
     }
-    if (inlineMode) {
-        AnimatedVisibility(helpExpanded) {
-            Text(
-                description,
-                Modifier.testTag("thinking-note"),
-                style = MaterialTheme.typography.bodySmall,
-                color = ConfigMuted,
-            )
-        }
-    }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1314,13 +1412,14 @@ private fun CustomThinkingEditor(
             val selected = pair != null && pair.name.trim() == tpl.field && pair.value.trim() == tpl.value
             Box(
                 Modifier.clip(CircleShape)
-                    .background(if (selected) SelectedBackground else if (inlineMode) ConfigBackground else Paper)
+                    .background(if (selected) SelectedBackground else Paper)
                     .border(
                         .5.dp,
                         if (selected) ConfigGreen.copy(alpha = .55f) else ConfigLine,
                         CircleShape,
                     )
                     .clickable(role = Role.Button) {
+                        onInteract()
                         val next = ThinkingPair(tpl.field, tpl.value)
                         update(next.encode().orEmpty(), next)
                     }
@@ -1340,14 +1439,14 @@ private fun CustomThinkingEditor(
     if (pair == null) {
         OutlinedTextField(
             raw,
-            { if (it.length <= 4000 || it.length < raw.length) update(it, null) },
-            Modifier.fillMaxWidth().testTag("config-thinking-custom"),
+            { onInteract(); if (it.length <= 4000 || it.length < raw.length) update(it, null) },
+            Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) onInteract() }.testTag("config-thinking-custom"),
             minLines = 2,
             shape = RoundedCornerShape(12.dp),
             label = { Text("JSON") },
         )
     } else {
-        fun change(next: ThinkingPair) { update(next.encode().orEmpty(), next) }
+        fun change(next: ThinkingPair) { onInteract(); update(next.encode().orEmpty(), next) }
         Row(
             Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(13.dp)).background(ConfigBackground).testTag("thinking-pair"),
             verticalAlignment = Alignment.CenterVertically,
@@ -1358,6 +1457,7 @@ private fun CustomThinkingEditor(
                 placeholder = "留空按默认",
                 tag = "thinking-field",
                 modifier = Modifier.weight(1.45f),
+                onFocus = onInteract,
                 onChange = { if (it.length <= 4000) change(pair.copy(name = it)) },
             )
             Box(Modifier.width(1.dp).fillMaxHeight().background(ConfigLine).testTag("thinking-pair-divider"))
@@ -1367,6 +1467,7 @@ private fun CustomThinkingEditor(
                 placeholder = "如 high",
                 tag = "thinking-value",
                 modifier = Modifier.weight(0.85f),
+                onFocus = onInteract,
                 onChange = { if (it.length <= 4000) change(pair.copy(value = it)) },
             )
         }
@@ -1386,6 +1487,7 @@ private fun ThinkingSoftField(
     placeholder: String,
     tag: String,
     modifier: Modifier = Modifier,
+    onFocus: () -> Unit = {},
     onChange: (String) -> Unit,
 ) {
     Column(modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1402,6 +1504,7 @@ private fun ThinkingSoftField(
             cursorBrush = SolidColor(ConfigGreen),
             modifier = Modifier.fillMaxWidth()
                 .heightIn(min = 24.dp)
+                .onFocusChanged { if (it.isFocused) onFocus() }
                 .testTag(tag)
                 .semantics { contentDescription = label },
             decorationBox = { inner ->

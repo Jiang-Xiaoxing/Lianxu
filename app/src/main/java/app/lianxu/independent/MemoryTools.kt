@@ -128,6 +128,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private val onSilentWriteLocked:suspend (cleanedText:String,rawText:String)->Unit={_,_->},
     private val onSilentWriteFinal:suspend ()->Unit={},
     private val onSilentWriteReleased:suspend (flushBuffered:Boolean,plainFinal:Boolean)->Unit={_,_->},
+    private val imageGenOffered:Boolean=false,
     private val active:()->Boolean) {
     private var contactAttempts=0
     private var recordAttempts=0
@@ -292,9 +293,24 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
 
     var selectedSticker:StickerSnapshot?=null
         private set
+    internal var pendingImageGen:ImageGenIntent?=null
+        private set
     var stickerFallbackAllowed:Boolean=false
         private set
     private val stickerGuide=stickerOffer?.guide
+
+    private fun handleImageGenCall(call:ChatToolCall,offeredNames:Set<String>):Map<String,Any> {
+        if(call.name !in offeredNames)return mapOf("ok" to false,"error" to "tool_unavailable")
+        if(pendingImageGen!=null)return mapOf("ok" to false,"error" to "already_queued","note" to "本轮已登记一张画图任务，直接照常回复文字即可。")
+        val intent=ImageGenJobs.parseIntent(call.id,call.arguments)
+            ?:return mapOf("ok" to false,"error" to "invalid_arguments","note" to "prompt 须为 1～1500 字，aspect 可选 portrait、square 或 landscape。")
+        pendingImageGen=intent
+        return mapOf("ok" to true,"status" to "queued")
+    }
+    private fun drainPresentationImageGen(calls:List<ChatToolCall>,offeredNames:Set<String>):List<ChatToolCall> {
+        for(c in calls)if(c.name==ImageGenJobs.TOOL_NAME&&pendingImageGen==null)handleImageGenCall(c,offeredNames)
+        return calls.filterNot{it.name==ImageGenJobs.TOOL_NAME}
+    }
 
     private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets()):List<Map<String,Any>> {
         val live=liveRules()
@@ -306,6 +322,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             SendSticker.definition(offerVoice, director, withQuotes = offerQuote).takeIf { offerSticker },
             ResearchRuntime.definition(sources).takeIf { research!=null && researchCalls<RESEARCH_CALL_LIMIT },
             AssistantReplyQuotes.definition(withStickers = offerSticker, withVoice = offerVoice).takeIf { offerQuote },
+            ImageGenJobs.definition.takeIf { imageGenOffered && pendingImageGen == null },
         )+(if(offerVoice)listOf(OrderedChatReply.definition(director, withStickers = offerSticker, withQuotes = offerQuote))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
     }
     internal fun reservedTokens():Int {
@@ -720,7 +737,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 }
             }
             if (!hasResearch && withWrite == null && result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME || it.name == AssistantReplyQuotes.TOOL_NAME }) {
-                return tryFinishPresentationHop(result,offeredNames,offeredVoice)
+                val filtered=drainPresentationImageGen(result.toolCalls,offeredNames)
+                return tryFinishPresentationHop(result.copy(toolCalls=filtered),offeredNames,offeredVoice)
             }
             var canFinish = !hasResearch && hopDeferredCallId==null &&
                 ((stickers.size == 1 && SendSticker.NAME in offeredNames) || withWrite != null)
@@ -762,6 +780,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     val err=if(call.name==AssistantReplyQuotes.TOOL_NAME)"quote_deferred" else "voice_deferred"
                     val output = mapOf("success" to false, "error" to err, "note" to "请结合记忆处理结果重新组织这次回复。")
                     messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+                    continue
+                }
+                if(call.name==ImageGenJobs.TOOL_NAME){
+                    messages+=WireMessage("tool",gson.toJson(handleImageGenCall(call,offeredNames)),toolCallId=call.id,name=call.name)
                     continue
                 }
                 if(call.name==ResearchRuntime.TOOL){

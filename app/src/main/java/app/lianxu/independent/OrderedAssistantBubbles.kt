@@ -81,13 +81,12 @@ internal fun OrderedAssistantBubblePart(part:ReplyPart,index:Int,turn:ChatTurn,b
                             verticalArrangement=Arrangement.spacedBy(6.dp),
                         ){
                             QuoteStrip(shownQuote!!,friendName,Modifier.testTag("assistant-quote-$messageId-$index"),false){onQuoteClick(quoteId!!)}
-                            Text(part.text,Modifier.testTag("reply-part-$index"),
-                                style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                            ChatInlineBubbleText(part.text,Modifier.testTag("reply-part-$index"),ChatRoleText)
                         }
-                    } else Text(part.text,motion(index).testTag("reply-part-$index")
+                    } else ChatInlineBubbleText(part.text,motion(index).testTag("reply-part-$index")
                         .bubbleActions(part.text,segmentIndex=index,fallback=manage,shadowShape=shape)
                         .clip(shape).background(ChatRoleBubble).background(highlight).padding(UiSpace.bubble),
-                        style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                        ChatRoleText)
                 }
             }
         }

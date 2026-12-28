@@ -56,6 +56,8 @@ import kotlin.coroutines.resumeWithException
 internal data class ChatToolsState(
     val voice: Boolean = false,
     val voiceSetup: String = "",
+    val imageGen: Boolean = false,
+    val imageGenReady: Boolean = false,
     val contact: String = "disabled",
     val search: Boolean = false,
     val read: Boolean = false,
@@ -73,6 +75,7 @@ internal data class ChatToolsState(
 ) {
     fun value(id: String): Boolean = when (id) {
         ChatQuickSwitches.VOICE -> voice
+        ChatQuickSwitches.IMAGE_GEN -> imageGen
         ChatQuickSwitches.CONTACT -> contact == "enabled"
         ChatQuickSwitches.SEARCH -> search
         ChatQuickSwitches.READ -> read
@@ -165,6 +168,10 @@ internal fun ChatToolsPanelHost(
             try {
                 when (sw.id) {
                     ChatQuickSwitches.VOICE -> account.enable(role, next)
+                    ChatQuickSwitches.IMAGE_GEN -> withContext(Dispatchers.IO) {
+                        vm.imageGenAccount.setRoleEnabled(role, next)
+                        if (!next) vm.imageGenRuntime.cancelForRole(role)
+                    }
                     ChatQuickSwitches.CONTACT -> awaitPermission(vm, role, next)
                     ChatQuickSwitches.SEARCH, ChatQuickSwitches.READ, ChatQuickSwitches.BROWSER ->
                         withContext(Dispatchers.IO) { ToolRegistry(store).setSwitch(sw.id, next) }
@@ -200,6 +207,12 @@ internal fun ChatToolsPanelHost(
 
     fun request(sw: ChatQuickSwitch, next: Boolean) {
         val snapshot = state ?: return
+        if (next && sw.id == ChatQuickSwitches.IMAGE_GEN && !snapshot.imageGenReady) {
+            missingId = null
+            onClose()
+            vm.open("models-purposes")
+            return
+        }
         if (next && sw.id == ChatQuickSwitches.VISION && !snapshot.visionReady) {
             missingId = null
             onClose()
@@ -365,6 +378,10 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
         val tools = ToolRegistry(store).snapshot()
         val rules = vm.processing.memoryRules().first
         val visionReady = vm.modelAccess.credential(ModelPurpose.AUX_VISION) != null
+        val imageBinding = vm.imageGenAccount.roleBinding(role)
+        val imageService = vm.imageGenAccount.selectedService()
+        val imageGenReady = imageService != null &&
+            vm.imageGenAccount.secret(imageService.id).isNotBlank()
         ChatToolsState(
             voice = account.enabled(role),
             voiceSetup = when(account.manualSpeechStatus(role)) {
@@ -372,6 +389,8 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
                 ManualSpeechStatus.NeedRoleVoice -> "请先为这个角色选择音色"
                 is ManualSpeechStatus.Ready -> ""
             },
+            imageGen = imageBinding.enabled && imageGenReady,
+            imageGenReady = imageGenReady,
             contact = policy,
             search = tools.search,
             read = tools.read,

@@ -2,6 +2,7 @@ package app.lianxu.independent
 
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.CubicBezierEasing
@@ -10,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -23,8 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -42,6 +46,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -210,10 +216,14 @@ private fun formatPendingSize(bytes:Long):String=when{
     }
 }
 
-@Composable internal fun ChatPictureViewer(bytes:ByteArray,onClose:()->Unit)=ChatSourceViewer(remember(bytes){ImageSource(bytes)},onClose)
-@Composable internal fun ChatSourceViewer(source:ImageSource,onClose:()->Unit){
+@Composable internal fun ChatPictureViewer(bytes:ByteArray,onClose:()->Unit)=ChatSourceViewer(remember(bytes){ImageSource(bytes)},onClose=onClose)
+@Composable internal fun ChatSourceViewer(source:ImageSource,onSave:(((String)->Unit)->Unit)?=null,onClose:()->Unit){
     var scale by remember(source){mutableFloatStateOf(1f)};var x by remember(source){mutableFloatStateOf(0f)};var y by remember(source){mutableFloatStateOf(0f)}
     var viewport by remember{mutableStateOf(IntSize.Zero)}
+    var toast by remember(source){mutableStateOf<Pair<Long,String>?>(null)}
+    val scope=rememberCoroutineScope()
+    var zoomJob by remember(source){mutableStateOf<Job?>(null)}
+    LaunchedEffect(toast){if(toast!=null){delay(1500);toast=null}}
     val info=remember(source){ChatImages.inspect(source)}
     val fit=if(viewport.width>0&&viewport.height>0)minOf(viewport.width.toFloat()/info.displayWidth,viewport.height.toFloat()/info.displayHeight)else 1f
     val factor=fit*scale
@@ -223,23 +233,84 @@ private fun formatPendingSize(bytes:Long):String=when{
     val region by produceState<Result<ImagePixels.ViewRegion>?>(null,source,viewport,scale,x,y){
         if(viewport.width>0&&visible.width()>0&&visible.height()>0){delay(100);val next=withContext(Dispatchers.IO){runCatching{ImagePixels.viewRegion(source,info,visible)}};ensureActive();value=next}
     }
-    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
-        Surface(Modifier.fillMaxSize().testTag("image-viewer"),color=Paper){
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp))){
-                Canvas(Modifier.fillMaxSize().padding(16.dp).clipToBounds().onSizeChanged{viewport=it}.semantics{contentDescription="图片，可双指缩放和拖动"}.pointerInput(source,viewport){detectTransformGestures{centroid,pan,zoom,_->
-                    val next=(scale*zoom).coerceIn(1f,maxOf(5f,1f/fit));val change=next/scale
-                    x=(x-(centroid.x-size.width/2f)) * change+(centroid.x-size.width/2f)+pan.x
-                    y=(y-(centroid.y-size.height/2f)) * change+(centroid.y-size.height/2f)+pan.y
-                    scale=next
-                    val maxX=maxOf(0f,(info.displayWidth*fit*scale-size.width)/2);val maxY=maxOf(0f,(info.displayHeight*fit*scale-size.height)/2)
-                    x=x.coerceIn(-maxX,maxX);y=y.coerceIn(-maxY,maxY)
-                }}){
+    fun clampOffset(nextScale:Float,rawX:Float,rawY:Float):Pair<Float,Float>{
+        val maxX=maxOf(0f,(info.displayWidth*fit*nextScale-viewport.width)/2f)
+        val maxY=maxOf(0f,(info.displayHeight*fit*nextScale-viewport.height)/2f)
+        return rawX.coerceIn(-maxX,maxX) to rawY.coerceIn(-maxY,maxY)
+    }
+    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+        Surface(Modifier.fillMaxSize().testTag("image-viewer"),color=Color.Black){
+            Box(Modifier.fillMaxSize().clipToBounds()){
+                Canvas(Modifier.fillMaxSize().onSizeChanged{viewport=it}
+                    .semantics{contentDescription="图片，轻点关闭，双击或双指缩放和拖动"}
+                    .pointerInput(source,viewport){
+                        detectTapGestures(
+                            onTap={onClose()},
+                            onDoubleTap={tap->
+                                zoomJob?.cancel()
+                                val startScale=scale;val startX=x;val startY=y
+                                val targetScale=if(startScale>1.05f)1f else 2.2f.coerceIn(1f,maxOf(5f,1f/fit))
+                                val (targetX,targetY)=if(targetScale<=1.01f)0f to 0f else {
+                                    val change=targetScale/startScale
+                                    clampOffset(targetScale,(startX-(tap.x-size.width/2f))*change+(tap.x-size.width/2f),(startY-(tap.y-size.height/2f))*change+(tap.y-size.height/2f))
+                                }
+                                zoomJob=scope.launch{
+                                    val anim=Animatable(0f)
+                                    anim.animateTo(1f,tween(210)){
+                                        val t=value
+                                        scale=startScale+(targetScale-startScale)*t
+                                        x=startX+(targetX-startX)*t
+                                        y=startY+(targetY-startY)*t
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(source,viewport){
+                        detectTransformGestures{centroid,pan,zoom,_->
+                            if(zoom!=1f||scale>1.01f){
+                                zoomJob?.cancel()
+                                val next=(scale*zoom).coerceIn(1f,maxOf(5f,1f/fit));val change=next/scale
+                                val rawX=(x-(centroid.x-size.width/2f))*change+(centroid.x-size.width/2f)+pan.x
+                                val rawY=(y-(centroid.y-size.height/2f))*change+(centroid.y-size.height/2f)+pan.y
+                                val (cx,cy)=clampOffset(next,rawX,rawY)
+                                scale=next;x=cx;y=cy
+                            }
+                        }
+                    }){
                     fun paint(bitmap:android.graphics.Bitmap,r:RectF){drawImage(bitmap.asImageBitmap(),dstOffset=IntOffset((left+r.left*factor).roundToInt(),(top+r.top*factor).roundToInt()),dstSize=IntSize(maxOf(1,(r.width()*factor).roundToInt()),maxOf(1,(r.height()*factor).roundToInt())))}
                     preview?.let{paint(it,RectF(0f,0f,info.displayWidth.toFloat(),info.displayHeight.toFloat()))}
                     region?.getOrNull()?.let{paint(it.bitmap,it.display)}
                 }
-                if(region?.isFailure==true)Text("此原图区域无法读取，原文件仍保留",modifier=Modifier.align(Alignment.BottomCenter).padding(24.dp),style=MaterialTheme.typography.bodySmall)
-                SoftTextButton(onClick=onClose,modifier=Modifier.align(Alignment.TopEnd).statusBarsPadding().testTag("image-viewer-close")){Text("关闭")}
+                if(region?.isFailure==true)Text("此原图区域无法读取，原文件仍保留",modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp),style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=0.82f))
+                toast?.let{(_,msg)->
+                    Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=72.dp).clip(RoundedCornerShape(999.dp)).background(Color(0xCC1C1C1E)).padding(horizontal=16.dp,vertical=8.dp).testTag("image-viewer-toast")){
+                        Text(msg,color=Color.White,style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if(onSave!=null){
+                    Box(
+                        Modifier.align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(18.dp)
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x88141416))
+                            .border(0.8.dp,Color.White.copy(alpha=0.18f),CircleShape)
+                            .clickable(role=Role.Button){onSave{msg->toast=System.nanoTime() to msg}}
+                            .semantics{contentDescription="保存到相册"}
+                            .testTag("image-viewer-save"),
+                        contentAlignment=Alignment.Center,
+                    ){
+                        Canvas(Modifier.size(18.dp)){
+                            val stroke=1.8.dp.toPx();val w=Color.White
+                            drawLine(w,Offset(size.width/2f,size.height*0.14f),Offset(size.width/2f,size.height*0.68f),stroke,StrokeCap.Round)
+                            drawLine(w,Offset(size.width*0.25f,size.height*0.48f),Offset(size.width/2f,size.height*0.72f),stroke,StrokeCap.Round)
+                            drawLine(w,Offset(size.width*0.75f,size.height*0.48f),Offset(size.width/2f,size.height*0.72f),stroke,StrokeCap.Round)
+                            drawLine(w,Offset(size.width*0.2f,size.height*0.88f),Offset(size.width*0.8f,size.height*0.88f),stroke,StrokeCap.Round)
+                        }
+                    }
+                }
             }
         }
     }

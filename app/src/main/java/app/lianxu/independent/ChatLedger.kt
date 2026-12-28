@@ -479,7 +479,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(changed)Diagnostics.event("chat.transition",mapOf("turn" to id,"attempt" to attempt,"state" to state.name,"reason" to error?.name))
         changed
     }
-    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp,val orphanAssistantIds:Set<Long> = emptySet()) {
+    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp,val orphanAssistantIds:Set<Long> = emptySet(),val assistantImageDescs:Map<Long,String> = emptyMap()) {
         fun matchesStamp(expected:String):Boolean=expected==stamp||expected==legacyStamp
     }
     /** Persisted assistant voice layouts only; never reads local audio cache files. */
@@ -541,10 +541,22 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val signed=raw+(sticker?.let{it.toString()+ChatImages.routeStamp(db)}?:"")
         val withQuotes=if(quote==null && recentQuotes.isEmpty()) signed else signed+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
         val recentVoiceNotes=voiceHistoryNotes(db,t.friendId,recent)
+        val assistantImageDescs=buildMap{
+            for(m in recent){
+                if(m.mine||m.image==null||m.id in blocked)continue
+                val desc=ImageGenPrefs.readDesc(db,m.id)
+                if(desc.isEmpty())continue
+                val src=ImageGenPrefs.readSource(db,m.id)
+                if(src!=null&&!AssistantImageInspect.isImageSourceAlive(db,t.friendId,src.first,src.second))continue
+                put(m.id,desc)
+            }
+        }
         fun sha(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString(""){"%02x".format(it)}
         val legacyStamp=sha(withQuotes)
-        val stamp=if(recentVoiceNotes.isEmpty())legacyStamp else sha(withQuotes+recentVoiceNotes.entries.sortedBy{it.key}.joinToString { (mid, note) -> "$mid:$note" })
-        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds)
+        val withVoice=if(recentVoiceNotes.isEmpty())withQuotes else withQuotes+recentVoiceNotes.entries.sortedBy{it.key}.joinToString { (mid, note) -> "$mid:$note" }
+        val stamp=if(recentVoiceNotes.isEmpty()&&assistantImageDescs.isEmpty())legacyStamp
+            else sha(withVoice+if(assistantImageDescs.isEmpty())"" else "\u0002"+assistantImageDescs.entries.sortedBy{it.key}.joinToString("\u0000"){(mid,desc)->"$mid:$desc"})
+        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds,assistantImageDescs)
     }
     suspend fun inputText(id:String):String=withContext(Dispatchers.IO){
         atomic{db->
@@ -578,7 +590,22 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             val allowed=if(c.isNull(5)) c.getString(7) in setOf("history","say","remind","wake","followup") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
         }}}
-        return (dialogue+proactive+ResearchTasks.history(db,friendId)).sortedBy{it.id} to orphanAssistantIds
+        val standaloneImages=db.rawQuery("""$RETIRED_CUTOFF
+            SELECT m.id,m.friend_id,m.body,m.mine,m.created
+            FROM messages m JOIN chat_images i ON i.message_id=m.id
+            WHERE m.friend_id=?1 AND m.mine=0 AND m.id>COALESCE((SELECT last_id FROM cutoff),0)
+              AND NOT EXISTS(SELECT 1 FROM chat_turns t WHERE t.assistant_message_id=m.id)
+              AND NOT EXISTS(SELECT 1 FROM companion_receipts r WHERE r.message_id=m.id)
+              AND NOT EXISTS(SELECT 1 FROM research_tasks rt WHERE rt.message_id=m.id)
+              AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id=m.id AND ms.deleted=1)
+              AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=m.friend_id AND b.source_id=m.id)
+            ORDER BY m.id""",arrayOf(friendId)).use{c->buildList{
+                while(c.moveToNext()){
+                    val msgId=c.getLong(0)
+                    add(Message(msgId,c.getString(1),c.getString(2),false,c.getLong(4),image=ChatImages.ref(db,msgId)))
+                }
+            }}
+        return (dialogue+proactive+ResearchTasks.history(db,friendId)+standaloneImages).distinctBy{it.id}.sortedBy{it.id} to orphanAssistantIds
     }
     private fun completed(db:SQLiteDatabase,friendId:String,omittingSource:Long?=null):List<Message> =
         completedWithOrphans(db,friendId,omittingSource).first

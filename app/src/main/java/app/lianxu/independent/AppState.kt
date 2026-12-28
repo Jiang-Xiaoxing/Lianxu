@@ -69,6 +69,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         jobs.forEach{it.cancel()}
         qizhiSession.cancelInFlight()
         qizhiSession.clearPendingImages()
+        imageGenRuntime.stop()
         chatBinding.detach(this);chatDrafts.values.forEach{it.images.value.forEach{it.close()}};super.onCleared()
     }
     internal var imagePickerRole:String?=null
@@ -557,17 +558,21 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun notificationShown(){notificationTarget=null}
     internal val roleArchive=RoleArchiveRepository(store)
     internal suspend fun importRoleArchive(preview:RoleArchiveRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease=ChatAttemptLease()):String {
-        return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();settleCompanion();id}
+        return withContext(NonCancellable){val targets=preview.target?.let(imageGenRuntime::captureActiveTargets).orEmpty();val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};if(preview.target!=null)imageGenRuntime.cancelCapturedAfterCommit(targets);preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();settleCompanion();id}
     }
     internal suspend fun exportBackup(id:String?,includeKeys:Boolean,password:CharArray?=null)=Diagnostics.span("backup.export",mapOf("scope" to if(id==null)"all" else "role","include_keys" to includeKeys)) {backup.export(id,includeKeys,password)}
     internal suspend fun importBackup(plan:BackupRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease,password:CharArray?=null):List<String> = withContext(NonCancellable){Diagnostics.span("backup.import",mapOf("mode" to plan.mode,"scope" to if(plan.pack.all)"all" else "role")) {
-        if(plan.mode=="REPLACE"){cancelAllVectorBackfills("备份已恢复，补建已停止");invalidateAllStarMaps()}
+        val imageTargets=if(plan.mode=="REPLACE"){
+            cancelAllVectorBackfills("备份已恢复，补建已停止");invalidateAllStarMaps()
+            if(plan.pack.all)imageGenRuntime.captureActiveTargets(null) else imageGenRuntime.captureActiveTargets(requireNotNull(plan.target))
+        } else emptyList()
         val ids=if(plan.mode=="REPLACE"&&plan.pack.all)diagnosticSave.withLock{
             val detailed=plan.pack.root["preferences"].asJsonObject[EXPORT_DETAIL_PREF]?.asString!="0"
             val restored=backup.commit(plan,confirmed,lease,password=password)
             diagnosticChoice++;selectDetailedExport(detailed);savedDiagnosticDetailed=detailed
             restored
         }else backup.commit(plan,confirmed,lease,password=password)
+        if(plan.mode=="REPLACE")imageGenRuntime.cancelCapturedAfterCommit(imageTargets)
         if(plan.mode=="REPLACE"&&plan.pack.all)qizhiSession.clearForRestore()
         if(plan.mode=="REPLACE"){
             invalidateAllStarMaps()
@@ -599,6 +604,14 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val configId = modelVault.purposeId(ModelPurpose.MEMORY).ifBlank { modelVault.purposeId(ModelPurpose.CHAT) }
         openModelsFromChat(role, configId = configId, purpose = ModelPurpose.MEMORY)
     }
+    internal val imageGenAccount = ImageGenAccount(application, store)
+    internal val imageGenRuntime = ImageGenRuntime(
+        store = store,
+        account = imageGenAccount,
+        changed = { withContext(Dispatchers.Main.immediate) { refreshChat() } },
+        isReadingChat = { role -> isReadingChat(role) },
+        appInForeground = { chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) == true },
+    )
     private val chatBinding=ChatRunnerBinding.acquire(store,modelVault,diagnosticClient,processing,this)
     private val runner get()=chatBinding.runner
     /** Chat data changed: reload it and let the notification tray drop rows that just became read. */
@@ -728,7 +741,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         Stickers.collect(store)
         modelVault.list() // Register persisted model credentials before accepting user input.
         store.preference(EXPORT_DETAIL_PREF,"1")=="1"
-    };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();ResearchRuntime.recover(store,modelVault);companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload();markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { if(it is CancellationException)throw it;startupFailed=!ready;error="本地数据读取失败，请重试。" } } }
+    };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();imageGenRuntime.recoverOnStart();ResearchRuntime.recover(store,modelVault);companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload();markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { if(it is CancellationException)throw it;startupFailed=!ready;error="本地数据读取失败，请重试。" } } }
     internal var unreadCounts by mutableStateOf(emptyMap<String, Int>())
         private set
     internal val totalUnreadCount get() = unreadCounts.values.sum()
@@ -821,6 +834,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             }
         }
         if(id==reloadSerial){
+            imageGenRuntime.syncCancelled()
             settledByRole = settled
             readingAdvances.entries.removeAll { (role, value) ->
                 value <= (saved[role] ?: 0L) || settled[role].orEmpty().none { it.id == value }
@@ -1233,6 +1247,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(isReplying(role)||role in store.memorySummary.roles.value||memory.catchUpRoles.value[role]==true)throw ProcessingRejected("MESSAGE_REPLY_PENDING","正在回复或整理记忆，请稍后再试")
         if(summaryGuard(role,false).sendBlocked)throw ProcessingRejected("SUMMARY_BLOCKED","请先处理上方整理记忆提示")
         val accepted=runner.regenerate(preview,retractMemories){ _ ->
+            imageGenRuntime.syncCancelled()
             runCatching{companionNotifications.reconcile()}
             voiceStopToken++
         }
@@ -1262,6 +1277,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal suspend fun previewRoleDeletion(id:String)=backup.previewRoleDeletion(id)
     internal suspend fun deleteChatMessages(plan:ChatDeletion,deleteMemories:Boolean)=withContext(NonCancellable){
         val removedSticker=SourceChanges(processing).confirmChatDeletion(plan,deleteMemories)
+        imageGenRuntime.syncCancelled()
         if(removedSticker) withContext(Dispatchers.IO){runCatching{Stickers.collect(store)}}
         val removedStickerIds = plan.bubbles.filter { it.kind == "sticker" }.mapTo(hashSetOf()) { it.id }
         val editedNonStickerIds = plan.bubbles.filter { it.kind != "sticker" }.mapTo(hashSetOf()) { it.id }
@@ -1288,8 +1304,10 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             store.memorySummary.requireEditable(id)
             cancelVectorBackfill(id,"")
             invalidateStarMap(id,clearBook=true)
+            val imageTargets=imageGenRuntime.captureActiveTargets(id)
             backup.deleteRole(plan,true)
             clearChatDraft(id)
+            imageGenRuntime.cancelCapturedAfterCommit(imageTargets)
             runner.cancel(id,"role_deleted");memory.cancel(id,paused=false);manualMemoryJobs[id]?.cancel()
             synchronized(vectorBackfillLock){_vectorBackfillStates.value=_vectorBackfillStates.value-id}
             if(activeId==id){activeId="";page="home"}

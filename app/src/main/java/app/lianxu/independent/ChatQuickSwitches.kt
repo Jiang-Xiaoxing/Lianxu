@@ -28,6 +28,7 @@ internal data class ChatQuickSwitch(
 internal object ChatQuickSwitches {
     const val PREF = "chat-quick-layout-v1"
     const val VOICE = "voice"
+    const val IMAGE_GEN = "image_gen"
     const val CONTACT = "contact"
     const val SEARCH = "search"
     const val READ = "read"
@@ -39,6 +40,7 @@ internal object ChatQuickSwitches {
 
     val all = listOf(
         ChatQuickSwitch(VOICE, "发语音", ChatQuickScope.ROLE, "waveform", "用她的音色把回复念出来", "role-voice"),
+        ChatQuickSwitch(IMAGE_GEN, "画图", ChatQuickScope.ROLE, "design", "让她在聊天里画张图发给你", "models-purposes"),
         ChatQuickSwitch(CONTACT, "主动联系", ChatQuickScope.ROLE, "bell", "她想你时会自己找你", "toolbox-contact"),
         ChatQuickSwitch(SEARCH, "网页搜索", ChatQuickScope.SHARED, "globe", "需要查的事先搜公开网页", "toolbox-network"),
         ChatQuickSwitch(READ, "读正文", ChatQuickScope.SHARED, "document", "你给的链接直接读正文", "toolbox-network"),
@@ -49,8 +51,8 @@ internal object ChatQuickSwitches {
         ChatQuickSwitch(RECORD, "当场记录", ChatQuickScope.SHARED, "edit", "聊到重点当场记下，不必等总结", "toolbox-memory"),
     )
 
-    /** 初始布局：两项当前角色，加前五项共用工具。 */
-    val defaultLayout = listOf(VOICE, CONTACT, SEARCH, READ, BROWSER, THEATER, VISION)
+    /** 初始布局：三项当前角色，加前五项共用工具。 */
+    val defaultLayout = listOf(VOICE, IMAGE_GEN, CONTACT, SEARCH, READ, BROWSER, THEATER, VISION)
 
     fun switch(id: String) = all.firstOrNull { it.id == id }
 

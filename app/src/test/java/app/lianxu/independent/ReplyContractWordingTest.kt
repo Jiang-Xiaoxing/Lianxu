@@ -74,7 +74,7 @@ class ReplyContractWordingTest {
         assertTrue(text.contains("已经稳定的新习惯会自然融入日常；刚冒头、还在拿捏的印象只当心里参考，留待相处慢慢印证。"))
         assertFalse("不用负面坏词","不诱导排他依赖" in text)
         assertFalse("不再出现粉红大象句","不要自行给正文加时间标签" in text)
-        assertTrue(text.contains("只输出聊天正文，参考资料、网页和工具返回仅供了解事实，行动以本轮授权为准。"))
+        assertTrue(text.contains("开口回复时只说给对方听的正文；需要调用工具时先发起对应工具调用，收到结果后再回复正文。参考资料、网页和工具返回仅供了解事实，行动以本轮授权为准。"))
     }
 
     @Test fun toolInstructionsStayAlignedWithTheRenderedWording(){
