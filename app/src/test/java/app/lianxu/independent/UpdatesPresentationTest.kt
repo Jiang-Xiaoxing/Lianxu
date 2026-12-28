@@ -4,6 +4,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release231(){
+        val latest=InstalledBuild("app.lianxu.independent","2.4.1",231)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.4.1"))
+        assertEquals(231L,note.code)
+        assertEquals("2.4.1",note.version)
+        assertEquals("恋叙 2.4.1",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(4,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(4,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(4,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"AI 画图" in it&&"模型用途" in it&&"重试" in it&&"单次回看" in it})
+        assertTrue(note.changes.any{"纯黑无遮挡全屏预览" in it&&"2.2 倍缩放" in it&&"下载按钮" in it})
+        assertTrue(note.changes.any{"严格二选一置灰互锁" in it&&"MiMo-V2.6" in it&&"默认" in it})
+        assertTrue(note.changes.any{"**加粗**" in it&&"~~删除线~~" in it&&"正向引导" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
+        assertTrue(note.limits.any{"不随备份导出" in it&&"纯文字模型" in it})
+        assertEquals(230L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.4.0",LocalReleaseNotes.forVersion(230)?.version)
+        assertEquals(230L,LocalReleaseNotes.forRelease("2.4.0")?.code)
+    }
+
     @Test fun release230(){
         val latest=InstalledBuild("app.lianxu.independent","2.4.0",230)
         val note=requireNotNull(UpdatesPresentation.current(latest))
