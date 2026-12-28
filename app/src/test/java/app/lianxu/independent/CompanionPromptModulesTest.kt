@@ -22,7 +22,7 @@ class CompanionPromptModulesTest {
             CompanionPrompt.DEFAULT_TAIL_ANCHOR_BODY,
             CompanionPrompt.FOREGROUND_GUIDELINE,
         )
-        for (bad in listOf("不要", "禁止", "严禁", "切勿", "不得", "粉红大象", "不敢打包票", "我没读原文")) {
+        for (bad in listOf("不要", "禁止", "严禁", "切勿", "不得", "粉红大象", "不敢打包票", "我没读原文", "作息", "饥饱", "刚忙完", "刚拿起手机", "拿着手机")) {
             for (text in defaults) {
                 assertFalse("Default prompt should stay positive and avoid '$bad'", bad in text)
             }

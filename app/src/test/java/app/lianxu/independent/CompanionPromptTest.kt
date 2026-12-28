@@ -195,7 +195,7 @@ class CompanionPromptTest {
             assertTrue(head.contains("[内心独白]"))
             assertTrue(head.contains("心里想事情全程用简体中文"))
             assertTrue(head.contains("用「我」的第一人称"))
-            assertTrue(head.contains("直接打字发给小星"))
+            assertTrue(head.contains("直接发给小星"))
             assertTrue(prepared.request.messages.none{it.content.contains("{{user}}")&&"[内心独白]" in it.content})
         }
         val polish=RolePolishProtocol.request(RoleCreationText("合成名","话少毒舌。","","短句","",""),config)
