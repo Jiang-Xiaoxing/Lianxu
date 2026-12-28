@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        232L->listOf(
+            "修复 AI 画图等待期间因单次波动或读超时直接判失败的问题：只读查进度自动退避重试并放宽上限至 8 分钟，发起请求仍严禁重发。",
+            "补充画图失败阶段的脱敏诊断记录（区分发起与轮询阶段及状态码），便于排查。"
+        )
         231L->listOf(
             "新增角色聊天 AI 画图：配置兼容画图服务并在模型用途统一选用，按角色独立开关，支持边聊边画、进度取消、失败重试与成图单次回看。",
             "全屏看图升级纯黑无遮挡预览：去掉顶角关闭字样，支持单击退出、双击 2.2 倍缩放与右下角一键保存相册。",
@@ -233,6 +237,10 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        232L->listOf(
+            "修复 AI 画图异步等待期间因单次网络波动或读超时被直接判失败的问题：只读查进度轮询现支持瞬时断网、超时与网关波动（502/503/504/52x）自动退避重试，等待上限同步放宽至 8 分钟；发起画图请求本身仍严禁自动重发，避免重复计费或重复排队。",
+            "补充 AI 画图失败阶段的脱敏诊断记录（区分发起与轮询阶段及状态码），便于定位连接与超时原因。"
+        )
         231L->listOf(
             "新增角色聊天 AI 画图：在「模型配置 → 画图」配置 OpenAI 兼容画图服务（含本地 ComfyUI 桥接），在「设置 → 模型用途 → 聊天与陪伴 → 画图」统一选用画图模型，并在各角色聊天「工具 → 画图」按角色独立开关；支持边聊边画不阻塞对话与异步排队轮询、底部进度胶囊取消与失败一键「重试」，成图后自动给角色单次回看一次画面并支持整包/单角色备份恢复与删原话撤回。",
             "全屏看图沉浸体验升级：点击聊天图片进入纯黑无遮挡全屏预览，去掉顶角多余关闭字样，支持纯单击图片退出、双击平滑 2.2 倍缩放与复位、双指缩放拖动高清重绘，右下角新增轻盈圆底下载按钮一键保存到相册并附页内轻提示。",

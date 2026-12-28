@@ -219,12 +219,14 @@ internal class ImageGenRuntime(
         updateJob(runningJob)
         refresh()
 
+        var sawPollPath = initial.pollPath.isNotBlank()
         val result = client.generate(
             service = resolved.service,
             secret = resolved.secret,
             prompt = initial.prompt,
             aspect = initial.aspect,
             onJobCreated = { pollPath ->
+                sawPollPath = true
                 AppMutationGate.read {
                     val db = store.writableDatabase
                     ImageGenJobs.read(db, initial.jobId)?.takeIf { !it.isTerminal }?.let {
@@ -239,6 +241,15 @@ internal class ImageGenRuntime(
                 if (result.cancelled || isCancelled(initial.jobId)) {
                     markState(initial.jobId, ImageGenJob.STATE_CANCELLED, "", notify = false)
                 } else {
+                    Diagnostics.event(
+                        "image_gen.failed",
+                        mapOf(
+                            "phase" to if (sawPollPath) "poll" else "post",
+                            "status" to result.status,
+                            "message" to result.message,
+                        ),
+                        secrets = listOf(resolved.secret),
+                    )
                     markState(initial.jobId, ImageGenJob.STATE_FAILED, result.message, notify = false)
                 }
             }

@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -294,5 +295,95 @@ class ImageGenClientTest {
 
         val fallback = ImageGenClient.extractPollError(org.json.JSONObject("""{"status":"failed","error":{}}"""), secret)
         assertEquals("画图失败", fallback)
+    }
+
+    @Test fun pollRetriesTransientTimeoutIoAnd502ThenSucceeds() = runBlocking {
+        val jobPath = "/v1/images/jobs/job_111122223333444455556666"
+        val b64 = Base64.getEncoder().encodeToString(tinyPng)
+        val captured = mutableListOf<ByteArray>()
+        var postCount = 0
+        var getCount = 0
+        val client = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                if (url.path.endsWith("/images/generations")) {
+                    postCount++
+                    FakeHttps(url, 202, """{"poll_url":"$jobPath"}""".toByteArray())
+                } else {
+                    when (++getCount) {
+                        1 -> FakeHttps(url, 200, ByteArray(0), throwOnResponse = SocketTimeoutException("poll read timed out"))
+                        2 -> FakeHttps(url, 200, ByteArray(0), throwOnResponse = IOException("connection reset"))
+                        3 -> FakeHttps(url, 502, """{"error":{"message":"bad gateway"}}""".toByteArray())
+                        else -> FakeHttps(url, 200, """{"status":"succeeded","result":{"data":[{"b64_json":"$b64"}]}}""".toByteArray())
+                    }
+                }
+            },
+            pollIntervalMs = 0L,
+            imageImporter = testImporter(captured),
+        )
+        val res = client.generate(service, secret, "晚风海堤", "portrait") as ImageGenResult.Success
+        res.image.use {
+            assertEquals(1, postCount)
+            assertEquals(4, getCount)
+            assertArrayEquals(tinyPng, captured.single())
+        }
+        assertEquals(480_000L, ImageGenClient.MAX_POLL_MS)
+        assertEquals(6, ImageGenClient.MAX_TRANSIENT_POLL_ERRORS)
+    }
+
+    @Test fun pollFailsAfterExceedingTransientErrorLimitWithoutDelete() = runBlocking {
+        val jobPath = "/v1/images/jobs/job_222233334444555566667777"
+        val methods = mutableListOf<String>()
+        var getCount = 0
+        val client = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                if (url.path.endsWith("/images/generations")) {
+                    FakeHttps(url, 202, """{"poll_url":"$jobPath"}""".toByteArray()) { methods += it.recordedMethod }
+                } else {
+                    getCount++
+                    FakeHttps(url, 200, ByteArray(0), throwOnResponse = SocketTimeoutException("poll read timed out")) {
+                        methods += it.recordedMethod
+                    }
+                }
+            },
+            pollIntervalMs = 0L,
+            maxTransientPollErrors = 3,
+        )
+        val fail = client.generate(service, secret, "雨幕远山", "portrait") as ImageGenResult.Failure
+        assertFalse(fail.cancelled)
+        assertTrue("Expected poll timeout message, got: ${fail.message}", fail.message.contains("轮询画图进度超时"))
+        assertEquals(4, getCount)
+        assertEquals(listOf("POST", "GET", "GET", "GET", "GET"), methods)
+        assertFalse(methods.contains("DELETE"))
+    }
+
+    @Test fun pollDoesNotRetry404AndPostTimeoutNeverRetries() = runBlocking {
+        val jobPath = "/v1/images/jobs/job_333344445555666677778888"
+        var get404Count = 0
+        val notFoundClient = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                if (url.path.endsWith("/images/generations")) {
+                    FakeHttps(url, 202, """{"poll_url":"$jobPath"}""".toByteArray())
+                } else {
+                    get404Count++
+                    FakeHttps(url, 404, """{"error":{"message":"job missing"}}""".toByteArray())
+                }
+            },
+            pollIntervalMs = 0L,
+        )
+        val res404 = notFoundClient.generate(service, secret, "星夜小镇", "portrait") as ImageGenResult.Failure
+        assertEquals(1, get404Count)
+        assertEquals(404, res404.status)
+
+        var postCount = 0
+        val postTimeoutClient = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                postCount++
+                FakeHttps(url, 200, ByteArray(0), throwOnResponse = SocketTimeoutException("post timed out"))
+            },
+            pollIntervalMs = 0L,
+        )
+        val postFail = postTimeoutClient.generate(service, secret, "雾中灯塔", "portrait") as ImageGenResult.Failure
+        assertEquals(1, postCount)
+        assertTrue(postFail.message.contains("不会自动重试"))
     }
 }
