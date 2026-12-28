@@ -34,7 +34,7 @@ class ReplyLedgerTest {
     }
     private fun replySystem():String=prepared().joinToString("\n"){it.content}
     /** The notes are the system message placed right before the user's words. */
-    private fun notes(messages:List<WireMessage>):String=messages[messages.indexOfLast{it.role=="user"}-1].also{assertEquals("system",it.role)}.content
+    private fun notes(messages:List<WireMessage>):String=messages.first{it.role=="system"&&it.content.startsWith("[这一轮的笔记")}.content
 
     @Test fun oldLedgerTextIsNotOnTheReplyBoard(){
         val system=replySystem()
@@ -51,14 +51,15 @@ class ReplyLedgerTest {
         val user=messages.last{it.role=="user"}
         assertEquals("用户原话", "在吗？美女",user.content.substring(user.sourcePrefix))
         assertTrue(user.content.startsWith("[当前时间] "))
-        assertTrue("[思考语言]" in messages.first().content)
-        assertTrue(messages.none{it.turnContext||it.thinkingContext})
+        assertTrue("[内心独白]" in messages.first().content)
+        assertEquals(1,messages.count{it.turnContext&&it.tailSlot})
+        assertTrue(messages.none{it.thinkingContext})
         val sent=CompanionPrompt.forSend(TextChatRequest(messages),emptyList()).messages
         val sentUser=sent.last{it.role=="user"}
         assertEquals("发送时用户原话保持原样","在吗？美女",sentUser.content.substring(sentUser.sourcePrefix))
         assertEquals("发送后仍以当前用户原话结尾","user",sent.last().role)
-        assertTrue(sent.none{it.turnContext})
-        assertTrue("[思考语言]" in sent.first().content)
+        assertEquals(1,sent.count{it.turnContext&&it.tailSlot})
+        assertTrue("[内心独白]" in sent.first().content)
     }
 
     @Test fun notesArePlainChineseWithoutJsonOrCodes(){

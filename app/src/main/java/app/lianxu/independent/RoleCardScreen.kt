@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
             summarizer.start(
                 RoleCardSource(
                     friend.name, prompts.definition(friend), prompts.expression,
-                    prompts.initialRelationship, prompts.extra,
+                    prompts.initialRelationship, "",
                 ),
             )
         }

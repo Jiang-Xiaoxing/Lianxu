@@ -37,7 +37,16 @@ import androidx.compose.ui.unit.IntOffset
     var opening by rememberSaveable { mutableStateOf("") }
     var extra by rememberSaveable { mutableStateOf("") }
     var relationship by rememberSaveable { mutableStateOf("") }
-    var thinking by rememberSaveable { mutableStateOf<String?>(null) }
+    var thinking by rememberSaveable { mutableStateOf("") }
+    var thinkingEnabled by rememberSaveable { mutableStateOf(true) }
+    var thinkingCleared by rememberSaveable { mutableStateOf(false) }
+    var livingEnabled by rememberSaveable { mutableStateOf(true) }
+    var livingOverride by rememberSaveable { mutableStateOf<String?>(null) }
+    var wechatEnabled by rememberSaveable { mutableStateOf(true) }
+    var wechatOverride by rememberSaveable { mutableStateOf<String?>(null) }
+    var tailAnchorEnabled by rememberSaveable { mutableStateOf(true) }
+    var tailAnchorOverride by rememberSaveable { mutableStateOf<String?>(null) }
+    var customTail by rememberSaveable { mutableStateOf("") }
     var cardStyleMode by rememberSaveable { mutableStateOf("") }
     var initialCardMode by rememberSaveable { mutableStateOf(false) }
     var cardSystemPrompt by rememberSaveable { mutableStateOf("") }
@@ -51,7 +60,16 @@ import androidx.compose.ui.unit.IntOffset
             opening = p.opening
             extra = p.extra
             relationship = p.initialRelationship
-            thinking = p.thinkingPrompt.takeIf { it.isNotBlank() }
+            thinking = p.thinkingPrompt
+            thinkingEnabled = p.thinkingEnabled
+            thinkingCleared = p.thinkingCleared
+            livingEnabled = p.livingEnabled
+            livingOverride = p.livingOverride
+            wechatEnabled = p.wechatEnabled
+            wechatOverride = p.wechatOverride
+            tailAnchorEnabled = p.tailAnchorEnabled
+            tailAnchorOverride = p.tailAnchorOverride
+            customTail = p.customTail
             cardStyleMode = p.cardStyleMode
             initialCardMode = p.cardStyleMode == "card"
             cardSystemPrompt = p.cardSystemPrompt
@@ -67,14 +85,70 @@ import androidx.compose.ui.unit.IntOffset
         AppTopBar("角色设定", { vm.back() }, extra = {
             CompactSaveAction(loaded && !vm.busy) {
                 vm.saveCharacter(
-                    friend.id, name, definition, expression, opening, extra, relationship, thinking.orEmpty(),
+                    friend.id, name, definition, expression, opening, extra, relationship, thinking,
                     cardStyleMode = if (hasCardStyleContext) cardStyleMode.ifBlank { "daily" } else null,
+                    livingEnabled = livingEnabled,
+                    livingOverride = livingOverride,
+                    livingOverrideSet = true,
+                    wechatEnabled = wechatEnabled,
+                    wechatOverride = wechatOverride,
+                    wechatOverrideSet = true,
+                    thinkingEnabled = thinkingEnabled,
+                    thinkingCleared = thinkingCleared,
+                    tailAnchorEnabled = tailAnchorEnabled,
+                    tailAnchorOverride = tailAnchorOverride,
+                    tailAnchorOverrideSet = true,
+                    customTail = customTail,
                 )
             }
         })
         RoleTabs(tabs)
         if (loaded) PageTabContent(tabs, Modifier.weight(1f)) { page ->
-            Column(Modifier.fillMaxSize().testTag("role-page-$page").verticalScroll(rememberScrollState())
+            if (page == 3) {
+                RolePromptModulesPage(
+                    state = RolePromptModuleState(
+                        livingEnabled = livingEnabled,
+                        livingOverride = livingOverride,
+                        wechatEnabled = wechatEnabled,
+                        wechatOverride = wechatOverride,
+                        thinkingEnabled = thinkingEnabled,
+                        thinkingPrompt = thinking,
+                        thinkingCleared = thinkingCleared,
+                        tailAnchorEnabled = tailAnchorEnabled,
+                        tailAnchorOverride = tailAnchorOverride,
+                        customTail = customTail,
+                        extra = extra,
+                    ),
+                    callbacks = RolePromptModuleCallbacks(
+                        onToggleLiving = { livingEnabled = it },
+                        onToggleWechat = { wechatEnabled = it },
+                        onToggleThinking = { thinkingEnabled = it },
+                        onToggleTailAnchor = { tailAnchorEnabled = it },
+                        onApplyEditor = { id, raw ->
+                            val clean = raw.trim()
+                            when (id) {
+                                PromptModuleId.LIVING -> livingOverride = if (clean == CompanionPrompt.DEFAULT_LIVING_BODY.trim()) null else clean
+                                PromptModuleId.WECHAT -> wechatOverride = if (clean == CompanionPrompt.DEFAULT_WECHAT_BODY.trim()) null else clean
+                                PromptModuleId.THINKING -> when {
+                                    clean == CompanionPrompt.DEFAULT_THINKING_BODY.trim() -> { thinking = ""; thinkingCleared = false }
+                                    clean.isEmpty() -> { thinking = ""; thinkingCleared = true }
+                                    else -> { thinking = clean; thinkingCleared = false }
+                                }
+                                PromptModuleId.TAIL_ANCHOR -> tailAnchorOverride = if (clean == CompanionPrompt.DEFAULT_TAIL_ANCHOR_BODY.trim()) null else clean
+                                PromptModuleId.CUSTOM_TAIL -> customTail = clean
+                                PromptModuleId.LEGACY_EXTRA -> extra = raw.trimEnd()
+                            }
+                        },
+                        onResetAll = {
+                            livingEnabled = true; livingOverride = null
+                            wechatEnabled = true; wechatOverride = null
+                            thinkingEnabled = true; thinking = ""; thinkingCleared = false
+                            tailAnchorEnabled = true; tailAnchorOverride = null
+                            customTail = ""
+                        },
+                    ),
+                )
+            } else Column(Modifier.fillMaxSize().testTag("role-page-$page").verticalScroll(rememberScrollState())
                 .padding(horizontal=UiSpace.page, vertical=16.dp).background(Paper,backupPanel).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(20.dp)) {
                 when (page) {
@@ -94,16 +168,8 @@ import androidx.compose.ui.unit.IntOffset
                         }
                         RoleField("说话方式", "role-expression", expression, { expression=it }, 8000, hint="可选")
                         RoleField("开场白", "role-opening", opening, { opening=it }, 8000, hint="可选")
-                        RoleField("思考提示词", "role-thinking", thinking ?: CompanionPrompt.DEFAULT_THINKING_BODY,
-                            { thinking=it }, 8000, minLines=3, action={
-                                SoftTextButton(onClick={ thinking=null }, modifier=Modifier.testTag("role-thinking-reset")) {
-                                    Text("恢复默认",style=MaterialTheme.typography.labelSmall,color=Muted)
-                                }
-                            })
                     }
                     2 -> RoleField("初始关系背景", "role-initial-relationship", relationship, { relationship=it }, 4000, minLines=3, hint="可选")
-                    3 -> RoleField("自定义提示词", "role-extra", extra, { extra=it }, 8000, minLines=4,
-                        hint="在这里写下你们聊天时的小约定。比如：我说想静一静时，先别追问。")
                 }
             }
         }

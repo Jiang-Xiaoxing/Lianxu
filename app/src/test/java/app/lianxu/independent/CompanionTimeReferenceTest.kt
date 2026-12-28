@@ -20,7 +20,8 @@ class CompanionTimeReferenceTest {
             assertEquals(history.map{if(it.mine)"user"else"assistant"},wire.map{it.role});assertTrue(wire.all{it.sourcePrefix==0})
             val current=sent.messages.last{it.role=="user"}
             assertEquals("今天过得怎样？",userText(current));assertTrue(current.content.startsWith("[当前时间] 2026年11月14日 星期六 18:00"))
-            assertTrue(sent.messages.none{it.turnContext||it.thinkingContext})
+            assertEquals(1,sent.messages.count{it.turnContext&&it.tailSlot})
+            assertTrue(sent.messages.none{it.thinkingContext})
             val systems=sent.messages.filter{it.role=="system"}
             assertEquals(2,systems.count{!it.historyNote})
             assertTrue(systems.filter{it.historyNote}.all{Regex("\\[\\d{4}年.*\\]").matches(it.content)})
@@ -46,8 +47,8 @@ class CompanionTimeReferenceTest {
         assertEquals(history.map{it.text},sent.messages.filter{it.sourceMessageId.isNotBlank()}.map{it.content})
         val user=sent.messages.last{it.role=="user"}
         assertEquals(input,userText(user));assertTrue(user.content.startsWith("[当前时间] "))
-        assertTrue(sent.messages.none{it.turnContext})
-        assertEquals(1,sent.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
+        assertEquals(1,sent.messages.count{it.turnContext&&it.tailSlot})
+        assertEquals(1,sent.messages.sumOf{m->Regex.fromLiteral("[内心独白]").findAll(m.content).count()})
         assertFalse(sent.messages.first().content.contains("不要自行给正文加时间标签"))
         assertEquals("[17:29] [引用] 明天下午三点，我会把茶准备好。",history[1].text)
     }
@@ -56,7 +57,7 @@ class CompanionTimeReferenceTest {
         val sent=ready(history).request.messages;assertEquals(history.single().text,sent.single{it.sourceMessageId=="1"}.content)
         val user=sent.last{it.role=="user"};assertFalse(user.content.contains("距上条消息"));assertFalse(user.content.contains("原话里写着"));assertFalse(user.content.contains("第1条"))
         assertTrue(user.content.startsWith("[当前时间] 2026年11月14日 星期六 18:00"))
-        assertTrue(sent.none{it.turnContext})
+        assertEquals(1,sent.count{it.turnContext&&it.tailSlot})
     }
     @Test fun toolContinuationKeepsOneReferenceAndRawHistory(){
         val history=listOf(Message(1,"a","在吗",true,now.minusSeconds(120).toEpochMilli()),Message(2,"a","在，刚泡好茶。",false,now.minusSeconds(60).toEpochMilli()))
@@ -64,13 +65,14 @@ class CompanionTimeReferenceTest {
         val call=ChatToolCall("synthetic-call","agent_history_search","{}")
         val continued=CompanionPrompt.forSend(first.copy(messages=first.messages+WireMessage("assistant","",toolCalls=listOf(call))+WireMessage("tool","纯虚构工具结果",toolCallId=call.id,name=call.name)),emptyList())
         assertEquals(first.messages.filter{it.sourceMessageId.isNotBlank()},continued.messages.filter{it.sourceMessageId.isNotBlank()})
-        assertTrue(continued.messages.none{it.turnContext||it.thinkingContext})
+        assertEquals(1,continued.messages.count{it.turnContext&&it.tailSlot})
+        assertTrue(continued.messages.none{it.thinkingContext})
         assertEquals(header,continued.messages.first())
         assertEquals("纯虚构工具结果",continued.messages.single{it.role=="tool"}.content)
         assertEquals(continued.messages.indexOfFirst{it.role=="assistant"&&it.toolCalls.isNotEmpty()}+1,continued.messages.indexOfFirst{it.role=="tool"})
         assertEquals(first.messages.last{it.role=="user"},continued.messages.last{it.role=="user"})
-        assertEquals(1,continued.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
-        assertTrue(continued.messages.first().content.contains("[思考语言]"))
+        assertEquals(1,continued.messages.sumOf{m->Regex.fromLiteral("[内心独白]").findAll(m.content).count()})
+        assertTrue(continued.messages.first().content.contains("[内心独白]"))
         assertFalse(header.content.contains(CompanionPrompt.DEFAULT_THINKING_BODY))
         val explicit=CompanionPrompt.build(friend,RolePrompts(),history,"继续聊",now=now,zone=zone) as PromptBuild.Ready
         assertTrue(explicit.request.messages.first().content.contains(CompanionPrompt.DEFAULT_THINKING_BODY.replace("{{user}}","旅人")))
@@ -94,9 +96,6 @@ class CompanionTimeReferenceTest {
         val anchors=sent.request.messages.filter{it.historyNote&&Regex("\\[\\d{4}年.*\\]").matches(it.content)}.map{it.content}
         assertEquals(listOf(
             "[2026年11月14日 星期六 10:00]",
-            "[2026年11月14日 星期六 10:30]",
-            "[2026年11月14日 星期六 11:00]",
-            "[2026年11月14日 星期六 11:30]",
         ),anchors)
         assertTrue(sent.request.messages.none{it.content.startsWith("距离上一条消息")})
         assertEquals(history.map{it.text},sent.request.messages.filter{it.sourceMessageId.isNotBlank()}.map{it.content})
@@ -109,7 +108,8 @@ class CompanionTimeReferenceTest {
         assertEquals(history.map{it.text},wire.map{it.content})
         assertEquals(history.map{it.id.toString()},wire.map{it.sourceMessageId})
         assertTrue(ready.request.messages.filter{it.historyNote}.all{Regex("\\[\\d{4}年.*\\]").matches(it.content)})
-        assertTrue(ready.request.messages.none{it.turnContext||it.thinkingContext})
+        assertEquals(1,ready.request.messages.count{it.turnContext&&it.tailSlot})
+        assertTrue(ready.request.messages.none{it.thinkingContext})
     }
     @Test fun explicitClockQuestionStillHasCurrentTimeAndNoUserSuffix(){
         val input="现在几点？请自然告诉我时分。";val sent=CompanionPrompt.forSend(ready(emptyList(),input).request,emptyList())
@@ -117,7 +117,8 @@ class CompanionTimeReferenceTest {
         assertEquals(input,userText(user))
         assertEquals("[当前时间] 2026年11月14日 星期六 18:00\n",user.content.substring(0,user.sourcePrefix))
         assertTrue(sent.messages.first().content.contains(CompanionPrompt.thinkingLanguage(friend.name,"旅人")))
-        assertTrue(sent.messages.none{it.turnContext||it.thinkingContext})
-        assertEquals(1,sent.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
+        assertEquals(1,sent.messages.count{it.turnContext&&it.tailSlot})
+        assertTrue(sent.messages.none{it.thinkingContext})
+        assertEquals(1,sent.messages.sumOf{m->Regex.fromLiteral("[内心独白]").findAll(m.content).count()})
     }
 }

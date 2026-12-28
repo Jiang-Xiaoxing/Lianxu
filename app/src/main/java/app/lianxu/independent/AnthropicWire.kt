@@ -150,16 +150,17 @@ internal object AnthropicWire {
     private class Row(val role: String, val blocks: MutableList<JSONObject>)
 
     private fun conversation(messages: List<WireMessage>): Pair<String, List<Row>> {
-        val leading = messages.takeWhile { it.role == "system" }
+        val leading = messages.takeWhile { it.role == "system" && !it.turnContext && !it.tailSlot }
         val rest = messages.drop(leading.size).toMutableList()
-        // CompanionPrompt.forSend keeps the turnContext tail on OpenAI routes; on Anthropic
-        // the signed thinking turn stays in place and the current user message keeps its time head.
+        // CompanionPrompt.forSend keeps the tailSlot right before the trailing unanswered user burst;
+        // Anthropic keeps signed thinking turns intact and wraps tailSlot inside the user row ahead of text.
         val rows = mutableListOf<Row>()
         for (m in rest) {
             val role = if (m.role == "assistant") "assistant" else "user"
-            val blocks = when (m.role) {
-                "assistant" -> assistantBlocks(m)
-                "tool" -> listOf(JSONObject().put("type", "tool_result").put("tool_use_id", m.toolCallId).put("content", m.content))
+            val blocks = when {
+                m.tailSlot -> if (m.content.isNotBlank()) listOf(text("[本轮对话提醒，非对方原话]\n${m.content}")) else emptyList()
+                m.role == "assistant" -> assistantBlocks(m)
+                m.role == "tool" -> listOf(JSONObject().put("type", "tool_result").put("tool_use_id", m.toolCallId).put("content", m.content))
                 else -> userBlocks(m)
             }
             if (blocks.isEmpty()) continue

@@ -97,9 +97,9 @@ class PromptContinuityContractTest {
             assertEquals("tool", out.messages[assistantIdx + 1].role)
             assertEquals(call.id, out.messages[assistantIdx + 1].toolCallId)
             assertEquals("tool", out.messages.last().role)
-            assertTrue(out.messages.none { it.turnContext })
+            assertEquals(1, out.messages.count { it.turnContext && it.tailSlot })
             assertEquals("继续", out.messages.last { it.role == "user" }.content.substring(out.messages.last { it.role == "user" }.sourcePrefix))
-            assertTrue(out.messages.first().content.contains("[思考语言]"))
+            assertTrue(out.messages.first().content.contains("[内心独白]"))
 
             val chat = ChatWire.body(openAi, out, false).getJSONArray("messages")
             val callIdx = (0 until chat.length()).first {

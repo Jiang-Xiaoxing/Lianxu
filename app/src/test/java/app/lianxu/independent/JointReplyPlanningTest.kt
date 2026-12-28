@@ -22,11 +22,11 @@ class JointReplyPlanningTest {
         val user=messages.last{it.role=="user"}
         assertEquals("你好",user.content.substring(user.sourcePrefix))
         assertTrue(user.content.startsWith("[当前时间] "))
-        assertTrue("[思考语言]" in messages.first().content)
-        assertTrue(messages.none{it.turnContext})
-        assertEquals(1,messages.count{"[思考语言]" in it.content})
+        assertTrue("[内心独白]" in messages.first().content)
+        assertEquals(1,messages.count{it.turnContext&&it.tailSlot})
+        assertEquals(1,messages.count{"[内心独白]" in it.content})
         assertFalse("Protocol C sends plain text, not a JSON envelope",result.request.jsonObject)
-        assertEquals(1,result.request.messages.count{UserPersona.expand(RoleConsistency.REPLY_RULES,"合成角色",UserPersona()) in it.content})
+        assertEquals(1,result.request.messages.count{"[活人感]" in it.content})
         assertFalse(result.request.messages.first().content.contains("viewpoint"))
     }
     @Test fun historyPlanningReservesTheRecordToolBeforeSelectingOldMessages(){

@@ -479,8 +479,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(changed)Diagnostics.event("chat.transition",mapOf("turn" to id,"attempt" to attempt,"state" to state.name,"reason" to error?.name))
         changed
     }
-    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp,val orphanAssistantIds:Set<Long> = emptySet(),val assistantImageDescs:Map<Long,String> = emptyMap()) {
-        fun matchesStamp(expected:String):Boolean=expected==stamp||expected==legacyStamp
+    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp,val orphanAssistantIds:Set<Long> = emptySet(),val assistantImageDescs:Map<Long,String> = emptyMap(),val compatStamps:Set<String> = emptySet()) {
+        fun matchesStamp(expected:String):Boolean=expected==stamp||expected==legacyStamp||expected in compatStamps
     }
     /** Persisted assistant voice layouts only; never reads local audio cache files. */
     internal fun voiceHistoryNotes(db:SQLiteDatabase,friendId:String,messages:List<Message>):Map<Long,String> {
@@ -515,7 +515,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val input=db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(t.userMessageId.toString())).use{c->check(c.moveToFirst());c.getString(0)}
         val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(t.friendId))).use{c->if(c.moveToFirst())c.getString(0) else ""}
         val persona=store.persona(db)
-        val openingEligible=!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state IN ('COMPLETED','SUPERSEDED') LIMIT 1",arrayOf(t.friendId)).use{it.moveToFirst()}
+        val openingEligible=!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state IN ('COMPLETED','SUPERSEDED') AND assistant_message_id IS NOT NULL LIMIT 1",arrayOf(t.friendId)).use{it.moveToFirst()}
+        val legacyOpeningEligible=!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state IN ('COMPLETED','SUPERSEDED') LIMIT 1",arrayOf(t.friendId)).use{it.moveToFirst()}
         val image=ChatImages.ref(db,t.userMessageId)
         val sticker=Stickers.snapshot(db,t.userMessageId)
         val visible = recent.mapTo(hashSetOf()) { it.id }
@@ -537,9 +538,6 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
                 while(c.moveToNext()) if(c.getLong(0) in visible) ChatReplyQuote.decode(c.getString(1))?.let(::forModel)?.let { put(c.getLong(0),it) }
             } }
         val worldBookStamp=WorldBookStore.stamp(db,t.friendId)
-        val raw=listOf(friend.toString(),recent.joinToString("\u0000"),t.userMessageId.toString(),input,prompts,persona.encode(),openingEligible.toString(),image.toString(),if(image!=null||recent.any{it.image!=null})ChatImages.routeStamp(db)else "",worldBookStamp).joinToString("\u0001")
-        val signed=raw+(sticker?.let{it.toString()+ChatImages.routeStamp(db)}?:"")
-        val withQuotes=if(quote==null && recentQuotes.isEmpty()) signed else signed+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
         val recentVoiceNotes=voiceHistoryNotes(db,t.friendId,recent)
         val assistantImageDescs=buildMap{
             for(m in recent){
@@ -552,11 +550,22 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             }
         }
         fun sha(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString(""){"%02x".format(it)}
-        val legacyStamp=sha(withQuotes)
-        val withVoice=if(recentVoiceNotes.isEmpty())withQuotes else withQuotes+recentVoiceNotes.entries.sortedBy{it.key}.joinToString { (mid, note) -> "$mid:$note" }
-        val stamp=if(recentVoiceNotes.isEmpty()&&assistantImageDescs.isEmpty())legacyStamp
-            else sha(withVoice+if(assistantImageDescs.isEmpty())"" else "\u0002"+assistantImageDescs.entries.sortedBy{it.key}.joinToString("\u0000"){(mid,desc)->"$mid:$desc"})
-        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds,assistantImageDescs)
+        fun computeStamps(eligible:Boolean):Pair<String,String>{
+            val raw=listOf(friend.toString(),recent.joinToString("\u0000"),t.userMessageId.toString(),input,prompts,persona.encode(),eligible.toString(),image.toString(),if(image!=null||recent.any{it.image!=null})ChatImages.routeStamp(db)else "",worldBookStamp).joinToString("\u0001")
+            val signed=raw+(sticker?.let{it.toString()+ChatImages.routeStamp(db)}?:"")
+            val withQuotes=if(quote==null && recentQuotes.isEmpty()) signed else signed+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
+            val oldLegacy=sha(withQuotes)
+            val withVoice=if(recentVoiceNotes.isEmpty())withQuotes else withQuotes+recentVoiceNotes.entries.sortedBy{it.key}.joinToString { (mid, note) -> "$mid:$note" }
+            val full=if(recentVoiceNotes.isEmpty()&&assistantImageDescs.isEmpty())oldLegacy
+                else sha(withVoice+if(assistantImageDescs.isEmpty())"" else "\u0002"+assistantImageDescs.entries.sortedBy{it.key}.joinToString("\u0000"){(mid,desc)->"$mid:$desc"})
+            return oldLegacy to full
+        }
+        val (legacyStamp,stamp)=computeStamps(openingEligible)
+        val compatStamps=if(legacyOpeningEligible!=openingEligible){
+            val (oldLegacy,oldFull)=computeStamps(legacyOpeningEligible)
+            setOf(oldLegacy,oldFull)
+        } else emptySet()
+        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds,assistantImageDescs,compatStamps)
     }
     suspend fun inputText(id:String):String=withContext(Dispatchers.IO){
         atomic{db->

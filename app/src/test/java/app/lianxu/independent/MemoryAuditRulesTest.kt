@@ -37,9 +37,7 @@ class MemoryAuditRulesTest {
         val persona=UserPersona(address="阿星")
         val result=CompanionPrompt.build(Friend("r","她",""),RolePrompts(),emptyList(),"你好",listOf(PromptReference("核心记忆 M1@1","合成事实",true,"M1")),persona=persona) as PromptBuild.Ready
         val text=result.request.messages.joinToString("\n"){it.content}
-        val expected=CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","阿星")
-        assertEquals(1,text.split(expected).size-1);assertFalse(text.contains("{{user}}"))
-        println("memory_guidance_bytes=${expected.toByteArray().size} memory_section_bytes=${("[记忆使用]\n"+expected+"\n").toByteArray().size}")
-        println("expanded_memory_guidance="+expected)
+        val expected=CompanionPrompt.FOREGROUND_GUIDELINE
+        assertEquals(1,text.split(expected).size-1);assertEquals(1,text.split(CompanionPrompt.RECALL_HINT).size-1);assertFalse(text.contains("{{user}}"))
     }
 }

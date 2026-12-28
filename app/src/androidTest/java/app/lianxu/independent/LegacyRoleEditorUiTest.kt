@@ -108,32 +108,22 @@ class LegacyRoleEditorUiTest {
         ui.onNodeWithTag("role-tab-0").assertIsSelected()
     }
     @Test fun agreementHintOnlyAppearsInAnEmptyEditor() {
-        val friend=Friend("agreement-hint","林澈","在旧书店工作。")
-        val hint="在这里写下你们聊天时的小约定。比如：我说想静一静时，先别追问。"
-        open(friend,RolePrompts())
-        val agreement="我想静一静时，请给我一点时间。"
-        for(value in listOf("",agreement)) {
-            tab(3)
-            val field=ui.onNodeWithTag("role-extra")
-            if(value.isNotEmpty()) field.performTextReplacement(value)
-            val placeholder=ui.onNodeWithText(hint,useUnmergedTree=true)
-            if(value.isEmpty()) placeholder.assertIsDisplayed() else placeholder.assertDoesNotExist()
-            assertEquals(value,field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)
-            val count = ui.onNodeWithText("${value.length} / 8000")
-            // 切页和键盘调整视口时，等待实际可见再截图。
-            ui.waitUntil(5_000) { count.performScrollTo().isDisplayed() }
-            count.assertIsDisplayed()
-            shot(if(value.isEmpty()) "agreement-empty" else "agreement-filled")
-            ui.onNodeWithTag("config-save").performClick()
-            ui.waitUntil(10000){!vm.busy && vm.page=="detail"}
-            val saved=runBlocking{vm.rolePrompts(friend.id)}
-            assertEquals(value,saved.extra)
-            val ready=CompanionPrompt.build(friend,saved,emptyList(),"合成消息") as PromptBuild.Ready
-            val sent=CompanionPrompt.forSend(ready.request,emptyList())
-            assertFalse(sent.messages.any { hint in it.content })
-            assertEquals(value.isNotEmpty(),sent.messages.any { "[用户附加提示]\n$agreement" in it.content })
-            if(value.isEmpty()) ui.runOnIdle{vm.open("role-prompts",friend.id)}
-        }
+        val first = Friend("agreement-hint", "林澈", "在旧书店工作。")
+        open(first, RolePrompts())
+        tab(3)
+        ui.onNodeWithTag("prompt-mod-custom-tail").performScrollTo().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isNotEmpty() }
+        val agreement = "我想静一静时，请给我一点时间。"
+        ui.onNodeWithTag("prompt-editor-input").performTextReplacement(agreement)
+        ui.onNodeWithTag("prompt-editor-done").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) { !vm.busy && vm.page == "detail" }
+        val saved = runBlocking { vm.rolePrompts(first.id) }
+        assertEquals(agreement, saved.customTail)
+        val ready = CompanionPrompt.build(first, saved, emptyList(), "合成消息") as PromptBuild.Ready
+        val sent = CompanionPrompt.forSend(ready.request, emptyList())
+        assertTrue(sent.messages.any { it.tailSlot && agreement in it.content })
     }
     @Test fun fourTabsKeepDraftsSelectionAndRoleScopedThinking() {
         val first=Friend("synthetic-role-a","林澈","在旧书店工作，喜欢散步。")
@@ -149,44 +139,27 @@ class LegacyRoleEditorUiTest {
         ui.waitForIdle()
         ui.onNodeWithTag("tab-panel-0").performTouchInput { swipeLeft(startX=width*.8f,endX=width*.2f) }
         ui.onNodeWithTag("role-tab-1").assertIsSelected()
-        val field=ui.onNodeWithTag("role-thinking")
-        field.performScrollTo().assertTextEquals(CompanionPrompt.DEFAULT_THINKING_BODY)
+        ui.onNodeWithTag("role-thinking").assertDoesNotExist()
         shot("dialogue")
-        field.performTextReplacement("我会先看看 {{user}} 提到的这件事。".repeat(18))
-        field.performScrollTo()
-        field.performTouchInput {
-            val point=androidx.compose.ui.geometry.Offset(35f,20f)
-            down(point);advanceEventTime(viewConfiguration.longPressTimeoutMillis+120L)
-            moveTo(point+androidx.compose.ui.geometry.Offset(65f,0f));up()
-        }
-        val selection=field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange]
-        assertFalse("长按拖动后应有非空选区",selection.collapsed)
-        ui.onNodeWithTag("role-tab-1").assertIsSelected()
-        field.performTextReplacement("这是用来验证整页纵向滚动的合成长文。".repeat(90))
-        val page=ui.onNodeWithTag("role-page-1")
-        val fixedTop=ui.onNodeWithTag("config-save").fetchSemanticsNode().boundsInRoot
-        val scroll=page.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
-        val before=scroll.value()
-        page.performTouchInput {
-            if (before < scroll.maxValue()/2) swipeUp(startY=height*.74f,endY=height*.30f)
-            else swipeDown(startY=height*.30f,endY=height*.74f)
-        }
-        ui.waitForIdle()
-        assertTrue("纵向拖动应滚动整页",kotlin.math.abs(scroll.value()-before)>1f)
-        assertEquals(fixedTop,ui.onNodeWithTag("config-save").fetchSemanticsNode().boundsInRoot)
-        ui.onNodeWithTag("role-tab-1").assertIsSelected()
-        field.performTextReplacement("按 {{character}} 的口吻想。")
         tab(2)
         ui.onNodeWithTag("role-initial-relationship").assertTextContains("在书店相识")
         shot("relationship")
         tab(3)
-        ui.onNodeWithTag("role-extra").assertTextContains("原有聊天约定")
+        ui.onNodeWithTag("prompt-mod-thinking").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("prompt-editor-input").assertTextEquals(CompanionPrompt.DEFAULT_THINKING_BODY)
+        ui.onNodeWithTag("prompt-editor-input").performTextReplacement("按 {{character}} 的口吻想。")
+        ui.onNodeWithTag("prompt-editor-done").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("prompt-mod-legacy-extra").performScrollTo().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("prompt-editor-input").assertTextContains("原有聊天约定")
+        ui.onNodeWithTag("prompt-editor-input").performTextReplacement("新的聊天约定")
+        ui.onNodeWithTag("prompt-editor-done").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isEmpty() }
         shot("agreement")
-        ui.onNodeWithTag("role-extra").performTextReplacement("新的聊天约定")
         tab(0)
         ui.onNodeWithTag("role-name").assertTextContains("新名字")
-        tab(1)
-        field.performScrollTo().assertTextContains("按 {{character}} 的口吻想。")
         ui.onNodeWithTag("config-save").performClick()
         ui.waitUntil(10000){!vm.busy && vm.page=="detail"}
         val saved=runBlocking{vm.rolePrompts(first.id)}
@@ -195,22 +168,29 @@ class LegacyRoleEditorUiTest {
         val request=(CompanionPrompt.build(vm.friends.single{it.id==first.id},saved,emptyList(),"合成输入") as PromptBuild.Ready).request
         val sent=CompanionPrompt.forSend(request,emptyList())
         val thinking=sent.messages.first().content
-        assertTrue(thinking.contains("[思考语言]\n按 新名字 的口吻想。"))
-        assertTrue(sent.messages.none{it.turnContext||it.thinkingContext})
-        assertTrue(thinking.contains("[思考语言]"))
+        assertTrue(thinking.contains("[内心独白]\n按 新名字 的口吻想。"))
+        assertEquals(1,sent.messages.count{it.turnContext&&it.tailSlot})
+        assertTrue(sent.messages.none{it.thinkingContext})
         val user=sent.messages.single{it.role=="user"}
         assertEquals("合成输入",user.content.substring(user.sourcePrefix))
         for (blank in listOf(false,true)) {
             ui.runOnIdle{vm.open("role-prompts",first.id)}
-            tab(1)
-            field.performScrollTo()
-            if(blank) field.performTextReplacement("  \n  ") else {
-                ui.onNodeWithTag("role-thinking-reset").performScrollTo().performClick()
-                field.assertTextEquals(CompanionPrompt.DEFAULT_THINKING_BODY)
+            tab(3)
+            ui.onNodeWithTag("prompt-mod-thinking").performClick()
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isNotEmpty() }
+            if(blank) {
+                ui.onNodeWithTag("prompt-editor-clear").performClick()
+            } else {
+                ui.onNodeWithTag("prompt-editor-reset").performClick()
+                ui.onNodeWithTag("prompt-editor-input").assertTextEquals(CompanionPrompt.DEFAULT_THINKING_BODY)
             }
+            ui.onNodeWithTag("prompt-editor-done").performClick()
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag("prompt-editor-sheet").fetchSemanticsNodes().isEmpty() }
             ui.onNodeWithTag("config-save").performClick()
             ui.waitUntil(10000){!vm.busy && vm.page=="detail"}
-            assertEquals("",runBlocking{vm.rolePrompts(first.id)}.thinkingPrompt)
+            val updated=runBlocking{vm.rolePrompts(first.id)}
+            assertEquals("",updated.thinkingPrompt)
+            assertEquals(blank,updated.thinkingCleared)
             assertEquals("乙的思考",runBlocking{vm.rolePrompts(other.id)}.thinkingPrompt)
         }
     }

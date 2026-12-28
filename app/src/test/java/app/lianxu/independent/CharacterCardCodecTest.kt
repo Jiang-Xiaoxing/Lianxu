@@ -286,9 +286,9 @@ class CharacterCardCodecTest {
         assertTrue(head.content.contains("原卡独有系统风格"))
         assertTrue(head.content.contains("原卡风格补充"))
         assertTrue(head.content.contains("原卡对话示例"))
-        assertTrue(head.content.contains("[记忆使用]"))
-        assertNotNull(head.capabilityRange)
+        assertTrue(head.content.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
         assertTrue(head.toolInstructions.isNotEmpty())
+        assertTrue(ready.request.messages.any { it.tailSlot })
     }
 
     @Test fun exportAndStoreSupport1000EntriesAndRejectOver1000Or2MiBWhilePreviewLoadsSoftly() {

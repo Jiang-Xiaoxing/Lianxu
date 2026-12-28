@@ -166,6 +166,28 @@ private fun trimBookEntriesToFit(book: WorldBook, budget: BookByteBudget, select
     return picked
 }
 
+internal fun importedCardPrompts(
+    parsed: ParsedCharacterCard,
+    definition: String,
+    relationship: String,
+    opening: String,
+    cardStyle: Boolean,
+    cardSystemPrompt: String,
+    cardPostHistory: String,
+    cardMesExample: String,
+) = RolePrompts(
+    characterDefinition = definition,
+    initialRelationship = relationship,
+    opening = opening,
+    expression = parsed.expression,
+    extra = parsed.extra,
+    cardStyleMode = if (cardStyle) "card" else "daily",
+    cardSystemPrompt = cardSystemPrompt,
+    cardPostHistory = cardPostHistory,
+    cardMesExample = cardMesExample,
+    wechatEnabled = !cardStyle,
+)
+
 @Composable internal fun CharacterCardImportScreen(vm: AppState) {
     val parsed = vm.pendingCardImport ?: return
     var name by remember(parsed) { mutableStateOf(parsed.name) }
@@ -381,13 +403,12 @@ private fun trimBookEntriesToFit(book: WorldBook, budget: BookByteBudget, select
                 }
                 busy = true; error = ""
                 scope.launch {
-                    val prompts = RolePrompts(
-                        characterDefinition = definition,
-                        initialRelationship = relationship,
+                    val prompts = importedCardPrompts(
+                        parsed = parsed,
+                        definition = definition,
+                        relationship = relationship,
                         opening = selectedOpening,
-                        expression = parsed.expression,
-                        extra = parsed.extra,
-                        cardStyleMode = if (cardStyle) "card" else "daily",
+                        cardStyle = cardStyle,
                         cardSystemPrompt = cardSystemPrompt,
                         cardPostHistory = cardPostHistory,
                         cardMesExample = cardMesExample,
