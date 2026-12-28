@@ -20,7 +20,7 @@ internal object SendSticker {
             "properties" to segmentProperties)
         return mapOf("type" to "function","function" to mapOf("name" to NAME,
             "description" to ("用一枚目录里的表情配合本轮回复。图文一起发时，按发送顺序把每条独立文字气泡分别放进一个 type=text（或用空行隔开）并同表情（type=sticker，label 填目录里的表情标签）一并放入 segments，一次即可直接发出；仅当本轮只想单发一枚表情时，设置 sticker_only=true 且 segments 只填表情。"+
-                (if (voice) "这组里含语音时，整轮所有文字（包括动作、场景叙述，填 type=text）、口语台词（填 type=voice）和表情（填 type=sticker）按实际顺序全部交替放入这同一次调用的 segments 里一次发出。" else "")+
+                (if (voice) "这组里含语音时，整轮所有文字（包括动作、场景叙述，填 type=text）、口语台词（填 type=voice）和表情（填 type=sticker）按实际顺序全部交替放入这同一次调用的 segments 里一次发出。文字段与语音段前后顺着往下接话，各自承担不同的句子，合起来构成这一轮完整的一遍回复。" else "")+
                 "开启短时追问时可一并填 followup_minutes。"),
             "parameters" to mapOf("type" to "object","additionalProperties" to false,"required" to listOf("segments"),
                 "properties" to mapOf(
