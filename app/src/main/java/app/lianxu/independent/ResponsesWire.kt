@@ -68,15 +68,23 @@ internal object ResponsesWire {
     }
 
     private fun conversation(messages: List<WireMessage>): Pair<String, JSONArray> {
-        val leading = messages.takeWhile { it.role == "system" }
+        val leading = messages.takeWhile { it.role == "system" && !it.turnContext && !it.tailSlot }
         val rest = messages.drop(leading.size).toMutableList()
-        // CompanionPrompt.forSend keeps history, tool pairs and the current user message in place;
-        // Responses receives the user's time head inside that same user item.
+        // CompanionPrompt.forSend keeps history, tool pairs and the tailSlot right before the trailing user burst;
+        // Responses emits tailSlot as a labeled user item for uniform proxy compatibility without fake start markers.
         val input = JSONArray()
         for (m in rest) {
-            when (m.role) {
-                "assistant" -> assistantItems(m).forEach { input.put(it) }
-                "tool" -> input.put(
+            when {
+                m.tailSlot -> if (m.content.isNotBlank()) {
+                    input.put(
+                        JSONObject().put("role", "user").put(
+                            "content",
+                            JSONArray().put(JSONObject().put("type", "input_text").put("text", "[本轮对话提醒，非对方原话]\n${m.content}")),
+                        ),
+                    )
+                }
+                m.role == "assistant" -> assistantItems(m).forEach { input.put(it) }
+                m.role == "tool" -> input.put(
                     JSONObject().put("type", "function_call_output")
                         .put("call_id", m.toolCallId).put("output", m.content)
                 )

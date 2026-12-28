@@ -31,10 +31,11 @@ class CompanionPromptLayoutTest {
         assertTrue(gap.historyNote)
         assertEquals("第二句", m[m.indexOf(gap) + 1].content)
         val userIdx = m.indexOfLast { it.role == "user" }
-        assertEquals("第二答", m[userIdx - 1].content)
+        assertTrue(m[userIdx - 1].tailSlot)
+        assertEquals("第二答", m[userIdx - 2].content)
         assertEquals("当前问", m[userIdx].content.substring(m[userIdx].sourcePrefix))
         assertTrue(m[userIdx].content.startsWith("[当前时间] 1970年1月1日 星期四 00:00\n"))
-        assertTrue(m.none { it.turnContext })
+        assertEquals(1, m.count { it.turnContext && it.tailSlot })
     }
 
     @Test fun firstHistoryMessageAlwaysGetsAnAbsoluteAnchor() {
@@ -47,9 +48,9 @@ class CompanionPromptLayoutTest {
 
     @Test fun emptyRecallSitsRightAfterHeadWhenNothingRemembered() {
         val m = ready().request.messages
-        assertEquals("[本轮回忆]\n${CompanionPrompt.REMEMBERING_EMPTY}", m[1].content)
-        assertEquals("[1970年1月1日 星期四 00:00]", m[2].content)
-        assertTrue(m[2].historyNote)
+        assertFalse(m.any { CompanionPrompt.REMEMBERING_EMPTY in it.content })
+        assertEquals("[1970年1月1日 星期四 00:00]", m[1].content)
+        assertTrue(m[1].historyNote)
     }
 
     @Test fun trimmingOldestOrphanRebuildsHistoryAnchors(){
@@ -84,7 +85,8 @@ class CompanionPromptLayoutTest {
         val visual=picture.request.messages.last{it.role=="user"}
         assertEquals("",visual.content.substring(visual.sourcePrefix));assertTrue(visual.sourcePrefix>0)
         assertTrue(visual.content.startsWith("[当前时间] "));assertEquals("",visual.sourceMessageId);assertEquals(listOf(media),visual.imageRefs)
-        assertTrue(picture.request.messages.none{it.turnContext||it.thinkingContext})
+        assertEquals(1,picture.request.messages.count{it.turnContext&&it.tailSlot})
+        assertTrue(picture.request.messages.none{it.thinkingContext})
     }
     @Test fun insertionHelperSkipsOnlyTheHeadAdjacentDynamicZone() {
         val head = WireMessage("system", "人设")
@@ -116,6 +118,6 @@ class CompanionPromptLayoutTest {
         assertEquals("tool", sent[toolIdx + 1].role)
         assertEquals(call.id, sent[toolIdx + 1].toolCallId)
         assertEquals("tool", sent.last().role)
-        assertTrue(sent.none { it.turnContext })
+        assertEquals(1, sent.count { it.turnContext && it.tailSlot })
     }
 }

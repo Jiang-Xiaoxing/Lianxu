@@ -12,16 +12,17 @@ class CompanionSendPromptTest {
         Friend("a","合成角色","合成人设"),RolePrompts(),
         emptyList(),input,listOf(PromptReference("核心记忆 M1@1","合成事实",true,"M1")),pending=listOf("待确认事实")) as PromptBuild.Ready).request
     private fun rawUser(content:WireMessage):String=content.content.substring(content.sourcePrefix)
-    private fun check(tools:List<Map<String,Any>>,expected:String) {
+    private fun check(tools:List<Map<String,Any>>) {
         val original=request();val sent=CompanionPrompt.forSend(original,tools)
-        assertTrue(sent.messages.first().content.contains(expected))
+        assertTrue(sent.messages.first().content.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
         assertFalse(sent.messages.first().content.contains("目前没有可用的网页搜索或浏览工具"))
         assertTrue(sent.messages.first().content.contains("行动以本轮授权为准"))
         assertFalse(sent.messages.first().content.contains("不要自行给正文加时间标签"))
         assertFalse(sent.messages.first().content.contains("只有对方开启主动联系后，你才有机会再考虑要不要找对方，不能保证准时联系或一定送到"))
         assertFalse(sent.messages.first().content.contains("没有开放联网、主动聊天或工具执行能力"))
-        assertEquals(listOf("system","system","user"),sent.messages.map{it.role})
-        val pending=sent.messages.single{"[几条还不确定的旧印象" in it.content}
+        assertEquals(listOf("system","system","system","user"),sent.messages.map{it.role})
+        assertTrue(sent.messages[2].tailSlot)
+        val pending=sent.messages.single{"[隐约有点印象的事" in it.content}
         assertTrue("待确认事实" in pending.content)
         assertEquals(write in tools,"若本次提供记忆写入工具" in pending.content)
         assertEquals(read in tools || recall in tools,CompanionPrompt.RECALL_HINT in sent.messages.first().content)
@@ -30,10 +31,9 @@ class CompanionSendPromptTest {
         assertEquals("原话",rawUser(original.messages.single{it.role=="user"}))
         assertEquals("原话",rawUser(sent.messages.single{it.role=="user"}))
         assertEquals("user",sent.messages.last().role)
-        assertTrue(sent.messages.none{it.turnContext})
+        assertEquals(1,sent.messages.count{it.turnContext&&it.tailSlot})
         assertEquals(sent,CompanionPrompt.forSend(sent,tools))
         assertFalse(CompanionPrompt.THINKING_REMINDER.contains("【"));assertFalse(CompanionPrompt.THINKING_REMINDER.contains("】"))
-        assertTrue(original.messages.first().content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
     }
     @Test fun recalledAndEmptyTurnsShareTheSerializedPrefixThroughAllHistory(){
         val history=listOf(Message(1,"a","昨天的问题",true,0),Message(2,"a","昨天的回答",false,1000),
@@ -51,27 +51,28 @@ class CompanionSendPromptTest {
             assertEquals(recalled.optJSONArray("tools")?.toString(),empty.optJSONArray("tools")?.toString())
             val a=recalled.getJSONArray("messages")
             val b=empty.getJSONArray("messages")
-            assertEquals(a.length(),b.length())
-            val current=(0 until a.length()).last{a.getJSONObject(it).getString("role")=="user"}
-            val differences=(0 until a.length()).filter{a.getJSONObject(it).toString()!=b.getJSONObject(it).toString()}
-            assertEquals(listOf(1),differences)
-            val prefix=(2 until current).map{a.getJSONObject(it).getString("content")}
-            assertEquals(history.map{it.text},prefix.filterNot{it.matches(Regex("\\[\\d{4}年.*\\]"))})
-            assertEquals(2,prefix.count{it.matches(Regex("\\[\\d{4}年.*\\]"))})
+            assertEquals(a.length(),b.length()+1)
+            val currentA=(0 until a.length()).last{a.getJSONObject(it).getString("role")=="user"}
+            val currentB=(0 until b.length()).last{b.getJSONObject(it).getString("role")=="user"}
+            assertEquals(a.getJSONObject(0).toString(),b.getJSONObject(0).toString())
+            assertTrue(a.getJSONObject(1).getString("content").startsWith("[你记得的相关往事]"))
+            val prefixA=(2 until currentA-1).map{a.getJSONObject(it).getString("content")}
+            val prefixB=(1 until currentB-1).map{b.getJSONObject(it).getString("content")}
+            assertEquals(prefixA,prefixB)
+            assertEquals(history.map{it.text},prefixA.filterNot{it.matches(Regex("\\[\\d{4}年.*\\]"))})
+            assertEquals(2,prefixA.count{it.matches(Regex("\\[\\d{4}年.*\\]"))})
             assertEquals(read in tools || recall in tools,CompanionPrompt.RECALL_HINT in a.getJSONObject(0).getString("content"))
             assertFalse(CompanionPrompt.REMEMBERING_EMPTY in a.toString())
-            assertEquals("system",b.getJSONObject(1).getString("role"))
-            val emptyRecallIndex=(0 until b.length()).first{b.getJSONObject(it).getString("content")=="[本轮回忆]\n${CompanionPrompt.REMEMBERING_EMPTY}"}
-            assertEquals(1,emptyRecallIndex)
-            assertTrue(b.getJSONObject(current).getString("content").endsWith("\n继续"))
+            assertFalse(CompanionPrompt.REMEMBERING_EMPTY in b.toString())
+            assertTrue(b.getJSONObject(currentB).getString("content").endsWith("\n继续"))
         }
     }
 
-    @Test fun noTools(){check(emptyList(),CompanionPrompt.NO_MEMORY_TOOLS)}
-    @Test fun recallOnly(){check(listOf(read),"本次仅提供记忆回查工具，不能调用记忆写入工具")}
-    @Test fun recallSearchOnly(){check(listOf(recall),"本次仅提供记忆回查工具，不能调用记忆写入工具")}
-    @Test fun writeOnly(){check(listOf(write),"本次仅提供记忆写入工具，不能调用记忆回查工具")}
-    @Test fun bothTools(){check(listOf(read,write),"本次提供记忆回查与写入工具")}
+    @Test fun noTools(){check(emptyList())}
+    @Test fun recallOnly(){check(listOf(read))}
+    @Test fun recallSearchOnly(){check(listOf(recall))}
+    @Test fun writeOnly(){check(listOf(write))}
+    @Test fun bothTools(){check(listOf(read,write))}
     @Test fun readablePermissionsOnlyReplaceTheOwnedSpanAndPreserveProtectedPayloads(){
         val input="写入仍须通过来源、版本及保护校验。\n{\"source\":12,\"state\":\"active\"}"
         val profile="用户自写：viewpoint/interest/habit；来源12v1，不能替换这些字。"
@@ -79,23 +80,22 @@ class CompanionSendPromptTest {
         val call=ChatToolCall("call-12","agent_memory_update","{\"source\":12,\"revision\":1}")
         val result=WireMessage("tool","{\"success\":true,\"source\":12,\"version\":1}",toolCallId=call.id,name=call.name)
         val request=base.copy(messages=base.messages+WireMessage("assistant","",listOf(call))+result)
-        val original=request.messages.first();val originalRange=original.capabilityRange!!
+        val original=request.messages.first()
         for(tools in listOf(emptyList(),listOf(read),listOf(recall),listOf(write),listOf(read,write))){
-            val sent=CompanionPrompt.forSend(request,tools);val head=sent.messages.first();val range=head.capabilityRange!!
+            val sent=CompanionPrompt.forSend(request,tools);val head=sent.messages.first()
             val offeredNames=tools.map{toolNameOf(it)}.toSet()
-            val expected=original.content.removeRange(originalRange).let { text ->
+            val expected=original.content.let { text ->
                 var out=text
                 for(part in original.toolInstructions) if(part.tools.none{it in offeredNames}) out=out.replace(part.text,"")
                 out
             }
-            assertEquals(expected,head.content.removeRange(range))
+            assertEquals(expected,head.content)
             assertTrue(head.content.contains(profile));assertEquals(result,sent.messages.single{it.role=="tool"})
             assertEquals(call,sent.messages.single{it.toolCalls.isNotEmpty()}.toolCalls.single())
             assertEquals(input,rawUser(sent.messages.single{it.role=="user"}))
             assertEquals(tools,sent.tools)
             assertEquals(sent.messages.indexOfFirst{it.role=="assistant"}+1,sent.messages.indexOfFirst{it.role=="tool"})
             assertEquals("tool",sent.messages.last().role)
-            if(write in tools)assertTrue(head.content.substring(range).contains("核对来源和版本，并遵守保护要求"))
         }
     }
     @Test fun repeatedToolRoundsKeepOneOriginalTailAfterIntactPairs(){
@@ -105,10 +105,11 @@ class CompanionSendPromptTest {
             current=current.copy(messages=current.messages+WireMessage("assistant","",listOf(call))+WireMessage("tool","原始结果 $i",toolCallId=call.id,name=call.name))
             current=CompanionPrompt.forSend(current,listOf(read))
             assertEquals("tool",current.messages.last().role)
-            assertEquals(0,current.messages.count{it.turnContext||it.thinkingContext})
+            assertEquals(1,current.messages.count{it.turnContext&&it.tailSlot})
+            assertTrue(current.messages.none{it.thinkingContext})
             assertEquals(originalUser,current.messages.single{it.role=="user"})
-            assertTrue(current.messages.first().content.contains("本次仅提供记忆回查工具"))
-            assertEquals(1,current.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
+            assertTrue(current.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
+            assertEquals(1,current.messages.sumOf{m->Regex.fromLiteral("[内心独白]").findAll(m.content).count()})
             assertEquals(current,CompanionPrompt.forSend(current,listOf(read)))
         }
         assertEquals(listOf("call-0","call-1","call-2"),current.messages.filter{it.role=="tool"}.map{it.toolCallId})
@@ -126,16 +127,13 @@ class CompanionSendPromptTest {
         val base=request()
         val both=CompanionPrompt.forSend(base,listOf(read,write))
         val writeOnly=CompanionPrompt.forSend(both,listOf(write))
-        assertTrue(writeOnly.messages.first().content.contains("本次仅提供记忆写入工具"))
         assertTrue(both.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
         assertFalse(writeOnly.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
         val none=CompanionPrompt.forSend(writeOnly,emptyList())
-        assertTrue(none.messages.first().content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
         assertFalse(none.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
-        assertFalse(none.messages.first().content.contains("本次提供记忆回查与写入工具"))
         assertEquals(CompanionPrompt.forSend(base,emptyList()),none)
         val candidate=none.messages.single { "待确认事实" in it.content }
-        assertTrue("还不确定的旧印象" in candidate.content)
+        assertTrue("[隐约有点印象的事" in candidate.content)
         assertFalse("可顺手更新" in candidate.content)
         assertEquals(both,CompanionPrompt.forSend(none,listOf(read,write)))
     }
@@ -149,16 +147,15 @@ class CompanionSendPromptTest {
         assertEquals("带图原话",rawUser(user));assertEquals(listOf(image),user.imageRefs);assertEquals("7",user.sourceMessageId)
         assertEquals(tool,sent.messages.single{it.role=="tool"})
         assertEquals("tool",sent.messages.last().role)
-        assertTrue(sent.messages.none{it.turnContext})
+        assertEquals(1,sent.messages.count{it.turnContext&&it.tailSlot})
     }
     @Test fun naturalRulesSurviveToolContinuationWithoutMovingTimeOrPayloads(){
         val original=request();val call=ChatToolCall("natural-call","agent_history_search","{}")
         val result=WireMessage("tool","原始来源结果",toolCallId=call.id,name=call.name)
         val continued=CompanionPrompt.forSend(original.copy(messages=original.messages+WireMessage("assistant","",listOf(call))+result),listOf(read))
-        assertTrue(continued.messages.first().content.contains(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")))
-        assertEquals(1,continued.messages.count{CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人") in it.content})
+        assertTrue(continued.messages.first().content.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
+        assertTrue(continued.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
         assertEquals(original.messages.last{it.role=="user"},continued.messages.last{it.role=="user"})
         assertEquals(result,continued.messages.first{it.role=="tool"})
-        assertTrue(continued.messages.first().content.contains("不能调用记忆写入工具"))
     }
 }

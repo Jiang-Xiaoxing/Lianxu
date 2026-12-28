@@ -18,7 +18,7 @@ data class WireMessage(val role:String,val content:String,val toolCalls:List<Cha
     val sourcePrefix:Int=0,val capabilityRange:IntRange?=null,val turnContext:Boolean=false,val thinkingContext:Boolean=false,@Transient val continuation:ProviderContinuation?=null,
     val imageRefs:List<ChatImageRef> = emptyList(),val images:List<WireImage> = emptyList(),val videos:List<WireVideo> = emptyList(),val toolInstructions:List<ToolInstruction> = emptyList(),
     @Transient val historyNote:Boolean=false, @Transient val worldBook:Boolean=false, @Transient val candidateIds:List<String> = emptyList(),
-    @Transient val historyReasoning:HistoryReasoningCarry?=null) {
+    @Transient val historyReasoning:HistoryReasoningCarry?=null, @Transient val tailSlot:Boolean=false) {
     init {require(role in setOf("system","user","assistant","tool"));require(content.isNotBlank()||(role=="assistant"&&toolCalls.isNotEmpty())||(role=="user"&&(imageRefs.isNotEmpty()||images.isNotEmpty()||videos.isNotEmpty())));require(role!="tool"||toolCallId.isNotBlank());require(role=="user"||(imageRefs.isEmpty()&&images.isEmpty()&&videos.isEmpty()))}
 }
 data class TextChatRequest(val messages:List<WireMessage>,val outputLimit:Int=2048,val timeoutMillis:Int=120000,val tools:List<Map<String,Any>> = emptyList(),val conversationId:String=java.util.UUID.randomUUID().toString(),val jsonObject:Boolean=false,val streamIdleTimeoutMillis:Int?=null,val allowUnknownToolResults:Boolean=false,val omitPayloadLogs:Boolean=false) {

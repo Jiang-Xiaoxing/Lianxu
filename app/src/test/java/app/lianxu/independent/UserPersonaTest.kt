@@ -21,11 +21,11 @@ class UserPersonaTest {
         val fixed=result.request.messages.first().content
         assertTrue("角色独立设定" in fixed);assertTrue("合成用户" in fixed&&"小星" in fixed&&persona.introduction in fixed)
         assertTrue(fixed.indexOf("[角色定义]")<fixed.indexOf("[用户自填资料]"));assertTrue(fixed.indexOf("[用户自填资料]")<fixed.indexOf("[表达方式]"))
-        assertTrue(fixed.indexOf("[用户自填资料]")<fixed.indexOf("[聊天机制]"));assertTrue(result.request.tools.isEmpty())
+        assertTrue(fixed.indexOf("[用户自填资料]")<fixed.indexOf("[活人感]"));assertTrue(result.request.tools.isEmpty())
         assertFalse("原自写要求" in fixed)
         val user=result.request.messages.last{it.role=="user"}
         assertTrue(user.content.startsWith("[当前时间] "));assertEquals("你好",user.content.substring(user.sourcePrefix))
-        assertTrue(result.request.messages.none{it.turnContext})
+        assertEquals(1,result.request.messages.count{it.turnContext&&it.tailSlot})
     }
     @Test fun legacyCharacterDefinitionStaysIntactWhenNewFieldIsMissing(){
         val result=CompanionPrompt.build(friend,RolePrompts(),emptyList(),"你好",persona=persona) as PromptBuild.Ready
@@ -52,7 +52,7 @@ class UserPersonaTest {
     @Test fun openingIsExplicitlyInitialAndIsNeverInventedAsUserEvidence(){
         val p=RolePrompts(opening="开场哨兵{{user}}")
         val initial=CompanionPrompt.build(friend,p,emptyList(),"你好",persona=persona,openingEligible=true) as PromptBuild.Ready
-        assertTrue("开场哨兵小星" in initial.request.messages.first().content);assertTrue("不是用户原话" in initial.request.messages.first().content)
+        assertTrue("开场哨兵小星" in initial.request.messages.first().content);assertTrue("[预设开场，仅初次对话参考]" in initial.request.messages.first().content)
         val later=CompanionPrompt.build(friend,p,emptyList(),"你好",persona=persona,openingEligible=false) as PromptBuild.Ready
         assertFalse(later.request.messages.any{"开场哨兵" in it.content})
     }

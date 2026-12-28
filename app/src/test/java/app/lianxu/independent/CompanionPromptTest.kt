@@ -29,9 +29,10 @@ class CompanionPromptTest {
         assertFalse(m.any{"语气示例" in it.content||it.content in setOf("示例用户","示例回复")})
         assertEquals("近期原话",m[4].content);assertEquals("近期回复",m[5].content);assertEquals(0,m[4].sourcePrefix);assertTrue(m[3].historyNote);assertEquals("[1970年1月1日 星期四 08:00]",m[3].content)
         assertTrue(m[1].content.contains("有效事实"));assertTrue(m[2].content.contains("待确认"))
-        assertEquals("当前\n用户原文",m[6].content.substring(m[6].sourcePrefix));assertTrue(m[6].content.startsWith("[当前时间] 2026年10月25日 星期日 20:00"));assertTrue(m[6].content.contains("距上条消息约"))
-        assertTrue(m[0].content.contains("[思考语言]"));assertTrue(m.none{it.turnContext||it.thinkingContext});assertFalse(m.any{"内部判断提示" in it.content})
-        assertEquals(1,m.count{it.content.contains("[当前时间]")});assertEquals(1,m.count{it.content.substring(it.sourcePrefix)=="当前\n用户原文"});assertEquals(1,m.count{it.content.contains("[思考语言]")});assertEquals("自定义表达 {{character}}",p.expression)
+        assertEquals("当前\n用户原文",m[7].content.substring(m[7].sourcePrefix));assertTrue(m[7].content.startsWith("[当前时间] 2026年10月25日 星期日 20:00"));assertTrue(m[7].content.contains("距上条消息约"))
+        assertTrue(m[6].tailSlot)
+        assertTrue(m[0].content.contains("[内心独白]"));assertEquals(1,m.count{it.turnContext&&it.tailSlot});assertTrue(m.none{it.thinkingContext});assertFalse(m.any{"内部判断提示" in it.content})
+        assertEquals(1,m.count{it.content.contains("[当前时间]")});assertEquals(1,m.count{it.content.substring(it.sourcePrefix)=="当前\n用户原文"});assertEquals(1,m.count{it.content.contains("[内心独白]")});assertEquals("自定义表达 {{character}}",p.expression)
     }
     /** 「内部判断提示」已整套删掉：角色以前写过、开过的也不再拼进去，末尾只留程序时间参考。 */
     @Test fun oldInternalPromptIsIgnoredAndTailKeepsOnlyTime(){
@@ -40,7 +41,7 @@ class CompanionPromptTest {
         for(p in listOf(RolePrompts(),old)){
             val m=(CompanionPrompt.build(f,p,emptyList(),"hi") as PromptBuild.Ready).request.messages
             assertFalse(m.any{"内部判断提示" in it.content||"旧的内部规则" in it.content});val user=m.last{it.role=="user"};assertTrue(user.content.startsWith("[当前时间] "));assertEquals("hi",user.content.substring(user.sourcePrefix))
-            assertEquals(1,m.count{it.content.contains("[思考语言]")});assertTrue(m.first().content.contains("[思考语言]"))
+            assertEquals(1,m.count{it.content.contains("[内心独白]")});assertTrue(m.first().content.contains("[内心独白]"))
         }
     }
     @Test fun noSilentHistoryOrCoreTrimming(){
@@ -66,18 +67,17 @@ class CompanionPromptTest {
         assertTrue(listOf(tone,summary).any{it.label==CompanionPrompt.TONE_LABEL})
     }
     @Test fun duplicateGuidanceInUserTextIsNotMistakenForTheProgramSpan(){
-        val copy=CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")
+        val copy=CompanionPrompt.RECALL_HINT
         val ready=CompanionPrompt.build(f,RolePrompts(extra="自填要求里引用了一段：\n$copy"),emptyList(),"哎") as PromptBuild.Ready
         val first=ready.request.messages.first().content
         assertTrue("the user's own copy stays verbatim",first.contains(copy))
         assertEquals(2,first.split(copy).size-1)
-        val withoutHistory=CompanionPrompt.forSend(ready.request,emptyList()).messages.first().content
-        assertEquals(1,withoutHistory.split(copy).size-1)
-        assertTrue(withoutHistory.contains("自填要求里引用了一段：\n$copy"))
+        val withoutTools=CompanionPrompt.forSend(ready.request,emptyList()).messages.first().content
+        assertEquals(1,withoutTools.split(copy).size-1)
+        assertTrue(withoutTools.contains("自填要求里引用了一段：\n$copy"))
         val sent=CompanionPrompt.forSend(ready.request,listOf(mapOf<String,Any>("type" to "function","function" to mapOf<String,Any>("name" to "agent_history_search"))))
-        assertFalse(sent.messages.first().content.contains(CompanionPrompt.NO_MEMORY_TOOLS))
-        assertTrue(sent.messages.first().content.contains("本次仅提供记忆回查工具"))
-        assertTrue("the user's copy is untouched by the capability rewrite",sent.messages.first().content.contains(copy))
+        assertEquals(2,sent.messages.first().content.split(copy).size-1)
+        assertTrue("the user's copy is untouched by the tool hint toggle",sent.messages.first().content.contains(copy))
     }
     @Test fun aReferenceThatCarriesExperiencesCountsAsRemembering(){
         val blob=PromptReference("可撤回的经历与状态","[手机保存的经历]来源12v1（昨天）: 她说还得加班",true,remembers=true)
@@ -90,8 +90,10 @@ class CompanionPromptTest {
         val ready=CompanionPrompt.build(f,RolePrompts(),emptyList(),"哎",listOf(role)) as PromptBuild.Ready
         val messages=ready.request.messages
         assertFalse(CompanionPrompt.REMEMBERING_EMPTY in messages.first().content)
+        assertTrue("[你记得的相关往事]" in messages[1].content)
         assertTrue(role.text in messages[1].content)
-        assertEquals(WireMessage("system","[本轮回忆]\n${CompanionPrompt.REMEMBERING_EMPTY}"),messages[2])
+        assertFalse(messages.any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
+        assertTrue(messages[2].tailSlot)
         val user=messages[3];assertEquals("user",user.role);assertEquals("哎",user.content.substring(user.sourcePrefix));assertTrue(user.content.startsWith("[当前时间] "))
     }
     @Test fun memorySelectionAndCapacityChargeOnlyTheEmittedMessages(){
@@ -110,19 +112,19 @@ class CompanionPromptTest {
     @Test fun adaptiveReferencesCanSpendTheEmptyNoteBudgetOnlyIfAMemoryReplacesIt(){
         fun build(cap:Int,refs:List<PromptReference>)=CompanionPrompt.build(f,RolePrompts(),emptyList(),"你好",refs,
             adaptive=true,capacity=cap,outputLimit=512,now=Instant.EPOCH,zone=ZoneId.of("UTC")) as PromptBuild.Ready
-        val emptyCost=build(8192,emptyList()).estimatedInputTokens
-        // 精简后的空回忆句更短，留 10 token 余量让短记忆能实测替换空回忆的预算路径。
-        val tight=(emptyCost..8192).first{AdaptiveContext.inputLimit(it,512)>=emptyCost+10}
+        val baseCost=build(8192,emptyList()).estimatedInputTokens
         val fact=PromptReference("事实","短记忆",memoryId="M1",priority=1.0)
+        val headerAndFactCost=build(8192,listOf(fact)).estimatedInputTokens
+        // Without emptyRecall credit, a tight budget must actually fit the emitted memory block plus AdaptiveContext headroom.
+        val tight=(baseCost..8192).first{AdaptiveContext.inputLimit(it,512)>=headerAndFactCost+32}
         val recalled=build(tight,listOf(fact))
         assertEquals(listOf(fact),recalled.selectedReferences)
         assertFalse(recalled.request.messages.any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
 
-        val unrelated=fact.copy(text="太长".repeat(100),priority=0.0)
-        val context=PromptReference("关系","合成状态",priority=1.0)
-        val empty=build(tight,listOf(unrelated,context))
-        assertTrue(empty.selectedReferences.isEmpty())
-        assertEquals(emptyCost,empty.estimatedInputTokens)
+        val tooTight=(baseCost..8192).first{AdaptiveContext.inputLimit(it,512) in baseCost until headerAndFactCost}
+        val skipped=build(tooTight,listOf(fact))
+        assertTrue(skipped.selectedReferences.isEmpty())
+        assertEquals(baseCost,skipped.estimatedInputTokens)
     }
     @Test fun roughRecencyOnlyNamesHowLongAgoItWas(){
         val day=86_400_000L
@@ -140,11 +142,11 @@ class CompanionPromptTest {
         val raw="你还记得我之前说过什么吗？";val p=RolePrompts(expression="自定义语气",extra="保留附加要求")
         val m=(CompanionPrompt.build(f,p,emptyList(),raw,listOf(PromptReference("已确认","当前事实",true,"M1")),listOf("未确认建议")) as PromptBuild.Ready).request.messages
         val fixed=m.first().content
-        assertTrue(fixed.contains(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")));assertEquals(1,fixed.split(CompanionPrompt.REMEMBERING_GUIDANCE.replace("{{user}}","旅人")).size-1);assertFalse(fixed.contains("{{user}}"))
-        assertTrue(fixed.contains("手头记得的旧事可以自然带进聊天里"));assertTrue(fixed.contains(CompanionPrompt.RECALL_HINT))
+        assertTrue(fixed.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
+        assertTrue(fixed.contains(CompanionPrompt.RECALL_HINT))
         assertTrue(fixed.contains("自定义语气"));assertTrue(fixed.contains("保留附加要求"))
-        val user=m.single{it.role=="user"};assertEquals(raw,user.content.substring(user.sourcePrefix));assertTrue(user.content.startsWith("[当前时间] "));assertTrue(fixed.contains("[思考语言]"));assertTrue(m.none{it.turnContext})
-        assertTrue(m.any{"几条还不确定的旧印象" in it.content&&"未确认建议" in it.content})
+        val user=m.single{it.role=="user"};assertEquals(raw,user.content.substring(user.sourcePrefix));assertTrue(user.content.startsWith("[当前时间] "));assertTrue(fixed.contains("[内心独白]"));assertEquals(1,m.count{it.turnContext&&it.tailSlot})
+        assertTrue(m.any{"[隐约有点印象的事" in it.content&&"未确认建议" in it.content})
     }
     @Test fun proactiveRecallGuidanceStaysPositiveAndOnlyShowsWithSearchTools(){
         val guidance=CompanionPrompt.REMEMBERING_GUIDANCE
@@ -164,9 +166,8 @@ class CompanionPromptTest {
         assertFalse(none.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
         assertFalse(writeOnly.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
         assertFalse(historyRead.messages.first().content.contains(CompanionPrompt.RECALL_HINT))
-        assertTrue(writeOnly.messages.first().content.contains("本次仅提供记忆写入工具"))
-        assertTrue(recall.messages.first().content.contains("本次仅提供记忆回查工具"))
-        assertTrue(history.messages.first().content.contains("本次仅提供记忆回查工具"))
+        assertTrue(recall.messages.first().content.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
+        assertTrue(history.messages.first().content.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
     }
     @Test fun overhauledPromptsDropCustomerServiceToneAndBackendStateJargon(){
         val planner=RolePlanner(object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Failure(ChatFailure.NETWORK)})
@@ -182,8 +183,8 @@ class CompanionPromptTest {
             val prepared=planner.prepareReply(base,config,"你好",ExperienceProposal(),roleContext,now,readAllowed=false,semantic=emptyMap(),toolReserve=0,recordEnabled=false,persona=persona) as PromptBuild.Ready
             val systemText=prepared.request.messages.filter{it.role=="system"}.joinToString("\n"){it.content}
             assertTrue(systemText.contains("[companion.reply.v1]"))
-            assertTrue(systemText.contains(UserPersona.expand(RoleConsistency.REPLY_RULES,f.name,persona)))
-            assertTrue("positive non-exclusive boundary must stay active even with custom expression",systemText.contains("尊重小星自己的选择、朋友和生活"))
+            assertTrue(systemText.contains("[活人感]"))
+            assertTrue(systemText.contains("小星"))
             assertFalse("frontstage growth rule carries no old exclusion negative wording","不诱导排他依赖" in systemText)
             if(prompts.expression.isNotBlank())assertTrue(systemText.contains(prompts.expression))
             for(banned in listOf("适度关心","温和表达不同意见","脱口而出","别端着","viewpoint","interest","habit","candidate","developing","active","paused","人设与成长共同规则",
@@ -191,11 +192,11 @@ class CompanionPromptTest {
                 assertFalse("prepared foreground system prompts should not contain '$banned'",banned in systemText)
             }
             val head=prepared.request.messages.first().content
-            assertTrue(head.contains("[思考语言]"))
+            assertTrue(head.contains("[内心独白]"))
             assertTrue(head.contains("心里想事情全程用简体中文"))
-            assertTrue(head.contains("始终以「我」的第一人称直接从此刻的念头起笔"))
-            assertTrue(head.contains("紧接着一定把真正想说的话开口说给小星听"))
-            assertTrue(prepared.request.messages.none{it.content.contains("{{user}}")&&"[思考语言]" in it.content})
+            assertTrue(head.contains("用「我」的第一人称"))
+            assertTrue(head.contains("直接打字发给小星"))
+            assertTrue(prepared.request.messages.none{it.content.contains("{{user}}")&&"[内心独白]" in it.content})
         }
         val polish=RolePolishProtocol.request(RoleCreationText("合成名","话少毒舌。","","短句","",""),config)
         assertTrue(polish.messages.first().content.contains("保留原文的口语感、性格棱角和个人味道"))

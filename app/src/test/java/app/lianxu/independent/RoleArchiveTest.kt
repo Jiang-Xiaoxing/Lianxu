@@ -35,6 +35,38 @@ class RoleArchiveTest {
         }
         assertEquals("",RolePromptStore.decode("""{"internalPrompt":"旧功能","extra":"原约定"}""").thinkingPrompt)
     }
+    @Test fun fivePromptModuleFieldsRoundTripAndValidateLimits() {
+        val role = RolePrompts(
+            livingEnabled = false,
+            livingOverride = "",
+            wechatEnabled = false,
+            wechatOverride = "短句口吻",
+            thinkingEnabled = false,
+            thinkingCleared = true,
+            tailAnchorEnabled = false,
+            tailAnchorOverride = "回神提醒",
+            customTail = "合成尾部约定",
+        )
+        val r = root()
+        r.add("prompts", JsonParser.parseString(RolePromptStore.encode(role)))
+        val imported = RoleArchive.read(archive(r).inputStream()).root()["prompts"].asJsonObject
+        assertEquals(role, RolePromptStore.decode(imported.toString()))
+
+        val withNull = root().apply {
+            add("prompts", JsonObject().apply { add("livingOverride", JsonNull.INSTANCE) })
+        }
+        assertNull(RolePromptStore.decode(RoleArchive.read(archive(withNull).inputStream()).root()["prompts"].asJsonObject.toString()).livingOverride)
+
+        val tooLong = root().apply {
+            add("prompts", JsonObject().apply { addProperty("customTail", "x".repeat(4001)) })
+        }
+        fails { archive(tooLong) }
+
+        val badBool = root().apply {
+            add("prompts", JsonObject().apply { addProperty("livingEnabled", "false") })
+        }
+        fails { archive(badBool) }
+    }
     @Test fun roundTripKeepsUnicodeWithoutExecutingPrompt(){val r=root();r["character"].asJsonObject.addProperty("prompt","只是文本：../../file；不执行脚本")
         val p=RoleArchive.read(archive(r).inputStream());assertEquals("林澈",p.name);assertEquals(r,p.root());assertEquals("role",p.scope)}
     @Test fun traversalAndAbsolutePathsRejected(){listOf("../role.json","/role.json","C:/role.json","a\\..\\role.json","a//role.json").forEach{fails{RoleArchive.entryName(it)}}}

@@ -338,6 +338,14 @@ internal object ThinkingFields {
 
     fun effectiveMode(config: ModelConfig): ThinkingMode = effectiveMode(mode(config.thinkingMode), options(config))
 
+    /** False only when the configured model explicitly disables thinking. */
+    fun isThinkingActive(config: ModelConfig): Boolean {
+        if (!config.embedding && config.thinkingCustom.isNotBlank()) {
+            return !customDisablesThinking(config.thinkingCustom)
+        }
+        return effectiveMode(config) != OFF
+    }
+
     fun apply(body: JSONObject, config: ModelConfig) {
         val protocol = ChatWireProtocol.of(config)
         val anthropic = protocol == ChatWireProtocol.ANTHROPIC_MESSAGES
