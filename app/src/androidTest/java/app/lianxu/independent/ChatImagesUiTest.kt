@@ -90,11 +90,11 @@ class ChatImagesUiTest {
         ui.runOnUiThread{ui.activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(ui.activity.window.decorView,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)}
         ui.waitUntil(5000){androidx.core.view.ViewCompat.getRootWindowInsets(ui.activity.window.decorView)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())==true};android.os.SystemClock.sleep(700);shot("02-expanded-keyboard")
         ui.onNodeWithTag("pending-picture").performClick();ui.onNodeWithTag("image-viewer").assertIsDisplayed();shot("03-preview")
-        ui.onNodeWithTag("image-viewer-close").performClick();ui.onNodeWithTag("message-input").performClick();ui.onNodeWithTag("pending-picture-expanded").assertIsDisplayed();ui.onNodeWithTag("remove-picture").performClick();ui.onNodeWithTag("pending-picture").assertDoesNotExist();assertEquals(0,calls.get())
+        ui.onNodeWithTag("image-viewer").performTouchInput{click(center)};ui.waitUntil(5000){ui.onAllNodesWithTag("image-viewer").fetchSemanticsNodes().isEmpty()};ui.onNodeWithTag("message-input").performClick();ui.onNodeWithTag("pending-picture-expanded").assertIsDisplayed();ui.onNodeWithTag("remove-picture").performClick();ui.onNodeWithTag("pending-picture").assertDoesNotExist();assertEquals(0,calls.get())
         pick();ui.onNodeWithTag("send-message").performClick();ui.waitUntil(15000){vm.messages.any{it.friendId=="seed-lin"&&it.mine&&it.text.isEmpty()&&it.image!=null}&&!vm.chatSending}
         assertEquals(TurnState.COMPLETED,vm.turns.last{it.friendId=="seed-lin"}.state)
         val sent=vm.messages.single{it.friendId=="seed-lin"&&it.mine&&it.text.isEmpty()&&it.image!=null}
-        ui.onNodeWithTag("pending-picture").assertDoesNotExist();ui.onNodeWithTag("message-image-${sent.id}",true).performClick();ui.onNodeWithTag("image-viewer").assertIsDisplayed();ui.onNodeWithTag("image-viewer-close").performClick()
+        ui.onNodeWithTag("pending-picture").assertDoesNotExist();ui.onNodeWithTag("message-image-${sent.id}",true).performClick();ui.onNodeWithTag("image-viewer").assertIsDisplayed();ui.onNodeWithTag("image-viewer").performTouchInput{click(center)};ui.waitUntil(5000){ui.onAllNodesWithTag("image-viewer").fetchSemanticsNodes().isEmpty()}
         ui.onNodeWithTag("message-image-${sent.id}",true).performTouchInput{longClick()}
         ui.onNodeWithTag("chat-menu-save").assertIsDisplayed()
         ui.onNodeWithTag("chat-menu-quote").assertIsDisplayed()

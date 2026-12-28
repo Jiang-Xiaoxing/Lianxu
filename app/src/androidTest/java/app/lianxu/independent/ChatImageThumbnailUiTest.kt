@@ -88,7 +88,7 @@ class ChatImageThumbnailUiTest {
     }
     @Test fun longWideAndNormalDoNotPaintAcrossFollowingMessagesAndStillOpenOriginal(){
         seed();show()
-        for(p in rows.take(3)){scroll(p);check(p,"list-${p.label}");ui.onNodeWithTag("message-image-${p.id}",true).performClick();ui.onNodeWithTag("image-viewer").assertExists();if(p.label=="vertical")shot("viewer-vertical-original");ui.onNodeWithTag("image-viewer-close").performClick();scroll(p);check(p,"returned-${p.label}")}
+        for(p in rows.take(3)){scroll(p);check(p,"list-${p.label}");ui.onNodeWithTag("message-image-${p.id}",true).performClick();ui.onNodeWithTag("image-viewer").assertExists();if(p.label=="vertical")shot("viewer-vertical-original");ui.onNodeWithTag("image-viewer").performTouchInput{click(center)};ui.waitUntil(5000){ui.onAllNodesWithTag("image-viewer").fetchSemanticsNodes().isEmpty()};scroll(p);check(p,"returned-${p.label}")}
     }
     @Test fun loadingSuccessFailureLargeFontKeyboardAndScrollKeepStableFrames(){
         seed();val p=rows.first();val entered=CountDownLatch(1);val release=CountDownLatch(1)

@@ -196,7 +196,7 @@ class QizhiImageUiTest {
         ui.onAllNodesWithText("点击放大").assertCountEquals(0)
         ui.onNodeWithTag("qizhi-user-image-1-0").performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithTag("image-viewer").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("image-viewer-close").performClick()
+        ui.onNodeWithTag("image-viewer").performTouchInput { click(center) }
         ui.waitUntil(10000) { ui.onAllNodesWithTag("image-viewer").fetchSemanticsNodes().isEmpty() }
 
         // Keep one pending thumbnail in the composer while the sent screenshots remain in chat for the screen check.

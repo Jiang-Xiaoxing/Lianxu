@@ -21,7 +21,7 @@ class OriginalImageViewerTest {
         ui.setContent{LianxuTheme(false){if(open)ChatPictureViewer(raw){open=false}}}
         ui.onNodeWithTag("image-viewer").assertExists()
         ui.waitForIdle();Thread.sleep(350)
-        val node=ui.onNodeWithContentDescription("图片，可双指缩放和拖动")
+        val node=ui.onNodeWithContentDescription("图片，轻点关闭，双击或双指缩放和拖动")
         node.performTouchInput{val c=center;pinch(c-Offset(0f,40f),c+Offset(0f,40f),c-Offset(0f,260f),c+Offset(0f,260f),600)}
         ui.mainClock.advanceTimeBy(500);ui.waitForIdle();Thread.sleep(250)
         node.performTouchInput{swipe(center,center-Offset(0f,300f),500)}
@@ -36,6 +36,6 @@ class OriginalImageViewerTest {
         val bitmap=requireNotNull(screenshot);File(dir,"11-original-viewer-zoom.png").outputStream().use{bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)};bitmap.recycle()
         File(dir,"compose-viewer-sharpness.txt").writeText("verticalNeighborContrast=$peak; after waiting for real IO and Compose frame")
         ui.onNodeWithText("此原图区域无法读取，原文件仍保留").assertDoesNotExist()
-        ui.onNodeWithTag("image-viewer-close").performClick();ui.onNodeWithTag("image-viewer").assertDoesNotExist();assertFalse(open)
+        ui.onNodeWithTag("image-viewer").performTouchInput{click(center)};ui.waitUntil(5000){ui.onAllNodesWithTag("image-viewer").fetchSemanticsNodes().isEmpty()};assertFalse(open)
     }
 }

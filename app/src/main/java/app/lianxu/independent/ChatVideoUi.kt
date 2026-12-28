@@ -16,10 +16,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
-internal data class ChatMediaPreview(val source:ImageSource,val mime:String)
+internal data class ChatMediaPreview(val source:ImageSource,val mime:String,val ref:ChatImageRef?=null)
 
-@Composable internal fun ChatMediaViewer(media:ChatMediaPreview,onClose:()->Unit){
-    if(!VideoPolicy.isVideo(media.mime)){ChatSourceViewer(media.source,onClose);return}
+@Composable internal fun ChatMediaViewer(media:ChatMediaPreview,onClose:()->Unit,onSave:((ChatImageRef,(String)->Unit)->Unit)?=null){
+    if(!VideoPolicy.isVideo(media.mime)){
+        val ref=media.ref
+        ChatSourceViewer(media.source,onSave=if(ref!=null&&onSave!=null){done->onSave(ref,done)}else null,onClose=onClose)
+        return
+    }
     var view by remember(media){mutableStateOf<VideoView?>(null)}
     var error by remember(media){mutableStateOf("")}
     val owner=LocalLifecycleOwner.current
