@@ -8,9 +8,9 @@ import org.junit.Test
 
 /** 快捷布局、开关影响范围与输入区按钮取舍的纯逻辑。 */
 class ChatQuickSwitchesTest {
-    @Test fun defaultLayoutIsTwoRoleItemsAndFirstFiveSharedTools() {
+    @Test fun defaultLayoutIsThreeRoleItemsAndFirstFiveSharedTools() {
         assertEquals(
-            listOf("voice", "contact", "search", "read", "browser", "theater", "vision"),
+            listOf("voice", "image_gen", "contact", "search", "read", "browser", "theater", "vision"),
             ChatQuickSwitches.defaultLayout,
         )
         assertEquals(ChatQuickSwitches.defaultLayout, ChatQuickSwitches.parse(""))
@@ -42,10 +42,10 @@ class ChatQuickSwitchesTest {
     @Test fun addAndRemoveAreIdempotentAndDoNotDisturbTheOthers() {
         val before = ChatQuickSwitches.defaultLayout
         val removed = ChatQuickSwitches.remove(before, "read")
-        assertEquals(listOf("voice", "contact", "search", "browser", "theater", "vision"), removed)
+        assertEquals(listOf("voice", "image_gen", "contact", "search", "browser", "theater", "vision"), removed)
         assertEquals(removed, ChatQuickSwitches.remove(removed, "read"))
         val back = ChatQuickSwitches.add(removed, "read")
-        assertEquals(listOf("voice", "contact", "search", "read", "browser", "theater", "vision"), back)
+        assertEquals(listOf("voice", "image_gen", "contact", "search", "read", "browser", "theater", "vision"), back)
         assertEquals(back, ChatQuickSwitches.add(back, "read"))
     }
 

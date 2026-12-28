@@ -59,9 +59,17 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      */
     // Research journals are keyed by a regenerated task id and the done receipt already carries
     // its sources and layout, so they are rebuilt/omitted rather than exported as loose prefs.
-    private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX,BackgroundModelAlerts.PREFIX)
-    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX,HistoryReasoningIndex.PREFIX,ModelVault.ORIGIN_GEN_PREFIX)
-    private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX,AssistantReplyQuotes.PREFIX).any{key.startsWith(it)}
+    private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",ResearchJournal.PREFIX,ResearchDelivery.PREFIX,BackgroundModelAlerts.PREFIX,ImageGenPrefs.JOB_PREFIX)
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX,HistoryReasoningIndex.PREFIX,ModelVault.ORIGIN_GEN_PREFIX,ImageGenPrefs.SERVICES_KEY,ImageGenPrefs.PURPOSE_SERVICE_KEY,ImageGenPrefs.ROLE_PREFIX)
+    private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX,AssistantReplyQuotes.PREFIX,ImageGenPrefs.DESC_PREFIX,ImageGenPrefs.SOURCE_PREFIX).any{key.startsWith(it)}
+    private fun parseCanonicalImageSource(raw:String):Pair<Long,Long>? {
+        val parts=raw.split(':')
+        if(parts.size!=2)return null
+        val userId=parts[0].toLongOrNull()?.takeIf{it>0L}?:return null
+        val rev=parts[1].toLongOrNull()?.takeIf{it>0L}?:return null
+        return if("$userId:$rev"==raw) userId to rev else null
+    }
+    private fun canonicalMsgId(raw:String):Long? = raw.toLongOrNull()?.takeIf{it>0L&&it.toString()==raw}
     private fun snapshot(db:SQLiteDatabase,id:String,full:Boolean,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
         val tables=JsonObject();order.forEach{table->tables.add(table,if(table=="companion_uses")JsonArray() else rows(db,table,id))}
@@ -97,7 +105,20 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         opportunities?.asList()?.removeAll{row->row.asJsonObject.let{it["kind"]?.asString in setOf("wake","followup") && it["id"].asString !in delivered}}
         val turns=tables["chat_turns"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet();val batches=tables["memory_batches"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
         val memoryIds=tables["memory_current"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
-        val preferences=JsonObject();prefs(db).filterKeys{roleKey(it,id,turns,batches)}.forEach{(k,raw)->
+        val assistantIds=tables["messages"].asJsonArray.map{it.asJsonObject}.filter{it["mine"].asInt==0}.map{it["id"].asLong}.toSet()
+        val turnRevisions=tables["chat_turns"].asJsonArray.map{it.asJsonObject}.associate{it["user_message_id"].asLong to it["source_revision"].asLong}
+        val preferences=JsonObject();prefs(db).forEach{(k,raw)->
+            val keep=when{
+                roleKey(k,id,turns,batches)->true
+                k.startsWith(ImageGenPrefs.DESC_PREFIX)->k.removePrefix(ImageGenPrefs.DESC_PREFIX).toLongOrNull() in messageIds
+                k.startsWith(ImageGenPrefs.SOURCE_PREFIX)->{
+                    val msgId=canonicalMsgId(k.removePrefix(ImageGenPrefs.SOURCE_PREFIX))
+                    val pair=parseCanonicalImageSource(raw)
+                    msgId!=null&&msgId in assistantIds&&pair!=null&&pair.first in messageIds&&turnRevisions[pair.first]?.let{pair.second in 1..it}==true
+                }
+                else->false
+            }
+            if(!keep)return@forEach
             val v=if(k.startsWith(ChatToolJournal.PREFIX))ChatToolJournal.forBackup(raw,memoryIds,messageIds) else raw
             // Retired example records remain opaque history; there is no picker to resume.
             preferences.addProperty(k,v)
@@ -183,7 +204,21 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val memoryIds=tables["memory_current"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
             val candidateIds=tables["memory_candidates"].asJsonArray.map{it.asJsonObject["id"].asString}.toSet()
             val proposedIds=tables["memory_candidates"].asJsonArray.map{JsonParser.parseString(it.asJsonObject["json"].asString).asJsonObject["proposed"].asJsonObject["id"].asString}.toSet()
-            role["preferences"].asJsonObject.entrySet().forEach{(k,value)->require(roleKey(k,id,turns,batches)&&value.isJsonPrimitive&&value.asJsonPrimitive.isString);RoleArchive.parse(("{\"value\":"+value.asString+"}").toByteArray())
+            val turnRevisions=tables["chat_turns"].asJsonArray.map{it.asJsonObject}.associate{it["user_message_id"].asLong to it["source_revision"].asLong}
+            role["preferences"].asJsonObject.entrySet().forEach{(k,value)->
+                val isImageDesc=k.startsWith(ImageGenPrefs.DESC_PREFIX)
+                val isImageSource=k.startsWith(ImageGenPrefs.SOURCE_PREFIX)
+                val validImageDesc=isImageDesc&&k.removePrefix(ImageGenPrefs.DESC_PREFIX).toLongOrNull() in assistantIds
+                val validImageSource=isImageSource&&canonicalMsgId(k.removePrefix(ImageGenPrefs.SOURCE_PREFIX)) in assistantIds
+                require((validImageDesc||validImageSource||roleKey(k,id,turns,batches))&&value.isJsonPrimitive&&value.asJsonPrimitive.isString)
+                if(isImageDesc){require(value.asString.length in 1..80){"助手图片摘要无效"};return@forEach}
+                if(isImageSource){
+                    val pair=parseCanonicalImageSource(value.asString)?:error("助手图片出处无效")
+                    val rev=turnRevisions[pair.first]?:error("助手图片出处不在包内轮次中")
+                    require(pair.second in 1..rev){"助手图片出处版本无效"}
+                    return@forEach
+                }
+                RoleArchive.parse(("{\"value\":"+value.asString+"}").toByteArray())
                 if(k==MemoryBatchRepository.PAUSE_PREFIX+id)require(value.asString in setOf("1","true")){"记忆暂停标记无效"}
                 if(k.startsWith(ChatReplyQuote.PREFIX))require(ChatReplyQuote.decode(value.asString)?.messageId in messageIds){"引用消息不属于包内角色"}
                 if(k.startsWith(AssistantReplyQuotes.PREFIX))require(AssistantReplyQuotes.validRaw(value.asString)){"角色引用数据格式无效"}
@@ -248,10 +283,12 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             val fields=setOf("friend_id","message_id","path","mime","hash","width","height","revision")
             require(image.keySet()==fields||image.keySet()==fields+"storage_kind")
             val storage=ChatImageStorage.checked(image["storage_kind"]?.asString?:ChatImageStorage.LEGACY)
-            require(image["friend_id"].asString==friend&&messages[image["message_id"].asLong]?.get("mine")?.asInt==1)
+            val msgMine=messages[image["message_id"].asLong]?.get("mine")?.asInt
+            require(image["friend_id"].asString==friend&&(msgMine==1||msgMine==0))
             val asset=assets[image["path"].asString]?:error("图片缺少对应资源")
             val entry=asset["entry"].asString;require(entry in files){"图片文件不在备份中"}
             val video=VideoPolicy.isVideo(image["mime"].asString)
+            require(!video||msgMine==1){"助手消息仅支持静态图片"}
             require(asset["kind"].asString=="attachment"&&(video||image["mime"].asString in ImagePolicy.mimes))
             require(!video||storage==ChatImageStorage.CHUNKED)
             require(image["hash"].asString.matches(Regex("[a-f0-9]{64}"))&&image["revision"].asLong>0)
@@ -469,6 +506,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
         db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}.filter{key->roleKey(key,id,turnIds,batches)||key==ReplyAccountingQueue.LOCAL_PREFIX+id||key=="relationship-cache:$id"||key==RelationFeeling.key(id)||key=="memory-vectors-v1:$id"||key==MemoryBatchRepository.FAILURE_PREFIX+id||key==MemoryBatchRepository.PAUSE_PREFIX+id||key=="memory-core-set:$id"||key==ChatToolJournal.retractedSourceKey(id)||key==HistoryReasoningIndex.key(id)||transientTurnKey(key,turnIds)}.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        ImageGenPrefs.clearRole(db,id)
         companionTables.reversed().forEach{db.delete(it,ownerFilter(it),arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             db.delete(table,ownerFilter(table),arrayOf(id))
@@ -520,6 +558,20 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         }}
         ResearchBackup.restore(db,id,tables,role["assets"].asJsonArray,files,messages,strings)
         role["preferences"].asJsonObject.entrySet().forEach{(key,value)->
+            if(key.startsWith(ImageGenPrefs.DESC_PREFIX)){
+                val oldMsg=key.removePrefix(ImageGenPrefs.DESC_PREFIX).toLongOrNull()
+                val newMsg=oldMsg?.let{messages[it]}
+                if(newMsg!=null)ImageGenPrefs.writeDesc(db,newMsg,value.asString)
+                return@forEach
+            }
+            if(key.startsWith(ImageGenPrefs.SOURCE_PREFIX)){
+                val oldMsg=canonicalMsgId(key.removePrefix(ImageGenPrefs.SOURCE_PREFIX))
+                val newMsg=oldMsg?.let{messages[it]}
+                val pair=parseCanonicalImageSource(value.asString)
+                val newSrc=pair?.first?.let{messages[it]}
+                if(newMsg!=null&&newSrc!=null)ImageGenPrefs.writeSource(db,newMsg,newSrc,pair.second)
+                return@forEach
+            }
             val mappedKey=map.preferenceKey(key)
             val mappedValue=when{
                 key.startsWith(ChatToolJournal.PREFIX)->map.toolDisplayValue(value.asString)

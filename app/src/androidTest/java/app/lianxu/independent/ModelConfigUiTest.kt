@@ -116,29 +116,40 @@ class ModelConfigUiTest {
     @Test fun openDesignMiMoShowsStaticExplanationAndLegacySelection() {
         editThinkingConfig("opendesign-go", "mimo-v2.6-pro", "on")
         ui.onNodeWithTag("thinking-picker").performScrollTo().assertHasNoClickAction()
-        // 单档位模型不渲染分段滑轨或下拉箭头，直接摊开两栏与协议模板，不再藏进自定义开关。
-        ui.onNodeWithTag("thinking-default").assertDoesNotExist()
+        // 单档位模型统一显示「默认」选中胶囊，自定义参数默认收起并按二选一互锁展开。
+        ui.onNodeWithTag("thinking-default").assertIsDisplayed().assertIsSelected()
         ui.onNodeWithTag("thinking-off").assertDoesNotExist()
         ui.onNodeWithTag("thinking-on").assertDoesNotExist()
         ui.onNodeWithTag("thinking-picker-arrow", useUnmergedTree = true).assertDoesNotExist()
-        ui.onNodeWithTag("thinking-custom-toggle").assertDoesNotExist()
-        ui.onNodeWithTag("thinking-field").assertExists()
-        ui.onNodeWithTag("thinking-value").assertExists()
-        ui.onNodeWithTag("thinking-tpl-effort").assertExists()
-        ui.onNodeWithTag("thinking-tpl-enable").assertExists()
-        ui.onNodeWithTag("thinking-tpl-thinking").assertExists()
+        ui.onNodeWithTag("thinking-custom-toggle").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-field").assertDoesNotExist()
         ui.onNodeWithTag("thinking-note").assertDoesNotExist()
+        run {
+            hideKeyboard(); android.os.SystemClock.sleep(350); ui.waitForIdle()
+            val bmp = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+            try {
+                val dir = File(context.getExternalFilesDir(null), "research-250").apply { mkdirs() }
+                File(dir, "v250p6-mimo-default-light.png").outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bmp.recycle() }
+        }
         ui.onNodeWithTag("thinking-info").performScrollTo().assertHasClickAction().performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextContains("原档位不适用", substring = true)
         ui.onNodeWithTag("thinking-note").assertTextContains("未提供推理强度调节", substring = true)
         ui.onNodeWithTag("config-save").performClick()
         ui.waitUntil(10000) { state.configs.any { it.id == "thinking-fixture" && it.thinkingMode == "default" } && !state.saving }
         edit("thinking-fixture")
-        ui.onNodeWithTag("thinking-field").assertExists()
+        ui.onNodeWithTag("thinking-default").performScrollTo().assertIsSelected()
+        ui.onNodeWithTag("thinking-field").assertDoesNotExist()
         ui.onNodeWithTag("thinking-note").assertDoesNotExist()
         ui.onNodeWithTag("thinking-info").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo().assertTextEquals(
             "该模型在此接口未提供推理强度调节，请求里不写思考参数，使用服务默认。")
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-field").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("thinking-custom-dimmed-hint").performScrollTo().assertTextEquals("已用默认，无需填自定义；点此处可切换")
+        ui.onNodeWithTag("thinking-tpl-effort").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-default").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").performScrollTo().assertTextEquals("已用自定义参数，无需选上方；点默认可切回")
         thinkingShot("opendesign-mimo-default")
         assertEquals(0, client.calls.get() + chat.calls.get())
     }
@@ -414,7 +425,9 @@ class ModelConfigUiTest {
 
     @Test fun incompleteCustomFieldCanOpenJsonAndFinishWithoutLosingItsName() {
         editThinkingConfig("custom", "fixture")
-        ui.onNodeWithTag("thinking-custom-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-default").performScrollTo().assertIsSelected()
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().assertIsDisplayed().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-field").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("thinking")
         hideKeyboard()
         ui.onNodeWithTag("thinking-switch-format").performScrollTo().assertIsEnabled().performClick()
@@ -432,6 +445,8 @@ class ModelConfigUiTest {
 
     @Test fun nestedCustomValueOpensAsObjectAndReservedFieldsStayBlocked() {
         editThinkingConfig("custom", "fixture")
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-field").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("reasoning")
         ui.onNodeWithTag("thinking-value").performScrollTo().performTextReplacement("""{"effort":"high"}""")
         hideKeyboard()
@@ -445,6 +460,8 @@ class ModelConfigUiTest {
 
     @Test fun customFieldSavesBooleanAndReopensWithoutChangingType() {
         editThinkingConfig("custom", "fixture")
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-field").fetchSemanticsNodes().isNotEmpty() }
         val name = ui.onNodeWithTag("thinking-field")
         val value = ui.onNodeWithTag("thinking-value")
         name.performScrollTo().performTextReplacement("enable_thinking")
@@ -464,7 +481,9 @@ class ModelConfigUiTest {
     @Test fun customThinkingInlineTemplatesFillPairPersistAndClear() {
         editThinkingConfig("custom", "fixture")
         ui.onNodeWithTag("thinking-picker").performScrollTo()
-        ui.onNodeWithTag("thinking-custom-toggle").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-default").assertIsDisplayed().assertIsSelected()
+        ui.onNodeWithTag("thinking-custom-toggle").assertIsDisplayed().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-field").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("thinking-custom-clear").assertDoesNotExist()
         val field = ui.onNodeWithTag("thinking-field")
         val value = ui.onNodeWithTag("thinking-value")
@@ -496,6 +515,7 @@ class ModelConfigUiTest {
                 androidx.compose.ui.text.AnnotatedString("")),
         )
         ui.onNodeWithTag("thinking-custom-clear").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-default").assertIsSelected()
         ui.onNodeWithTag("config-save").performClick()
         ui.waitUntil(10000) { vault.list().single { it.id == "thinking-fixture" }.thinkingCustom.isEmpty() && !state.saving }
     }
@@ -535,6 +555,8 @@ class ModelConfigUiTest {
         screen("v214-thinking-info-expanded")
         ui.onNodeWithTag("thinking-info").performClick()
         ui.onNodeWithTag("thinking-note").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-field").fetchSemanticsNodes().isNotEmpty() }
         val field=ui.onNodeWithTag("thinking-field").performScrollTo()
         val value=ui.onNodeWithTag("thinking-value")
         field.assertContentDescriptionEquals("字段名")
@@ -870,5 +892,74 @@ class ModelConfigUiTest {
         ui.waitUntil(10000){!state.saving&&state.status.contains("API Key")}
         assertEquals(a,vault.list().single{it.id==a.id})
         assertEquals("synthetic-key-only",vault.secret(a.id))
+    }
+
+    @Test fun thinkingPresetAndCustomInterlockMutuallyExclusiveAndPersist() {
+        editThinkingConfig("opendesign-go", "minimax-m4", "default")
+        ui.onNodeWithTag("thinking-picker").performScrollTo()
+        ui.onNodeWithTag("thinking-default").assertIsSelected()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").assertDoesNotExist()
+        // Expand custom while on "默认" preset: custom opens dimmed with hint.
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-custom-dimmed-hint").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("thinking-custom-dimmed-hint").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("thinking-default").assertIsSelected()
+        run {
+            hideKeyboard(); android.os.SystemClock.sleep(350); ui.waitForIdle()
+            val bmp = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+            try {
+                val dir = File(context.getExternalFilesDir(null), "research-250").apply { mkdirs() }
+                File(dir, "v250p1-thinking-interlock-light.png").outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bmp.recycle() }
+        }
+
+        // Filling custom switches active side to custom; all presets become unselected + dimmed with hint.
+        ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("reasoning_effort")
+        ui.onNodeWithTag("thinking-value").performScrollTo().performTextReplacement("max")
+        hideKeyboard()
+        ui.onNodeWithTag("thinking-default").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-high").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-max").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("thinking-custom-dimmed-hint").assertDoesNotExist()
+
+        // Save and reopen: stays custom-active, preset-dimmed.
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) {
+            !state.saving && vault.list().single { it.id == "thinking-fixture" }.thinkingCustom == """{"reasoning_effort":"max"}"""
+        }
+        edit("thinking-fixture")
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-preset-dimmed-hint").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("thinking-default").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-high").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-max").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").performScrollTo().assertIsDisplayed()
+
+        // Tap dimmed preset "Max": switches back cleanly, saves thinkingMode="max" with empty thinkingCustom.
+        ui.onNodeWithTag("thinking-max").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-max").assertIsSelected()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-custom-dimmed-hint").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("config-save").performClick()
+        ui.waitUntil(10000) {
+            val saved = vault.list().single { it.id == "thinking-fixture" }
+            !state.saving && saved.thinkingMode == "max" && saved.thinkingCustom.isEmpty()
+        }
+
+        // Reopen, fill custom, click Clear -> clears draft and restores preset active.
+        edit("thinking-fixture")
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-max").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("thinking-max").assertIsSelected()
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("thinking-field").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("reasoning_effort")
+        ui.onNodeWithTag("thinking-value").performScrollTo().performTextReplacement("high")
+        hideKeyboard()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("thinking-custom-clear").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-custom-clear").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").assertDoesNotExist()
+        ui.onNodeWithTag("thinking-max").assertIsSelected()
+        ui.onNodeWithTag("thinking-custom-dimmed-hint").performScrollTo().assertIsDisplayed()
     }
 }

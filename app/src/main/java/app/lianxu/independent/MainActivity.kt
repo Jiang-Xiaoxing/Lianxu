@@ -251,6 +251,8 @@ class MainActivity:ComponentActivity(){
                         onSpotlightTargetBounds={modelAddRect=it},
                         spotlightTriggerTick=modelSpotlightTriggerTick,
                         onOpenVectorBackfill={if(vm.modelsVectorReturnPending)vm.back() else vm.open("settings-memory-hub")},
+                        imageGenAccount=vm.imageGenAccount,
+                        onCancelImageGenService={vm.imageGenRuntime.cancelForService(it)},
                     )
                     "models-purposes"->ModelConfigScreen(
                         onBack={vm.back()},
@@ -258,6 +260,8 @@ class MainActivity:ComponentActivity(){
                         onSpotlightTargetBounds={modelAddRect=it},
                         spotlightTriggerTick=modelSpotlightTriggerTick,
                         onOpenVectorBackfill={if(vm.modelsVectorReturnPending)vm.back() else vm.open("settings-memory-hub")},
+                        imageGenAccount=vm.imageGenAccount,
+                        onCancelImageGenService={vm.imageGenRuntime.cancelForService(it)},
                     )
                     "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
                     "settings-memory"->MemoryRulesScreen(vm)

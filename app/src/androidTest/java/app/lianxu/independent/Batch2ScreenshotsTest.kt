@@ -230,7 +230,8 @@ class Batch2ScreenshotsTest {
         ui.onNodeWithTag("thinking-picker").assertIsDisplayed()
         ui.onNodeWithTag("thinking-default").assertIsDisplayed()
         ui.onNodeWithTag("thinking-low").assertIsDisplayed()
-        ui.onNodeWithTag("thinking-high").assertIsDisplayed().assertIsSelected()
+        ui.onNodeWithTag("thinking-high").assertIsDisplayed().assertIsNotSelected()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").assertIsDisplayed()
         ui.onNodeWithTag("thinking-max").assertIsDisplayed()
         ui.onNodeWithTag("thinking-picker-arrow",useUnmergedTree=true).assertDoesNotExist()
         ui.onNodeWithTag("thinking-custom-toggle").assertIsDisplayed()
@@ -239,7 +240,8 @@ class Batch2ScreenshotsTest {
         ui.runOnIdle{dark.value=true}
         ui.waitForIdle()
         ui.onNodeWithTag("thinking-picker").assertIsDisplayed()
-        ui.onNodeWithTag("thinking-high").assertIsSelected()
+        ui.onNodeWithTag("thinking-high").assertIsNotSelected()
+        ui.onNodeWithTag("thinking-preset-dimmed-hint").assertIsDisplayed()
         capture("model-config-dark")
         ui.runOnIdle{state.clearResult()}
         runCatching{vault.list().forEach{vault.delete(it.id)}}

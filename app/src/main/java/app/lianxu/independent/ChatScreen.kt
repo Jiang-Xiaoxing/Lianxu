@@ -575,35 +575,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
         return null
     }
     fun leaveSelection(){if(deleting)return;if(selecting)pendingAnchor=captureScrollAnchor();selection=null}
-    val mediaSaver=LocalChatMediaSaver.current
-    val hasMediaPermission = LocalChatMediaPermissionCheck.current
-    var pendingSave by remember(friend.id) { mutableStateOf<ChatImageRef?>(null) }
-    fun saveMedia(ref: ChatImageRef) {
-        imageScope.launch {
-            val label=try {
-                mediaSaver(context,ref,vm.processing.read { db->ChatImages.source(db,ref) })
-                "已保存到相册"
-            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
-            catch(_:SecurityException) { "没有相册写入权限" }
-            catch(_:Exception) { "保存失败，请重试" }
-            notice=System.nanoTime() to label
-        }
-    }
-    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val ref = pendingSave
-        pendingSave = null
-        if (ref != null && ref.friendId == friend.id) {
-            if (granted) saveMedia(ref)
-            else notice = System.nanoTime() to "未授予存储权限，无法保存到相册"
-        }
-    }
+    val mediaSave=rememberChatMediaSaveController(context,friend.id,vm,imageScope){notice=System.nanoTime() to it}
     LaunchedEffect(notice) { if(notice!=null) { kotlinx.coroutines.delay(1500);notice=null } }
     var focused by remember{mutableStateOf(false)}
     val focusManager=LocalFocusManager.current
     val keyboardController=LocalSoftwareKeyboardController.current
-    fun openMedia(source:ImageSource,mime:String){
+    fun openMedia(source:ImageSource,mime:String,ref:ChatImageRef?=null){
         if(VideoPolicy.isVideo(mime)){focusManager.clearFocus();keyboardController?.hide()}
-        viewedImage=ChatMediaPreview(source,mime)
+        viewedImage=ChatMediaPreview(source,mime,ref)
     }
     val density=androidx.compose.ui.platform.LocalDensity.current
     val theaterOn by produceState(false,vm.processing.store,friend.id,vm.page,vm.processingRevision){
@@ -1050,8 +1029,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                         Avatar(friend,32,Modifier.testTag(avatarTag))
                                                         Spacer(Modifier.width(8.dp))
                                                         Column(Modifier.weight(1f,fill=false).widthIn(max=width),horizontalAlignment=Alignment.Start) {
-                                                            Text(segment,Modifier.widthIn(max=width).clip(shape).background(ChatRoleBubble).background(bubbleHighlight).padding(UiSpace.bubble),
-                                                                style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                                                            ChatInlineBubbleText(segment,Modifier.widthIn(max=width).clip(shape).background(ChatRoleBubble).background(bubbleHighlight).padding(UiSpace.bubble),ChatRoleText)
                                                             BubbleSpeechPill(speech,"${single.id}:$index")
                                                         }
                                                     }
@@ -1174,12 +1152,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                         jumpToQuotedMessage(quote.messageId,cd.aTimeline,cd.aDeletedIds,cd.aList,imageScope,focusManager,keyboardController,jumpJob,{jumpJob=it},{quoteHighlight=it}){notice=System.nanoTime() to "原消息已删除"}
                                                     }
                                                     message.sticker?.let{st->StickerArt(vm.processing.store,st.hash,st.summary,Modifier.size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(st.summary,"sticker").testTag("sticker-message-"+message.id),360)}
-                                                    message.image?.let{ref->MessagePicture(vm,ref){data->openMedia(data,ref.mime)}}
+                                                    message.image?.let{ref->MessagePicture(vm,ref){data->openMedia(data,ref.mime,ref)}}
                                                     segments.take(shownSegments).forEachIndexed{index,segment->
                                                         val motion = bubbleEntrance(message.id,index) {
                                                             cd.aEntrance.saved(message,null,index)
                                                         }
-                                                        Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=ChatUserText)
+                                                        ChatInlineBubbleText(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},ChatUserText)
                                                         BubbleSpeechPill(speech,"${message.id}:$index")
                                                     }
                                                 }
@@ -1208,7 +1186,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 }
                                                 message.image?.let{ref->
                                                     val avatarTag=nextAvatarTag()
-                                                    UserBubbleRow(width,vm.userAvatar,avatarTag){ MessagePicture(vm,ref){data->openMedia(data,ref.mime)} }
+                                                    UserBubbleRow(width,vm.userAvatar,avatarTag){ MessagePicture(vm,ref){data->openMedia(data,ref.mime,ref)} }
                                                 }
                                                 segments.take(shownSegments).forEachIndexed{index,segment->
                                                     val avatarTag=nextAvatarTag()
@@ -1218,7 +1196,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                         cd.aEntrance.saved(message,null,index)
                                                     }
                                                     UserBubbleRow(width,vm.userAvatar,avatarTag){
-                                                        Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index,shadowShape=shape).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=ChatUserText)
+                                                        ChatInlineBubbleText(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index,shadowShape=shape).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},ChatUserText)
                                                         BubbleSpeechPill(speech,"${message.id}:$index")
                                                     }
                                                 }
@@ -1243,7 +1221,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                             message.image?.let{ref->
                                                 val bubble=bubbleIndex++
                                                 val avatarTag=if(bubble==0) "reply-avatar-${message.id}" else "reply-avatar-${message.id}-$bubble"
-                                                RoleBubbleRow(friend,width,avatarTag){ MessagePicture(vm,ref){data->openMedia(data,ref.mime)} }
+                                                RoleBubbleRow(friend,width,avatarTag){ MessagePicture(vm,ref){data->openMedia(data,ref.mime,ref)} }
                                             }
                                             val segments=if(message.text.isBlank())emptyList()else ChatBubbleSegments.forMessage(message.text,false)
                                             val pacedResearch=ResearchPacing.paced(cd.aResearchMessages[message.id],researchOpenedAt,researchReduced,selecting,ownedByChatTurn=message.id in cd.aTurnOwnedReplies)
@@ -1264,7 +1242,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                     cd.aEntrance.saved(message,voiceTurn?.let { "${it.id}-${it.attempt}" },index)
                                                 }
                                                 RoleBubbleRow(friend,width,avatarTag){
-                                                    Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index,shadowShape=shape).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                                                    ChatInlineBubbleText(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index,shadowShape=shape).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in cd.aHighlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},ChatRoleText)
                                                     BubbleSpeechPill(speech,"${message.id}:$index")
                                                 }
                                             }
@@ -1390,6 +1368,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             modifier=Modifier.align(Alignment.BottomCenter).padding(horizontal=10.dp,vertical=8.dp),
         )
         }
+        ImageGenStatusStrip(vm,friend.id)
         ChatComposerArea(
             selecting=selecting,selection=selection,deleting=deleting,
             previewDelete={ keys->previewDelete(keys) },
@@ -1462,13 +1441,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
             "transcript" -> item.transcript?.invoke()
             "quote" -> { draftState.quote.value=ChatReplyQuote(item.message.id,item.message.mine,ChatReplyQuote.shorten(item.text),item.kind);draftVersion++ }
-            "save" -> item.message.image?.let { ref ->
-                if (hasMediaPermission(context)) saveMedia(ref)
-                else {
-                    pendingSave = ref
-                    storagePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                }
-            }
+            "save" -> item.message.image?.let { ref -> mediaSave.save(ref) }
         }
     }
     }
@@ -1502,7 +1475,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
     }
     ChatPhotoDrawerHost(photo,draftState)
-    viewedImage?.let{ChatMediaViewer(it){viewedImage=null}}
+    viewedImage?.let{ChatMediaViewer(it,onClose={viewedImage=null},onSave={ref,done->mediaSave.save(ref,done)})}
 }
 
 /**

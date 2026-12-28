@@ -48,10 +48,27 @@ import kotlinx.coroutines.launch
     onAuxVisionDisabled: (() -> Unit)? = null,
     onChatPurposeBounds: ((Rect) -> Unit)? = null,
     openChatPurposeTick: Int = 0,
-    onOpenVectorBackfill: (() -> Unit)? = null) {
-    var selecting by remember { mutableStateOf<ModelPurpose?>(null) }
-    var switchedVectorDialog by remember { mutableStateOf(false) }
+    onOpenVectorBackfill: (() -> Unit)? = null,
+    imageGenAccount: ImageGenAccount? = null,
+    onCancelImageGenService: ((String) -> Unit)? = null) {
     val scope = rememberCoroutineScope()
+    var selecting by remember { mutableStateOf<ModelPurpose?>(null) }
+    var pickingImageGen by remember { mutableStateOf(false) }
+    var imageGenServices by remember { mutableStateOf(emptyList<ImageGenService>()) }
+    var selectedImageGenId by remember { mutableStateOf("") }
+    fun reloadImageGen() {
+        val acct = imageGenAccount ?: return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val list = acct.listServices()
+            val selected = acct.selectedServiceId()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                imageGenServices = list
+                selectedImageGenId = selected
+            }
+        }
+    }
+    LaunchedEffect(imageGenAccount, state.vaultVersion) { reloadImageGen() }
+    var switchedVectorDialog by remember { mutableStateOf(false) }
     LaunchedEffect(openChatPurposeTick) {
         if (openChatPurposeTick > 0) selecting = ModelPurpose.CHAT
     }
@@ -82,7 +99,15 @@ import kotlinx.coroutines.launch
         if (only == null) {
             listOf("聊天与陪伴", "更多能力").forEachIndexed { index, label ->
                 ModelSectionHeader(label)
-                PurposeGroupCard(state, groups[index], selecting = { selecting = it }, onChatPurposeBounds = onChatPurposeBounds)
+                PurposeGroupCard(
+                    state,
+                    groups[index],
+                    selecting = { selecting = it },
+                    onChatPurposeBounds = onChatPurposeBounds,
+                    selectedImageGen = if (index == 0 && imageGenAccount != null) imageGenServices.firstOrNull { it.id == selectedImageGenId } else null,
+                    showImageGenRow = index == 0 && imageGenAccount != null,
+                    onSelectImageGen = { reloadImageGen(); pickingImageGen = true },
+                )
             }
         } else {
             PurposeGroupCard(state, groups.first(), selecting = { selecting = it }, onChatPurposeBounds = onChatPurposeBounds)
@@ -162,6 +187,70 @@ import kotlinx.coroutines.launch
             }
         }
     }
+    if (pickingImageGen && imageGenAccount != null) {
+        val dark = Paper.luminance() < 0.5f
+        fun chooseImageGen(nextId: String) {
+            pickingImageGen = false
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val prevId = runCatching { imageGenAccount.setSelectedService(nextId) }.getOrNull().orEmpty()
+                if (nextId.isEmpty()) {
+                    imageGenServices.forEach { onCancelImageGenService?.invoke(it.id) }
+                    if (prevId.isNotEmpty()) onCancelImageGenService?.invoke(prevId)
+                } else if (prevId.isNotEmpty() && prevId != nextId) {
+                    onCancelImageGenService?.invoke(prevId)
+                }
+                val list = imageGenAccount.listServices()
+                val selected = imageGenAccount.selectedServiceId()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    imageGenServices = list
+                    selectedImageGenId = selected
+                }
+            }
+        }
+        ModalBottomSheet(onDismissRequest = { pickingImageGen = false }, containerColor = Paper,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).testTag("purpose-sheet")) {
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("选择画图模型", Modifier.weight(1f), color = Ink,
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    val closeInk = Ink
+                    SoftIconButton(onClick = { pickingImageGen = false }, modifier = Modifier.size(UiSpace.action)
+                        .testTag("purpose-sheet-close").semantics { contentDescription = "关闭" }) {
+                        Box(Modifier.size(32.dp).background(
+                            if (dark) Color(0xFF312B25) else Color(0xFFEFE9DF), CircleShape
+                        ), contentAlignment = Alignment.Center) {
+                            Canvas(Modifier.size(10.dp)) {
+                                val width = 1.8.dp.toPx()
+                                drawLine(closeInk, Offset.Zero, Offset(size.width, size.height), width, StrokeCap.Round)
+                                drawLine(closeInk, Offset(size.width, 0f), Offset(0f, size.height), width, StrokeCap.Round)
+                            }
+                        }
+                    }
+                }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(bottom = 16.dp).selectableGroup()) {
+                    PurposeOption("不选择", selectedImageGenId.isEmpty(), "purpose-clear-image_gen", dark) { chooseImageGen("") }
+                    var previousSelected = selectedImageGenId.isEmpty()
+                    imageGenServices.forEach { svc ->
+                        val selected = selectedImageGenId == svc.id
+                        if (!previousSelected && !selected) {
+                            HorizontalDivider(Modifier.padding(horizontal = 12.dp), 0.5.dp, Line)
+                        }
+                        PurposeOption(svc.name, selected, "purpose-option-image_gen-${svc.id}", dark, svc.modelId) {
+                            chooseImageGen(svc.id)
+                        }
+                        previousSelected = selected
+                    }
+                    if (imageGenServices.isEmpty()) {
+                        Text("暂无画图服务，可前往「画图」页添加",
+                            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
     if (switchedVectorDialog) {
         AlertDialog(
             onDismissRequest = { switchedVectorDialog = false },
@@ -192,6 +281,9 @@ import kotlinx.coroutines.launch
 @Composable private fun PurposeGroupCard(
     state: ModelConfigState, purposes: List<ModelPurpose>, selecting: (ModelPurpose) -> Unit,
     onChatPurposeBounds: ((Rect) -> Unit)? = null,
+    selectedImageGen: ImageGenService? = null,
+    showImageGenRow: Boolean = false,
+    onSelectImageGen: (() -> Unit)? = null,
 ) {
     val alertRev by BackgroundModelAlerts.revision.collectAsState()
     val alerts = remember(state.alertStore, alertRev) { BackgroundModelAlerts.forPurposeMap(state.alertStore) }
@@ -200,6 +292,37 @@ import kotlinx.coroutines.launch
         purposes.forEachIndexed { index, purpose ->
             if (index > 0) ModelCardDivider(start = 16)
             PurposeRow(state, purpose, alerts[purpose], if (purpose == ModelPurpose.CHAT) onChatPurposeBounds else null) { selecting(purpose) }
+        }
+        if (showImageGenRow && onSelectImageGen != null) {
+            ModelCardDivider(start = 16)
+            ImageGenPurposeRow(selectedImageGen, enabled = !state.busy, onOpen = onSelectImageGen)
+        }
+    }
+}
+
+@Composable private fun ImageGenPurposeRow(selected: ImageGenService?, enabled: Boolean, onOpen: () -> Unit) {
+    Row(Modifier.fillMaxWidth()
+        .clickable(enabled = enabled, role = Role.Button, onClick = onOpen)
+        .testTag("purpose-select-image_gen").padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+        Box(Modifier.padding(top = 2.dp)) { DirectoryBadge("design") }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("画图", color = Ink, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    Text(selected?.name ?: "未选择", Modifier.weight(1f, fill = false), color = if (selected != null) Ink else Muted,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (selected != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.size(6.dp).background(ContactTone.Sage.ink, CircleShape).testTag("purpose-dot-image_gen"))
+                    }
+                }
+            }
+            Text("聊天时按需生成图片", color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (selected != null && selected.modelId.isNotBlank()) {
+                Text(selected.modelId, color = Muted, fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

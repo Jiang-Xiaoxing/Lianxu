@@ -23,7 +23,8 @@ internal class ChatRunnerBinding private constructor(private val key:Pair<String
                 binding.runner=ConversationRunner(binding.scope,store,vault,client,processing,binding.memory,{bindings[key]?.host?.refreshChat()},
                     {bindings[key]?.host?.chatNotice(it)},{bindings[key]?.host?.settleCompanion()},displayReplies=true,ownForegroundRequests=true,
                     isReadingChat={role -> bindings[key]?.host?.isReadingChat(role) == true},
-                    appInForeground={bindings[key]?.host?.chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)==true},onIdle=binding::releaseIfDetached)
+                    appInForeground={bindings[key]?.host?.chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)==true},onIdle=binding::releaseIfDetached,
+                    imageGenAccount=bindings[key]?.host?.imageGenAccount,imageGenRuntime=bindings[key]?.host?.imageGenRuntime)
             }
             return binding
         }
