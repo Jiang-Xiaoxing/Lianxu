@@ -20,6 +20,11 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        233L->listOf(
+            "重构角色「提示词」页为「对话前 3 条 ＋ 新消息前 2 条」可开关模块，新增「尾部补充」空白后置槽位与离线「图解说明」矢量动图手册。",
+            "升级真人伴侣默认提示词底座：去审计腔、删空回忆打断、关思考自动收起思考引导、克制历史时间锚点，并打通 OpenAI / Anthropic / Responses 三协议尾槽。",
+            "原卡风格导入默认关闭「微信口吻」，完整保留 8000 字内心独白、旧版附加提示与 2.4.2 首轮连发跨版本冷恢复兼容。"
+        )
         232L->listOf(
             "修复 AI 画图等待期间因单次波动或读超时直接判失败的问题：只读查进度自动退避重试并放宽上限至 8 分钟，发起请求仍严禁重发。",
             "补充画图失败阶段的脱敏诊断记录（区分发起与轮询阶段及状态码），便于排查。"
@@ -237,6 +242,11 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        233L->listOf(
+            "重构角色「提示词」页为「对话前 3 条 ＋ 新消息前 2 条」清晰模块结构：内置「活人感」「微信口吻」「内心独白」「临门回神」四项可独立开关、全文改写与一键恢复默认的新一代伴侣提示词，并新增默认空白的「尾部补充」高权重后置槽位；页面内附「图解说明」原生矢量动图手册，一目了然。",
+            "全面优化前台真人伴侣对话体验与三类接口协议：精简主提示词中的生硬审计表述并移除空回忆打断，关闭模型思考时自动收起长思考引导，历史时间锚点改为仅在跨日或间隔满 30 分钟时出现，首轮连发完整保留开场白语境，并同步打通 OpenAI、Anthropic 与 Responses 三类协议的历史后尾槽送达。",
+            "强化角色卡与老数据兼容：导入角色卡选择「原卡风格」时默认关闭「微信口吻」避免古风/奇幻题材串味；老角色既有 8000 字「内心独白」与「旧版附加提示」均完整保留不截断、且角色卡导出与名片整理绝不外带尾部补充或旧附加提示；跨版本升级冷恢复兼容 2.4.2 首轮连发未播完回执。"
+        )
         232L->listOf(
             "修复 AI 画图异步等待期间因单次网络波动或读超时被直接判失败的问题：只读查进度轮询现支持瞬时断网、超时与网关波动（502/503/504/52x）自动退避重试，等待上限同步放宽至 8 分钟；发起画图请求本身仍严禁自动重发，避免重复计费或重复排队。",
             "补充 AI 画图失败阶段的脱敏诊断记录（区分发起与轮询阶段及状态码），便于定位连接与超时原因。"

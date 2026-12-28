@@ -4,6 +4,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release233(){
+        val latest=InstalledBuild("app.lianxu.independent","2.4.3",233)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.4.3"))
+        assertEquals(233L,note.code)
+        assertEquals("2.4.3",note.version)
+        assertEquals("恋叙 2.4.3",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(3,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(3,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(3,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(2,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.changes.any{"对话前 3 条 ＋ 新消息前 2 条" in it&&"尾部补充" in it&&"图解说明" in it})
+        assertTrue(note.changes.any{"关闭模型思考" in it&&"30 分钟" in it&&"OpenAI、Anthropic 与 Responses" in it})
+        assertTrue(note.changes.any{"原卡风格" in it&&"8000 字" in it&&"跨版本升级冷恢复" in it})
+        assertTrue(note.limits.any{"SQLite v28" in it&&"直接覆盖升级" in it})
+        assertTrue(note.limits.any{"尾部补充" in it&&"PNG/JSON 角色卡" in it})
+        assertEquals(232L,UpdatesPresentation.history(latest,note).first().code)
+        assertEquals("2.4.2",LocalReleaseNotes.forVersion(232)?.version)
+        assertEquals(232L,LocalReleaseNotes.forRelease("2.4.2")?.code)
+    }
+
     @Test fun release232(){
         val latest=InstalledBuild("app.lianxu.independent","2.4.2",232)
         val note=requireNotNull(UpdatesPresentation.current(latest))
