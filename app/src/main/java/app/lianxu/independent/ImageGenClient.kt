@@ -7,6 +7,7 @@ import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -37,15 +38,18 @@ internal class ImageGenClient(
     private val maxPollMs: Long = MAX_POLL_MS,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val imageImporter: ((ByteArray, String?) -> ImageGenResult)? = null,
+    private val maxTransientPollErrors: Int = MAX_TRANSIENT_POLL_ERRORS,
 ) {
     companion object {
         const val USER_AGENT = "Lianxu (Android; companion-chat)"
         const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
         const val POLL_INTERVAL_MS = 2500L
-        const val MAX_POLL_MS = 300_000L
+        const val MAX_POLL_MS = 480_000L
+        const val MAX_TRANSIENT_POLL_ERRORS = 6
         private const val POST_TIMEOUT_MS = 120_000
         private const val GET_TIMEOUT_MS = 20_000
         private const val ERROR_BODY_CAP = 8192
+        private val TRANSIENT_POLL_STATUSES = setOf(408, 429, 502, 503, 504, 520, 521, 522, 523, 524)
         val POLL_PATH_REGEX = Regex("^/v1/images/jobs/job_[0-9a-f]{24}$")
 
         internal fun sizeForAspect(aspect: String): String = when (aspect.lowercase(Locale.ROOT)) {
@@ -281,6 +285,7 @@ internal class ImageGenClient(
         cancelled: () -> Boolean,
     ): ImageGenResult {
         val started = clockMs()
+        var consecutiveTransient = 0
         while (true) {
             if (cancelled()) {
                 sendCancelDelete(fullPollUrl, secret)
@@ -302,13 +307,26 @@ internal class ImageGenClient(
                 configure(conn, "GET", secret, GET_TIMEOUT_MS)
                 val status = conn.responseCode
                 if (status in 300..399) return ImageGenResult.Failure("轮询返回重定向，已停止", status)
-                if (status == 202) continue
+                if (status == 202) {
+                    consecutiveTransient = 0
+                    continue
+                }
+                if (status in TRANSIENT_POLL_STATUSES) {
+                    val err = runCatching { conn.errorStream?.use { String(readBounded(it, ERROR_BODY_CAP), Charsets.UTF_8) } }.getOrNull().orEmpty()
+                    consecutiveTransient++
+                    if (consecutiveTransient > maxTransientPollErrors || clockMs() - started > maxPollMs) {
+                        return ImageGenResult.Failure(safeError(status, err, secret), status)
+                    }
+                    if (pollIntervalMs > 0L) delay(minOf(pollIntervalMs * consecutiveTransient, 10_000L))
+                    continue
+                }
                 if (status !in 200..299) {
                     val err = runCatching { conn.errorStream?.use { String(readBounded(it, ERROR_BODY_CAP), Charsets.UTF_8) } }.getOrNull().orEmpty()
                     return ImageGenResult.Failure(safeError(status, err, secret), status)
                 }
                 val raw = conn.inputStream.use { String(readBounded(it, MAX_IMAGE_BYTES * 2), Charsets.UTF_8) }
                 val json = JSONObject(raw)
+                consecutiveTransient = 0
                 val state = json.optString("status", "").lowercase(Locale.ROOT)
                 when (state) {
                     "queued", "pending", "running", "processing" -> continue
@@ -324,6 +342,17 @@ internal class ImageGenClient(
             } catch (e: CancellationException) {
                 sendCancelDelete(fullPollUrl, secret)
                 throw e
+            } catch (_: IOException) {
+                if (cancelled()) {
+                    sendCancelDelete(fullPollUrl, secret)
+                    return ImageGenResult.Failure("已取消画图", cancelled = true)
+                }
+                consecutiveTransient++
+                if (consecutiveTransient > maxTransientPollErrors || clockMs() - started > maxPollMs) {
+                    return ImageGenResult.Failure("轮询画图进度超时，网络不稳定，请稍后重试")
+                }
+                if (pollIntervalMs > 0L) delay(minOf(pollIntervalMs * consecutiveTransient, 10_000L))
+                continue
             } finally {
                 conn?.disconnect()
             }
