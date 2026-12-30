@@ -129,6 +129,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private val onSilentWriteFinal:suspend ()->Unit={},
     private val onSilentWriteReleased:suspend (flushBuffered:Boolean,plainFinal:Boolean)->Unit={_,_->},
     private val imageGenOffered:Boolean=false,
+    private val pluginDispatcher:PluginHopDispatcher?=null,
     private val active:()->Boolean) {
     private var contactAttempts=0
     private var recordAttempts=0
@@ -323,7 +324,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             ResearchRuntime.definition(sources).takeIf { research!=null && researchCalls<RESEARCH_CALL_LIMIT },
             AssistantReplyQuotes.definition(withStickers = offerSticker, withVoice = offerVoice).takeIf { offerQuote },
             ImageGenJobs.definition.takeIf { imageGenOffered && pendingImageGen == null },
-        )+(if(offerVoice)listOf(OrderedChatReply.definition(director, withStickers = offerSticker, withQuotes = offerQuote))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
+        )+(if(offerVoice)listOf(OrderedChatReply.definition(director, withStickers = offerSticker, withQuotes = offerQuote))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())+pluginDispatcher?.definitions().orEmpty()
     }
     internal fun reservedTokens():Int {
         val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
@@ -336,8 +337,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val offered=if(noToolsNow)emptyList() else definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
         val outgoing=CompanionPrompt.forSend(request.copy(messages=initialMessages),offered)
         if(requestCost(outgoing,offered)<config.contextTokens)return null
-        val stripped=WorldBookEngine.strip(request)
-        if(stripped!==request){
+        val noPlugin=PluginTurnPlan.strip(request)
+        if(noPlugin!==request){
+            val noPluginOut=CompanionPrompt.forSend(noPlugin.copy(messages=initialMessages(noPlugin)),offered)
+            if(requestCost(noPluginOut,offered)<config.contextTokens)return null
+        }
+        val stripped=WorldBookEngine.strip(noPlugin)
+        if(stripped!==noPlugin){
             val strippedOut=CompanionPrompt.forSend(stripped.copy(messages=initialMessages(stripped)),offered)
             if(requestCost(strippedOut,offered)<config.contextTokens)return null
         }
@@ -391,7 +397,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     /** 同轮联网结果只走工具消息,不再保留系统背景便签。 */
     private fun noTools(eligibility:VoiceEligibility=voiceEligibility()):Boolean {
         val live=liveRules()
-        return (research==null || researchCalls>=RESEARCH_CALL_LIMIT || researchTargets().isEmpty())&&stickerOffer==null&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!allowQuotes&&!recallCurrent()&&!(writeCurrent()&&writeSourceAllowed)
+        return (research==null || researchCalls>=RESEARCH_CALL_LIMIT || researchTargets().isEmpty())&&stickerOffer==null&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!allowQuotes&&!recallCurrent()&&!(writeCurrent()&&writeSourceAllowed)&&pluginDispatcher?.hasTools()!=true
     }
     private fun messageMaps(messages:List<WireMessage>)=messages.map{m->buildMap<String,Any>{
         put("role",m.role);put("content",m.content)
@@ -666,8 +672,55 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     private fun isPresentationTool(name:String):Boolean =
         name==SendSticker.NAME || name==OrderedChatReply.TOOL_NAME || name==AssistantReplyQuotes.TOOL_NAME
+    private fun hasPluginCalls(calls:List<ChatToolCall>):Boolean = pluginDispatcher?.hasCalls(calls)==true
+    private suspend fun sanitizePluginBeforeSend() {
+        val updates = pluginDispatcher?.sanitizeBeforeSend(messages, active).orEmpty()
+        for (act in updates) runOnToolActivity?.invoke(act)
+    }
+    private suspend fun runPluginCall(call:ChatToolCall,beforeTool:String) {
+        val dispatcher=pluginDispatcher?:return
+        val activity=dispatcher.startActivity(call,turn.attempt,beforeTool)
+        dispatcher.trackActivity(call.id,activity)
+        runOnToolActivity?.invoke(activity)
+        val rawOutput=dispatcher.execute(call,active)
+        val output=if(!active()||!dispatcher.isCallStillAuthorized(call)){
+            mapOf("success" to false,"error" to "plugin_revoked","note" to "该插件已停用、更新或移出当前角色。")
+        }else rawOutput
+        val done=dispatcher.finishActivity(activity,output)
+        dispatcher.trackActivity(call.id,done)
+        runOnToolActivity?.invoke(done)
+        messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+        Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"status" to if(output["success"]==true)"ok" else output["error"]?.toString().orEmpty()))
+    }
+    private suspend fun recordBuiltinCallResult(call:ChatToolCall,output:Map<String,Any>,resultActivity:ChatToolActivity,shown:ChatToolActivity) {
+        @Suppress("UNCHECKED_CAST")
+        val returned=((output["results"]?:output["messages"]) as? List<Map<String,Any>>).orEmpty()
+        if(call.name==RelationshipRecall.NAME){
+            @Suppress("UNCHECKED_CAST")
+            val events=(output["events"] as? List<Map<String,Any>>).orEmpty()
+            val ids=events.mapNotNull{(it["消息"] as? Number)?.toLong()}.toSet()
+            relationSeen.addAll(ids)
+            if(ids.isNotEmpty())repo.tx{db->
+                if(active())ReplyAccountingQueue.rememberReads(db,turn.id,CompanionRepository(repo.store).relationshipInputs(db,turn.friendId).filter{it.source.turnId in ids}.map{it.source})
+            }
+        }
+        if(call.name in setOf("agent_recall_search","agent_memory_read") &&
+            resultActivity.state=="success" &&
+            output["recall_stopped"]!=true &&
+            output["success"]!=false){
+            val shownIds=returned.mapNotNull{it["id"]?.toString()}+
+                shown.recallRefs.orEmpty().filterNotNull().filter{it.kind=="memory"}.map{it.id}
+            shownIds.toSet().forEach{recalled[it]=RecallSource.TOOL_HIT}
+        }
+        if(call.name in setOf("agent_history_search","agent_history_read")){
+            val ids=returned.mapNotNull{(it["message_id"]?:it["id"])?.toString()?.toLongOrNull()}.toSet()
+            repo.read{db->val sources=repo.sources(db,turn.friendId).filter{it.user.id in ids||it.assistant?.id in ids}.map{it.source}.toSet()
+                repo.usableMemories(db,turn.friendId).filter{m->m.evidence.any{it.source in sources}}.forEach{recalled[it.id]=RecallSource.HISTORY_HIT}}
+        }
+        Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"output" to Diagnostics.rawJson(output)))
+    }
     private suspend fun handleSuccessHop(result:TextChatResult.Success,eligibility:VoiceEligibility,sources:List<ResearchTarget>,offered:List<Map<String,Any>>,offeredVoice:VoiceTarget?,availableWriteEvidence:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>,stepStagedMemories:Map<String,String>,stepStagedTexts:Map<String,String>,actor:String):TextChatResult? {
-            val pureSilentHop=result.toolCalls.isNotEmpty()&&result.toolCalls.all(::isPureSilentWriteCall)
+            val pureSilentHop=!hasPluginCalls(result.toolCalls)&&result.toolCalls.isNotEmpty()&&result.toolCalls.all(::isPureSilentWriteCall)
             if(lockedSilentWrite!=null && !pureSilentHop){
                 lockedSilentWrite=null
                 onSilentWriteReleased(true,result.toolCalls.isEmpty())
@@ -717,7 +770,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             val hasResearch=result.toolCalls.any{it.name==ResearchRuntime.TOOL}
             val stickers=result.toolCalls.filter{it.name==SendSticker.NAME}
-            val withWrite = findWithWrite(result.toolCalls,hasResearch,offeredNames)
+            val withWrite = findWithWrite(result.toolCalls,hasResearch||hasPluginCalls(result.toolCalls),offeredNames)
             val uniqueSticker=stickers.singleOrNull()
             if(!hasResearch && hopDeferredCallId==null && deferredSticker==null && uniqueSticker!=null &&
                 SendSticker.NAME in offeredNames && result.toolCalls.none{it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME} && !visibleProse(result.text)){
@@ -735,13 +788,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     }
                 }
             }
-            if (!hasResearch && withWrite == null && result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME || it.name == AssistantReplyQuotes.TOOL_NAME }) {
+            if (!hasResearch && !hasPluginCalls(result.toolCalls) && withWrite == null && result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME || it.name == AssistantReplyQuotes.TOOL_NAME }) {
                 val filtered=drainPresentationImageGen(result.toolCalls,offeredNames)
                 return tryFinishPresentationHop(result.copy(toolCalls=filtered),offeredNames,offeredVoice)
             }
-            var canFinish = !hasResearch && hopDeferredCallId==null &&
+            var canFinish = !hasResearch && !hasPluginCalls(result.toolCalls) && hopDeferredCallId==null &&
                 ((stickers.size == 1 && SendSticker.NAME in offeredNames) || withWrite != null)
-            val quietWriteHop=pureSilentHop || isSilentWithPendingPresentationHop(result.toolCalls,hasResearch)
+            val quietWriteHop=pureSilentHop || (!hasPluginCalls(result.toolCalls) && isSilentWithPendingPresentationHop(result.toolCalls,hasResearch))
             val hop=decodeHopText(result.text)
             val hopProse=hop.prose
             // Decide before publishing this hop's first tool activity whether its prose is already confirmed.
@@ -788,6 +841,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 if(call.name==ResearchRuntime.TOOL){
                     val failure=executeResearch(call,sources,offeredNames,beforeTool){beforeTool=""}
                     if(failure!=null)return failure
+                    continue
+                }
+                if(pluginDispatcher?.handles(call.name)==true){
+                    runPluginCall(call,beforeTool)
+                    beforeTool=""
                     continue
                 }
                 if(call.name==SendSticker.NAME){
@@ -858,31 +916,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     if(result.text.isNotBlank())messages+=WireMessage("assistant",result.text,continuation=result.continuation)
                     messages+=WireMessage("system",CompanionRecord.receiptNote(output))
                 }else messages+=WireMessage("tool",gson.toJson(outbound),toolCallId=call.id,name=call.name)
-                @Suppress("UNCHECKED_CAST")
-                val returned=((output["results"]?:output["messages"]) as? List<Map<String,Any>>).orEmpty()
-                if(call.name==RelationshipRecall.NAME){
-                    @Suppress("UNCHECKED_CAST")
-                    val events=(output["events"] as? List<Map<String,Any>>).orEmpty()
-                    val ids=events.mapNotNull{(it["消息"] as? Number)?.toLong()}.toSet()
-                    relationSeen.addAll(ids)
-                    if(ids.isNotEmpty())repo.tx{db->
-                        if(active())ReplyAccountingQueue.rememberReads(db,turn.id,CompanionRepository(repo.store).relationshipInputs(db,turn.friendId).filter{it.source.turnId in ids}.map{it.source})
-                    }
-                }
-                if(call.name in setOf("agent_recall_search","agent_memory_read") &&
-                    resultActivity.state=="success" &&
-                    output["recall_stopped"]!=true &&
-                    output["success"]!=false){
-                    val shownIds=returned.mapNotNull{it["id"]?.toString()}+
-                        shown.recallRefs.orEmpty().filterNotNull().filter{it.kind=="memory"}.map{it.id}
-                    shownIds.toSet().forEach{recalled[it]=RecallSource.TOOL_HIT}
-                }
-                if(call.name in setOf("agent_history_search","agent_history_read")){
-                    val ids=returned.mapNotNull{(it["message_id"]?:it["id"])?.toString()?.toLongOrNull()}.toSet()
-                    repo.read{db->val sources=repo.sources(db,turn.friendId).filter{it.user.id in ids||it.assistant?.id in ids}.map{it.source}.toSet()
-                        repo.usableMemories(db,turn.friendId).filter{m->m.evidence.any{it.source in sources}}.forEach{recalled[it.id]=RecallSource.HISTORY_HIT}}
-                }
-                Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"output" to Diagnostics.rawJson(output)))
+                recordBuiltinCallResult(call,output,resultActivity,shown)
             }
             val silentOutcome=computeSilentOutcome(quietWriteHop,pendingConfirmation,silentSideEffect)
             val hadLockedSilentWrite=lockedSilentWrite!=null
@@ -999,12 +1033,17 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     ((deferredSticker!=null||selectedSticker!=null)&&name==SendSticker.NAME)||
                     (parallelStickerRetries>=PARALLEL_STICKER_RETRY_LIMIT&&name==SendSticker.NAME)
             }
+            sanitizePluginBeforeSend()
             val preparedMessages=CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages
             val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
             if(continuationCost>=config.contextTokens-request.outputLimit)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
             val budgetMax=config.contextTokens-continuationCost
             var activeDefs=stepDefinitions
             var prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
+            if(prepared==null&&messages.any{it.pluginContext}){
+                messages.removeAll{it.pluginContext}
+                prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
+            }
             if(prepared==null&&messages.any{it.worldBook}){
                 messages.removeAll{it.worldBook}
                 prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
@@ -1016,7 +1055,12 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             val readyPrepared=prepared?:return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
             var offered=offeredFor(readyPrepared.tools)
+            sanitizePluginBeforeSend()
             var outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+            if(requestCost(outgoing,offered)>config.contextTokens&&messages.any{it.pluginContext}){
+                messages.removeAll{it.pluginContext}
+                outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+            }
             if(requestCost(outgoing,offered)>config.contextTokens&&messages.any{it.worldBook}){
                 messages.removeAll{it.worldBook}
                 outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)

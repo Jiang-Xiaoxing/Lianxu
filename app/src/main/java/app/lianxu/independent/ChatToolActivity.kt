@@ -25,7 +25,11 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
             else->"结果未确认"
         }
         return when(state){
-        "failed"->when{tool==ResearchRuntime.TOOL->"没查到";tool==AppointmentTool.NAME->"没安排好";kind==WRITE->"没记下";kind==READ->"没想起来";else->title}
+        "failed"->when{
+            tool==PluginHopDispatcher.READ_SKILL_TOOL->"没读到技能"
+            tool?.startsWith("lx_p_")==true->title
+            tool==ResearchRuntime.TOOL->"没查到";tool==AppointmentTool.NAME->"没安排好";kind==WRITE->"没记下";kind==READ->"没想起来";else->title
+        }
         // 同一个调用这一轮已经查过，这次没有重新执行：既不是命中，也不是失败。
         SKIPPED->SKIPPED_TEXT
         // 回查已经到安全边界，这次调用同样没有执行。
@@ -141,6 +145,7 @@ internal object ChatToolJournal {
     fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(bounded(rows(raw)).map{row->
         val settled=if(row.state=="running"||row.state=="staged")settleRows(listOf(row),row.attempt,committed=false,recordSaved=false,memorySaved=false).single() else row
         settled.copy(
+            title=settled.title.take(100),
             detail=if(settled.state==ChatToolActivity.RETRACTED)"" else settled.detail,
             operation=cleanedBackupOperation(settled),
             memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},
@@ -387,7 +392,8 @@ internal object ChatToolJournal {
             RelationshipRecall.NAME->"让我想想以前" to ChatToolActivity.READ
             "agent_history_search","agent_history_read"->"让我查一下聊天记录" to ChatToolActivity.READ
             ResearchRuntime.TOOL->"正在查资料" to ChatToolActivity.READ
-            else->"让我想一想" to ChatToolActivity.READ
+            PluginHopDispatcher.READ_SKILL_TOOL->"正在查阅技能" to ChatToolActivity.READ
+            else->if(call.name.startsWith("lx_p_"))"正在调用插件" to ChatToolActivity.READ else "让我想一想" to ChatToolActivity.READ
         }
         return ChatToolActivity(
             java.util.UUID.randomUUID().toString(),attempt,title,"running",before.take(16000),

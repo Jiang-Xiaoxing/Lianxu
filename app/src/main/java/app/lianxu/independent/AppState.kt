@@ -412,6 +412,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal val worldBooks=WorldBookRepository(store)
     internal var worldBookRevision by mutableIntStateOf(0);private set
     internal fun bumpWorldBookRevision(){worldBookRevision++;processingRevision++}
+    internal var pluginRevision by mutableIntStateOf(0);private set
+    internal fun bumpPluginRevision(){pluginRevision++;processingRevision++}
     internal var worldBookReturn = "home"
     internal var worldBookReturnRoleId = ""
     internal var worldBookDetailReturn = "worldbook-list"
@@ -558,7 +560,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun notificationShown(){notificationTarget=null}
     internal val roleArchive=RoleArchiveRepository(store)
     internal suspend fun importRoleArchive(preview:RoleArchiveRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease=ChatAttemptLease()):String {
-        return withContext(NonCancellable){val targets=preview.target?.let(imageGenRuntime::captureActiveTargets).orEmpty();val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};if(preview.target!=null)imageGenRuntime.cancelCapturedAfterCommit(targets);preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();settleCompanion();id}
+        return withContext(NonCancellable){val targets=preview.target?.let(imageGenRuntime::captureActiveTargets).orEmpty();val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};if(preview.target!=null){imageGenRuntime.cancelCapturedAfterCommit(targets);PluginLifecycleBus.onRoleRevoked(preview.target)};preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();settleCompanion();id}
     }
     internal suspend fun exportBackup(id:String?,includeKeys:Boolean,password:CharArray?=null)=Diagnostics.span("backup.export",mapOf("scope" to if(id==null)"all" else "role","include_keys" to includeKeys)) {backup.export(id,includeKeys,password)}
     internal suspend fun importBackup(plan:BackupRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease,password:CharArray?=null):List<String> = withContext(NonCancellable){Diagnostics.span("backup.import",mapOf("mode" to plan.mode,"scope" to if(plan.pack.all)"all" else "role")) {
@@ -576,8 +578,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(plan.mode=="REPLACE"&&plan.pack.all)qizhiSession.clearForRestore()
         if(plan.mode=="REPLACE"){
             invalidateAllStarMaps()
+            if(plan.pack.all)PluginLifecycleBus.onAllRolesRevoked()
             val replaced=if(plan.pack.all)friends.map{it.id}else listOf(requireNotNull(plan.target))
-            replaced.forEach{clearChatDraft(it);runner.cancel(it,"backup_replacement");memory.cancel(it,paused=false)}
+            replaced.forEach{clearChatDraft(it);runner.cancel(it,"backup_replacement");memory.cancel(it,paused=false);if(!plan.pack.all)PluginLifecycleBus.onRoleRevoked(it)}
         }
         avatarCache.reset();messagePrints=emptyMap();reload();markFailureGuidesSeen(turns);persona=store.persona();refreshUserAvatar();ids
     }}
@@ -739,6 +742,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         startupJob=viewModelScope.launch { runCatching { val savedDetailed=withContext(Dispatchers.IO){
         Diagnostics.startLocalRecording(getApplication(), modelVault.statusNamespace)
         Stickers.collect(store)
+        runCatching { PluginInstaller.gcOrphanDirs(getApplication(), store) }
         modelVault.list() // Register persisted model credentials before accepting user input.
         store.preference(EXPORT_DETAIL_PREF,"1")=="1"
     };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();imageGenRuntime.recoverOnStart();ResearchRuntime.recover(store,modelVault);companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload();markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { if(it is CancellationException)throw it;startupFailed=!ready;error="本地数据读取失败，请重试。" } } }
@@ -1309,6 +1313,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             clearChatDraft(id)
             imageGenRuntime.cancelCapturedAfterCommit(imageTargets)
             runner.cancel(id,"role_deleted");memory.cancel(id,paused=false);manualMemoryJobs[id]?.cancel()
+            PluginLifecycleBus.onRoleRevoked(id)
             synchronized(vectorBackfillLock){_vectorBackfillStates.value=_vectorBackfillStates.value-id}
             if(activeId==id){activeId="";page="home"}
             reload()

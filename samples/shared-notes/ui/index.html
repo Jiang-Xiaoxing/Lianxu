@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>共享便签本</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--lx-bg, #F6F2EE);
+      color: var(--lx-ink, #28231F);
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", sans-serif;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .notice {
+      display: none;
+      margin-bottom: 10px;
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: var(--lx-accent, #ECE3D8);
+      color: var(--lx-ink, #28231F);
+      font-size: 13px;
+    }
+    .notice.show { display: block; }
+    input[type="text"] {
+      flex: 1;
+      min-width: 0;
+      padding: 11px 14px;
+      border-radius: 14px;
+      border: 1px solid var(--lx-line, #E5DED7);
+      background: var(--lx-surface, #FFFCFA);
+      color: var(--lx-ink, #28231F);
+      font-size: 15px;
+      outline: none;
+    }
+    button {
+      border: none;
+      border-radius: 14px;
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .primary {
+      background: var(--lx-primary, #6B5847);
+      color: var(--lx-surface, #FFFCFA);
+    }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: 16px;
+      background: var(--lx-surface, #FFFCFA);
+      border: 1px solid var(--lx-line, #E5DED7);
+    }
+    .check {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      border: 1.5px solid var(--lx-primary, #6B5847);
+      background: transparent;
+      color: var(--lx-surface, #FFFCFA);
+      padding: 0;
+      flex: 0 0 22px;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+    }
+    .check.done {
+      background: var(--lx-primary, #6B5847);
+    }
+    .txt {
+      flex: 1;
+      font-size: 15px;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .txt.done {
+      color: var(--lx-muted, #756B62);
+      text-decoration: line-through;
+    }
+    .del {
+      background: transparent;
+      color: var(--lx-muted, #756B62);
+      padding: 4px 8px;
+      font-size: 16px;
+    }
+    .empty {
+      padding: 28px 12px;
+      text-align: center;
+      color: var(--lx-muted, #756B62);
+      font-size: 14px;
+      background: var(--lx-surface, #FFFCFA);
+      border-radius: 16px;
+      border: 1px dashed var(--lx-line, #E5DED7);
+    }
+    .footer {
+      display: flex;
+      gap: 10px;
+    }
+    .footer button {
+      flex: 1;
+      padding: 12px 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <input id="noteInput" type="text" placeholder="写下一条小事…" maxlength="120">
+    <button id="addBtn" class="primary" type="button">添加</button>
+  </div>
+  <div id="notice" class="notice"></div>
+  <div id="list" class="list"></div>
+  <div class="footer">
+    <button id="sendDraftBtn" class="primary" type="button">发给对方</button>
+  </div>
+
+  <script>
+    (function () {
+      var MAX_NOTES = 100;
+      var items = [];
+      var version = 0;
+      var listEl = document.getElementById("list");
+      var inputEl = document.getElementById("noteInput");
+      var addBtn = document.getElementById("addBtn");
+      var sendDraftBtn = document.getElementById("sendDraftBtn");
+      var noticeEl = document.getElementById("notice");
+
+      function showNotice(msg) {
+        if (!msg) {
+          noticeEl.textContent = "";
+          noticeEl.className = "notice";
+          return;
+        }
+        noticeEl.textContent = msg;
+        noticeEl.className = "notice show";
+      }
+
+      function render() {
+        listEl.innerHTML = "";
+        if (!items.length) {
+          var empty = document.createElement("div");
+          empty.className = "empty";
+          empty.textContent = "还没有便签";
+          listEl.appendChild(empty);
+          return;
+        }
+        items.forEach(function (item) {
+          var card = document.createElement("div");
+          card.className = "card";
+
+          var chk = document.createElement("button");
+          chk.type = "button";
+          chk.className = "check" + (item.done ? " done" : "");
+          chk.textContent = item.done ? "✓" : "";
+          chk.onclick = function () { toggle(item.id); };
+
+          var span = document.createElement("div");
+          span.className = "txt" + (item.done ? " done" : "");
+          span.textContent = item.text;
+
+          var del = document.createElement("button");
+          del.type = "button";
+          del.className = "del";
+          del.textContent = "×";
+          del.onclick = function () { remove(item.id); };
+
+          card.appendChild(chk);
+          card.appendChild(span);
+          card.appendChild(del);
+          listEl.appendChild(card);
+        });
+      }
+
+      function load() {
+        return window.Lianxu.storage.getWithVersion("notes").then(function (snap) {
+          items = Array.isArray(snap && snap.value) ? snap.value : [];
+          version = snap && typeof snap.version === "number" ? snap.version : 0;
+          render();
+          return { items: items, version: version };
+        });
+      }
+
+      function mutateWithRetry(mutator, attempt) {
+        var curAttempt = attempt || 0;
+        var nextRes = mutator(items.slice());
+        if (nextRes && nextRes.error) {
+          showNotice(nextRes.error);
+          return Promise.resolve(false);
+        }
+        var nextItems = nextRes.items;
+        return window.Lianxu.storage.set("notes", nextItems, version).then(function (newVer) {
+          items = nextItems;
+          version = typeof newVer === "number" ? newVer : version + 1;
+          showNotice("");
+          render();
+          return true;
+        }).catch(function (err) {
+          if (err && err.code === "conflict" && curAttempt < 2) {
+            return load().then(function () {
+              return mutateWithRetry(mutator, curAttempt + 1);
+            });
+          }
+          showNotice((err && err.message) || "保存失败");
+          return false;
+        });
+      }
+
+      function add() {
+        var text = (inputEl.value || "").trim();
+        if (!text) return;
+        var note = {
+          id: String(Date.now()) + "-" + String(Math.floor(Math.random() * 10000)),
+          text: text,
+          done: false
+        };
+        mutateWithRetry(function (latest) {
+          if (latest.length >= MAX_NOTES) {
+            return { error: "便签已满（最多 100 条），请先清理旧便签" };
+          }
+          return { items: [note].concat(latest) };
+        }).then(function (ok) {
+          if (ok) inputEl.value = "";
+        });
+      }
+
+      function toggle(id) {
+        mutateWithRetry(function (latest) {
+          return {
+            items: latest.map(function (it) {
+              return it.id === id ? { id: it.id, text: it.text, done: !it.done } : it;
+            })
+          };
+        });
+      }
+
+      function remove(id) {
+        mutateWithRetry(function (latest) {
+          return {
+            items: latest.filter(function (it) { return it.id !== id; })
+          };
+        });
+      }
+
+      function proposeDraft() {
+        var pending = items.filter(function (it) { return !it.done; }).map(function (it) { return it.text; });
+        var source = pending.length ? pending : items.map(function (it) { return it.text; });
+        if (!source.length) return;
+        var summary = "共享便签：" + source.join("、");
+        window.Lianxu.chat.proposeDraft(summary);
+      }
+
+      addBtn.onclick = add;
+      inputEl.onkeydown = function (e) { if (e.key === "Enter") add(); };
+      sendDraftBtn.onclick = proposeDraft;
+
+      window.Lianxu.ready().then(load);
+    })();
+  </script>
+</body>
+</html>

@@ -1537,9 +1537,31 @@ private suspend fun LazyListState.showEndOf(index:Int){
         modifier=modifier,
     )
     val toolsVisibility = remember(friend.id) { MutableTransitionState(false) }
+    var activeChatPlugin by remember(friend.id) { mutableStateOf<InstalledPlugin?>(null) }
+    val chatPluginEnv = rememberPluginEnv(vm.processing.store)
     toolsVisibility.targetState = toolsOpen
     if(toolsOpen || toolsVisibility.currentState)
-        ChatToolsPanelHost(vm,friend.id,{setToolsOpen(false)},toolsVisibility)
+        ChatToolsPanelHost(vm,friend.id,{setToolsOpen(false)},toolsVisibility,onOpenPlugin={plugin->
+            setToolsOpen(false)
+            activeChatPlugin=plugin
+        })
+    activeChatPlugin?.let{plugin->
+        PluginChatSheet(
+            plugin=plugin,
+            rootDir=chatPluginEnv.rootDir,
+            vault=chatPluginEnv.vault,
+            registry=chatPluginEnv.registry,
+            roleId=friend.id,
+            onDismiss={activeChatPlugin=null},
+            onProposeDraft={text->
+                val safe=text.take(2000)
+                draftState.text.value=safe
+                draftState.selection.value=androidx.compose.ui.text.TextRange(safe.length)
+                draftState.composition.value=null
+                draftState.version.longValue=draftState.version.longValue+1L
+            },
+        )
+    }
 }
 
 @Composable private fun ChatComposerArea(

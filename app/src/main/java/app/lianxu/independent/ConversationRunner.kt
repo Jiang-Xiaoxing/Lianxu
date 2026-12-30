@@ -891,6 +891,8 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         private var followMinutes=0
         private var imageGenResolved:ResolvedImageGen?=null
         private var pendingImageGenJob:ImageGenJob?=null
+        private var pluginPlan:PluginTurnPlan?=null
+        private var pluginDispatcher:PluginHopDispatcher?=null
         private fun enqueueImageGen(db:SQLiteDatabase,committedNow:CommittedReply?,intent:ImageGenIntent?) {
             val resolved=imageGenResolved?:return
             if(intent==null||committedNow==null)return
@@ -1028,6 +1030,29 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 ?.takeIf { !it.deleted && it.sticker != null }?.stickerPosition
             stickerOffer=if (priorSticker == null) withContext(Dispatchers.IO){StickerCandidates.load(store)} else null
             imageGenResolved=withContext(Dispatchers.IO){imageGenAccount?.resolveForRole(friendId)}
+            val builtInNames=buildSet{
+                if(imageGenResolved!=null)add(ImageGenJobs.TOOL_NAME)
+                if(stickerOffer!=null)add(SendSticker.NAME)
+                if(voiceAccount.eligibility(friendId).target!=null)add(OrderedChatReply.TOOL_NAME)
+                if(rl.proactiveRecall)add("agent_recall_search")
+                if(rl.immediateWrite)add("agent_memory_update")
+            }
+            val burstText=(ctx.recent.takeLastWhile{it.mine&&it.text.isNotBlank()}.map{it.text}+ctx.input).filter{it.isNotBlank()}.joinToString("\n")
+            val frozenPlugin=runCatching{
+                withContext(Dispatchers.IO){
+                    PluginTurnPlan.freeze(store.applicationContext,store,friendId,burstText,builtInNames)
+                }
+            }.getOrNull()
+            pluginPlan=frozenPlugin
+            pluginDispatcher=frozenPlugin?.let{plan->
+                val exec=PluginHeadlessRunner(store.applicationContext,plan.rootDir,plan.vault)
+                val gate=PluginHttpGate(hasLocalNetworkPermission={
+                    if(android.os.Build.VERSION.SDK_INT>=37)
+                        androidx.core.content.ContextCompat.checkSelfPermission(store.applicationContext,"android.permission.ACCESS_LOCAL_NETWORK")==android.content.pm.PackageManager.PERMISSION_GRANTED
+                    else true
+                })
+                PluginHopDispatcher(plan,exec,gate,PluginMcpClient(gate))
+            }
             memoryScores=scoresJob?.await().orEmpty()
             scoresJob=null
             var rf=processing.references(friendId,ctx.input,current.userMessageId,memoryScores)
@@ -1192,7 +1217,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     false
                 }
             }
-        },onSilentWriteLocked={cleaned,raw->lockSilentWriteRetry(cleaned,raw)},onSilentWriteFinal={finalizeSilentWriteRetry()},onSilentWriteReleased={flush,plainFinal->releaseSilentWriteRetry(flush,plainFinal)},imageGenOffered=imageGenResolved!=null){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
+        },onSilentWriteLocked={cleaned,raw->lockSilentWriteRetry(cleaned,raw)},onSilentWriteFinal={finalizeSilentWriteRetry()},onSilentWriteReleased={flush,plainFinal->releaseSilentWriteRetry(flush,plainFinal)},imageGenOffered=imageGenResolved!=null,pluginDispatcher=pluginDispatcher){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
     private fun controlReferences()=listOfNotNull(ControlPresentation.reference(executedControl))+(if(executedControl==null)interpretationRefs else emptyList())
     private fun references():List<PromptReference>{
             // The template tone is a proactive style; a reply must not be steered by it.
@@ -1265,6 +1290,13 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
                 }
                 if(noWbUsed.size>used.size){ready=noWbReady;used=noWbUsed}
+            }
+            val pluginText=pluginPlan?.contextText.orEmpty()
+            if(pluginText.isNotBlank()){
+                val withPlugin=CompanionPrompt.withPluginContext(ready,pluginText)
+                if(checker.initialCapacityFailure(credentials.config,withFollowGuide(withPlugin.request))==null){
+                    ready=withPlugin
+                }
             }
             companionState=companionState.copy(innerVersions=used)
             if(rules.adaptiveContext)processing.recordReferences(friendId,current.userMessageId,ready.selectedReferences.mapNotNull{it.memoryId.ifBlank{null}}.filter{it in refs.freshMemoryIds})

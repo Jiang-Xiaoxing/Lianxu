@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "id": "demo.shared.notes",
+  "name": "共享便签本",
+  "version": "1.0.0",
+  "description": "记下一起想到的小事，也能把清单草稿填进输入框。",
+  "author": "恋叙示例",
+  "permissions": {
+    "storage": true,
+    "chatSend": true,
+    "ui": true
+  },
+  "configFields": [],
+  "skills": [
+    {
+      "id": "notes_guide",
+      "title": "便签整理习惯",
+      "summary": "查看或增补共享便签时的简洁说法",
+      "file": "skills/notes_guide.md",
+      "defaultMode": "ON_DEMAND",
+      "bindTools": [],
+      "keywords": ["便签", "备忘", "待办"]
+    }
+  ],
+  "tools": [
+    {
+      "type": "js",
+      "name": "list_notes",
+      "title": "查看便签",
+      "description": "读取当前角色的共享便签列表",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "mutating": false,
+      "script": "scripts/notes.js",
+      "exportName": "listNotes"
+    },
+    {
+      "type": "js",
+      "name": "add_note",
+      "title": "新增便签",
+      "description": "往当前角色的共享便签里追加一条小事",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "便签内容"
+          }
+        },
+        "required": ["text"]
+      },
+      "mutating": true,
+      "script": "scripts/notes.js",
+      "exportName": "addNote"
+    }
+  ],
+  "context": null,
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "共享便签本",
+    "mode": "sheet",
+    "chatEntry": true
+  }
+}

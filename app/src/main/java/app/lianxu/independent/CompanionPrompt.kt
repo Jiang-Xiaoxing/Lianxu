@@ -204,6 +204,17 @@ object CompanionPrompt {
         }
         return ready to selected
     }
+    /** Inserts one strippable plugin reference block right after notes/inner thoughts and before tailSlot + trailing user burst. */
+    internal fun withPluginContext(base:PromptBuild.Ready,pluginContextText:String):PromptBuild.Ready {
+        if(pluginContextText.isBlank())return base
+        val clean=base.request.messages.filterNot{it.pluginContext}.toMutableList()
+        val msg=WireMessage("system",pluginContextText,turnContext=true,pluginContext=true)
+        clean.add(postHistoryInsertIndex(clean),msg)
+        return base.copy(
+            request=base.request.copy(messages=clean),
+            estimatedInputTokens=clean.sumOf{ConservativeTokens.tokens(it.content)+8},
+        )
+    }
 
     /** Quiet history note for an assistant reply that was actually sent as ordered voice/text parts. */
     internal fun voiceHistoryNote(text:String,layout:String?):String? {

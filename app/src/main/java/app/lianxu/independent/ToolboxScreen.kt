@@ -1,5 +1,9 @@
 package app.lianxu.independent
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -54,13 +58,30 @@ private val toolboxCards=mapOf(
 )
 
 @Composable internal fun ToolboxScreen(vm:AppState){
+    val context=LocalContext.current
+    val pluginEnv=rememberPluginEnv(vm.processing.store)
     val registry=rememberToolSettings(vm.processing.store)
     val openPages by OnDemandBrowser.openPages.collectAsState()
     val plugins=registry.settings?.plugins.orEmpty()
+    var openPlugins by remember{mutableStateOf(emptyList<InstalledPlugin>())}
+    var openRoleCounts by remember{mutableStateOf(emptyMap<String,Int>())}
+    var devGuideOpen by rememberSaveable{mutableStateOf(false)}
+    var installPreview by remember{mutableStateOf<StagedPluginPreview?>(null)}
     var pluginOrder by remember{mutableStateOf(emptyList<String>())}
     val pluginKeys=plugins.map{"external:"+it.id}
     LaunchedEffect(pluginKeys){pluginOrder=pluginKeys}
     LaunchedEffect(registry.busy,registry.error){if(!registry.busy && registry.error.isNotEmpty()) pluginOrder=pluginKeys}
+    LaunchedEffect(vm.pluginRevision,vm.friends){
+        val loaded=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            val list=runCatching{pluginEnv.registry.list()}.getOrDefault(emptyList())
+            val counts=list.associate{p->
+                p.id to vm.friends.count{f->p.id in pluginEnv.registry.roleBindings(f.id).enabledPluginIds}
+            }
+            list to counts
+        }
+        openPlugins=loaded.first
+        openRoleCounts=loaded.second
+    }
     var adding by rememberSaveable{mutableStateOf(false)}
     var order by remember{mutableStateOf(ToolboxPreferences.defaultOrder)}
     var saved by remember{mutableStateOf(order)}
@@ -69,6 +90,25 @@ private val toolboxCards=mapOf(
     var error by remember{mutableStateOf("")}
     var reload by remember{mutableIntStateOf(0)}
     val list=rememberLazyListState();val scope=rememberCoroutineScope()
+    val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri==null)return@rememberLauncherForActivityResult
+        scope.launch{
+            val outcome=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                runCatching{
+                    val displayName=context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)
+                        ?.use{c->if(c.moveToFirst())c.getString(0) else null}
+                        ?.takeIf{it.isNotBlank()} ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifBlank{"plugin"}
+                    val lower=displayName.lowercase(java.util.Locale.ROOT)
+                    context.contentResolver.openInputStream(uri)?.use{stream->
+                        if(lower.endsWith(".md")||lower.endsWith(".markdown"))pluginEnv.installer.stageMarkdown(stream,displayName)
+                        else pluginEnv.installer.stageZip(stream,displayName)
+                    } ?: error("无法读取所选文件")
+                }
+            }
+            outcome.onSuccess{installPreview=it}
+                .onFailure{Toast.makeText(context,it.message?.takeIf{m->m.isNotBlank()}?:"无法解析插件包",Toast.LENGTH_SHORT).show()}
+        }
+    }
     var dragged by remember{mutableStateOf<String?>(null)}
     var dragTop by remember{mutableFloatStateOf(0f)}
     var pointerY by remember{mutableFloatStateOf(0f)}
@@ -223,11 +263,23 @@ private val toolboxCards=mapOf(
                     vm.open("toolbox-theater")
                 }
             }
-            item("external-header"){ToolboxGroupTitle("外部插件")}
+            item("external-header"){
+                Row(Modifier.fillMaxWidth().padding(start=4.dp,top=14.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("插件与技能",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,color=Muted)
+                    SoftTextButton({devGuideOpen=true},Modifier.testTag("open-plugin-dev-guide")){
+                        Text("开发规范",style=MaterialTheme.typography.labelMedium,color=GreenText)
+                    }
+                }
+            }
+            items(openPlugins,key={"open-plugin:"+it.id}){p->
+                Box(Modifier.padding(bottom=8.dp)){
+                    OpenPluginCard(p,openRoleCounts[p.id]?:0){if(dragged==null&&settling==null)vm.open("toolbox-open-plugin",p.id)}
+                }
+            }
             items(pluginOrder,key={it}){key->
                 val plugin=plugins.firstOrNull{"external:"+it.id==key} ?:return@items
                 val lifted=key==dragged||key==settling
-                val modifier=Modifier.animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
+                val modifier=Modifier.padding(bottom=8.dp).animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
                     translationY=when(key){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==key}?.offset?:dragTop.toInt());settling->settle.value;else->0f}
                 }.semantics{
                     val index=pluginOrder.indexOf(key)
@@ -237,6 +289,11 @@ private val toolboxCards=mapOf(
                     }else emptyList()
                 }
                 ExternalToolCard(plugin,modifier){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-plugin",plugin.id)}
+            }
+            item("open-plugin-import"){
+                Box(Modifier.padding(bottom=10.dp)){
+                    ImportPluginEntry(enabled=!busy){importer.launch(arrayOf("*/*"))}
+                }
             }
             item("external-add"){ AddExternalToolEntry(!registry.busy&&registry.settings!=null){adding=true} }
             item("external-note"){ Text("关掉或移除插件，都不会删掉以前的聊天记录。",color=Muted,style=MaterialTheme.typography.bodySmall) }
@@ -249,6 +306,19 @@ private val toolboxCards=mapOf(
         adding=false
         vm.open("toolbox-plugin",ToolRegistry.BILIBILI)
     }){adding=false;registry.clearError()}
+    if(devGuideOpen) PluginDevGuideSheet{devGuideOpen=false}
+    installPreview?.let{preview->
+        PluginInstallSheet(
+            preview=preview,
+            installer=pluginEnv.installer,
+            onDismiss={installPreview=null},
+            onInstalled={installed->
+                installPreview=null
+                vm.bumpPluginRevision()
+                Toast.makeText(context,"已安装「${installed.manifest.name}」",Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
 }
 
 @Composable private fun ToolboxGroupTitle(text:String) {
