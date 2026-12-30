@@ -95,10 +95,18 @@ internal object InnerEvents {
     }
     fun view(db:SQLiteDatabase,role:String,purpose:InnerPurpose,now:Long):InnerView =
         if(db.inTransaction())project(validRows(db,role),purpose,now) else db.transaction{project(validRows(db,role),purpose,now)}
-    fun chatReferences(view:InnerView,query:String,now:Long):List<Pair<InnerEvent,String>> {
-        val related=view.thoughts.map { it to MemoryRecall.relevance(query,it.line) }.filter{it.second>=AdaptiveContext.MIN_RELEVANCE}
-            .sortedByDescending{it.second}.take(2).map{it.first}
-        return (listOfNotNull(view.atmosphere)+related).map { it to material(it,now) }
+    fun chatReferences(view:InnerView,query:String,now:Long,semantic:Map<String,Double> = emptyMap()):List<Pair<InnerEvent,String>> {
+        val candidates=view.thoughts.filter{it.topic!="spark"&&it.op!="settle"}
+        val matched=candidates
+            .map{it to maxOf(semantic[it.id]?:0.0,MemoryRecall.relevance(query,it.line))}
+            .filter{it.second>=AdaptiveContext.MIN_RELEVANCE}
+            .sortedWith(compareByDescending<Pair<InnerEvent,Double>>{it.second}.thenByDescending{it.first.at}.thenByDescending{it.first.id})
+            .take(2)
+            .map{it.first}
+        val related=if(matched.isNotEmpty())matched else listOfNotNull(
+            candidates.sortedWith(compareByDescending<InnerEvent>{it.at}.thenByDescending{it.id}).firstOrNull(),
+        )
+        return (listOfNotNull(view.atmosphere)+related).map{it to material(it,now)}
     }
     fun material(event:InnerEvent,now:Long)="[段后回味 · 截至${ExperiencePresentation.at(event.at,now)}，非实时事实，以最新原话为准]\n${event.line}"
     fun edit(db:SQLiteDatabase,role:String,id:String,op:String,now:Long):Boolean{

@@ -8,29 +8,93 @@ import java.util.UUID
 
 internal data class InnerResult(val records:Map<Long,JsonObject?>,val events:List<InnerEvent>)
 internal object ReviewBatchModel {
+    private class ReviewStreamAbort(val failure:ChatFailure):Exception()
     const val HEADING="[段后回味 v2]"
+    const val STREAM_TOTAL_TIMEOUT_MS=180_000
+    const val STREAM_IDLE_TIMEOUT_MS=60_000
+    const val MAX_STREAM_CHARS=256*1024
+    private val topicAliases=setOf("spark","care","promise","knot")
+
+    private fun notesJson(gson:Gson,targets:List<InnerEvent>,learning:List<RoleLearningState>):String =
+        gson.toJson(mapOf(
+            "可更新的挂念" to targets.mapIndexed{i,t->mapOf("id" to i+1,"topic" to t.topic,"内容" to t.line)},
+            "可修订的学习" to learning.map{mapOf("id" to it.id,"内容" to it.content,"scope" to it.scope,"kind" to it.kind,"阶段" to it.evidenceLabel)},
+        ))
+
+    private fun packNotes(gson:Gson,query:String,thoughts:List<InnerEvent>,learning:List<RoleLearningState>,spare:Int):Pair<List<InnerEvent>,List<RoleLearningState>> {
+        if(spare<=0||(thoughts.isEmpty()&&learning.isEmpty()))return emptyList<InnerEvent>() to emptyList()
+        data class Entry(val score:Double,val recency:Long,val key:String,val thought:InnerEvent?=null,val learn:RoleLearningState?=null)
+        val ranked=(thoughts.map{Entry(MemoryRecall.relevance(query,it.line),it.at,"T:${it.id}",thought=it)}+
+            learning.map{Entry(MemoryRecall.relevance(query,"${it.scope} ${it.content}"),it.source.turnId,"L:${it.id}",learn=it)})
+            .sortedWith(compareByDescending<Entry>{it.score}.thenByDescending{it.recency}.thenBy{it.key})
+        val pickedThoughts=mutableListOf<InnerEvent>()
+        val pickedLearning=mutableListOf<RoleLearningState>()
+        for(entry in ranked){
+            if(entry.thought!=null)pickedThoughts+=entry.thought else pickedLearning+=entry.learn!!
+            val cost=ConservativeTokens.tokens(notesJson(gson,pickedThoughts,pickedLearning))+8
+            if(cost>spare){
+                if(entry.thought!=null)pickedThoughts.removeAt(pickedThoughts.lastIndex)
+                else pickedLearning.removeAt(pickedLearning.lastIndex)
+            }
+        }
+        return pickedThoughts to pickedLearning
+    }
+
     suspend fun run(client:TextChatClient,config:ModelConfig,key:String,batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,
-                    thoughts:List<InnerEvent>,learning:List<RoleLearningState>,profile:String,now:Long,active:()->Boolean):InnerResult {
+                    thoughts:List<InnerEvent>,learning:List<RoleLearningState>,profile:String,now:Long,active:()->Boolean):InnerResult =
+        run(client,config,key,batch,items,thoughts,learning,profile,now,active,active)
+
+    suspend fun run(client:TextChatClient,config:ModelConfig,key:String,batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,
+                    thoughts:List<InnerEvent>,learning:List<RoleLearningState>,profile:String,now:Long,
+                    active:()->Boolean,streamAlive:()->Boolean):InnerResult {
         val guide="""$HEADING $profile
-            仅从用户本段原话提取明确依据，已发回复只是背景。假设、转述和玩笑须保留原来的语境，不能把它们写成已发生的事。纯寒暄或无事发生的普通闲聊直接输出 "events":[]，不必硬凑。输出完整 JSON：
+            仅从用户本段原话提取明确依据，已发回复只是背景。假设、转述和玩笑须保留原来的语境，按本段用户原话里真实出现的内容记录；普通寒暄保持 "events":[]。输出完整 JSON：
             {"records":[{"source":1,"record":null}],"events":[]}。records 按输入顺序每轮一项。
+            先逐条对照「可修订的学习」（每条标注当前阶段，如「观察中」「已成默契」）：本段用户原话印证已有条目时，沿用原 id、kind、scope，输出 phase="revise"、basis="confirm"；偏好或看法发生变化时，沿用原 id、kind，输出 phase="revise"、basis="change"；出现全新习惯或看法时，输出 phase="propose"、id=""。每条 quote 都须取自本轮用户逐字原话，直接叮嘱才用 direct。
             有学习时该轮填 {"source":1,"record":{"learning":{"id":"","kind":"habit","scope":"...","content":"...","phase":"propose","quote":"本轮逐字原话","basis":"observe"}}}。learning 为单个对象。
             events 每段最多一条 atmosphere、两次 thought、一条 moment。每项给 kind、op、line 和 evidence 数组，每份依据如 {"source":1,"quote":"用户逐字原话"}。
-            atmosphere 用 set，line 为35字内第一人称当时的心境；沉默不证明想念。
-            moment 用 set。thought 的 topic 选 spark/care/promise/knot；create 新建，promote/update/settle 必须用 target 填所给的挂念编号，不能猜；update/settle 沿用原 topic。promote 只将 spark 升为 care/promise/knot，默认 care。只在有新原话支持时改动或了却。
-            kind 选 viewpoint/interest/habit，phase 选 propose/revise/pause，basis 选 observe/confirm/change/direct。新项用 propose，id 留空。已有项的印证或改口用 revise，沿用所给 id 和 kind；印证（confirm）保留原 scope，改口用 change。直接叮嘱才用 direct。quote 必须是本轮逐字原话，不要用历史解释作为证据。
+            atmosphere 用 set，line 为35字内第一人称当时的心境，可选附 tone（MISSING/HAPPY/CALM/HURT/ANGRY/KNOT）；沉默不证明想念。
+            moment 用 set。thought 的 topic 选 spark/care/promise/knot；create 新建，promote/update/settle 必须用 target 填所给的挂念编号；update/settle 沿用原 topic。promote 只将 spark 升为 care/promise/knot，默认 care。只在有新原话支持时改动或了却。
+            kind 选 viewpoint/interest/habit，phase 选 propose/revise/pause，basis 选 observe/confirm/change/direct。
         """.trimIndent()
         val remainingSlots=(0..3).filterNot{it in batch.usedSlots.orEmpty()}
-        val data=Gson().toJson(items.mapIndexed{i,it->mapOf("source" to i+1,"用户原话" to it.input,"已实际说过的正文" to it.spoken)})
+        val gson=Gson()
+        val data=gson.toJson(items.mapIndexed{i,it->mapOf("source" to i+1,"用户原话" to it.input,"已实际说过的正文" to it.spoken)})
         val fixed=listOf(WireMessage("system",guide+"\n本子批可用名额：余温 ${remainingSlots.count{it==0}}，念头 ${remainingSlots.count{it in 1..2}}，点滴 ${remainingSlots.count{it==3}}。"),WireMessage("user",data))
         val spare=AdaptiveContext.inputLimit(config.contextTokens,config.outputTokens)-fixed.sumOf{ConservativeTokens.tokens(it.content)+8}
         if(spare<0)throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY)
-        val targets=thoughts.take(12)
-        val notes=Gson().toJson(mapOf("可更新的挂念" to targets.mapIndexed{i,t->mapOf("id" to i+1,"topic" to t.topic,"内容" to t.line)},"可修订的学习" to learning.takeLast(16).map{mapOf("id" to it.id,"内容" to it.content,"scope" to it.scope,"kind" to it.kind)}))
-        val include=ConservativeTokens.tokens(notes)+8<=spare
-        val messages=if(include)listOf(fixed.first(),WireMessage("system",notes),fixed.last())else fixed
-        return StructuredModelCall(client).generate("reply_batch_review",config,key,messages,active=active){raw->
-            parse(raw,batch,items,if(include)targets else emptyList(),now,if(include)learning.takeLast(16).map{it.id}.toSet() else emptySet())
+        val query=items.joinToString("\n"){it.input}
+        val (packedTargets,packedLearning)=packNotes(gson,query,thoughts,learning,spare)
+        val messages=if(packedTargets.isNotEmpty()||packedLearning.isNotEmpty()){
+            listOf(fixed.first(),WireMessage("system",notesJson(gson,packedTargets,packedLearning)),fixed.last())
+        }else fixed
+        val allowedLearning=packedLearning.map{it.id}.toSet()
+        return StructuredModelCall(client).generate(
+            stage="reply_batch_review",
+            config=config,
+            key=key,
+            messages=messages,
+            active=active,
+            execute={req->
+                val collected=StringBuilder()
+                val res=try{
+                    client.streamEvents(config,key,req){event->
+                        if(!streamAlive())throw ReviewStreamAbort(ChatFailure.SOURCE_CHANGED)
+                        if(event is TextStreamEvent.Content){
+                            if(collected.length+event.text.length>MAX_STREAM_CHARS)throw ReviewStreamAbort(ChatFailure.STREAM_LIMIT)
+                            collected.append(event.text)
+                        }
+                    }
+                }catch(e:ReviewStreamAbort){
+                    TextChatResult.Failure(e.failure)
+                }
+                if(res is TextChatResult.Success&&(collected.isNotEmpty()||res.text=="stream-complete"))res.copy(text=collected.toString())
+                else res
+            },
+            timeoutMillis=STREAM_TOTAL_TIMEOUT_MS,
+            streamIdleTimeoutMillis=STREAM_IDLE_TIMEOUT_MS,
+        ){raw->
+            parse(raw,batch,items,packedTargets,now,allowedLearning)
         }
     }
     private fun verifiedQuote(raw:String,input:String):String {
@@ -102,7 +166,10 @@ internal object ReviewBatchModel {
         for(v in obj["events"]?.takeIf{it.isJsonArray}?.asJsonArray?.asList().orEmpty()){
             val e=runCatching{
                 val j=v.asJsonObject
-                val kind=j["kind"].asString;val op=j["op"].asString;val rawLine=j["line"].asString.trim()
+                val rawKind=j["kind"].asString;val op=j["op"].asString;val rawLine=j["line"].asString.trim()
+                val rawTopic=j["topic"]?.takeUnless{it.isJsonNull}?.asString?.takeIf{it.isNotBlank()}
+                val aliasNormalized=rawKind in topicAliases && (op=="create"||(op=="promote"&&rawTopic==null))
+                val kind=if(aliasNormalized)"thought" else rawKind
                 val slots=when(kind){"atmosphere"->0..0;"thought"->1..2;"moment"->3..3;else->error("kind")}
                 val slot=slots.first{it !in used}
                 val length=rawLine.codePointCount(0,rawLine.length)
@@ -114,19 +181,18 @@ internal object ReviewBatchModel {
                     ?.asString?.uppercase()?.takeIf{it in InnerEvents.tones}
                 val prior=if(op in setOf("promote","update","settle")) targets[j["target"].asBigDecimal.intValueExact()-1] else null
                 require(prior==null || events.none{it.previous==prior.id})
-                fun suppliedTopic()=j["topic"]?.takeUnless{it.isJsonNull}?.asString
+                val effectiveTopic=if(aliasNormalized)rawKind else rawTopic
                 val topic=if(kind=="thought")when(op){
-                    "create"->suppliedTopic().also{require(it in setOf("spark","care","promise","knot"))}
+                    "create"->effectiveTopic.also{require(it in topicAliases)}
                     "update","settle"->requireNotNull(prior).topic
                     "promote"->{
                         require(prior?.topic=="spark")
-                        val requested=suppliedTopic()
-                        if(requested==null || requested=="spark")"care"
-                        else requested.also{require(it in setOf("care","promise","knot"))}
+                        if(effectiveTopic==null || effectiveTopic=="spark")"care"
+                        else effectiveTopic.also{require(it in setOf("care","promise","knot"))}
                     }
                     else->error("thought operation")
                 }else{
-                    require(op=="set" && suppliedTopic()==null)
+                    require(op=="set" && rawTopic==null)
                     null
                 }
                 val cited=j.getAsJsonArray("evidence").map{proof->

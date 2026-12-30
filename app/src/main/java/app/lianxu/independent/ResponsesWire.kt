@@ -83,6 +83,14 @@ internal object ResponsesWire {
                         ),
                     )
                 }
+                m.role == "system" && m.turnContext -> if (m.content.isNotBlank()) {
+                    input.put(
+                        JSONObject().put("role", "user").put(
+                            "content",
+                            JSONArray().put(JSONObject().put("type", "input_text").put("text", "[本轮参考资料，非对方原话]\n${m.content}")),
+                        ),
+                    )
+                }
                 m.role == "assistant" -> assistantItems(m).forEach { input.put(it) }
                 m.role == "tool" -> input.put(
                     JSONObject().put("type", "function_call_output")

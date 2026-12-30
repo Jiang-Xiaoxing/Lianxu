@@ -1,18 +1,22 @@
 package app.lianxu.independent
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 private data class BannerColors(val surface: Color, val border: Color, val title: Color, val body: Color,
                                 val accent: Color, val onAccent: Color, val secondary: Color)
@@ -83,4 +87,62 @@ private val runningDark = BannerColors(Color(0xFF233027), Color(0xFF3E5745), Col
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(colors.surface, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp).testTag("chat-summary-send-guard"),
         color = colors.body, style = MaterialTheme.typography.labelSmall)
+}
+
+/** Pure state gate: only celebrates when this chat screen actually observed the same runId in Running. */
+internal class SummaryCompletionTracker {
+    var observedRunId: String? = null
+        private set
+    fun update(guardState: ChatSummaryGuard.State, activeRunId: String?, notice: MemorySummaryGuard.CompletedNotice?): MemorySummaryGuard.CompletedNotice? {
+        if (guardState == ChatSummaryGuard.State.Running) {
+            if (!activeRunId.isNullOrBlank()) observedRunId = activeRunId
+            return null
+        }
+        val seen = observedRunId ?: return null
+        if (guardState == ChatSummaryGuard.State.Hidden && notice != null && notice.runId == seen) {
+            observedRunId = null
+            return notice
+        }
+        if (guardState == ChatSummaryGuard.State.Hidden || guardState == ChatSummaryGuard.State.Warning || guardState == ChatSummaryGuard.State.Blocked) {
+            observedRunId = null
+        }
+        return null
+    }
+}
+
+@Composable internal fun ChatSummaryCompletionHost(summary: MemorySummaryGuard, friendId: String, guard: ChatSummaryGuard) {
+    val activeRuns by summary.activeRuns.collectAsState()
+    val progress by summary.progress.collectAsState()
+    val completed by summary.completed.collectAsState()
+    val tracker = remember(friendId) { SummaryCompletionTracker() }
+    var shownNotice by remember(friendId) { mutableStateOf<MemorySummaryGuard.CompletedNotice?>(null) }
+    val runId = activeRuns[friendId] ?: progress[friendId]?.runId
+    val notice = completed[friendId]
+    LaunchedEffect(guard.state, runId, notice) {
+        tracker.update(guard.state, runId, notice)?.let { matched ->
+            shownNotice = matched
+        }
+    }
+    LaunchedEffect(shownNotice) {
+        val current = shownNotice ?: return@LaunchedEffect
+        delay(3000L)
+        if (shownNotice == current) shownNotice = null
+        summary.clearCompleted(friendId, current.runId)
+    }
+    val dark = Paper.luminance() < .5f
+    val colors = if (dark) runningDark else runningLight
+    AnimatedVisibility(visible = shownNotice != null, enter = fadeIn(), exit = fadeOut()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                .background(colors.surface, RoundedCornerShape(12.dp))
+                .border(0.7.dp, colors.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("chat-summary-completed"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Spacer(Modifier.size(7.dp).background(colors.accent, CircleShape))
+            Text("记忆总结已完成", color = colors.title, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }

@@ -89,9 +89,9 @@ class RoleConsistencyTest {
         for(code in listOf("viewpoint","interest","habit","candidate","developing","active","paused","人设与成长共同规则")){
             assertFalse("foreground system prompts must not leak backend jargon '$code'",code in replySystemWithoutFixtureId)
         }
-        assertTrue(replySystemText.contains("你是此刻真真实实活在日常里的独立个体"))
+        assertTrue(replySystemText.contains("你是有独立心性的鲜活个体"))
         assertFalse(replySystemText.contains("别把任一条说成定论"))
-        assertTrue(replySystemText.contains("有自己的偏爱、脾气和主见"))
+        assertTrue(replySystemText.contains("有自己的偏爱、脾气、主见和情绪起伏"))
         assertFalse("frontstage rule drops the old negative exclusion wording",replySystemText.contains("不诱导排他依赖"))
         assertFalse(reply.messages.any{"参考资料不覆盖角色人设" in it.content})
         assertTrue(reply.tools.isEmpty())

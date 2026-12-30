@@ -118,8 +118,50 @@ class ProcessingRepository(val store:Store) {
         val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(id))).use{if(it.moveToFirst())it.getString(0) else ""}
         return stableDigest(friend(db,id).toString()+"\u0000"+raw)
     }
+    data class SourcePage(val rows:List<SourceDialogue>,val hasMore:Boolean)
     internal fun sources(db:SQLiteDatabase,friendId:String,after:Long=0,boundary:Long=Long.MAX_VALUE):List<SourceDialogue> =
         sourceDialogues(db,friendId,after,boundary,recentOnly=false)
+
+    internal fun sourcesPage(db:SQLiteDatabase,friendId:String,limit:Int=40,beforeUserMessageId:Long?=null):SourcePage {
+        val pageSize=limit.coerceIn(1,100)
+        val whereBefore=if(beforeUserMessageId!=null)"AND t.user_message_id<?" else ""
+        val sql="""SELECT t.id,t.user_message_id,CASE WHEN COALESCE(ats.deleted,0)=1 THEN NULL ELSE t.assistant_message_id END,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created,${Stickers.snapshotColumns("st")},${Stickers.snapshotColumns("ast")}
+            FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id
+            LEFT JOIN message_stickers st ON st.message_id=u.id AND st.position=0
+            LEFT JOIN message_stickers ast ON ast.message_id=a.id
+            $SOURCE_JOINS WHERE $VALID_SOURCE $whereBefore ORDER BY t.user_message_id DESC LIMIT ?"""
+        val args=buildList{
+            add(friendId)
+            if(beforeUserMessageId!=null)add(beforeUserMessageId.toString())
+            add((pageSize+1).toString())
+        }.toTypedArray()
+        val fetched=db.rawQuery(sql,args).use{c->buildList{
+            while(c.moveToNext()){
+                val ref=SourceRef(friendId,c.getLong(1),c.getLong(3))
+                val user=Message(ref.turnId,friendId,c.getString(5),true,c.getLong(6),image=ChatImages.ref(db,ref.turnId),sticker=Stickers.readSnapshot(c,9))
+                val assistant=if(c.isNull(2))null else Message(c.getLong(2),friendId,c.getString(7),false,c.getLong(8),sticker=Stickers.readSnapshot(c,13))
+                add(SourceDialogue(c.getString(0),ref,user,assistant,c.getString(4),ImageMemory.observations(db,ref)))
+            }
+        }}
+        val hasMore=fetched.size>pageSize
+        return SourcePage(if(hasMore)fetched.take(pageSize) else fetched,hasMore)
+    }
+
+    internal fun sourceByTurnId(db:SQLiteDatabase,friendId:String,turnId:Long):SourceDialogue? {
+        val sql="""SELECT t.id,t.user_message_id,CASE WHEN COALESCE(ats.deleted,0)=1 THEN NULL ELSE t.assistant_message_id END,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created,${Stickers.snapshotColumns("st")},${Stickers.snapshotColumns("ast")}
+            FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id
+            LEFT JOIN message_stickers st ON st.message_id=u.id AND st.position=0
+            LEFT JOIN message_stickers ast ON ast.message_id=a.id
+            $SOURCE_JOINS WHERE $VALID_SOURCE AND t.user_message_id=? LIMIT 1"""
+        return db.rawQuery(sql,arrayOf(friendId,turnId.toString())).use{c->
+            if(!c.moveToFirst())null else {
+                val ref=SourceRef(friendId,c.getLong(1),c.getLong(3))
+                val user=Message(ref.turnId,friendId,c.getString(5),true,c.getLong(6),image=ChatImages.ref(db,ref.turnId),sticker=Stickers.readSnapshot(c,9))
+                val assistant=if(c.isNull(2))null else Message(c.getLong(2),friendId,c.getString(7),false,c.getLong(8),sticker=Stickers.readSnapshot(c,13))
+                SourceDialogue(c.getString(0),ref,user,assistant,c.getString(4),ImageMemory.observations(db,ref))
+            }
+        }
+    }
 
     private fun sourceDialogues(db:SQLiteDatabase,friendId:String,after:Long,boundary:Long,recentOnly:Boolean):List<SourceDialogue> {
         val recent = if(recentOnly) NOT_RETIRED else ""
@@ -149,6 +191,7 @@ class ProcessingRepository(val store:Store) {
     }
     suspend fun recentSources(friendId:String)=read{recentSources(it,friendId)}
     suspend fun sources(friendId:String,after:Long=0,boundary:Long=Long.MAX_VALUE)=read{sources(it,friendId,after,boundary)}
+    suspend fun sourcesPage(friendId:String,limit:Int=40,beforeUserMessageId:Long?=null)=read{sourcesPage(it,friendId,limit,beforeUserMessageId)}
     internal fun sourcesMatch(db:SQLiteDatabase,targets:List<SourceDialogue>):Boolean {
         if(targets.isEmpty())return false
         val current=sources(db,targets.first().source.characterId,targets.minOf{it.source.turnId}-1,targets.maxOf{it.source.turnId}).associateBy{it.source.turnId}
@@ -451,7 +494,7 @@ class ProcessingRepository(val store:Store) {
         val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{
             val pinned=it.manual&&it.core
             PromptReference("核心记忆",body(it),mandatory=pinned,memoryId=it.id,related=false,
-                sources=it.evidence.map{e->e.source}.toSet(),priority=if(pinned)3.0 else 2.0)
+                sources=it.evidence.map{e->e.source}.toSet(),priority=if(pinned)3.0 else 2.0,stableCore=true)
         }
         val rules=memoryRules(db).first
         val limit=rules.relatedCount

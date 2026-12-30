@@ -22,17 +22,17 @@ class CompanionPromptLayoutTest {
         val refs = listOf(PromptReference("记忆", "有效事实", true, "M1"))
         val m = ready(refs, listOf("待确认")).request.messages
         assertEquals("system", m[0].role)
-        assertTrue(m[1].content.contains("有效事实"))
-        assertTrue(m[2].content.contains("待确认"))
-        assertEquals(3, CompanionPrompt.dynamicInsertIndex(m))
-        assertTrue(m[3].historyNote);assertEquals("[1970年1月1日 星期四 00:00]", m[3].content)
-        assertEquals("第一句", m[4].content)
+        assertEquals(1, CompanionPrompt.dynamicInsertIndex(m))
+        assertTrue(m[1].historyNote);assertEquals("[1970年1月1日 星期四 00:00]", m[1].content)
+        assertEquals("第一句", m[2].content)
         val gap = m.single { it.content == "[1970年1月1日 星期四 01:00]" }
         assertTrue(gap.historyNote)
         assertEquals("第二句", m[m.indexOf(gap) + 1].content)
         val userIdx = m.indexOfLast { it.role == "user" }
+        assertEquals("第二答", m[userIdx - 4].content)
+        assertTrue(m[userIdx - 3].turnContext && m[userIdx - 3].content.contains("有效事实"))
+        assertTrue(m[userIdx - 2].turnContext && m[userIdx - 2].content.contains("待确认"))
         assertTrue(m[userIdx - 1].tailSlot)
-        assertEquals("第二答", m[userIdx - 2].content)
         assertEquals("当前问", m[userIdx].content.substring(m[userIdx].sourcePrefix))
         assertTrue(m[userIdx].content.startsWith("[当前时间] 1970年1月1日 星期四 00:00\n"))
         assertEquals(1, m.count { it.turnContext && it.tailSlot })
@@ -107,10 +107,13 @@ class CompanionPromptLayoutTest {
         val sent = CompanionPrompt.forSend(
             base.copy(messages = base.messages + WireMessage("assistant", "", listOf(call)) +
                 WireMessage("tool", "结果", toolCallId = call.id, name = call.name)), emptyList()).messages
-        val dyn = sent[1]
+        val dyn = sent.single { it.turnContext && "有效事实" in it.content }
+        val pending = sent.single { it.turnContext && "待确认" in it.content }
         assertEquals("system", dyn.role)
-        assertTrue("有效事实" in dyn.content && "待确认" in dyn.content)
+        assertEquals("system", pending.role)
         assertEquals(listOf("M1"), dyn.memoryIds)
+        assertTrue(sent.indexOf(dyn) > sent.indexOfLast { it.sourceMessageId == "4" })
+        assertTrue(sent.indexOf(pending) > sent.indexOf(dyn))
         assertEquals(listOf("第一句", "第一答", "第二句", "第二答"),
             sent.filter { it.sourceMessageId.isNotBlank() }.map { it.content })
         assertEquals("当前问", sent.last { it.role == "user" }.content.substring(sent.last { it.role == "user" }.sourcePrefix))

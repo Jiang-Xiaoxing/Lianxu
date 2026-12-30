@@ -828,6 +828,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }
 
         ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
+        ChatSummaryCompletionHost(vm.processing.store.memorySummary, friend.id, guard)
         BackgroundModelAlertBanner(thinkingStore) { vm.open("models-purposes") }
         ChatProtectedMemoryOverlay(vm, friend)
         voiceNotice?.let { alert ->

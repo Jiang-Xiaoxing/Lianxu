@@ -9,7 +9,7 @@ data class DialogueExample(val user:String,val assistant:String)
 /** examples* fields are inert archive compatibility, not runtime settings. */
 data class RolePrompts(val expression:String="",val extra:String="",val examples:List<DialogueExample> = emptyList(),val examplesEnabled:Boolean=false,val examplesClosed:Boolean=false,val initialRelationship:String="",val characterDefinition:String="",val opening:String="",val relationTemplate:String="",val relationStart:String="NEW",val thinkingPrompt:String="",val cardStyleMode:String="",val cardSystemPrompt:String="",val cardPostHistory:String="",val cardMesExample:String="",val livingEnabled:Boolean=true,val livingOverride:String?=null,val wechatEnabled:Boolean=true,val wechatOverride:String?=null,val thinkingEnabled:Boolean=true,val thinkingCleared:Boolean=false,val tailAnchorEnabled:Boolean=true,val tailAnchorOverride:String?=null,val customTail:String="")
 internal fun RolePrompts.definition(friend:Friend)=characterDefinition.ifBlank{listOf(friend.bio,friend.prompt).filter{it.isNotBlank()}.joinToString("\n")}
-data class PromptReference(val label:String,val text:String,val mandatory:Boolean=false,val memoryId:String="",val related:Boolean=false,val sources:Set<SourceRef> = emptySet(),val priority:Double=0.0,val remembers:Boolean=memoryId.isNotBlank(),val associated:Boolean=false,val recentWritten:Boolean=false)
+data class PromptReference(val label:String,val text:String,val mandatory:Boolean=false,val memoryId:String="",val related:Boolean=false,val sources:Set<SourceRef> = emptySet(),val priority:Double=0.0,val remembers:Boolean=memoryId.isNotBlank(),val associated:Boolean=false,val recentWritten:Boolean=false,val stableCore:Boolean=false)
 sealed interface PromptBuild {
     /** summaryCanShrink: 总结记忆能不能从这段历史里拿走整轮（和下面 build 判断等总结的规则同一个）；不能时装不下就只是聊天容量不够。 */
     data class Ready(val request:TextChatRequest,val estimatedInputTokens:Int,val boundaryReached:Boolean,val selectedReferences:List<PromptReference> = emptyList(),val summaryCanShrink:Boolean=false):PromptBuild
@@ -71,11 +71,37 @@ object CompanionPrompt {
     internal const val REMEMBERING_GUIDANCE="$FOREGROUND_REMEMBERING_BASE\n$RECALL_HINT"
     /** Used when nothing was recalled: never promise memories that are not in the request. */
     internal const val REMEMBERING_EMPTY="这一轮手头暂时没有浮现具体的旧事；聊到以前的事时，先确认清楚再回应。"
-    /** 首条固定 system 之后连续的程序动态区；历史消息、当前用户与工具循环一律排在其后。 */
+    /** 首条固定 system 之后连续的程序稳定前缀区；动态内容统一落在历史之后。 */
     internal fun dynamicInsertIndex(messages:List<WireMessage>):Int {
         var i=1
         while(i<messages.size&&messages[i].role=="system"&&!messages[i].historyNote&&!messages[i].turnContext&&!messages[i].thinkingContext&&!messages[i].tailSlot)i++
         return i
+    }
+    /** 历史后的统一动态锚点：始终落在末尾未答用户连发组与 tailSlot 之前（关闭 tailSlot 时位置一致）。 */
+    internal fun postHistoryInsertIndex(messages:List<WireMessage>):Int {
+        var idx=messages.size
+        var i=messages.size-1
+        while(i>=0){
+            val m=messages[i]
+            if(m.role=="user"||m.tailSlot){
+                idx=i;i--
+            }else if(m.role=="system"&&m.historyNote&&i>0&&messages[i-1].role=="user"){
+                i--
+            }else break
+        }
+        return idx
+    }
+    /** 世界书固定落在动态记忆与候选项之后、本轮笔记与段后回味之前。 */
+    internal fun postHistoryWorldBookInsertIndex(messages:List<WireMessage>):Int {
+        var idx=postHistoryInsertIndex(messages)
+        while(idx>0){
+            val prev=messages[idx-1]
+            if(prev.role=="system"&&prev.turnContext&&!prev.tailSlot&&
+                (prev.content.startsWith("[这一轮的笔记")||prev.content.startsWith("[段后回味"))){
+                idx--
+            }else break
+        }
+        return idx
     }
     /** 追问说明进入顶部动态区，贴着其他参考资料，绝不挤进历史与当前对话之间。 */
     internal fun withFollowGuide(request:TextChatRequest,followEnabled:Boolean):TextChatRequest=
@@ -169,7 +195,7 @@ object CompanionPrompt {
         val selected=mutableListOf<String>()
         for((event,text) in candidates){
             val messages=ready.request.messages.toMutableList()
-            messages.add(dynamicInsertIndex(messages),WireMessage("system",text))
+            messages.add(postHistoryInsertIndex(messages),WireMessage("system",text,turnContext=true))
             val request=ready.request.copy(messages=messages)
             if(fits(request)){
                 ready=ready.copy(request=request,estimatedInputTokens=ready.estimatedInputTokens+ConservativeTokens.tokens(text)+8)
@@ -337,12 +363,10 @@ object CompanionPrompt {
         }
         fun compose(refs:List<PromptReference>,candidates:List<String>,candidateIds:List<String> = emptyList()):List<WireMessage> = buildList{
             add(head)
-            if(refs.isNotEmpty())add(WireMessage("system","[你记得的相关往事]\n"+refs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=refs.map{it.memoryId}.filter{it.isNotBlank()}))
-            if(candidates.isNotEmpty()){
-                val prefix="[隐约有点印象的事"
-                val writeHint="，聊到并确认后，若本次提供记忆写入工具可顺手更新"
-                add(WireMessage("system",prefix+writeHint+"]\n"+candidates.joinToString("\n"),
-                    toolInstructions=listOf(ToolInstruction(prefix.length,writeHint,setOf("agent_memory_update"))),candidateIds=candidateIds))
+            val stableRefs=refs.filter{it.stableCore}.sortedWith(compareBy({it.memoryId},{it.text}))
+            val dynamicRefs=refs.filterNot{it.stableCore}
+            if(stableRefs.isNotEmpty()){
+                add(WireMessage("system","[核心记忆]\n"+stableRefs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=stableRefs.map{it.memoryId}.filter{it.isNotBlank()}))
             }
             addAll(historyMessages)
             val timeHead=buildString {
@@ -357,19 +381,18 @@ object CompanionPrompt {
             val material=quoted+inputSticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
             val prefix=timeHead+material
             add(WireMessage("user",prefix+input,sourcePrefix=prefix.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
-            if(tailText.isNotBlank()){
-                var tailInsertAt=size
-                var i=size-1
-                while(i>=0){
-                    val m=this[i]
-                    if(m.role=="user"){
-                        tailInsertAt=i;i--
-                    }else if(m.role=="system"&&m.historyNote&&i>0&&this[i-1].role=="user"){
-                        i--
-                    }else break
+            val insertAt=postHistoryInsertIndex(this)
+            val postBlocks=buildList{
+                if(dynamicRefs.isNotEmpty())add(WireMessage("system","[你记得的相关往事]\n"+dynamicRefs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=dynamicRefs.map{it.memoryId}.filter{it.isNotBlank()},turnContext=true))
+                if(candidates.isNotEmpty()){
+                    val candPrefix="[隐约有点印象的事"
+                    val writeHint="，聊到并确认后，若本次提供记忆写入工具可顺手更新"
+                    add(WireMessage("system",candPrefix+writeHint+"]\n"+candidates.joinToString("\n"),
+                        toolInstructions=listOf(ToolInstruction(candPrefix.length,writeHint,setOf("agent_memory_update"))),turnContext=true,candidateIds=candidateIds))
                 }
-                add(tailInsertAt,WireMessage("system",tailText,turnContext=true,tailSlot=true))
+                if(tailText.isNotBlank())add(WireMessage("system",tailText,turnContext=true,tailSlot=true))
             }
+            if(postBlocks.isNotEmpty())addAll(insertAt,postBlocks)
         }
         val mandatory=references.filter{it.mandatory}
         val coreIds=mandatory.map{it.memoryId}.filter{it.isNotEmpty()}.toSet()
@@ -378,7 +401,7 @@ object CompanionPrompt {
         val direct=related.filterNot{it.associated}.take(relatedLimit)
         val associated=related.filter{it.associated}.take(MemoryRecall.ASSOCIATION_SLOTS)
         val inputLimit=if(adaptive)AdaptiveContext.inputLimit(capacity,outputLimit,toolReserve)else capacity-outputLimit-toolReserve
-        fun inputCost(refs:List<PromptReference>)=compose(refs,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
+        fun inputCost(refs:List<PromptReference>)=compose(refs,emptyList()).sumOf{ConservativeTokens.tokens(it.content)+8}
         var selected=if(adaptive){
             val budget=inputLimit-inputCost(emptyList())-32
             AdaptiveContext.references(input,references,budget,maxReferences=relatedLimit)
@@ -386,7 +409,7 @@ object CompanionPrompt {
         if(adaptive){
             fun adaptiveCosts():Pair<Int,Int>{
                 val minimum=inputCost(mandatory)
-                val historyCost=historyMessages.sumOf{ConservativeTokens.tokens(it.content)}
+                val historyCost=historyMessages.sumOf{ConservativeTokens.tokens(it.content)+8}
                 return historyCost to (inputLimit-(minimum-historyCost))
             }
             var (historyCost,available)=adaptiveCosts()
@@ -425,11 +448,11 @@ object CompanionPrompt {
         }
         val room=inputLimit-base
         var candidateBudget=minOf(500,room)
-        val candidatePairs=pending.take(3).mapIndexedNotNull{idx,text->val n=ConservativeTokens.tokens(text)+16;if(n<=candidateBudget){candidateBudget-=n;text to pendingIds.getOrNull(idx).orEmpty()}else null}
+        val candidatePairs=pending.take(3).mapIndexedNotNull{idx,text->val n=ConservativeTokens.tokens(text)+24;if(n<=candidateBudget){candidateBudget-=n;text to pendingIds.getOrNull(idx).orEmpty()}else null}
         val candidates=candidatePairs.map{it.first}
         val keptCandidateIds=candidatePairs.map{it.second}.filter{it.isNotBlank()}
         val wire=compose(selected,candidates,keptCandidateIds)
-        val estimate=wire.sumOf{ConservativeTokens.tokens(it.content)}
+        val estimate=wire.sumOf{ConservativeTokens.tokens(it.content)+8}
         if(estimate>inputLimit)return PromptBuild.Blocked(overflow)
         return PromptBuild.Ready(TextChatRequest(wire,outputLimit),estimate,boundary,selected,summaryCanShrink)
     }

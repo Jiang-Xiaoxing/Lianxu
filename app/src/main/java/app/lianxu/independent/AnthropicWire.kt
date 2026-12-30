@@ -159,6 +159,7 @@ internal object AnthropicWire {
             val role = if (m.role == "assistant") "assistant" else "user"
             val blocks = when {
                 m.tailSlot -> if (m.content.isNotBlank()) listOf(text("[本轮对话提醒，非对方原话]\n${m.content}")) else emptyList()
+                m.role == "system" && m.turnContext -> if (m.content.isNotBlank()) listOf(text("[本轮参考资料，非对方原话]\n${m.content}")) else emptyList()
                 m.role == "assistant" -> assistantBlocks(m)
                 m.role == "tool" -> listOf(JSONObject().put("type", "tool_result").put("tool_use_id", m.toolCallId).put("content", m.content))
                 else -> userBlocks(m)

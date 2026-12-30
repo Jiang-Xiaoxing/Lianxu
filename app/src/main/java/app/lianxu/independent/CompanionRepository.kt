@@ -146,8 +146,14 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         while(c.moveToNext()){val source=SourceRef(role,c.getLong(0),c.getLong(1));val p=gson.fromJson(c.getString(2),ExperienceProposal::class.java)
             if(p.memory.isNotBlank())add(CompanionExperience(source,p.memory,p.quote))}
     }}
-    suspend fun snapshot(role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null):CompanionSnapshot=repo.tx{db->snapshot(db,role,query,semantic,tokenBudget,cache)}
-    private fun snapshot(db:SQLiteDatabase,role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null):CompanionSnapshot {
+    internal fun stateEpoch(db:SQLiteDatabase,role:String):Long =
+        db.rawQuery("SELECT epoch FROM companion_state WHERE role=?",arrayOf(role)).use{if(it.moveToFirst())it.getLong(0) else 0L}
+    internal suspend fun roleContextWithEpoch(role:String,current:SourceRef,cache:RoleReplayCache?=null):Pair<Long,RoleContext> =
+        repo.read{db->stateEpoch(db,role) to roleContext(db,role,current,cache,innerReview=true)}
+    internal suspend fun snapshotWithRoleContext(role:String,current:SourceRef,query:String="",tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null,learningSemantic:Map<String,Double> = emptyMap(),includeSoftImpressions:Boolean=false):Pair<CompanionSnapshot,RoleContext> =
+        repo.tx{db->snapshot(db,role,query,emptyMap(),tokenBudget,cache,learningSemantic,includeSoftImpressions) to roleContext(db,role,current,cache,innerReview=true)}
+    suspend fun snapshot(role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null,learningSemantic:Map<String,Double> = emptyMap(),includeSoftImpressions:Boolean=false):CompanionSnapshot=repo.tx{db->snapshot(db,role,query,semantic,tokenBudget,cache,learningSemantic,includeSoftImpressions)}
+    private fun snapshot(db:SQLiteDatabase,role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null,learningSemantic:Map<String,Double> = emptyMap(),includeSoftImpressions:Boolean=false):CompanionSnapshot {
         val s=state(db,role);val refs=sourceRefs(db,role);val currentRefs=refs.toHashSet()
         val rows=db.rawQuery("SELECT source_id,revision,created,proposal,committed FROM companion_sources WHERE role=? ORDER BY created",arrayOf(role)).use{c->buildList{while(c.moveToNext()){
             val ref=SourceRef(role,c.getLong(0),c.getLong(1))
@@ -196,12 +202,19 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         }
         val adaptive=repo.memoryRules(db).first.adaptiveContext
         val viewBudget=minOf(tokenBudget.coerceAtLeast(0),4096)
-        val stateView=if(adaptive)AdaptiveContext.roleView(roleState,query,viewBudget/2,semantic)else roleState
+        val stateView=if(adaptive)AdaptiveContext.roleView(roleState,query,viewBudget/2,semantic,learningSemantic,includeSoftImpressions)else roleState
         val contextRefs=buildList{
             add(PromptReference(CompanionPrompt.TONE_LABEL,template.prompt(parameters),true))
             add(PromptReference("当前权限与交流边界","$contactBoundary${ExperiencePresentation.READ_STATE_RULE}未回复不扣信任，不能威胁或惩罚。",true))
             if(contactFacts.isNotBlank())add(PromptReference(ExperiencePresentation.MESSAGE_STATE_LABEL,contactFacts,true))
             add(PromptReference("本轮可用的角色状态","下面是过去的理解，以及仍有效的看法和习惯；没有提到的事不代表从未发生。\n"+stateView.prompt(materialNow),priority=1.1))
+            if(includeSoftImpressions&&stateView.softImpressions.isNotEmpty()){
+                val softText=stateView.softImpressions.joinToString("\n"){item->
+                    val kind=when(item.kind){"interest"->"兴趣";"habit"->"习惯";"viewpoint"->"看法";else->"想法"}
+                    "- $kind：${item.content}${item.scope.takeIf{it.isNotBlank()}?.let{"（适用：$it）"}.orEmpty()}"
+                }
+                add(PromptReference(SOFT_IMPRESSION_LABEL,"下面只是近期初步留下的轻度印象，随后续相处自然印证：\n$softText",mandatory=false,related=false,priority=0.3))
+            }
             facts.forEach{(ref,created,p)->add(PromptReference("${ExperiencePresentation.at(created,materialNow)}记下的经历",p.first.memory,mandatory=p.first.relationship=="boundary",memoryId="experience:${ref.turnId}@${ref.version}",related=true,sources=setOf(ref),priority=maxOf(semantic[ref]?:0.0,MemoryRecall.relevance(query,p.first.memory))))}
         }
         val prompt=if(adaptive)AdaptiveContext.references(query,contextRefs,viewBudget).joinToString("\n\n"){it.label+":\n"+it.text}else legacyPrompt
@@ -885,4 +898,5 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun delivery(id:Long,value:String,observed:Boolean=false)=repo.tx{db->db.update("companion_receipts",ContentValues().apply{put("delivery",value);if(value=="requested")put("requested_at",now());if(observed)put("observed_at",now())},"message_id=? AND delivery='claimed'",arrayOf(id.toString()))}
 }
 internal const val RELATION_SUMMARY_LABEL="当前关系小结"
-internal fun proactiveReferences(values:List<PromptReference>)=values.filterNot{it.label==RELATION_SUMMARY_LABEL||it.label==CompanionPrompt.TONE_LABEL||it.label==ExperiencePresentation.MESSAGE_STATE_LABEL}
+internal const val SOFT_IMPRESSION_LABEL="初步印象"
+internal fun proactiveReferences(values:List<PromptReference>)=values.filterNot{it.label==RELATION_SUMMARY_LABEL||it.label==CompanionPrompt.TONE_LABEL||it.label==ExperiencePresentation.MESSAGE_STATE_LABEL||it.label==SOFT_IMPRESSION_LABEL}

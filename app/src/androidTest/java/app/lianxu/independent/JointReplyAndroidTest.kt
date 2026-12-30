@@ -106,16 +106,17 @@ class JointReplyAndroidTest {
         val followUp=requests[1]
         assertFalse(followUp.messages.any{it.role=="tool"&&it.name==CompanionRecord.NAME})
         assertTrue(followUp.messages.any{ReviewBatchModel.HEADING in it.content})
-        assertFalse(followUp.messages.any{"[思考语言]" in it.content})
+        assertFalse(followUp.messages.any{"[内心独白]" in it.content})
         assertEquals(listOf("你好"),requests.first().messages.filter{it.role=="user"}.map{it.content.substring(it.sourcePrefix)})
-        assertEquals(1,requests.first().messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})
-        assertTrue("[思考语言]" in requests.first().messages.first().content)
-        assertTrue(requests.first().messages.none{it.thinkingContext||it.turnContext})
+        assertEquals(1,requests.first().messages.sumOf{m->Regex.fromLiteral("[内心独白]").findAll(m.content).count()})
+        assertTrue("[内心独白]" in requests.first().messages.first().content)
+        assertTrue(requests.first().messages.none{it.thinkingContext})
+        val firstUser=requests.first().messages.indexOfLast{it.role=="user"}
+        assertTrue(requests.first().messages.subList(0,firstUser).all{!it.turnContext||it.role=="system"})
         assertTrue(requests.first().messages.any{"只属于角色设定" in it.content})
         val joined=requests.first().messages.joinToString("\n"){it.content}
-        assertTrue("当前权限与交流边界" in joined)
+        assertTrue("行动以本轮授权为准" in joined)
         assertEquals(1,Regex(Regex.escape("只属于角色设定的简介")).findAll(joined).count())
-        assertEquals(1,Regex(Regex.escape("[人设与成长]")).findAll(joined).count())
         assertFalse("人设与成长共同规则" in joined)
         assertFalse("viewpoint" in joined)
         assertEquals(1,store.messages().count{it.text=="合成自然回复"})
@@ -298,8 +299,11 @@ class JointReplyAndroidTest {
         val current=messages.indexOfLast{it.role=="user"}
         assertFalse(CompanionPrompt.REMEMBERING_EMPTY in messages.first().content)
         assertEquals("哎",messages[current].content.substring(messages[current].sourcePrefix))
-        assertEquals("assistant",messages[current-1].role)
-        assertEquals(1,messages.indexOfFirst{CompanionPrompt.REMEMBERING_EMPTY in it.content})
+        assertTrue(messages[current-1].tailSlot)
+        val lastHistoryAssistant=messages.indexOfLast{it.role=="assistant"&&it.sourceMessageId.isNotBlank()}
+        assertTrue(lastHistoryAssistant in 1 until current-1)
+        assertTrue(messages.subList(lastHistoryAssistant+1,current).all{it.role=="system"&&it.turnContext})
+        assertFalse(messages.any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
         assertFalse(messages.any{"[手机保存的经历]" in it.content})
     }
 

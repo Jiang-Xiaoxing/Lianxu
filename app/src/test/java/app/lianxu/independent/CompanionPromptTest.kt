@@ -27,8 +27,8 @@ class CompanionPromptTest {
         val m=result.request.messages
         assertTrue(m[0].content.contains("角色固定要求"));assertTrue(m[0].content.contains("自定义表达 合成甲"))
         assertFalse(m.any{"语气示例" in it.content||it.content in setOf("示例用户","示例回复")})
-        assertEquals("近期原话",m[4].content);assertEquals("近期回复",m[5].content);assertEquals(0,m[4].sourcePrefix);assertTrue(m[3].historyNote);assertEquals("[1970年1月1日 星期四 08:00]",m[3].content)
-        assertTrue(m[1].content.contains("有效事实"));assertTrue(m[2].content.contains("待确认"))
+        assertEquals("近期原话",m[2].content);assertEquals("近期回复",m[3].content);assertEquals(0,m[2].sourcePrefix);assertTrue(m[1].historyNote);assertEquals("[1970年1月1日 星期四 08:00]",m[1].content)
+        assertTrue(m[4].turnContext && m[4].content.contains("有效事实"));assertTrue(m[5].turnContext && m[5].content.contains("待确认"))
         assertEquals("当前\n用户原文",m[7].content.substring(m[7].sourcePrefix));assertTrue(m[7].content.startsWith("[当前时间] 2026年10月25日 星期日 20:00"));assertTrue(m[7].content.contains("距上条消息约"))
         assertTrue(m[6].tailSlot)
         assertTrue(m[0].content.contains("[内心独白]"));assertEquals(1,m.count{it.turnContext&&it.tailSlot});assertTrue(m.none{it.thinkingContext});assertFalse(m.any{"内部判断提示" in it.content})
@@ -102,7 +102,7 @@ class CompanionPromptTest {
             fun build(cap:Int)=CompanionPrompt.build(f,RolePrompts(),emptyList(),"你好",refs,capacity=cap,
                 adaptive=adaptive,outputLimit=256,now=Instant.EPOCH,zone=ZoneId.of("UTC"))
             val ready=build(8192) as PromptBuild.Ready
-            val cost=ready.request.messages.sumOf{ConservativeTokens.tokens(it.content)}
+            val cost=ready.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}
             assertEquals(cost,ready.estimatedInputTokens)
             val capacity=(cost..8192).first{(if(adaptive)AdaptiveContext.inputLimit(it,256) else it-256)>=cost}
             assertTrue(build(capacity) is PromptBuild.Ready)

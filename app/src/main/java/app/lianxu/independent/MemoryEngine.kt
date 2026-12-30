@@ -108,13 +108,14 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
         if (friendId in previous) return ProcessingRun(false, "BUSY")
         // 同一个 ProgressTracker 贯穿多批追平，finally 按 runId 清理（无副作用，可先于 try 创建）。
         val chaseTracker=ProgressTracker(java.util.UUID.randomUUID().toString())
+        guard.setActiveRun(friendId,chaseTracker.runId)
         val result=try {
             val adaptive=repo.memoryRules().first.adaptiveContext
             val historyBudget: Int? = if (adaptive) {
                 // 无聊天模型时安全跳过：算不出活跃历史预算就不追平。
                 access.credential(ModelPurpose.CHAT)?.let{AdaptiveContext.inputLimit(it.config.contextTokens, it.config.outputTokens)}
             } else null
-            if(adaptive&&historyBudget==null){
+            val outcome=if(adaptive&&historyBudget==null){
                 if(forceFirst||manualRetry){
                     batches.recordStandaloneFailure(friendId,"NO_MEMORY_MODEL")
                     changed()
@@ -144,9 +145,15 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                     ensureRoom(friendId, forceOne = force, manualRetry = force && manualRetry, singleBatch = true, historyBudget = historyBudget, continueToTarget = entered, progressTracker = chaseTracker)
                 }
             }
+            val didCommit=outcome.changed||chaseTracker.completedBatches>0
+            if(outcome.success&&didCommit&&!batches.paused(friendId)&&batches.failure(friendId)==null&&batches.pending(friendId)==null){
+                guard.markCompleted(friendId,chaseTracker.runId)
+            }
+            outcome
         } finally {
             catchingUp.update { it - friendId }
             guard.clearProgress(friendId, chaseTracker.runId)
+            guard.clearActiveRun(friendId, chaseTracker.runId)
         }
         if(indexAfter&&result.changed)background.launch(friendId){vectors.index(friendId)}
         return result
