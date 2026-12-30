@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        238L->listOf(
+            "打通记忆 × 学习 × 此刻挂念闭环：后台整理现可只读结合长期记忆自然归纳习惯与贴心挂念，挂念新增「反复惦记」热度、普通惦记 14 天自然淡去与重提唤回，你点选「一直记住」的学习不限条数最先装入。",
+            "「内心世界 → 心情」变得更纯净，原本的往日留痕升级为「纪念册 → 她的心事」手账：支持按月折叠、按分类筛选、关键词搜索与点开看原话纠错。"
+        )
         237L->listOf(
             "普通聊天提示词全面瘦身、时间标更准确，并下线旧关系回查工具释放上下文空间。"
         )
@@ -261,6 +265,12 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        238L->listOf(
+            "后台整理打通长期记忆只读参考：对话结束后整理心情、挂念与学习时，可结合最多 6 条最相关的核心/长期记忆自然串联上下文，所有依据仍严格取自本轮逐字原话，不改动长期记忆也不额外增加接口调用。",
+            "此刻挂念升级热度排序与自动新陈代谢：多次聊到的惦记自动标为「反复惦记」并优先在聊天与主动联系里想起；普通日常惦记满 14 天未再提会自然淡去移出「此刻」，日后重提还能重新唤回；约定与心结永不因时间过期。",
+            "「一直记住」学习取消条数挤占限制：所有你手动钉选的学习记录（不限 5 条）现在总是最先按序装入对话与主动联系预算，不再被普通学习挤掉。",
+            "纯净心情页与纪念册「她的心事」手账融合：「内心世界 → 心情」移除「此刻 / 留痕」分栏与冗余底部提示；过往已了却、片刻与已淡去的心事优雅融入角色「纪念册 → 她的心事」，支持按月折叠、胶囊筛选、搜索自动展开与点开看原话纠错。"
+        )
         237L->listOf(
             "修准聊天时间标记：相隔满 15 分钟或连续两轮角色主动消息隔满 5 分钟即独立贴时间，且时间标紧跟对应消息，不再把两轮主动消息黏在一起。",
             "普通聊天提示词全面瘦身：移除 20 行纯时间已读清单、错位权限套话、无日期旧回应纸条与顶部重复规矩，并合并多条段后回味、精简学习记录机器词。",
