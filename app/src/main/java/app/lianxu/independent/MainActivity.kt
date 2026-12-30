@@ -229,6 +229,7 @@ class MainActivity:ComponentActivity(){
                     "toolbox-stickers"->StickerLibrary(vm)
                     "toolbox-network"->NetworkPage(vm)
                     "toolbox-plugin"->ExternalToolPage(vm,route.second)
+                    "toolbox-open-plugin"->key(route.second){PluginDetailScreen(vm,route.second)}
                     "toolbox-image"->ToolboxImageScreen(vm)
                     "toolbox-video"->ToolboxVideoScreen(vm)
                     "toolbox-theater"->ToolboxTheaterScreen(vm)

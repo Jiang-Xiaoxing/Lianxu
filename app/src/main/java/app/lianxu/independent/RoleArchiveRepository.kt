@@ -80,6 +80,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         val root=archive.readOnlyRoot()
         val id=target?:UUID.randomUUID().toString()
         if(target!=null&&archive.scope=="records")clearRecords(db,id)
+        if(target!=null)PluginRegistry.clearRoleBindingsInTx(db,id)
         if(target!=null) db.delete("research_tasks","friend_id=? AND message_id IS NULL",arrayOf(id))
         // Old job snapshots must never commit into newly imported character settings.
         if(target!=null){if(archive.scope=="role")clearJobs(db,id,onlyPending=true);Store.replaceDraftGeneration(db,id)}
@@ -109,7 +110,9 @@ internal class RoleArchiveRepository(private val store:Store) {
         if(preview.archive.scope=="records"){
             BreezeVoiceAccount(store.applicationContext).clearRole(id)
             Stickers.collect(store)
+            PluginStore.clearRoleData(store.applicationContext,id)
         }
+        PluginLifecycleBus.onRoleRevoked(id)
     }}
     private fun clearJobs(db:SQLiteDatabase,id:String,onlyPending:Boolean=false){
         val filter=if(onlyPending)"friend_id=? AND state NOT IN ('COMMITTED','COMPLETED')" else "friend_id=?"

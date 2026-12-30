@@ -20,6 +20,12 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        236L->listOf(
+            "新增开放沙盒插件与 Agent 技能底座：支持导入 .lxplugin.zip 扩展包与单文件 .md / SKILL.md 技能，导入前核对权限清单并支持按角色独立开关。",
+            "开放 JS 沙盒脚本、HTTP 模板与自定义鉴权 MCP 工具：插件密钥独立加密且仅由宿主安全注入，数据与宿主聊天/记忆彻底隔离。",
+            "支持技能按需翻阅与聊天内拉起沙盒小界面（如共享便签本），界面代拟消息仅填入聊天输入框草稿，需你点发送。",
+            "「扩展包 → 开发规范」支持一键复制规范发给任意 AI 帮你写插件，并附两份官方样板包开箱即测。"
+        )
         235L->listOf(
             "修复点开「聊天原话」卡死与超长原话编辑截尾：改为 40 条懒加载分页并加固并发版本校验。",
             "补齐「总结完成」提示：管理页常驻状态与聊天顶栏 3 秒自动淡出轻提示，绝不误报喜。",
@@ -252,6 +258,12 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        236L->listOf(
+            "新增开放沙盒插件与 Agent 技能底座：在「扩展包 → 插件与技能」支持直接导入单个 .md / SKILL.md 技能文档与组合式 .lxplugin.zip 扩展包，导入前清晰核对权限清单与升级变更，支持按角色独立开关、卸载彻底清空数据且绝不触碰聊天记录与长期记忆。",
+            "全面开放自定义 AI 工具与外部协议：在严格隔离的宿主门禁下新增 JS 沙盒脚本工具、声明式 HTTP 模板工具与解除固定工具名限制的开放鉴权 MCP 客户端；插件密钥单独由系统 Keystore 加密并仅由宿主在已批准的 HTTPS 指定请求头注入，绝不暴露给脚本。",
+            "支持 Agent 技能按需翻阅与聊天内互动小界面：长技能默认以极简目录省钱挂载、由角色按需主动查阅，短技能或绑定工具/关键词的技能可自动展开并位于历史之后不破坏前缀缓存；聊天右上角「工具」支持一键拉起当前角色的沙盒小界面（如共享便签本），界面发起的对话内容仅填入底部输入框草稿、由你确认后发送。",
+            "内置中文插件开发规范与官方样板：在「扩展包 → 开发规范」可一键复制规范发给任意 AI 生成插件或保存为 .md 文件，仓库同步提供纯技能 .md 与「共享便签本」.lxplugin.zip 两份开箱即用样板。"
+        )
         235L->listOf(
             "修复大记忆库下点开「聊天原话」卡顿或无响应的问题：改为 40 条一页的顺滑懒加载并按需加载更早原话，同时修复超长原话（超 8000 字）编辑时被静默截断尾部的问题，并加固并发编辑版本校验防止互相覆盖。",
             "补全记忆总结完成反馈：总结完成后，记忆管理页持续展示「总结完成」状态与简洁说明，聊天顶部同步弹出 3 秒柔和自动淡出的「记忆总结已完成」轻提示，中断、暂停或失败时绝不误报喜。",

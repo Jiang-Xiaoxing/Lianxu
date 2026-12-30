@@ -72,6 +72,7 @@ internal data class ChatToolsState(
     val layout: List<String> = ChatQuickSwitches.defaultLayout,
     val running: Map<String, Int> = emptyMap(),
     val nextContact: NextContactSummary = NextContactSummary.disabled(),
+    val chatPlugins: List<InstalledPlugin> = emptyList(),
 ) {
     fun value(id: String): Boolean = when (id) {
         ChatQuickSwitches.VOICE -> voice
@@ -107,6 +108,7 @@ internal fun ChatToolsPanelHost(
     onClose: () -> Unit,
     visible: MutableTransitionState<Boolean>,
     modifier: Modifier = Modifier,
+    onOpenPlugin: (InstalledPlugin) -> Unit = {},
 ) {
     val store = vm.processing.store
     val account = rememberBreezeAccount()
@@ -124,7 +126,7 @@ internal fun ChatToolsPanelHost(
     val dark = Paper.luminance() < .5f
     val blur = ChatFrost.blurAvailable()
 
-    LaunchedEffect(role, vm.processingRevision, generation) {
+    LaunchedEffect(role, vm.processingRevision, vm.pluginRevision, generation) {
         try {
             state = loadChatTools(vm, role, account)
         } catch (e: CancellationException) {
@@ -324,6 +326,7 @@ internal fun ChatToolsPanelHost(
                                 onDelayChange = ::commitDelay,
                                 onSetup = ::setup,
                                 onOpenCompanion = { setup("role-companion") },
+                                onOpenPlugin = onOpenPlugin,
                             )
                         }
                         if (error.isNotBlank()) Text(
@@ -382,6 +385,10 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
         val imageService = vm.imageGenAccount.selectedService()
         val imageGenReady = imageService != null &&
             vm.imageGenAccount.secret(imageService.id).isNotBlank()
+        val pRoot = PluginStore.rootDir(store.applicationContext)
+        val pReg = PluginRegistry(ProcessingRepository(store), pRoot)
+        val enabledIds = pReg.roleBindings(role).enabledPluginIds
+        val chatPlugins = pReg.list().filter { it.enabled && it.id in enabledIds && it.manifest.ui?.chatEntry == true }
         ChatToolsState(
             voice = account.enabled(role),
             voiceSetup = when(account.manualSpeechStatus(role)) {
@@ -405,6 +412,7 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
             layout = ChatQuickSwitches.load(store),
             running = runningByBackend(store.readableDatabase),
             nextContact = nextContact,
+            chatPlugins = chatPlugins,
         )
     }
 }
@@ -457,6 +465,7 @@ private fun PanelBody(
     onDelayChange: (Int) -> Unit,
     onSetup: (String) -> Unit,
     onOpenCompanion: () -> Unit,
+    onOpenPlugin: (InstalledPlugin) -> Unit = {},
 ) {
     val sections = ChatQuickSwitches.sections(state.layout)
     if (sections.isEmpty()) {
@@ -491,6 +500,33 @@ private fun PanelBody(
         }
     }
     QuickReplyDelay(state.delay, enabled = !savingDelay, onDelay, onDelayChange)
+    if (state.chatPlugins.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("插件", style = MaterialTheme.typography.labelLarge, color = Muted)
+            state.chatPlugins.forEach { plugin ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Paper.copy(alpha = .9f))
+                        .border(.5.dp, Line, RoundedCornerShape(16.dp))
+                        .clickable(role = Role.Button) { onOpenPlugin(plugin) }
+                        .testTag("chat-tool-plugin-${plugin.id}")
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ToolIcon("plug")
+                    Text(
+                        plugin.manifest.ui?.title?.ifBlank { plugin.manifest.name } ?: plugin.manifest.name,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ControlIcon("chevron", Muted, 16.dp)
+                }
+            }
+        }
+    }
     val available = ChatQuickSwitches.available(state.layout)
     if (available.isNotEmpty()) {
         Row(

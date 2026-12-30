@@ -48,6 +48,7 @@ docs/*
 !docs/LOCAL-UPDATES.md
 !docs/CHAT-IMAGES.md
 !docs/CHAT-VIDEO.md
+!docs/PLUGIN_DEV_GUIDE.md
 
 /HANDOFF.md
 

@@ -377,20 +377,8 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
             cacheMode = WebSettings.LOAD_NO_CACHE
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(false)
-            setAcceptThirdPartyCookies(web, false)
-        }
-        ServiceWorkerController.getInstance().apply {
-            serviceWorkerWebSettings.apply {
-                blockNetworkLoads = true
-                allowContentAccess = false
-                allowFileAccess = false
-            }
-            setServiceWorkerClient(object : ServiceWorkerClient() {
-                override fun shouldInterceptRequest(request: WebResourceRequest) = blockedResponse()
-            })
-        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        WebViewSandboxPolicy.ensureGlobalDenyInstalled()
         web.setDownloadListener { _, _, _, _, _ -> }
         web.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) = request.deny()
