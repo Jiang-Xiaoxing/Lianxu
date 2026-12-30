@@ -65,7 +65,7 @@ class JointReplyAndroidTest {
         assertTrue(r.send("a","你好"){})
         assertEquals(ChatFailure.REPLY_TEXT_INVALID,done().failure)
     }
-    private fun contract(request:TextChatRequest)=request.messages.firstOrNull{"[companion.reply.v1]" in it.content}
+    private fun contract(request:TextChatRequest)=request.messages.firstOrNull{"[角色定义]" in it.content && ReviewBatchModel.HEADING !in it.content}
     private fun protocolC(request:TextChatRequest)=contract(request)!=null
     private fun source(request:TextChatRequest)=request.currentSourceTurn()
     private fun recorded(request:TextChatRequest)=request.recordTaken()
@@ -89,13 +89,13 @@ class JointReplyAndroidTest {
         assertEquals(1,replyRequests.size)
         val request=replyRequests.single();val joined=request.messages.joinToString("\n"){it.content}
         assertTrue("只属于角色设定的简介" in joined);assertTrue("只属于用户资料的介绍" in joined)
-        assertTrue("[companion.reply.v1]" in joined)
+        assertFalse("普通聊天不再注入 [companion.reply.v1]","[companion.reply.v1]" in joined)
         assertFalse("the optional record guide must be the part that is dropped","[companion.record.v1]" in joined)
         // The dropped guide is the one that carries the learning/relationship field rules.
         assertFalse("the dropped record guide carries usedLearningIds","usedLearningIds" in joined)
         assertFalse("[companion.interpret.v2]" in joined)
         assertFalse("Protocol C reply must not force a JSON envelope",request.jsonObject)
-        val tools=request.tools.toString();assertFalse("companion_memory_control" in tools);assertTrue("relation_event_search" in tools)
+        val tools=request.tools.toString();assertFalse("companion_memory_control" in tools);assertFalse("普通聊天不再提供旧 relation_event_search","relation_event_search" in tools)
         assertFalse("no record tool is offered when its guide does not fit",CompanionRecord.NAME in tools)
         assertEquals("容量验证回复",store.messages().single{!it.mine}.text)
     }
@@ -343,37 +343,118 @@ class JointReplyAndroidTest {
         val joined=requests.flatMap{req->req.messages.map{it.content}}.joinToString("\n")
         assertFalse("主动交流语气" in joined)
         assertFalse("不催促、不施压" in joined)
-        assertTrue("other adaptive references stay","当前权限与交流边界" in joined)
+        assertFalse("普通聊天移除当前权限与交流边界","当前权限与交流边界" in joined)
+        assertFalse("普通聊天移除现有消息状态",ExperiencePresentation.MESSAGE_STATE_LABEL in joined)
+        assertFalse("普通聊天移除 [companion.reply.v1]","[companion.reply.v1]" in joined)
         assertFalse(RelationshipPrompt.LABEL in joined);assertFalse("当前关系小结" in joined);assertFalse("按模板语气" in joined)
     }
 
+    @Test fun legacyNonAdaptiveReplyAndBackupWithRelationReceiptStayClean()=runBlocking {
+        repo.saveMemoryRules(MemoryRules(adaptiveContext=false))
+        val core=CompanionRepository(store);val ledger=ChatLedger(store);val at=AppServices.companionClock()
+        // Seed a real user boundary experience and an ordinary experience.
+        val bTurn=ledger.begin("a","请不要再提加班","unused");val bRef=core.sourceFor(bTurn)
+        val snap0=core.snapshot("a")
+        val bProp=ExperienceProposal(memory="用户划定边界：别再提加班",quote="请不要再提加班",relationship="boundary",timingReferenceAt=at)
+        check(core.accept(bTurn,bProp,snap0){true});check(ledger.finish(bTurn.id,1,"好的，记住了"));repo.tx{core.finish(it,bTurn,snap0,bProp)}
+        lastAwaited=bTurn.id to bTurn.attempt
+        assertTrue("后台主动联系仍保留当前权限与交流边界",core.snapshot("a").proactivePrompt.contains("已读/未读按聊天页显示记录"))
+        val feelingBeforeSend=repo.read{db->RelationFeeling.read(db,"a")}
+        val r=runner{combined(it,"我记住你的界限了")}
+        assertTrue(r.send("a","今天聊聊吃的"){})
+        assertEquals(TurnState.COMPLETED,done().state)
+        val req=requests.firstOrNull(::protocolC)?:error("no protocolC request in ${requests.size}: ${requests.map{it.messages.firstOrNull()?.content?.take(30)}}")
+        val joined=req.messages.joinToString("\n"){it.content}
+        assertTrue("真实边界保留","别再提加班" in joined)
+        assertFalse("adaptive=false 也不再注入现有消息状态",ExperiencePresentation.MESSAGE_STATE_LABEL in joined)
+        assertFalse("adaptive=false 也不再注入当前权限与交流边界","当前权限与交流边界" in joined)
+        assertFalse("adaptive=false 也不再注入用户表达记录","用户表达记录：" in joined)
+        assertFalse("adaptive=false 也不再注入已读未读规则",ExperiencePresentation.READ_STATE_RULE in joined)
+        assertFalse("adaptive=false 也不再注入 [companion.reply.v1]","[companion.reply.v1]" in joined)
+        assertFalse("adaptive=false 也不再注入旧关系工具","relation_event_search" in req.tools.toString())
+
+        // Light parameter read matches full view parameters/label without running RelationFeeling rebuild.
+        val afterSend=repo.read{db->RelationFeeling.read(db,"a")}
+        assertEquals("Ordinary reply must never rebuild RelationFeeling",feelingBeforeSend,afterSend)
+        val light=core.relationshipParameters("a")
+        assertEquals("relationshipParameters must never rebuild RelationFeeling",afterSend,repo.read{db->RelationFeeling.read(db,"a")})
+        val full=core.relationship("a")
+        assertEquals(full.parameters,light.parameters)
+        assertEquals(full.label,light.label)
+
+        // Confirm & undo relationship parameter change via light read path.
+        val propTurn=ledger.begin("a","语气可以更温和一点吗","unused")
+        val pRef=core.sourceFor(propTurn)
+        val prop=RelationParameterProposal(pRef,mapOf("tone" to "温柔"),"想更轻声",at)
+        val s1=core.snapshot("a")
+        check(core.accept(propTurn,ExperienceProposal(parameterProposal=prop,timingReferenceAt=at),s1){true})
+        check(ledger.finish(propTurn.id,1,"可以呀"));repo.tx{core.finish(it,propTurn,s1,ExperienceProposal(parameterProposal=prop,timingReferenceAt=at))}
+        assertTrue(core.confirmRelationshipParameters("a",prop,true))
+        assertEquals("温柔",core.relationshipParameters("a").parameters.tone)
+        val rec=core.relationshipParameterReceipts("a").lastOrNull()?:error("no parameter receipts after confirm")
+        core.changeRelationshipParameters("a",rec.old,core.relationshipParameters("a").label,rec.source)
+        assertEquals(full.parameters.tone,core.relationshipParameters("a").parameters.tone)
+
+        // Backup ADD / REPLACE roundtrip preserves legacy relation_event_search activity receipt.
+        val lastTurn=ChatLedger(store).all().lastOrNull{it.state==TurnState.COMPLETED}?:error("no COMPLETED turn in ${ChatLedger(store).all().map{it.state}}")
+        val act=ChatToolActivity(id="rel-legacy-1",attempt=lastTurn.attempt,title="让我想想以前",state="success",kind=ChatToolActivity.READ,tool=RelationshipRecall.NAME)
+        repo.tx{db->ChatToolJournal.put(db,lastTurn.id,act)}
+        val backupRepo=BackupRepository(store,ModelVault(context,store.databaseName,store))
+        val out=java.io.ByteArrayOutputStream()
+        backupRepo.export(null,includeKeys=false).use{exp->BackupArchive.write(exp.root,exp.files,out)}
+        val packBytes=out.toByteArray()
+        BackupArchive.read(packBytes.inputStream()).use{pack->
+            val addPlan=backupRepo.preview(pack,"ADD")
+            backupRepo.commit(addPlan,confirmed=true)
+        }
+        assertTrue(ChatLedger(store).all().any{t->ledger.activities(t.id).any{it.tool==RelationshipRecall.NAME}})
+        BackupArchive.read(packBytes.inputStream()).use{pack->
+            val replacePlan=backupRepo.preview(pack,"REPLACE")
+            backupRepo.commit(replacePlan,confirmed=true)
+        }
+        assertTrue(ChatLedger(store).all().any{t->ledger.activities(t.id).any{it.tool==RelationshipRecall.NAME}})
+    }
+
     @Test fun readingLegacyHistoryLeavesItsLedgerReadOnly()=runBlocking {
-        // Seed an old broken promise. The reply board no longer carries its evaluation, so the only
-        // way back to it is relation_event_search plus the record payload that cites what was found.
+        // Foreground ordinary chat no longer offers relation_event_search; explicit relationEnabled=true still works read-only.
         val ledger=ChatLedger(store);val core=CompanionRepository(store);val at=AppServices.companionClock()
         val old=ledger.begin("a","那天我放你鸽子了","unused");val oldRef=core.sourceFor(old)
         val snapshot=core.snapshot("a")
         val seed=ExperienceProposal(relationInput=RelationInput(oldRef,at,at/RelationshipProjector.DAY,"关于关系",v=.9),timingReferenceAt=at)
-        check(core.accept(old,seed,snapshot){true});check(ledger.finish(old.id,1,"那天确实爽约了"));repo.tx{core.finish(it,old,snapshot,seed)}
+        check(core.accept(old,seed,snapshot){true})
+        assertNull("accept() on hot path must skip relationship() rebuild",repo.read{db->RelationFeeling.read(db,"a")})
+        check(ledger.finish(old.id,1,"那天确实爽约了"));repo.tx{core.finish(it,old,snapshot,seed)}
 
+        // 1. Ordinary chat neither exposes nor allows relation_event_search (and mixed-hop hallucination returns tool_unavailable).
         val before=ChatLedger(store).all().map{it.id}.toSet()
-        var step=0
         val r=runner{request->
-            when(step++){
-                0->TextChatResult.Success("",listOf(ChatToolCall("search","relation_event_search","{\"query\":\"放你鸽子\"}")))
-                1->{
-                    assertTrue("查到的旧事要出现在工具回执里",request.messages.any{it.role=="tool"&&it.name=="relation_event_search"})
-                    combined(request,"那天是我不好")
-                }
-                else->TextChatResult.Success("那天是我不好")
-            }
+            assertFalse("普通聊天不提供 relation_event_search","relation_event_search" in request.tools.toString())
+            TextChatResult.Success("",listOf(ChatToolCall("search","relation_event_search","{\"query\":\"放你鸽子\"}")))
         }
         assertTrue(r.send("a","那天到底怎么回事"){})
-        val turn=withTimeout(10000){while(true){val t=ChatLedger(store).all().lastOrNull{it.id !in before};if(t!=null&&t.state!=TurnState.PENDING)return@withTimeout t;delay(10)};error("unreachable")}
-        assertEquals("turn ended as ${turn.failure}",TurnState.COMPLETED,turn.state)
-        review()
+        val blockedTurn=withTimeout(10000){while(true){val t=ChatLedger(store).all().lastOrNull{it.id !in before};if(t!=null&&t.state!=TurnState.PENDING)return@withTimeout t;delay(10)};error("unreachable")}
+        assertEquals(TurnState.FAILED,blockedTurn.state)
+        assertEquals(ChatFailure.TOOLS_UNAVAILABLE,blockedTurn.failure)
+
+        // 2. Explicit relationEnabled=true still retrieves legacy events read-only without mutating inputs.
+        val explicitTurn=ledger.begin("a","再确认一次那天","unused")
+        val refs=repo.references("a","再确认一次那天",explicitTurn.userMessageId)
+        val tools=MemoryTools(repo,explicitTurn,"再确认一次那天",refs,relationEnabled=true,active={true})
+        val cfg=ModelConfig("fake","合成","custom","https://example.invalid","fake",64000,2048)
+        var step=0
+        val fakeClient=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=
+                if(step++==0)TextChatResult.Success("",listOf(ChatToolCall("search","relation_event_search","{\"query\":\"放你鸽子\"}")))
+                else{
+                    assertTrue("显式开启时查到的旧事要出现在工具回执里",request.messages.any{it.role=="tool"&&it.name=="relation_event_search"&&"放你鸽子" in it.content})
+                    TextChatResult.Success("那天是我不好")
+                }
+        }
+        val res=tools.run(cfg,"fake",TextChatRequest(listOf(WireMessage("system","s"),WireMessage("user","再确认一次那天"))),fakeClient)
+        assertTrue(res is TextChatResult.Success)
         assertEquals(listOf(oldRef),core.relationship("a").inputs.map{it.source})
-        assertEquals(turn.userMessageId,core.innerWorld("a").traces.single().evidence.single().ref.turnId)
+        ledger.cancel(explicitTurn.id,explicitTurn.attempt)
+        Unit
     }
 
 }

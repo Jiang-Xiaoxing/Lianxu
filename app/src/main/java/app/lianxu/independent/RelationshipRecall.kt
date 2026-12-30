@@ -25,7 +25,7 @@ internal object RelationshipRecall {
         "消息" to row.source.turnId,"可引用行动来源" to true,"时间" to time(row.at),"内容" to content,
         "可解释" to (row.source in state.ledger),"可道歉和好" to (row.source in state.apologizable),
         "可修复心结" to (row.source in state.repairable),"未兑现约定" to state.promises.any{it.source==row.source&&it.fulfilledBy==null})
-    fun time(at:Long)=DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
+    fun time(at:Long)=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
     fun recent(rows:List<RelationInput>,state:RelationState,now:Long,content:(SourceRef)->String={""}):List<Map<String,Any>> {
         val negatives=rows.filter{now-it.at in 0..NEGATIVE_HOURS*RelationshipProjector.HOUR&&(it.source in state.ledger||it.source in state.apologizable||it.source in state.repairable)}.sortedByDescending{it.at}.filter{content(it.source).isNotBlank()}.take(RECENT_LIMIT).map{row->
             mapOf("消息" to row.source.turnId,"时间" to time(row.at),"内容" to content(row.source),"可解释" to (row.source in state.ledger),"可道歉和好" to (row.source in state.apologizable),"可修复心结" to (row.source in state.repairable))}

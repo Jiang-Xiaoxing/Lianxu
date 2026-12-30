@@ -108,6 +108,16 @@ internal object InnerEvents {
         )
         return (listOfNotNull(view.atmosphere)+related).map{it to material(it,now)}
     }
+    fun mergedMaterial(events:List<InnerEvent>,now:Long):String {
+        if(events.isEmpty())return ""
+        return buildString{
+            append("[段后回味（非实时事实，以最新原话为准）]\n")
+            events.forEachIndexed{idx,event->
+                if(idx>0)append('\n')
+                append("- 截至${ExperiencePresentation.at(event.at,now)}：${event.line}")
+            }
+        }
+    }
     fun material(event:InnerEvent,now:Long)="[段后回味 · 截至${ExperiencePresentation.at(event.at,now)}，非实时事实，以最新原话为准]\n${event.line}"
     fun edit(db:SQLiteDatabase,role:String,id:String,op:String,now:Long):Boolean{
         require(op=="correct"||op=="settle")

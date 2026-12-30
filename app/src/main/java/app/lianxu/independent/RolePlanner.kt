@@ -78,6 +78,7 @@ internal class RolePlanner(client:TextChatClient) {
      *  left out and no accounting tool is offered: a small context window keeps the reply instead of
      *  failing the whole turn. */
     private fun replyContract(readAllowed:Boolean,recordEnabled:Boolean,persona:UserPersona, hints:MutableList<ToolInstruction>?=null, offset:Int=0):String {
+        if(!recordEnabled)return ""
         val name=persona.addressee()
         val accounting="平时专心聊天，聊到值得记住的事就顺手记下来；记不记由你判断，没记成也照样自然回话。"
         val recall=if(readAllowed)"需要核对旧事时可以先顺手查一下，查到再自然接话。"
@@ -89,10 +90,10 @@ internal class RolePlanner(client:TextChatClient) {
             }
             appendLine("[companion.reply.v1]")
             appendLine("直接回复给${name}看的正文，以你们真实聊过和手头有效资料为准。")
-            if(recordEnabled) instruction(accounting,setOf(CompanionRecord.NAME))
+            instruction(accounting,setOf(CompanionRecord.NAME))
             instruction("要翻更早的旧事、解释或弥补时，先用 relation_event_search 按线索查；查到编号再引用。",setOf(RelationshipRecall.NAME))
             if(readAllowed) instruction(recall,CompanionRecallBudget.readNames) else appendLine(recall)
-            if(recordEnabled) appendLine("笔记中最近关系变化旁的消息编号可以直接用。")
+            appendLine("笔记中最近关系变化旁的消息编号可以直接用。")
         }.let{raw->
             val end=hints?.maxOfOrNull{it.start-offset+it.text.length}?:0
             val trimmed=raw.trimEnd()
@@ -135,19 +136,23 @@ internal class RolePlanner(client:TextChatClient) {
             val control=controls[facts.controlIntent]?:controls[facts.control]
             if(control!=null)append("${name}想让你${control}${facts.requestQuote.takeIf{it.isNotBlank()}?.let{"（原话：「${clip(it,80)}」）"}.orEmpty()}。\n")
             facts.reconsider?.reason?.takeIf{it.isNotBlank()}?.let{append("之后可以回头再聊：${clip(it,120)}。\n")}
-            if(view.actions.isNotEmpty()){
-                append(if(recordEnabled)"你之前的回应（引用行动时，来源用消息编号，message 用回复编号）：\n" else "你之前的回应：\n")
+            if(recordEnabled && view.actions.isNotEmpty()){
+                append("你之前的回应（引用行动时，来源用消息编号，message 用回复编号）：\n")
                 view.actions.forEach{a->
-                    val prefix=if(recordEnabled)"[回复 ${a.replyId}；来源${ExperiencePresentation.reference(a.source)}] " else ""
-                    append("- ${prefix}你${actions[a.action]?.let{"选择$it，"}.orEmpty()}回了「${clip(a.reply,80)}」\n")
+                    append("- [回复 ${a.replyId}；来源${ExperiencePresentation.reference(a.source)}] 你${actions[a.action]?.let{"选择$it，"}.orEmpty()}回了「${clip(a.reply,80)}」\n")
                 }
             }
             val currentLearning=view.learning.filter{it.eligible}
             if(currentLearning.isNotEmpty()){
                 append("你心里正在形成的看法和习惯：\n")
                 currentLearning.forEach{l->
-                    val prefix=if(recordEnabled)"[变化 ${l.id}，版本 ${l.version}；来源${ExperiencePresentation.reference(l.source)}] " else ""
-                    append("- ${prefix}${learningKinds[l.kind]?:"想法"}：${clip(l.content,120)}${l.scope.takeIf{it.isNotBlank()}?.let{"（适用：${clip(it,40)}）"}.orEmpty()}，${l.familiarity}，${learningStates[l.state]?:"进展还不明确"}\n")
+                    val scope=l.scope.takeIf{it.isNotBlank()}?.let{"（适用：${clip(it,40)}）"}.orEmpty()
+                    if(recordEnabled){
+                        append("- [变化 ${l.id}，版本 ${l.version}；来源${ExperiencePresentation.reference(l.source)}] ${learningKinds[l.kind]?:"想法"}：${clip(l.content,120)}$scope，${l.familiarity}，${learningStates[l.state]?:"进展还不明确"}\n")
+                    }else{
+                        val suffix=if(l.state=="developing")"（还在尝试）" else ""
+                        append("- ${learningKinds[l.kind]?:"想法"}：${clip(l.content,120)}$scope$suffix\n")
+                    }
                 }
             }
             if(view.softImpressions.isNotEmpty()){
@@ -163,7 +168,7 @@ internal class RolePlanner(client:TextChatClient) {
                     append("- ${prefix}${clip(f.text,160)}${f.quote.takeIf{it.isNotBlank()}?.let{"（${name}当时说「${clip(it,60)}」）"}.orEmpty()}\n")
                 }
             }
-            if(view.relationRecent.isNotEmpty()){
+            if(recordEnabled && view.relationRecent.isNotEmpty()){
                 append("最近的关系变化：\n")
                 view.relationRecent.forEach{e->
                     val marks=buildList{
@@ -172,8 +177,7 @@ internal class RolePlanner(client:TextChatClient) {
                         if(e["可修复心结"]==true)add("可以弥补心结")
                         if(e["未兑现约定"]==true)add("约好了还没兑现")
                     }
-                    val prefix=if(recordEnabled)"[关系变化；消息 ${e["消息"]}] " else ""
-                    append("- ${prefix}${e["时间"]?.let{"$it "}.orEmpty()}${e["内容"]?.toString()?.let{clip(it,120)}.orEmpty()}${if(marks.isNotEmpty())"（${marks.joinToString("，")}）" else ""}\n")
+                    append("- [关系变化；消息 ${e["消息"]}] ${e["时间"]?.let{"$it "}.orEmpty()}${e["内容"]?.toString()?.let{clip(it,120)}.orEmpty()}${if(marks.isNotEmpty())"（${marks.joinToString("，")}）" else ""}\n")
                 }
             }
         }
@@ -184,8 +188,9 @@ internal class RolePlanner(client:TextChatClient) {
      *  Exactly what [prepareReply] adds: the contract joins the opening system message (no new message),
      *  the notes travel as one more message (+8, the same per-message overhead used everywhere). */
     fun replyFixedTokens(facts:ExperienceProposal,context:RoleContext,now:Long,readAllowed:Boolean,recordEnabled:Boolean=true,persona:UserPersona=UserPersona()):Int {
+        val contract=replyContract(readAllowed,recordEnabled,persona)
         val notes=replyNotes(facts,emptyContext(context),persona,now,recordEnabled)
-        return ConservativeTokens.tokens("\n\n"+replyContract(readAllowed,recordEnabled,persona))+(if(notes.isNotBlank())ConservativeTokens.tokens(notes)+8 else 0)
+        return (if(contract.isNotBlank())ConservativeTokens.tokens("\n\n"+contract) else 0)+(if(notes.isNotBlank())ConservativeTokens.tokens(notes)+8 else 0)
     }
     /** One plain-text reply request; accounting is optional and rides the same tool loop.
      *  Order the model sees: persona + these rules, history, references, this turn's notes, then the
@@ -208,14 +213,14 @@ internal class RolePlanner(client:TextChatClient) {
         val noteBudget=ConservativeTokens.tokens(gson.toJson(empty))+limit-fixed
         val viewBudget=if(adaptive)minOf(noteBudget,AdaptiveContext.MAX_NOTES_TOKENS) else noteBudget
         fun buildWith(withSoft:Boolean):Pair<List<WireMessage>,Int> {
-            val view=AdaptiveContext.roleView(compact,input,viewBudget,semantic,learningSemantic,withSoft)
+            val view=AdaptiveContext.roleView(compact,input,viewBudget,semantic,learningSemantic,withSoft,includeActions=recordEnabled,includeEntries=recordEnabled)
             val head=base.request.messages.first()
             check(head.role=="system"){"reply prompt must open with the persona system message"}
             val current=base.request.messages.indexOfLast{it.role=="user"}
             check(current>0){"reply prompt must carry the user's message"}
             val notesText=replyNotes(facts,view,persona,now,recordEnabled)
             val messages=base.request.messages.toMutableList()
-            messages[0]=head.copy(content=head.content+"\n\n"+contract,toolInstructions=head.toolInstructions+hints)
+            if(contract.isNotBlank())messages[0]=head.copy(content=head.content+"\n\n"+contract,toolInstructions=head.toolInstructions+hints)
             if(notesText.isNotBlank())messages.add(CompanionPrompt.postHistoryInsertIndex(messages),WireMessage("system",notesText,turnContext=true))
             return messages to messages.sumOf{ConservativeTokens.tokens(it.content)+8}
         }

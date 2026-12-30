@@ -1195,7 +1195,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 }
             }
         }
-    private fun toolRunner()=MemoryTools(processing,current,context.input,refs,researchTargets={ResearchRuntime.targets(store)},research={ query,target,plan -> ResearchRuntime.inline(store,vault,current,context.input,query,target,plan,researchBinding){modelCurrent() && lease.isActive()} },memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,contactChanged={settled()},contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,contactPolicyVersion=companionState.policyVersion,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)},startRecallRevokeEpoch=turnStartRecallEpoch,startWriteRevokeEpoch=turnStartWriteEpoch,voiceDirector={voiceAccount.voiceDirector(friendId)},hopShown={
+    private fun toolRunner()=MemoryTools(processing,current,context.input,refs,researchTargets={ResearchRuntime.targets(store)},research={ query,target,plan -> ResearchRuntime.inline(store,vault,current,context.input,query,target,plan,researchBinding){modelCurrent() && lease.isActive()} },memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan&&accountRecord,contactChanged={settled()},contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,contactPolicyVersion=companionState.policyVersion,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)},startRecallRevokeEpoch=turnStartRecallEpoch,startWriteRevokeEpoch=turnStartWriteEpoch,voiceDirector={voiceAccount.voiceDirector(friendId)},hopShown={
             withContext(Dispatchers.Main.immediate){
                 val confirmed=st.hopShown||st.delivery.responseShown>0||(st.delivery.orderedParts==null&&st.inflightVisible>st.delivery.visible)
                 if(confirmed){
@@ -1223,7 +1223,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             // The template tone is a proactive style; a reply must not be steered by it.
             val replyRefs=CompanionPrompt.replyReferences(companionState.references)
             val companionRefs=if(needsPlan)replyRefs.filter{it.mandatory}else if(rules.adaptiveContext)replyRefs
-                else listOf(PromptReference("可撤回的经历与状态",companionState.replyPrompt.ifBlank{companionState.prompt},true,remembers=companionState.hasExperiences))
+                else companionState.replyPrompt.takeIf{it.isNotBlank()}?.let{listOf(PromptReference("可撤回的经历与状态",it,true,remembers=companionState.hasExperiences))}.orEmpty()
             val continuation=if(st.initialSpoken.isBlank())emptyList()else listOf(PromptReference("已经说过的话",
                 if(CompanionRepository.aiAllowed(store.readableDatabase,friendId,current.userMessageId))"下面是你已经发出的原话。接着说，不要从头重复，也不要再发一遍：\n${st.initialSpoken}"else "前面已经发出过回复，相关内容已停止使用。只接着确认结果，不重复先前内容。",true))
             val values=refs.valid+companionRefs+continuation+controlReferences()
@@ -1276,19 +1276,19 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 val wbReq=WorldBookEngine.fitIntoRequest(
                     prepared.request,worldBooks,context.input,activeRecent,context.friend.name,context.persona,
                     credentials.config.contextTokens,credentials.config.outputTokens,
-                    toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0,
+                    toolReserve=if(rules.adaptiveContext)toolReserve()else 0,
                     adaptive=rules.adaptiveContext,
                 )
                 val finalWb=if(wbReq!==prepared.request && checker.initialCapacityFailure(credentials.config,withFollowGuide(wbReq))!=null) prepared.request else wbReq
                 prepared.copy(request=finalWb,estimatedInputTokens=if(finalWb===prepared.request)prepared.estimatedInputTokens else finalWb.messages.sumOf{ConservativeTokens.tokens(it.content)+8})
             }
-            var (ready,used)=CompanionPrompt.withInnerReferences(withBooks,candidates){request->
+            var (ready,used)=CompanionPrompt.withInnerReferences(withBooks,candidates,fits={request->
                 checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
-            }
+            },now=appraisalTime)
             if(withBooks.request!==prepared.request && used.size<candidates.size){
-                val (noWbReady,noWbUsed)=CompanionPrompt.withInnerReferences(prepared,candidates){request->
+                val (noWbReady,noWbUsed)=CompanionPrompt.withInnerReferences(prepared,candidates,fits={request->
                     checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
-                }
+                },now=appraisalTime)
                 if(noWbUsed.size>used.size){ready=noWbReady;used=noWbUsed}
             }
             val pluginText=pluginPlan?.contextText.orEmpty()
@@ -1307,7 +1307,8 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             if(rules.adaptiveContext){if(refreshAdaptive)companionState=replySnapshot();return}
             val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer,assistantImageDescs=context.assistantImageDescs,thinkingActive=ThinkingFields.isThinkingActive(credentials.config))
             val empty=replySnapshot(0)
-            val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-ConservativeTokens.tokens(empty.prompt)-8 else 0
+            val emptyCost=if(empty.replyPrompt.isBlank())0 else ConservativeTokens.tokens(empty.replyPrompt)+8
+            val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-emptyCost else 0
             companionState=replySnapshot(available.coerceAtLeast(0))
         }
     private suspend fun preparePromptOrFail():PromptBuild.Ready? {
