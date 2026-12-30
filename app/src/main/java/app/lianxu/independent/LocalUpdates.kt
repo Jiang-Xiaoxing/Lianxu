@@ -7,6 +7,15 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(237,"2.5.0-beta.2","恋叙 2.5.0-beta.2",listOf(
+            "修准聊天时间标记：相隔满 15 分钟或连续两轮角色主动消息隔满 5 分钟即独立贴时间，且时间标紧跟对应消息，不再把两轮主动消息黏在一起。",
+            "普通聊天提示词全面瘦身：移除 20 行纯时间已读清单、错位权限套话、无日期旧回应纸条与顶部重复规矩，并合并多条段后回味、精简学习记录机器词。",
+            "前台下线已停产的旧关系回查工具并跳过发消息时的旧关系公式重放，约定与心结统一由内心挂念承接，同时 100% 兼容老备份导入。",
+            "修复世界书上下文预算重复扣减与记忆工具多余预留问题，并为历史回查补齐年份，减少跨年混淆。"
+        ),listOf(
+            "本版为 2.5.0 系列预发布测试版（Pre-release），数据库维持 SQLite v28，支持从 2.5.0-beta.1 或 2.4.4 直接覆盖安装，不影响正式版更新通道。",
+            "如在 2.5.0-beta.2 实测中发现任何提示词或插件异常，可导出诊断包反馈，待真机体验稳定后升版 2.5.0 正式版。"
+        )),
         LocalReleaseNote(236,"2.5.0-beta.1","恋叙 2.5.0-beta.1",listOf(
             "新增开放沙盒插件与 Agent 技能底座：在「扩展包 → 插件与技能」支持直接导入单个 .md / SKILL.md 技能文档与组合式 .lxplugin.zip 扩展包，导入前清晰核对权限清单与升级变更，支持按角色独立开关、卸载彻底清空数据且绝不触碰聊天记录与长期记忆。",
             "全面开放自定义 AI 工具与外部协议：在严格隔离的宿主门禁下新增 JS 沙盒脚本工具、声明式 HTTP 模板工具与解除固定工具名限制的开放鉴权 MCP 客户端；插件密钥单独由系统 Keystore 加密并仅由宿主在已批准的 HTTPS 指定请求头注入，绝不暴露给脚本。",

@@ -20,6 +20,9 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        237L->listOf(
+            "普通聊天提示词全面瘦身、时间标更准确，并下线旧关系回查工具释放上下文空间。"
+        )
         236L->listOf(
             "新增开放沙盒插件与 Agent 技能底座：支持导入 .lxplugin.zip 扩展包与单文件 .md / SKILL.md 技能，导入前核对权限清单并支持按角色独立开关。",
             "开放 JS 沙盒脚本、HTTP 模板与自定义鉴权 MCP 工具：插件密钥独立加密且仅由宿主安全注入，数据与宿主聊天/记忆彻底隔离。",
@@ -258,6 +261,12 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        237L->listOf(
+            "修准聊天时间标记：相隔满 15 分钟或连续两轮角色主动消息隔满 5 分钟即独立贴时间，且时间标紧跟对应消息，不再把两轮主动消息黏在一起。",
+            "普通聊天提示词全面瘦身：移除 20 行纯时间已读清单、错位权限套话、无日期旧回应纸条与顶部重复规矩，并合并多条段后回味、精简学习记录机器词。",
+            "前台下线已停产的旧关系回查工具并跳过发消息时的旧关系公式重放，约定与心结统一由内心挂念承接，同时 100% 兼容老备份导入。",
+            "修复世界书上下文预算重复扣减与记忆工具多余预留问题，并为历史回查补齐年份，减少跨年混淆。"
+        )
         236L->listOf(
             "新增开放沙盒插件与 Agent 技能底座：在「扩展包 → 插件与技能」支持直接导入单个 .md / SKILL.md 技能文档与组合式 .lxplugin.zip 扩展包，导入前清晰核对权限清单与升级变更，支持按角色独立开关、卸载彻底清空数据且绝不触碰聊天记录与长期记忆。",
             "全面开放自定义 AI 工具与外部协议：在严格隔离的宿主门禁下新增 JS 沙盒脚本工具、声明式 HTTP 模板工具与解除固定工具名限制的开放鉴权 MCP 客户端；插件密钥单独由系统 Keystore 加密并仅由宿主在已批准的 HTTPS 指定请求头注入，绝不暴露给脚本。",
