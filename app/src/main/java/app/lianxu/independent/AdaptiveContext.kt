@@ -137,6 +137,8 @@ internal object AdaptiveContext {
         semantic:Map<SourceRef,Double> = emptyMap(),
         learningSemantic:Map<String,Double> = emptyMap(),
         includeSoftImpressions:Boolean = false,
+        includeActions:Boolean = true,
+        includeEntries:Boolean = true,
     ):RoleContext {
         val full=context.visibleLearning()
         var view=full.copy(knownSources=mapOf(full.current.turnId to full.current),entries=emptyList(),actions=emptyList(),learning=emptyList(),facts=emptyList(),softImpressions=emptyList())
@@ -148,11 +150,11 @@ internal object AdaptiveContext {
             val boost=if(item.state in setOf("active","paused"))0.6 else 0.2
             units+=Unit(maxOf(boost,base+if(item.eligible)0.5 else 0.0),"learning:${item.id}"){it.copy(learning=it.learning+item)}
         }
-        full.entries.forEach{entry->
+        if(includeEntries)full.entries.forEach{entry->
             val latest=entry==full.entries.lastOrNull()
             units+=Unit(maxOf(if(latest)1.1 else 0.0,score(entry.source,entry.flow.appraisal?.event.orEmpty()+" "+entry.flow.appraisal?.meaning)),"entry:${entry.source.turnId}"){it.copy(entries=it.entries+entry)}
         }
-        full.actions.forEach{action->units+=Unit(maxOf(if(action==full.actions.lastOrNull())1.2 else 0.0,score(action.source,action.reply)),"action:${action.replyId}"){it.copy(actions=it.actions+action)}}
+        if(includeActions)full.actions.forEach{action->units+=Unit(maxOf(if(action==full.actions.lastOrNull())1.2 else 0.0,score(action.source,action.reply)),"action:${action.replyId}"){it.copy(actions=it.actions+action)}}
         full.facts.forEach{fact->units+=Unit(score(fact.source,fact.text),"fact:${fact.source.turnId}"){it.copy(facts=it.facts+fact)}}
         for(unit in units.filter{it.score>=MIN_RELEVANCE}.sortedWith(compareByDescending<Unit>{it.score}.thenBy{it.key})){
             var next=unit.add(view)

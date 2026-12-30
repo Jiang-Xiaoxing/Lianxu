@@ -33,7 +33,7 @@ internal class ParameterCards {
     LaunchedEffect(role){CompanionRuntime.revision.collect{
         state.proposals=vm.companion.relationshipParameterProposals(role)
         state.receipts=vm.companion.relationshipParameterReceipts(role)
-        val view=vm.companion.relationship(role);state.parameters=view.parameters;state.label=view.label
+        val view=vm.companion.relationshipParameters(role);state.parameters=view.parameters;state.label=view.label
     }}
     return state
 }

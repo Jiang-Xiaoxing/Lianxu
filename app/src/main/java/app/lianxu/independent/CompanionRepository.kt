@@ -181,19 +181,19 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         // Reply and proactive contact share the same state/evidence, without a prescribed tone.
         val contactFacts=contactFacts(db,role,materialNow)
         val contactBoundary=if(s.third=="enabled")ExperiencePresentation.permission(s.third)+"；记下的时间只是再次考虑的机会，不保证提醒或送达。" else ""
-        fun legacy(includeTone:Boolean,includeMessageState:Boolean=true)=buildString{
+        fun legacy(includeTone:Boolean,includeMessageState:Boolean=true,includeContactMeta:Boolean=true)=buildString{
 
             if(includeTone)append(template.prompt(parameters)).append("\n")
             if(selected.isNotEmpty())append("[以前记下的经历，只在有关时参考；对方更正或要求忘掉时，以有效记录为准]\n")
             selected.forEach{(ref,created,p)->append("${ExperiencePresentation.at(created,materialNow)}记下的经历：\n${p.first.memory}").append('\n')}
             if(latest!=null)append("${ExperiencePresentation.at(latest.second,materialNow)}，当时观察到对方看起来${ExperiencePresentation.emotion(latest.third.first.emotion)}；这是过去的观察，不能断言现在仍然如此。\n")
-            append("用户表达记录：${support.size}条明确感谢；${boundary}条明确边界。这不是角色感受、亲密分或信任分；不能靠计数替代角色评价。未回复不扣信任，不能威胁或惩罚。\n")
+            if(includeContactMeta)append("用户表达记录：${support.size}条明确感谢；${boundary}条明确边界。这不是角色感受、亲密分或信任分；不能靠计数替代角色评价。未回复不扣信任，不能威胁或惩罚。\n")
             if(!repo.memoryRules(db).first.adaptiveContext)append(roleState.prompt(materialNow)).append('\n')
-            append("$contactBoundary${ExperiencePresentation.READ_STATE_RULE}")
+            if(includeContactMeta)append("$contactBoundary${ExperiencePresentation.READ_STATE_RULE}")
             if(includeMessageState)append('\n').append(contactFacts)
-        }
+        }.trimEnd()
         val legacyPrompt=legacy(true)
-        val replyPrompt=legacy(false)
+        val replyPrompt=legacy(includeTone=false,includeMessageState=false,includeContactMeta=false)
         val overview=buildString{
             append("已保存的新经历：${facts.size}条。\n")
             facts.lastOrNull()?.let{r->append("最近一条（来源消息${r.first.turnId}）：\n${r.third.first.memory}\n依据原句：${r.third.first.quote}\n")}
@@ -202,7 +202,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         }
         val adaptive=repo.memoryRules(db).first.adaptiveContext
         val viewBudget=minOf(tokenBudget.coerceAtLeast(0),4096)
-        val stateView=if(adaptive)AdaptiveContext.roleView(roleState,query,viewBudget/2,semantic,learningSemantic,includeSoftImpressions)else roleState
+        val stateView=if(adaptive)AdaptiveContext.roleView(roleState,query,viewBudget/2,semantic,learningSemantic,includeSoftImpressions,includeActions=false,includeEntries=false)else roleState
         val contextRefs=buildList{
             add(PromptReference(CompanionPrompt.TONE_LABEL,template.prompt(parameters),true))
             add(PromptReference("当前权限与交流边界","$contactBoundary${ExperiencePresentation.READ_STATE_RULE}未回复不扣信任，不能威胁或惩罚。",true))
@@ -265,18 +265,18 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun accept(turn:ChatTurn,proposal:ExperienceProposal,expected:CompanionSnapshot,active:()->Boolean):Boolean=repo.tx{db->
         if(!active()||!chatCurrent(db,expected))return@tx false
         val revision=db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=? AND state='PENDING' AND attempt=?",arrayOf(turn.id,turn.attempt.toString())).use{if(it.moveToFirst())it.getLong(0)else return@tx false}
-        saveProposal(db,turn,revision,proposal,expected,false)
+        saveProposal(db,turn,revision,proposal,expected,accounting=false,skipRelation=true)
     }
     /** Runs now; a successful action survives reply failure and the later batch review. */
     /** Both paths use the same validation; post-reply accounting can never execute a control. */
-    private fun saveProposal(db:SQLiteDatabase,turn:ChatTurn,revision:Long,proposal:ExperienceProposal,expected:CompanionSnapshot,accounting:Boolean):Boolean {
+    private fun saveProposal(db:SQLiteDatabase,turn:ChatTurn,revision:Long,proposal:ExperienceProposal,expected:CompanionSnapshot,accounting:Boolean,skipRelation:Boolean=accounting):Boolean {
         val old=db.rawQuery("SELECT 1 FROM companion_sources WHERE role=? AND source_id=? AND revision=?",arrayOf(turn.friendId,turn.userMessageId.toString(),revision.toString())).use{it.moveToFirst()}
         if(!aiAllowed(db,turn.friendId,turn.userMessageId))return false
         val input=db.rawQuery("SELECT body FROM messages WHERE id=? AND friend_id=?",arrayOf(turn.userMessageId.toString(),turn.friendId)).use{check(it.moveToFirst());it.getString(0)}
         val recordIssues=proposal.recordIssues.orEmpty().toMutableList()
         val relationIssues=proposal.relationIssues.orEmpty().toMutableList()
         val source=SourceRef(turn.friendId,turn.userMessageId,revision)
-        val flow=proposal.understanding?.let{RoleRecordSanitizer.sanitize(it,roleContext(db,turn.friendId,source,innerReview=accounting),input){field,code->
+        val flow=proposal.understanding?.let{RoleRecordSanitizer.sanitize(it,roleContext(db,turn.friendId,source,innerReview=skipRelation),input){field,code->
             recordIssues+=RelationIssue(field,code);Diagnostics.event("role.input.ignored",mapOf("field" to field,"code" to code))
         }}?.takeIf{it.hasRecords()}
         val relation=proposal.relationInput?.takeIf{row->

@@ -76,6 +76,18 @@ internal fun CompanionRepository.relationship(db:SQLiteDatabase,role:String,at:L
     val activeTemplate=RelationTemplate.named(label)?:RelationTemplate.entries.firstOrNull{label=="自定义（基于${it.label}）"}?:template
     return RelationshipView(activeTemplate,start,rows,state,summary,parameters,label,modelMaterial,attributionIncomplete,note)
 }
+internal data class RelationParameterView(val parameters:RelationParameters,val label:String)
+
+internal fun CompanionRepository.relationshipParameters(db:SQLiteDatabase,role:String,at:Long=clock()):RelationParameterView {
+    val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(role))).use{if(it.moveToFirst())RolePromptStore.decode(it.getString(0))else RolePrompts()}
+    val template=RelationTemplate.named(prompts.relationTemplate)?:RelationTemplate.STEADY
+    val changes=RelationStorage.read(db,role).changes.filter{it.at<=at}
+    val parameters=changes.lastOrNull()?.new?:changes.firstOrNull()?.old?:template.parameters
+    val label=changes.lastOrNull()?.label?:template.label
+    return RelationParameterView(parameters,label)
+}
+internal suspend fun CompanionRepository.relationshipParameters(role:String,at:Long=clock())=ProcessingRepository(store).read{relationshipParameters(it,role,at)}
+
 internal suspend fun CompanionRepository.relationship(role:String,at:Long=clock())=ProcessingRepository(store).read{relationship(it,role,at)}
 
 internal suspend fun CompanionRepository.relationshipHistory(role:String)=ProcessingRepository(store).read{relationshipInputs(it,role,true)}

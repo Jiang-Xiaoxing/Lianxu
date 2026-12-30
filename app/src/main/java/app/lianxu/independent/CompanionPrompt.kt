@@ -58,8 +58,10 @@ object CompanionPrompt {
     internal const val NO_MEMORY_TOOLS="本次未提供记忆工具，不能调用记忆回查或写入工具。"
     /** Template tone describes how a proactive message should sound; it is not reply guidance. */
     const val TONE_LABEL="当前性格语气"
-    /** Reply rounds drop the tone reference; proactive paths keep it. */
-    internal fun replyReferences(values:List<PromptReference>)=values.filterNot{it.label==TONE_LABEL}
+    /** Reply rounds drop the tone, message-state and proactive-boundary references; proactive paths keep them. */
+    internal fun replyReferences(values:List<PromptReference>)=values.filterNot{
+        it.label==TONE_LABEL||it.label==ExperiencePresentation.MESSAGE_STATE_LABEL||it.label=="当前权限与交流边界"
+    }
     /** 仅在本轮提供翻记忆/翻聊天记录检索工具时保留的条件提示；保持纯正向引导。 */
     internal const val RECALL_HINT="聊到具体的过往、由来或细节，而手头记忆里一时没看到时，优先换关键词用翻记忆工具查清脉络；记忆里没写细、需要核对当时原话再翻聊天记录，确认后再回应。"
     /** Shared memory wording without tool-specific history browsing hint (used by tool-less background calls). */
@@ -77,13 +79,16 @@ object CompanionPrompt {
         while(i<messages.size&&messages[i].role=="system"&&!messages[i].historyNote&&!messages[i].turnContext&&!messages[i].thinkingContext&&!messages[i].tailSlot)i++
         return i
     }
-    /** 历史后的统一动态锚点：始终落在末尾未答用户连发组与 tailSlot 之前（关闭 tailSlot 时位置一致）。 */
+    private fun isTimeAnchor(m:WireMessage)=m.role=="system"&&m.historyNote&&!m.content.startsWith("[历史记录]")
+    /** 历史后的统一动态锚点：始终落在末尾未答用户连发组（含首条紧贴的时间标）与 tailSlot 之前。 */
     internal fun postHistoryInsertIndex(messages:List<WireMessage>):Int {
         var idx=messages.size
         var i=messages.size-1
         while(i>=0){
             val m=messages[i]
             if(m.role=="user"||m.tailSlot){
+                idx=i;i--
+            }else if(isTimeAnchor(m)&&idx<messages.size&&messages[idx].role=="user"){
                 idx=i;i--
             }else if(m.role=="system"&&m.historyNote&&i>0&&messages[i-1].role=="user"){
                 i--
@@ -155,9 +160,12 @@ object CompanionPrompt {
             else->NO_MEMORY_TOOLS
         }
         val visibleCapability=if(recall)capability+CompanionRecallBudget.QUERY_RULES else capability
-        val updated=request.messages.mapNotNull { message ->
+        val raw=request.messages
+        val keep=BooleanArray(raw.size){true}
+        val rewritten=raw.toMutableList()
+        for((i,message) in raw.withIndex()){
             val range=message.capabilityRange
-            if (range==null && message.toolInstructions.isEmpty()) return@mapNotNull message
+            if (range==null && message.toolInstructions.isEmpty()) continue
             val body=StringBuilder(message.content)
             range?.let { body.replace(it.first,it.last+1,visibleCapability) }
             // Conditional passages follow the capability span and are recorded in document order.
@@ -171,9 +179,13 @@ object CompanionPrompt {
                 }
                 part.copy(start=start,shown=show)
             }
-            if(body.isBlank()) null else message.copy(content=body.toString(),
+            if(body.isBlank()){
+                keep[i]=false
+                if(message.role=="assistant"&&i>0&&isTimeAnchor(raw[i-1]))keep[i-1]=false
+            }else rewritten[i]=message.copy(content=body.toString(),
                 capabilityRange=range?.let { it.first until it.first+visibleCapability.length },toolInstructions=instructions)
         }
+        val updated=rewritten.indices.filter{keep[it]}.map{rewritten[it]}
         return request.copy(messages=updated)
     }
     private fun expand(s:String,friend:Friend,persona:UserPersona)=UserPersona.expand(s,friend.name,persona)
@@ -190,19 +202,35 @@ object CompanionPrompt {
         if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
     }
     internal suspend fun withInnerReferences(base:PromptBuild.Ready,candidates:List<Pair<InnerEvent,String>>,
-                                             fits:suspend(TextChatRequest)->Boolean):Pair<PromptBuild.Ready,List<String>>{
+                                             fits:suspend(TextChatRequest)->Boolean,now:Long=0L):Pair<PromptBuild.Ready,List<String>>{
         var ready=base
-        val selected=mutableListOf<String>()
-        for((event,text) in candidates){
-            val messages=ready.request.messages.toMutableList()
-            messages.add(postHistoryInsertIndex(messages),WireMessage("system",text,turnContext=true))
-            val request=ready.request.copy(messages=messages)
+        val accepted=mutableListOf<Pair<InnerEvent,String>>()
+        val insertAt=postHistoryInsertIndex(base.request.messages)
+        for(entry in candidates){
+            val trial=accepted+entry
+            val block=if(now>0L){
+                InnerEvents.mergedMaterial(trial.map{it.first},now)
+            }else{
+                buildString{
+                    append("[段后回味（非实时事实，以最新原话为准）]\n")
+                    trial.forEachIndexed{idx,(event,text)->
+                        if(idx>0)append('\n')
+                        val cutoff=text.substringAfter("截至","").substringBefore("，非实时事实")
+                            .ifBlank{ExperiencePresentation.at(event.at,candidates.maxOf{it.first.at})}
+                        val body=if(text.startsWith("[段后回味")&&'\n' in text)text.substringAfter('\n') else event.line
+                        append("- 截至$cutoff：$body")
+                    }
+                }
+            }
+            val messages=base.request.messages.toMutableList()
+            messages.add(insertAt,WireMessage("system",block,turnContext=true))
+            val request=base.request.copy(messages=messages)
             if(fits(request)){
-                ready=ready.copy(request=request,estimatedInputTokens=ready.estimatedInputTokens+ConservativeTokens.tokens(text)+8)
-                selected+=event.id
+                accepted+=entry
+                ready=base.copy(request=request,estimatedInputTokens=base.estimatedInputTokens+ConservativeTokens.tokens(block)+8)
             }
         }
-        return ready to selected
+        return ready to accepted.map{it.first.id}
     }
     /** Inserts one strippable plugin reference block right after notes/inner thoughts and before tailSlot + trailing user burst. */
     internal fun withPluginContext(base:PromptBuild.Ready,pluginContextText:String):PromptBuild.Ready {
@@ -293,75 +321,82 @@ object CompanionPrompt {
         // Informational only (summary trigger reached); it never gates the build.
         val boundary=rounds>=recentLimit
         // Historical messages carry only absolute time anchors derived from their own timestamp:
-        // first row, day change, or gap >= 30 minutes.
+        // first visible row, day change, gap >= 15 minutes, or gap >= 5 minutes between non-user rows.
         val history=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
-        fun buildHistory(items:List<Message>):List<WireMessage> = buildList {
-            val speaker=friend.name.trim()
-            val validUserIndices=items.indices.filter{i->
-                val m=items[i]
-                m.mine&&(m.text.isNotBlank()||m.image!=null||m.sticker!=null)
-            }
-            val stickerWindowStart=if(validUserIndices.size>=6)validUserIndices[validUserIndices.size-6] else 0
+        fun buildHistory(items:List<Message>):Pair<List<WireMessage>,Message?> {
             var previous:Message?=null
-            fun emitAnchor(m:Message){
-                val prior=previous
-                if(prior==null||
-                    Instant.ofEpochMilli(prior.created).atZone(zone).toLocalDate()!=Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()||
-                    m.created-prior.created>=1_800_000L)
-                    add(WireMessage("system","[${ProactiveMaterial.currentTime(Instant.ofEpochMilli(m.created),zone)}]",historyNote=true))
-            }
-            for((index,m) in items.withIndex()){
-                if(m.mine){
-                    emitAnchor(m)
-                    val quoted=recentQuotes[m.id]?.prefix(persona).orEmpty()
-                    val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
-                    add(WireMessage("user",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image)))
-                    previous=m
-                }else{
-                    val cleanedText=if(m.text.isNotEmpty())StickerBracketFallback.stripLegacyHistoryStickerLines(m.text,speaker).first else m.text
-                    val spoken=cleanedText.isNotBlank()
-                    val imagePlaceholder=if(m.image!=null&&!spoken)ImageGenJobs.assistantImagePlaceholder(assistantImageDescs[m.id]) else null
-                    val effectiveText=when{
-                        spoken && m.image!=null -> cleanedText+"\n\n"+ImageGenJobs.assistantImagePlaceholder(assistantImageDescs[m.id])
-                        spoken -> cleanedText
-                        imagePlaceholder!=null -> imagePlaceholder
-                        else -> ""
-                    }
-                    val hasBody=effectiveText.isNotBlank()
-                    val stickerTag=if(index>=stickerWindowStart&&m.sticker!=null&&stickerOffer!=null){
-                        val norm=StickerCandidates.normalizeLabel(m.sticker.label)
-                        if(norm.isEmpty())null
-                        else {
-                            val winner=stickerOffer.byLabel[StickerCandidates.lookupKey(norm)]
-                            if(winner!=null&&winner.hash==m.sticker.hash&&StickerCandidates.normalizeLabel(winner.label)==norm){
-                                "[${StickerCandidates.displayLabel(winner.label)}]"
-                            }else null
+            val built=buildList {
+                val speaker=friend.name.trim()
+                val validUserIndices=items.indices.filter{i->
+                    val m=items[i]
+                    m.mine&&(m.text.isNotBlank()||m.image!=null||m.sticker!=null)
+                }
+                val stickerWindowStart=if(validUserIndices.size>=6)validUserIndices[validUserIndices.size-6] else 0
+                fun emitAnchor(m:Message){
+                    val prior=previous
+                    val gap=if(prior==null)0L else m.created-prior.created
+                    if(prior==null||
+                        Instant.ofEpochMilli(prior.created).atZone(zone).toLocalDate()!=Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()||
+                        gap>=900_000L||
+                        (!prior.mine&&!m.mine&&gap>=300_000L))
+                        add(WireMessage("system","[${ProactiveMaterial.currentTime(Instant.ofEpochMilli(m.created),zone)}]",historyNote=true))
+                }
+                for((index,m) in items.withIndex()){
+                    if(m.mine){
+                        emitAnchor(m)
+                        val quoted=recentQuotes[m.id]?.prefix(persona).orEmpty()
+                        val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
+                        add(WireMessage("user",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image)))
+                        previous=m
+                    }else{
+                        val cleanedText=if(m.text.isNotEmpty())StickerBracketFallback.stripLegacyHistoryStickerLines(m.text,speaker).first else m.text
+                        val spoken=cleanedText.isNotBlank()
+                        val imagePlaceholder=if(m.image!=null&&!spoken)ImageGenJobs.assistantImagePlaceholder(assistantImageDescs[m.id]) else null
+                        val effectiveText=when{
+                            spoken && m.image!=null -> cleanedText+"\n\n"+ImageGenJobs.assistantImagePlaceholder(assistantImageDescs[m.id])
+                            spoken -> cleanedText
+                            imagePlaceholder!=null -> imagePlaceholder
+                            else -> ""
                         }
-                    }else null
-                    val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}?.let{note->
-                        if(speaker.isNotEmpty()&&note.startsWith("[历史记录] 上条回复"))"[历史记录] $speaker"+note.removePrefix("[历史记录] ") else note
-                    }else null
-                    if(!hasBody&&stickerTag==null&&voiceNote==null)continue
-                    emitAnchor(m)
-                    if(hasBody&&stickerTag!=null){
-                        val suffix="\n\n$stickerTag"
-                        add(WireMessage("assistant",effectiveText+suffix,sourceMessageId=m.id.toString(),
-                            toolInstructions=listOf(ToolInstruction(effectiveText.length,suffix,setOf(SendSticker.NAME)))))
-                    }else if(hasBody){
-                        add(WireMessage("assistant",effectiveText,sourceMessageId=m.id.toString()))
-                    }else if(stickerTag!=null){
-                        add(WireMessage("assistant",stickerTag,toolInstructions=listOf(ToolInstruction(0,stickerTag,setOf(SendSticker.NAME)))))
+                        val hasBody=effectiveText.isNotBlank()
+                        val stickerTag=if(index>=stickerWindowStart&&m.sticker!=null&&stickerOffer!=null){
+                            val norm=StickerCandidates.normalizeLabel(m.sticker.label)
+                            if(norm.isEmpty())null
+                            else {
+                                val winner=stickerOffer.byLabel[StickerCandidates.lookupKey(norm)]
+                                if(winner!=null&&winner.hash==m.sticker.hash&&StickerCandidates.normalizeLabel(winner.label)==norm){
+                                    "[${StickerCandidates.displayLabel(winner.label)}]"
+                                }else null
+                            }
+                        }else null
+                        val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}?.let{note->
+                            if(speaker.isNotEmpty()&&note.startsWith("[历史记录] 上条回复"))"[历史记录] $speaker"+note.removePrefix("[历史记录] ") else note
+                        }else null
+                        if(!hasBody&&stickerTag==null&&voiceNote==null)continue
+                        emitAnchor(m)
+                        if(hasBody&&stickerTag!=null){
+                            val suffix="\n\n$stickerTag"
+                            add(WireMessage("assistant",effectiveText+suffix,sourceMessageId=m.id.toString(),
+                                toolInstructions=listOf(ToolInstruction(effectiveText.length,suffix,setOf(SendSticker.NAME)))))
+                        }else if(hasBody){
+                            add(WireMessage("assistant",effectiveText,sourceMessageId=m.id.toString()))
+                        }else if(stickerTag!=null){
+                            add(WireMessage("assistant",stickerTag,toolInstructions=listOf(ToolInstruction(0,stickerTag,setOf(SendSticker.NAME)))))
+                        }
+                        if(voiceNote!=null)add(WireMessage("system",voiceNote,historyNote=true))
+                        previous=m
                     }
-                    if(voiceNote!=null)add(WireMessage("system",voiceNote,historyNote=true))
-                    previous=m
                 }
             }
+            return built to previous
         }
         var currentHistory=history
-        var historyMessages=buildHistory(currentHistory)
+        var (historyMessages,lastVisibleHistory)=buildHistory(currentHistory)
         fun applyHistory(next:List<Message>){
             currentHistory=next
-            historyMessages=buildHistory(next)
+            val builtPair=buildHistory(next)
+            historyMessages=builtPair.first
+            lastVisibleHistory=builtPair.second
         }
         fun trimEarliestOrphan():Boolean {
             val firstUserIdx=currentHistory.indexOfFirst{it.mine}
@@ -382,7 +417,7 @@ object CompanionPrompt {
             addAll(historyMessages)
             val timeHead=buildString {
                 append("[当前时间] ").append(ProactiveMaterial.currentTime(now,zone))
-                currentHistory.lastOrNull()?.let { previous ->
+                lastVisibleHistory?.let { previous ->
                     val elapsed=Duration.between(Instant.ofEpochMilli(previous.created),now).toMillis()
                     if(elapsed>=3_600_000L)append("（距上条消息约 ${ProactiveMaterial.ago(elapsed)}）")
                 }

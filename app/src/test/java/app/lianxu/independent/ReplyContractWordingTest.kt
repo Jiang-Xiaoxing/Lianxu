@@ -13,12 +13,12 @@ class ReplyContractWordingTest {
     private val config=ModelConfig("test","test","custom","https://example.invalid","test",64000,2048)
     private val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=error("Prompt preparation must not call a model")}
 
-    private fun prepared(persona:UserPersona=UserPersona(),readAllowed:Boolean=false,recordEnabled:Boolean=false):PromptBuild.Ready{
+    private fun prepared(persona:UserPersona=UserPersona(),readAllowed:Boolean=false,recordEnabled:Boolean=true):PromptBuild.Ready{
         val base=CompanionPrompt.build(Friend("a","合成角色","成年"),RolePrompts(),emptyList(),"问候",emptyList(),capacity=64000,outputLimit=2048,persona=persona) as PromptBuild.Ready
         return RolePlanner(client).prepareReply(base,config,"问候",ExperienceProposal(),context,0,readAllowed,emptyMap(),0,recordEnabled,persona=persona) as PromptBuild.Ready
     }
 
-    private fun replySystem(persona:UserPersona=UserPersona(),readAllowed:Boolean=false,recordEnabled:Boolean=false):String{
+    private fun replySystem(persona:UserPersona=UserPersona(),readAllowed:Boolean=false,recordEnabled:Boolean=true):String{
         val ready=prepared(persona,readAllowed,recordEnabled)
         return ready.request.messages.first().content.let{
             assertTrue("回话规矩要和人设放在开头",it.contains("[companion.reply.v1]"))
@@ -58,13 +58,15 @@ class ReplyContractWordingTest {
             assertFalse("精简后不应再出现：$bad",bad in system)
         }
         assertTrue(system.contains("直接回复给对方看的正文，以你们真实聊过和手头有效资料为准。"))
-        assertFalse(system.contains("笔记中最近关系变化旁的消息编号可以直接用。"))
         val recordOn=replySystem(recordEnabled=true)
         assertTrue(recordOn.contains("笔记中最近关系变化旁的消息编号可以直接用。"))
         // 开启记账时最后一行固定为编号提示，避免末行 conditional 指令被 trimEnd 破坏偏移。
         val contractTail=recordOn.trimEnd().lines().last()
         assertEquals("笔记中最近关系变化旁的消息编号可以直接用。",contractTail)
         assertFalse(recordOn.trimEnd().endsWith("需要核对旧事时可以先顺手查一下，查到再自然接话。"))
+        val offHead=prepared(recordEnabled=false).request.messages.first().content
+        assertFalse("普通聊天关闭记账时整段清空 [companion.reply.v1]","[companion.reply.v1]" in offHead)
+        assertFalse("普通聊天不再出现 relation_event_search 合同句","relation_event_search" in offHead)
     }
 
     @Test fun nonExclusiveBoundaryIsPositiveInTheFixedHeader(){
@@ -78,9 +80,8 @@ class ReplyContractWordingTest {
     }
 
     @Test fun toolInstructionsStayAlignedWithTheRenderedWording(){
-        // 无读写：只有关系查询句；readAllowed 时追加回查句；recordEnabled 时追加记账句。
-        for(readAllowed in listOf(false,true))for(recordEnabled in listOf(false,true)){
-            val ready=prepared(UserPersona(address="小星"),readAllowed,recordEnabled)
+        for(readAllowed in listOf(false,true)){
+            val ready=prepared(UserPersona(address="小星"),readAllowed,recordEnabled=true)
             val head=ready.request.messages.first()
             val content=head.content
             for(part in head.toolInstructions){
@@ -94,8 +95,13 @@ class ReplyContractWordingTest {
             if(readAllowed){assertNotNull(recall);assertTrue(recall!!.shown);assertTrue(content.contains("需要核对旧事时可以先顺手查一下，查到再自然接话。"))}
             else{assertFalse(content.contains("需要核对旧事时可以先顺手查一下"));assertTrue(content.contains("本轮未提供旧资料回查工具，直接顺着当前对话自然聊就好。"))}
             val record=head.toolInstructions.singleOrNull{it.tools==setOf(CompanionRecord.NAME)}
-            if(recordEnabled){assertNotNull(record);assertTrue(record!!.shown);assertTrue(content.contains("顺手记下来"))}
-            else{assertFalse(content.contains("顺手记下来"))}
+            assertNotNull(record);assertTrue(record!!.shown);assertTrue(content.contains("顺手记下来"))
+
+            // recordEnabled=false omits the entire [companion.reply.v1] block and its tool instructions.
+            val offReady=prepared(UserPersona(address="小星"),readAllowed,recordEnabled=false)
+            val offHead=offReady.request.messages.first()
+            assertFalse("[companion.reply.v1]" in offHead.content)
+            assertTrue(offHead.toolInstructions.none{RelationshipRecall.NAME in it.tools || CompanionRecord.NAME in it.tools})
         }
     }
 
@@ -103,13 +109,12 @@ class ReplyContractWordingTest {
         val on=prepared(UserPersona(),false,true)
         assertTrue("开启记账时保留提示","顺手记下来" in on.request.messages.first().content)
         val off=prepared(UserPersona(),false,false)
-        val system=off.request.messages.first().content.let{
-            assertTrue("回话规矩要和人设放在开头",it.contains("[companion.reply.v1]"))
-            "[companion.reply.v1]"+it.substringAfter("[companion.reply.v1]")
-        }
+        val system=off.request.messages.first().content
+        assertFalse("关掉记账时整段清空 [companion.reply.v1]","[companion.reply.v1]" in system)
         assertTrue("关掉记账且无内容时省略空白笔记消息",off.request.messages.none{it.content.startsWith("[这一轮的笔记")})
         assertFalse("关掉记账时不再提示记下来","顺手记下来" in system)
         assertFalse("关掉记账时不再注入旧版记账工具句","记账" in system)
         assertFalse("关掉记账时不再提消息编号","消息编号" in system)
+        assertFalse("关掉记账时不再提 relation_event_search","relation_event_search" in system)
     }
 }

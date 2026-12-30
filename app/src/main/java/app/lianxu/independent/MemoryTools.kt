@@ -30,7 +30,7 @@ internal fun initialToolMessages(request:TextChatRequest,userMessageId:Long,stic
 }
 
 internal fun estimatedToolReserve(schema:String,recall:Boolean,stickerGuide:String?):Int =
-    ConservativeTokens.tokens(schema) + (if(recall) ConservativeTokens.tokens(CompanionRecallBudget.QUERY_RULES) else 0) +
+    ConservativeTokens.tokens(schema) +
         (stickerGuide?.let{ConservativeTokens.tokens(it)-ConservativeTokens.tokens("")} ?: 0) + 768
 
 private const val PARALLEL_STICKER_RETRY_LIMIT=3

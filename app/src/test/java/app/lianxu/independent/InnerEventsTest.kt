@@ -154,18 +154,25 @@ class InnerEventsTest {
     }
     @Test fun optionalMaterialLandsInDynamicZoneBeforeHistoryWithIdenticalSystemAndTools()=runBlocking{
         val root=parse(care).single()
+        val second=root.copy(id="second",at=root.at-3600_000L,line="第二条挂念")
         val base=PromptBuild.Ready(TextChatRequest(listOf(WireMessage("system","persona"),WireMessage("user","earlier"),WireMessage("assistant","answer"),WireMessage("user","today"))),20,false)
-        val candidates=listOf(root to "dynamic",root.copy(id="other") to "unaffordable")
-        val (result,ids)=CompanionPrompt.withInnerReferences(base,candidates){it.messages.size<=5}
+        val candidates=listOf(root to InnerEvents.material(root,root.at),second to InnerEvents.material(second,root.at))
+        val (result,ids)=CompanionPrompt.withInnerReferences(base,candidates,{it.messages.size<=5 && it.messages.none{m->second.line in m.content}},now=root.at)
         assertEquals(listOf(root.id),ids)
         val cfg=ModelConfig("fake","fake","custom","https://example.invalid","fake",4096,512)
         val old=ImageWire.body(cfg,base.request,false);val new=ImageWire.body(cfg,result.request,false)
         val a=old.getJSONArray("messages");val b=new.getJSONArray("messages")
         assertEquals(a.getJSONObject(0).toString(),b.getJSONObject(0).toString())
         assertEquals("earlier",b.getJSONObject(1).getString("content"));assertEquals("answer",b.getJSONObject(2).getString("content"))
-        assertEquals("dynamic",b.getJSONObject(3).getString("content"));assertEquals("today",b.getJSONObject(4).getString("content"))
+        assertTrue(b.getJSONObject(3).getString("content").startsWith("[段后回味（非实时事实，以最新原话为准）]\n- 截至"))
+        assertTrue(b.getJSONObject(3).getString("content").contains(root.line))
+        assertEquals("today",b.getJSONObject(4).getString("content"))
         assertEquals(old.opt("tools"),new.opt("tools"))
-        assertEquals(base,CompanionPrompt.withInnerReferences(base,candidates){false}.first)
+        val (merged,bothIds)=CompanionPrompt.withInnerReferences(base,candidates,{it.messages.size<=5},now=root.at)
+        assertEquals(listOf(root.id,second.id),bothIds)
+        assertEquals(1,merged.request.messages.count{it.content.startsWith("[段后回味")})
+        assertTrue(merged.request.messages.single{it.content.startsWith("[段后回味")}.content.contains(second.line))
+        assertEquals(base,CompanionPrompt.withInnerReferences(base,candidates,{false},now=root.at).first)
     }
     @Test fun evidenceDaysUseOriginalZoneAndCorrectionsResetWithoutResettingHeat(){
         val acc=RoleLearningProjector.Accumulator(emptyMap()){null}

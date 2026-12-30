@@ -182,7 +182,9 @@ class CompanionPromptTest {
             val base=CompanionPrompt.build(f,prompts,emptyList(),"你好",persona=persona) as PromptBuild.Ready
             val prepared=planner.prepareReply(base,config,"你好",ExperienceProposal(),roleContext,now,readAllowed=false,semantic=emptyMap(),toolReserve=0,recordEnabled=false,persona=persona) as PromptBuild.Ready
             val systemText=prepared.request.messages.filter{it.role=="system"}.joinToString("\n"){it.content}
-            assertTrue(systemText.contains("[companion.reply.v1]"))
+            assertFalse("普通聊天关闭记账时不含 [companion.reply.v1]",systemText.contains("[companion.reply.v1]"))
+            assertTrue(systemText.contains("先听再问"))
+            assertFalse(systemText.contains("已经确定"))
             assertTrue(systemText.contains("[活人感]"))
             assertTrue(systemText.contains("小星"))
             assertFalse("frontstage growth rule carries no old exclusion negative wording","不诱导排他依赖" in systemText)

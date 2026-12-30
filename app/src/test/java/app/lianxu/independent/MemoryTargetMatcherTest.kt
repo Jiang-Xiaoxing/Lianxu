@@ -134,10 +134,13 @@ class MemoryTargetMatcherTest {
             relationRecent = listOf(mapOf("消息" to 12L, "时间" to "昨天", "内容" to "说好下次散步", "未兑现约定" to true)),
         )
         val richNotes = planner.replyNotes(ExperienceProposal(memory = "聊到天气"), richView, UserPersona(), now, recordEnabled = false)
-        assertTrue(richNotes.contains("你慢慢说"))
+        assertFalse("普通聊天省略你之前的回应", richNotes.contains("你之前的回应"))
+        assertFalse("普通聊天省略旧回复内容", richNotes.contains("你慢慢说"))
         assertTrue(richNotes.contains("先听完再建议"))
+        assertFalse("普通聊天 active 学习省略机械状态尾缀", richNotes.contains("已经确定"))
         assertTrue(richNotes.contains("那天聊到加班"))
-        assertTrue(richNotes.contains("说好下次散步"))
+        assertFalse("普通聊天省略最近的关系变化", richNotes.contains("最近的关系变化"))
+        assertFalse("普通聊天省略旧关系变化内容", richNotes.contains("说好下次散步"))
         for (forbidden in listOf("编号是 99", "还能引用的消息编号", "回复 56", "变化 habit-xyz", "消息 12", "版本 7", "版本 3", "[经历；", "[关系变化；")) {
             assertFalse("recordEnabled=false notes leaked '$forbidden': $richNotes", forbidden in richNotes)
         }
