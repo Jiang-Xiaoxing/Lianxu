@@ -452,4 +452,29 @@ class ContactScheduleAndroidTest {
         assertTrue(core.proactiveQueryCurrent(o,"test",fresh.dependencies))
     }
 
+    @Test fun wakePrioritizesRepeatedUnusedCareAndSkipsUsedOrScheduled():Unit=runBlocking {
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val ledger=ChatLedger(store)
+        val t1=ledger.begin("a","担心雨天开车","test");assertTrue(ledger.finish(t1.id,1,"注意安全"))
+        val t2=ledger.begin("a","又说到下雨路滑","test");assertTrue(ledger.finish(t2.id,1,"慢点开"))
+        val t3=ledger.begin("a","明天买个杯子","test");assertTrue(ledger.finish(t3.id,1,"好"))
+        val h1=RelationshipBackup.hash("担心雨天开车")
+        val h2=RelationshipBackup.hash("又说到下雨路滑")
+        val h3=RelationshipBackup.hash("明天买个杯子")
+        val hotRoot=InnerEvent("hot-1","s1",1,"thought","care","create",null,null,"model",null,"下雨开车注意安全",now-7200_000L,now-7200_000L,listOf(InnerEvidence(SourceRef("a",t1.userMessageId,1),h1)))
+        val hotHead=InnerEvent("hot-2","s2",1,"thought","care","update","hot-1","hot-1","model",null,"雨天开车记得报平安",now-3600_000L,now-3600_000L,listOf(InnerEvidence(SourceRef("a",t2.userMessageId,1),h2)))
+        val coldNewer=InnerEvent("cold-1","s3",1,"thought","care","create",null,null,"model",null,"买新杯子的事",now-1800_000L,now-1800_000L,listOf(InnerEvidence(SourceRef("a",t3.userMessageId,1),h3)))
+        repo.tx{db->
+            InnerEvents.insert(db,"a",hotRoot)
+            InnerEvents.insert(db,"a",hotHead)
+            InnerEvents.insert(db,"a",coldNewer)
+        }
+        assertEquals("雨天开车记得报平安",core.wakeCareClue("a"))
+        // Mark hot-2 used via companion_receipts -> falls back to unused coldNewer.
+        repo.tx{db->
+            val mid=db.insertOrThrow("messages",null,android.content.ContentValues().apply{put("friend_id","a");put("body","路上还好吗");put("mine",0);put("created",now)})
+            db.execSQL("INSERT INTO companion_receipts(message_id,role,delivery,inner_care_event_id) VALUES(?,?,?,?)",arrayOf<Any>(mid,"a","ready","hot-2"))
+        }
+        assertEquals("买新杯子的事",core.wakeCareClue("a"))
+    }
 }

@@ -6,23 +6,48 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.UUID
 
-internal data class InnerResult(val records:Map<Long,JsonObject?>,val events:List<InnerEvent>)
+internal data class ReviewMemoryRef(
+    val id:String,
+    val version:Int,
+    val text:String,
+    val fingerprint:String,
+    val core:Boolean,
+)
+internal data class InnerResult(
+    val records:Map<Long,JsonObject?>,
+    val events:List<InnerEvent>,
+    val usedMemoryRefs:List<ReviewMemoryRef> = emptyList(),
+    val usedTargetIds:List<String> = emptyList(),
+)
 internal object ReviewBatchModel {
     private class ReviewStreamAbort(val failure:ChatFailure):Exception()
     const val HEADING="[段后回味 v2]"
     const val STREAM_TOTAL_TIMEOUT_MS=180_000
     const val STREAM_IDLE_TIMEOUT_MS=60_000
     const val MAX_STREAM_CHARS=256*1024
+    const val MAX_MEMORY_REFS=6
     private val topicAliases=setOf("spark","care","promise","knot")
 
-    private fun notesJson(gson:Gson,targets:List<InnerEvent>,learning:List<RoleLearningState>):String =
-        gson.toJson(mapOf(
-            "可更新的挂念" to targets.mapIndexed{i,t->mapOf("id" to i+1,"topic" to t.topic,"内容" to t.line)},
-            "可修订的学习" to learning.map{mapOf("id" to it.id,"内容" to it.content,"scope" to it.scope,"kind" to it.kind,"阶段" to it.evidenceLabel)},
-        ))
+    private fun notesJson(gson:Gson,targets:List<InnerEvent>,learning:List<RoleLearningState>,memoryRefs:List<ReviewMemoryRef> = emptyList()):String =
+        gson.toJson(buildMap<String,Any>{
+            put("可更新的挂念",targets.mapIndexed{i,t->buildMap<String,Any>{
+                put("id",i+1);put("topic",t.topic.orEmpty());put("内容",t.line)
+                if(t.fadedByAge)put("状态","已淡去")
+            }})
+            put("可修订的学习",learning.map{mapOf("id" to it.id,"内容" to it.content,"scope" to it.scope,"kind" to it.kind,"阶段" to it.evidenceLabel)})
+            if(memoryRefs.isNotEmpty())put("已知长期记忆参考",memoryRefs.map{mapOf("内容" to it.text)})
+        })
 
-    private fun packNotes(gson:Gson,query:String,thoughts:List<InnerEvent>,learning:List<RoleLearningState>,spare:Int):Pair<List<InnerEvent>,List<RoleLearningState>> {
-        if(spare<=0||(thoughts.isEmpty()&&learning.isEmpty()))return emptyList<InnerEvent>() to emptyList()
+    private fun packNotes(
+        gson:Gson,
+        query:String,
+        thoughts:List<InnerEvent>,
+        learning:List<RoleLearningState>,
+        memoryRefs:List<ReviewMemoryRef>,
+        spare:Int,
+    ):Triple<List<InnerEvent>,List<RoleLearningState>,List<ReviewMemoryRef>> {
+        if(spare<=0||(thoughts.isEmpty()&&learning.isEmpty()&&memoryRefs.isEmpty()))
+            return Triple(emptyList(),emptyList(),emptyList())
         data class Entry(val score:Double,val recency:Long,val key:String,val thought:InnerEvent?=null,val learn:RoleLearningState?=null)
         val ranked=(thoughts.map{Entry(MemoryRecall.relevance(query,it.line),it.at,"T:${it.id}",thought=it)}+
             learning.map{Entry(MemoryRecall.relevance(query,"${it.scope} ${it.content}"),it.source.turnId,"L:${it.id}",learn=it)})
@@ -37,7 +62,13 @@ internal object ReviewBatchModel {
                 else pickedLearning.removeAt(pickedLearning.lastIndex)
             }
         }
-        return pickedThoughts to pickedLearning
+        val pickedMemories=mutableListOf<ReviewMemoryRef>()
+        for(mem in memoryRefs.take(MAX_MEMORY_REFS)){
+            pickedMemories+=mem
+            val cost=ConservativeTokens.tokens(notesJson(gson,pickedThoughts,pickedLearning,pickedMemories))+8
+            if(cost>spare)pickedMemories.removeAt(pickedMemories.lastIndex)
+        }
+        return Triple(pickedThoughts,pickedLearning,pickedMemories)
     }
 
     suspend fun run(client:TextChatClient,config:ModelConfig,key:String,batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,
@@ -46,12 +77,16 @@ internal object ReviewBatchModel {
 
     suspend fun run(client:TextChatClient,config:ModelConfig,key:String,batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,
                     thoughts:List<InnerEvent>,learning:List<RoleLearningState>,profile:String,now:Long,
-                    active:()->Boolean,streamAlive:()->Boolean):InnerResult {
+                    active:()->Boolean,streamAlive:()->Boolean,
+                    memoryRefs:List<ReviewMemoryRef> = emptyList(),
+                    onRequestMemoryRefs:(List<ReviewMemoryRef>)->Unit = {},
+                    onRequestTargets:(List<String>)->Unit = {}):InnerResult {
         val guide="""$HEADING $profile
             仅从用户本段原话提取明确依据，已发回复只是背景。假设、转述和玩笑须保留原来的语境，按本段用户原话里真实出现的内容记录；普通寒暄保持 "events":[]。输出完整 JSON：
             {"records":[{"source":1,"record":null}],"events":[]}。records 按输入顺序每轮一项。
             先逐条对照「可修订的学习」（每条标注当前阶段，如「观察中」「已成默契」）：本段用户原话印证已有条目时，沿用原 id、kind、scope，输出 phase="revise"、basis="confirm"；偏好或看法发生变化时，沿用原 id、kind，输出 phase="revise"、basis="change"；出现全新习惯或看法时，输出 phase="propose"、id=""。每条 quote 都须取自本轮用户逐字原话，直接叮嘱才用 direct。
             有学习时该轮填 {"source":1,"record":{"learning":{"id":"","kind":"habit","scope":"...","content":"...","phase":"propose","quote":"本轮逐字原话","basis":"observe"}}}。learning 为单个对象。
+            可结合「已知长期记忆参考」与本段用户原话自然归纳习惯或生出贴心挂念；每条 quote 仍须逐字取自本段用户原话。
             events 每段最多一条 atmosphere、两次 thought、一条 moment。每项给 kind、op、line 和 evidence 数组，每份依据如 {"source":1,"quote":"用户逐字原话"}。
             atmosphere 用 set，line 为35字内第一人称当时的心境，可选附 tone（MISSING/HAPPY/CALM/HURT/ANGRY/KNOT）；沉默不证明想念。
             moment 用 set。thought 的 topic 选 spark/care/promise/knot；create 新建，promote/update/settle 必须用 target 填所给的挂念编号；update/settle 沿用原 topic。promote 只将 spark 升为 care/promise/knot，默认 care。只在有新原话支持时改动或了却。
@@ -64,37 +99,55 @@ internal object ReviewBatchModel {
         val spare=AdaptiveContext.inputLimit(config.contextTokens,config.outputTokens)-fixed.sumOf{ConservativeTokens.tokens(it.content)+8}
         if(spare<0)throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY)
         val query=items.joinToString("\n"){it.input}
-        val (packedTargets,packedLearning)=packNotes(gson,query,thoughts,learning,spare)
-        val messages=if(packedTargets.isNotEmpty()||packedLearning.isNotEmpty()){
-            listOf(fixed.first(),WireMessage("system",notesJson(gson,packedTargets,packedLearning)),fixed.last())
-        }else fixed
-        val allowedLearning=packedLearning.map{it.id}.toSet()
-        return StructuredModelCall(client).generate(
-            stage="reply_batch_review",
-            config=config,
-            key=key,
-            messages=messages,
-            active=active,
-            execute={req->
-                val collected=StringBuilder()
-                val res=try{
-                    client.streamEvents(config,key,req){event->
-                        if(!streamAlive())throw ReviewStreamAbort(ChatFailure.SOURCE_CHANGED)
-                        if(event is TextStreamEvent.Content){
-                            if(collected.length+event.text.length>MAX_STREAM_CHARS)throw ReviewStreamAbort(ChatFailure.STREAM_LIMIT)
-                            collected.append(event.text)
+        val (packedTargets,packedLearning,packedMemories)=packNotes(gson,query,thoughts,learning,memoryRefs,spare)
+        suspend fun attempt(t:List<InnerEvent>,l:List<RoleLearningState>,m:List<ReviewMemoryRef>):InnerResult {
+            onRequestMemoryRefs(m)
+            onRequestTargets(t.map{it.id})
+            val messages=if(t.isNotEmpty()||l.isNotEmpty()||m.isNotEmpty()){
+                listOf(fixed.first(),WireMessage("system",notesJson(gson,t,l,m)),fixed.last())
+            }else fixed
+            val allowedLearning=l.map{it.id}.toSet()
+            return StructuredModelCall(client).generate(
+                stage="reply_batch_review",
+                config=config,
+                key=key,
+                messages=messages,
+                active=active,
+                execute={req->
+                    val collected=StringBuilder()
+                    val res=try{
+                        client.streamEvents(config,key,req){event->
+                            if(!streamAlive())throw ReviewStreamAbort(ChatFailure.SOURCE_CHANGED)
+                            if(event is TextStreamEvent.Content){
+                                if(collected.length+event.text.length>MAX_STREAM_CHARS)throw ReviewStreamAbort(ChatFailure.STREAM_LIMIT)
+                                collected.append(event.text)
+                            }
                         }
+                    }catch(e:ReviewStreamAbort){
+                        TextChatResult.Failure(e.failure)
                     }
-                }catch(e:ReviewStreamAbort){
-                    TextChatResult.Failure(e.failure)
+                    if(res is TextChatResult.Success&&(collected.isNotEmpty()||res.text=="stream-complete"))res.copy(text=collected.toString())
+                    else res
+                },
+                timeoutMillis=STREAM_TOTAL_TIMEOUT_MS,
+                streamIdleTimeoutMillis=STREAM_IDLE_TIMEOUT_MS,
+            ){raw->
+                parse(raw,batch,items,t,now,allowedLearning).copy(usedMemoryRefs=m,usedTargetIds=t.map{it.id})
+            }
+        }
+        // Strict capacity fallback order: drop memory refs -> drop notes -> rethrow for batch split.
+        var curT=packedTargets;var curL=packedLearning;var curM=packedMemories
+        while(true){
+            try{
+                return attempt(curT,curL,curM)
+            }catch(e:CompanionModelFailure){
+                if(e.failure!=ChatFailure.CONTEXT_CAPACITY)throw e
+                when{
+                    curM.isNotEmpty()->curM=emptyList()
+                    curT.isNotEmpty()||curL.isNotEmpty()->{curT=emptyList();curL=emptyList()}
+                    else->throw e
                 }
-                if(res is TextChatResult.Success&&(collected.isNotEmpty()||res.text=="stream-complete"))res.copy(text=collected.toString())
-                else res
-            },
-            timeoutMillis=STREAM_TOTAL_TIMEOUT_MS,
-            streamIdleTimeoutMillis=STREAM_IDLE_TIMEOUT_MS,
-        ){raw->
-            parse(raw,batch,items,packedTargets,now,allowedLearning)
+            }
         }
     }
     private fun verifiedQuote(raw:String,input:String):String {

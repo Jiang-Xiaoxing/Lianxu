@@ -228,7 +228,10 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     /** Front-stage chat stays valid across proactive-contact permission toggles; background contact keeps the full check. */
     internal fun chatCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val st=state(db,s.role)
-        return st.first==s.epoch&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&contactMemoriesCurrent(db,s) && (s.innerVersions.isNullOrEmpty() || InnerEvents.view(db,s.role,InnerPurpose.CHAT,now()).current.map{it.id}.containsAll(s.innerVersions))
+        val innerOk=s.innerVersions.isNullOrEmpty() || InnerEvents.view(db,s.role,InnerPurpose.NOW,now()).let { v ->
+            (v.current.filter { it.topic != "spark" } + v.traces.filter { it.fadedByAge }).map { it.id }.toSet().containsAll(s.innerVersions)
+        }
+        return st.first==s.epoch&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&contactMemoriesCurrent(db,s)&&innerOk
     }
     internal fun current(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val st=state(db,s.role)
@@ -321,10 +324,31 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val current=state(db,s.role)
         return current.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)
     }
-    internal suspend fun finishReviewBatch(batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,records:Map<Long,com.google.gson.JsonObject?>,s:CompanionSnapshot,reviewAt:Long,events:List<InnerEvent> = emptyList(),active:()->Boolean):Boolean=repo.tx{db->
-        if(ReplyAccountingQueue.batch(db,s.role)!=batch||!active()||!accountingCurrent(db,s))return@tx false
+    internal fun reviewMemoryRefsCurrent(db:SQLiteDatabase,role:String,refs:List<ReviewMemoryRef>,at:Long):Boolean {
+        if(refs.isEmpty())return true
+        val usable=repo.usableMemoriesByIds(db,role,refs.map{it.id})
+        val meta=MemoryForgetting.recallMeta(db,role,usable.values.toList(),at,ensure=false)
+        return refs.all{r->
+            val m=usable[r.id]?:return@all false
+            if(m.version!=r.version)return@all false
+            val clarity=meta.clarities[m.id]?:return@all false
+            if(clarity<20)return@all false
+            val body=MemoryForgetting.text(m,clarity){repo.describeNatural(m)}
+            RelationshipBackup.hash("${m.id}@${m.version}\n$body")==r.fingerprint
+        }
+    }
+    internal fun reviewTargetsCurrent(db:SQLiteDatabase,role:String,targetIds:List<String>,at:Long):Boolean {
+        if(targetIds.isEmpty())return true
+        val v=InnerEvents.view(db,role,InnerPurpose.NOW,at)
+        val allowed=(v.thoughts+v.traces.filter{it.fadedByAge}).map{it.id}.toSet()
+        return allowed.containsAll(targetIds)
+    }
+    internal suspend fun finishReviewBatch(batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,records:Map<Long,com.google.gson.JsonObject?>,s:CompanionSnapshot,reviewAt:Long,events:List<InnerEvent> = emptyList(),active:()->Boolean,memoryRefs:List<ReviewMemoryRef> = emptyList(),targetIds:List<String> = emptyList()):Boolean=repo.tx{db->
+        if(ReplyAccountingQueue.batch(db,s.role)!=batch||!active()||!accountingCurrent(db,s)||!reviewMemoryRefsCurrent(db,s.role,memoryRefs,reviewAt)||!reviewTargetsCurrent(db,s.role,targetIds,now()))return@tx false
         val targets=events.mapNotNull{it.previous}.toSet()
-        if(targets.isNotEmpty() && !InnerEvents.view(db,s.role,InnerPurpose.NOW,now()).thoughts.map{it.id}.containsAll(targets))return@tx false
+        val innerView=InnerEvents.view(db,s.role,InnerPurpose.NOW,now())
+        val allowedTargets=(innerView.thoughts+innerView.traces.filter{it.fadedByAge}).map{it.id}.toSet()
+        if(targets.isNotEmpty() && !allowedTargets.containsAll(targets))return@tx false
         val current=ReplyAccountingQueue.frozen(db,s.role,batch)
         if(current!=items)return@tx false
         check(records.keys==items.filter{ReplyAccountingQueue.valid(db,it)}.map{it.source.turnId}.toSet())
@@ -372,6 +396,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         }
         return candidates.filter{care->care.id !in used && care.evidence.none{it.ref.turnId in scheduledSources} &&
             appointments.none{care.topic=="promise" && MemoryRecall.relevance(it.reason,care.line)>=0.35}}
+            .sortedWith(compareByDescending<InnerEvent>{it.touches>=2}.thenByDescending{it.touches}.thenByDescending{it.at}.thenByDescending{it.id})
     }
     internal suspend fun contactSnapshot(
         o:CompanionOpportunity,
@@ -421,7 +446,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val learningKinds=setOf("wake","followup","remind")
         val roleState=roleContext(db,role,innerReview=true)
         val learningCandidates=if(o.kind in learningKinds)roleState.learning.filter{it.eligible}
-            .sortedWith(compareByDescending<RoleLearningState>{MemoryRecall.relevance(query,it.scope+" "+it.content)}.thenBy{it.id}) else emptyList()
+            .sortedWith(compareByDescending<RoleLearningState>{it.pinned}.thenByDescending{MemoryRecall.relevance(query,it.scope+" "+it.content)}.thenByDescending{it.source.turnId}.thenBy{it.id}) else emptyList()
         fun learnedLine(item:RoleLearningState)="变化 ${item.id}（${item.evidenceLabel}，适用范围：${item.scope}）：${item.content}"
         val inner=InnerEvents.view(db,role,InnerPurpose.WAKE,materialNow)
         val atmosphere=if(o.kind in learningKinds)inner.atmosphere else null

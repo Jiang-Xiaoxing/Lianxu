@@ -145,7 +145,16 @@ internal object AdaptiveContext {
         data class Unit(val score:Double,val key:String,val add:(RoleContext)->RoleContext)
         val units=mutableListOf<Unit>()
         fun score(source:SourceRef,text:String)=maxOf(semantic[source]?:0.0,MemoryRecall.relevance(query,text))
-        full.learning.forEach{item->
+        val pinnedLearning=full.learning.filter{it.eligible&&it.pinned}
+            .sortedWith(compareByDescending<RoleLearningState>{it.source.turnId}.thenBy{it.id})
+        val pinnedIds=pinnedLearning.map{it.id}.toSet()
+        for(item in pinnedLearning){
+            var next=view.copy(learning=view.learning+item)
+            val refs=(next.entries.map{it.source}+next.actions.map{it.source}+next.facts.map{it.source}+next.learning.map{it.source}+full.current).toSet()
+            next=next.copy(knownSources=full.knownSources.filterValues{it in refs})
+            if(ConservativeTokens.tokens(gson.toJson(next))<=budget)view=next
+        }
+        full.learning.filterNot{it.id in pinnedIds}.forEach{item->
             val base=maxOf(learningSemantic[item.id]?:0.0,score(item.source,item.scope+" "+item.content))
             val boost=if(item.state in setOf("active","paused"))0.6 else 0.2
             units+=Unit(maxOf(boost,base+if(item.eligible)0.5 else 0.0),"learning:${item.id}"){it.copy(learning=it.learning+item)}

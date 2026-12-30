@@ -152,6 +152,67 @@ class InnerEventsTest {
         assertTrue(view(closed).traces.isEmpty())
         assertTrue(view(closed,correction,root).let{it.current+it.traces}.isEmpty())
     }
+    @Test fun careTouchesFadeByAgePromisesNeverFadeAndBrokenChainStopsAtValidHead(){
+        val day=InnerEvents.DAY
+        val t0=1_700_000_000_000L
+        val r1=SourceRef("r",1,1);val r2=SourceRef("r",2,1);val r3=SourceRef("r",3,1)
+        val ev1=InnerEvidence(r1,"h1");val ev2=InnerEvidence(r2,"h2");val ev3=InnerEvidence(r3,"h3")
+        val root=InnerEvent("c1","s1",1,"thought","care","create",null,null,"model",null,"担心他加班",t0,t0,listOf(ev1))
+        val touch2=InnerEvent("c2","s2",1,"thought","care","update","c1","c1","model",null,"还在担心他加班",t0+day,t0+day,listOf(ev2))
+        val sameRound=InnerEvent("c2b","s2",2,"thought","care","update","c1","c2","model",null,"同轮补充",t0+day+1000,t0+day+1000,listOf(ev2))
+        val touch3=InnerEvent("c3","s3",1,"thought","care","update","c1","c2","model",null,"第三次提起加班",t0+2*day,t0+2*day,listOf(ev3))
+
+        // Valid chain accumulates distinct turns (sameRound same segment+evidence does not double count).
+        val active=InnerEvents.project(listOf(root,touch2,touch3),InnerPurpose.NOW,t0+3*day)
+        assertEquals(3,active.thoughts.single().touches)
+        assertFalse(active.thoughts.single().fadedByAge)
+
+        val deduped=InnerEvents.project(listOf(root,touch2,sameRound),InnerPurpose.NOW,t0+3*day)
+        assertEquals(2,deduped.thoughts.single().touches)
+
+        // Different segments reusing the exact same user evidence MUST NOT double-count touches.
+        val crossSegSameEv=InnerEvent("c1b","s-retry",1,"thought","care","update","c1","c1","model",null,"重试补录同一原话",t0+day,t0+day,listOf(ev1))
+        val crossSegNewEv=InnerEvent("c1c","s-next",1,"thought","care","update","c1","c1b","model",null,"新轮次再次提起",t0+2*day,t0+2*day,listOf(ev2))
+        val crossSegSettle=InnerEvent("c1d","s-end",1,"thought","care","settle","c1","c1c","model",null,"已经解决",t0+3*day,t0+3*day,listOf(ev3))
+        assertEquals(1,InnerEvents.project(listOf(root,crossSegSameEv),InnerPurpose.NOW,t0+3*day).thoughts.single().touches)
+        assertEquals(2,InnerEvents.project(listOf(root,crossSegSameEv,crossSegNewEv),InnerPurpose.NOW,t0+3*day).thoughts.single().touches)
+        assertEquals(2,InnerEvents.project(listOf(root,crossSegSameEv,crossSegNewEv,crossSegSettle),InnerPurpose.NOW,t0+3*day).traces.single().touches)
+
+        // Withdrawing middle node c2 breaks the chain safely at last valid head c1 (touches=1).
+        val broken=InnerEvents.project(listOf(root,touch3),InnerPurpose.NOW,t0+3*day)
+        assertEquals("c1",broken.thoughts.single().id)
+        assertEquals(1,broken.thoughts.single().touches)
+
+        // Ordinary care aged 14 days enters NOW.traces with fadedByAge=true and exits CHAT/WAKE/NOW.thoughts.
+        val agedCareNow=InnerEvents.project(listOf(root),InnerPurpose.NOW,t0+14*day)
+        assertTrue(agedCareNow.thoughts.isEmpty())
+        assertTrue(agedCareNow.traces.single().fadedByAge)
+        assertTrue(InnerEvents.project(listOf(root),InnerPurpose.CHAT,t0+14*day).thoughts.isEmpty())
+        assertTrue(InnerEvents.project(listOf(root),InnerPurpose.WAKE,t0+14*day).thoughts.isEmpty())
+
+        // Cross-period recallableFadedCares exposes relevant faded care so update revives it.
+        val recalled=InnerEvents.recallableFadedCares(agedCareNow,"最近又加班了")
+        assertEquals(listOf("c1"),recalled.map{it.id})
+        val revived=InnerEvent("c-rev","s-rev",1,"thought","care","update","c1","c1","model",null,"最近又加班挺辛苦",t0+20*day,t0+20*day,listOf(ev2))
+        val afterRevive=InnerEvents.project(listOf(root,revived),InnerPurpose.NOW,t0+20*day)
+        assertEquals("c-rev",afterRevive.thoughts.single().id)
+        assertFalse(afterRevive.thoughts.single().fadedByAge)
+        assertTrue(afterRevive.traces.isEmpty())
+        assertEquals(2,afterRevive.thoughts.single().touches)
+
+        // Promise and knot NEVER fade even after 30 days.
+        val promise=InnerEvent("p1","sp",1,"thought","promise","create",null,null,"model",null,"周末一起吃火锅",t0,t0,listOf(ev1))
+        val knot=InnerEvent("k1","sk",1,"thought","knot","create",null,null,"model",null,"上次吵架还没说开",t0,t0,listOf(ev2))
+        val thirtyDays=InnerEvents.project(listOf(promise,knot),InnerPurpose.NOW,t0+30*day)
+        assertEquals(setOf("p1","k1"),thirtyDays.thoughts.map{it.id}.toSet())
+        assertTrue(thirtyDays.traces.isEmpty())
+
+        // chatReferences lightly prioritizes touches>=2 cares.
+        val hot=root.copy(id="hot",line="惦记他今天心情",at=t0+day,touches=2)
+        val freshCold=root.copy(id="cold",line="惦记他明天行程",at=t0+2*day,touches=1)
+        val refView=InnerView(null,listOf(freshCold,hot),emptyList())
+        assertEquals("hot",InnerEvents.chatReferences(refView,"天气",t0+3*day).single().first.id)
+    }
     @Test fun optionalMaterialLandsInDynamicZoneBeforeHistoryWithIdenticalSystemAndTools()=runBlocking{
         val root=parse(care).single()
         val second=root.copy(id="second",at=root.at-3600_000L,line="第二条挂念")

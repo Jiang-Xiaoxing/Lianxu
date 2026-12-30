@@ -188,7 +188,7 @@ internal fun KeepsakeEntry(count: Int, open: () -> Unit) {
 private fun formatCount(n: Long) = if (n < 10000) "$n" else String.format(Locale.ROOT, "%.1f 万", n / 10000.0)
 
 @Composable
-internal fun KeepsakeBookScreen(vm: AppState, onlyRole: String? = null) {
+internal fun KeepsakeBookScreen(vm: AppState, onlyRole: String? = null, initialTab: String = "timeline") {
     val zone = ZoneId.systemDefault()
     var shelf by remember { mutableStateOf<KeepsakeShelf?>(null) }
     var error by remember { mutableStateOf(false) }
@@ -233,7 +233,7 @@ internal fun KeepsakeBookScreen(vm: AppState, onlyRole: String? = null) {
         when {
             error -> Text("纪念册暂时无法读取", Modifier.padding(20.dp), color = keepsakeInk)
             data == null -> CircularProgressIndicator(Modifier.padding(20.dp))
-            book != null -> key(book.friend.id) { BookPage(vm, book, data.books.indexOf(book) + 1, LocalDate.now(zone)) }
+            book != null -> key(book.friend.id) { BookPage(vm, book, data.books.indexOf(book) + 1, LocalDate.now(zone), initialTab) }
             onlyRole != null -> Text("未找到这位角色的纪念册", Modifier.padding(20.dp), color = keepsakeInk)
             else -> ShelfOverview(data, zone) { selected = it }
         }
@@ -328,108 +328,168 @@ private fun ShelfOverview(data: KeepsakeShelf, zone: ZoneId, openBook: (String) 
 }
 
 @Composable
-private fun BookPage(vm: AppState, b: KeepsakeVolume, vol: Int, today: LocalDate) {
+private fun BookPage(vm: AppState, b: KeepsakeVolume, vol: Int, today: LocalDate, initialTab: String = "timeline") {
     val names = "${vm.persona.name.ifBlank { "我" }} & ${b.friend.name}"
     val date = b.firstDay?.toString() ?: "未启封"
     val tone = bookTone(0)
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    val thoughtsColors = KeepsakeThoughtsColors(keepsakeNight)
+    val thoughtsState = rememberKeepsakeThoughtsState(vm, b.friend.id)
+    val groups = remember(b) { b.groups() }
+    var page by rememberSaveable(b.friend.id) { mutableIntStateOf(0) }
+    var tab by rememberSaveable(b.friend.id) { mutableStateOf(initialTab) }
+    var searchOpen by rememberSaveable(b.friend.id) { mutableStateOf(false) }
+
+    val lineColor = if (keepsakeNight) Color(0xFF7B5C52) else Color(0xFFD6B4A7)
+    val dotRose = if (keepsakeNight) Color(0xFFD59688) else Color(0xFFC48272)
+    val dotSage = if (keepsakeNight) Color(0xFF8BB096) else Color(0xFF6A9077)
+    val noteBg = if (keepsakeNight) Color(0xFF2E2623) else Color(0xFFFFFDFB)
+    val noteBorder = if (keepsakeNight) Color(0xFF473A35) else Color(0xFFECE0DA)
+    val pageBg = keepsakeBg
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        BookJacket(0, paddingValues = PaddingValues(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .border(0.8.dp, tone.spineBottom.copy(alpha = .32f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "KEEPSAKE · VOL.${vol.toString().padStart(2, '0')}",
-                        color = keepsakeRose,
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 1.6.sp
-                    )
-                    Text(
-                        names,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = keepsakeInk,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        if (b.firstDay == null) "尚未启封 · 等待写下第一页" else "始于 $date · ${b.peak() ?: "温柔相伴"}",
-                        color = keepsakeSub,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                VintageStamp(if (b.firstDay == null) "待启封" else "初遇 · ${date.takeLast(5)}", tone)
-            }
-        }
-
-        Photograph(vm, b, names, today, date)
-
-        Ticket(b, date)
-
-        val groups = remember(b) { b.groups() }
-        var page by rememberSaveable { mutableIntStateOf(0) }
-        Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("时光轴 · 点点滴滴", Modifier.weight(1f), color = keepsakeInk, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (groups.size > 1) {
-                val pillShape = RoundedCornerShape(50)
-                Text(
-                    "翻看下一组 ↻",
+        item("jacket") {
+            BookJacket(0, paddingValues = PaddingValues(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)) {
+                Row(
                     Modifier
-                        .clip(pillShape)
-                        .background(if (keepsakeNight) Color(0xFF332925) else Color(0xFFFFFDFB))
-                        .border(1.dp, tone.border, pillShape)
-                        .clickable(role = Role.Button) { page = (page + 1) % groups.size }
-                        .testTag("keepsake-shuffle")
-                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = keepsakeRose
-                )
-            }
-        }
-
-        val lineColor = if (keepsakeNight) Color(0xFF7B5C52) else Color(0xFFD6B4A7)
-        val dotRose = if (keepsakeNight) Color(0xFFD59688) else Color(0xFFC48272)
-        val dotSage = if (keepsakeNight) Color(0xFF8BB096) else Color(0xFF6A9077)
-        val noteBg = if (keepsakeNight) Color(0xFF2E2623) else Color(0xFFFFFDFB)
-        val noteBorder = if (keepsakeNight) Color(0xFF473A35) else Color(0xFFECE0DA)
-        val pageBg = keepsakeBg
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp)
-                .drawBehind {
-                    if (groups.isNotEmpty()) {
-                        val x = 5.dp.toPx()
-                        drawLine(
-                            lineColor,
-                            Offset(x, 12.dp.toPx()),
-                            Offset(x, (size.height - 12.dp.toPx()).coerceAtLeast(12.dp.toPx())),
-                            1.4.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                        .fillMaxWidth()
+                        .border(0.8.dp, tone.spineBottom.copy(alpha = .32f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "KEEPSAKE · VOL.${vol.toString().padStart(2, '0')}",
+                            color = keepsakeRose,
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 1.6.sp
+                        )
+                        Text(
+                            names,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = keepsakeInk,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (b.firstDay == null) "尚未启封 · 等待写下第一页" else "始于 $date · ${b.peak() ?: "温柔相伴"}",
+                            color = keepsakeSub,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                },
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
+                    VintageStamp(if (b.firstDay == null) "待启封" else "初遇 · ${date.takeLast(5)}", tone)
+                }
+            }
+        }
+
+        item("photo") { Photograph(vm, b, names, today, date) }
+
+        item("ticket") { Ticket(b, date) }
+
+        item("section-tabs") {
+            fun closeSearch() {
+                searchOpen = false
+                thoughtsState.onQuery("")
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.Bottom) {
+                    listOf("timeline" to "时光轴", "thoughts" to "她的心事").forEach { (key, label) ->
+                        val active = tab == key
+                        Column(
+                            Modifier
+                                .clickable(role = Role.Tab) {
+                                    tab = key
+                                    if (key != "thoughts") closeSearch()
+                                }
+                                .testTag("keepsake-tab-$key")
+                                .padding(vertical = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                label,
+                                color = if (active) keepsakeInk else keepsakeSub,
+                                fontSize = 15.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Spacer(
+                                Modifier
+                                    .width(if (active) 36.dp else 0.dp)
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                                    .background(if (active) dotRose else Color.Transparent)
+                            )
+                        }
+                    }
+                }
+                val pillShape = RoundedCornerShape(50)
+                if (tab == "timeline" && groups.size > 1) {
+                    Text(
+                        "翻看下一组 ↻",
+                        Modifier
+                            .clip(pillShape)
+                            .background(noteBg)
+                            .border(1.dp, tone.border, pillShape)
+                            .clickable(role = Role.Button) { page = (page + 1) % groups.size }
+                            .testTag("keepsake-shuffle")
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = keepsakeRose
+                    )
+                } else if (tab == "thoughts") {
+                    Row(
+                        Modifier
+                            .clip(pillShape)
+                            .background(noteBg)
+                            .border(1.dp, tone.border, pillShape)
+                            .clickable(role = Role.Button) {
+                                if (searchOpen) closeSearch() else searchOpen = true
+                            }
+                            .testTag("keepsake-thoughts-search")
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("⌕", fontSize = 12.sp, color = keepsakeRose)
+                        Text("搜索", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = keepsakeRose)
+                    }
+                }
+            }
+        }
+
+        if (tab == "timeline") {
             if (groups.isEmpty()) {
-                Text("这一页留给你们将来的回忆。", Modifier.padding(16.dp), color = keepsakeSub)
+                item("tl-empty") { Text("这一页留给你们将来的回忆。", Modifier.padding(16.dp), color = keepsakeSub) }
             } else {
-                groups[page % groups.size].forEachIndexed { idx, note ->
-                    Row(verticalAlignment = Alignment.Top) {
+                val activeGroup = groups[page % groups.size]
+                itemsIndexed(activeGroup, key = { idx, note -> "tl-$page-$idx-${note.date}-${note.text.hashCode()}" }) { idx, note ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .drawBehind {
+                                val x = 5.dp.toPx()
+                                val top = if (idx == 0) 16.dp.toPx() else 0f
+                                val bottom = if (idx == activeGroup.lastIndex) 16.dp.toPx() else size.height
+                                if (bottom > top) {
+                                    drawLine(
+                                        lineColor,
+                                        Offset(x, top),
+                                        Offset(x, bottom),
+                                        1.4.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                                    )
+                                }
+                            },
+                        verticalAlignment = Alignment.Top
+                    ) {
                         Box(
                             Modifier
                                 .padding(top = 13.dp)
@@ -459,6 +519,12 @@ private fun BookPage(vm: AppState, b: KeepsakeVolume, vol: Int, today: LocalDate
                     }
                 }
             }
+        } else {
+            keepsakeThoughtsItems(
+                state = thoughtsState,
+                colors = thoughtsColors,
+                isSearching = searchOpen,
+            )
         }
     }
 }

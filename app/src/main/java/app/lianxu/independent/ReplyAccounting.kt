@@ -132,12 +132,37 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
         fun unchanged()=streamAlive()&&companion.accountingCurrent(store.readableDatabase,snapshot)&&valid.all{ReplyAccountingQueue.valid(store.readableDatabase,it)}
         if(valid.isEmpty())return saveAfterReply(role,batch.id){companion.finishReviewBatch(batch,items,emptyMap(),snapshot,AppServices.companionClock(),active=::unchanged)}
         val credential=access.reviewCredential()?:return false
-        fun active()=unchanged()&&access.reviewCurrent(credential.stamp)
         val first=valid.first().source
         val now=AppServices.companionClock()
-        val (targets,learning)=repo.read{db->InnerEvents.view(db,role,InnerPurpose.NOW,now).thoughts to
-            companion.roleContext(db,role,first,innerReview=true).beforeCurrent().learning}
-        val result=try{ReviewBatchModel.run(client,credential.config,credential.key,batch,valid,targets,learning,snapshot.roleProfile,now,streamAlive=::streamAlive,active=::active).also{
+        val query=valid.joinToString("\n"){it.input}
+        val (innerNow,learning,allMemRefs)=repo.read{db->
+            val innerView=InnerEvents.view(db,role,InnerPurpose.NOW,now)
+            val learn=companion.roleContext(db,role,first,innerReview=true).beforeCurrent().learning
+            val memValues=repo.usableMemories(db,role)
+            val meta=MemoryForgetting.recallMeta(db,role,memValues,now,ensure=false)
+            val coreIds=MemoryForgetting.coreReadOnly(repo,db,role,memValues,meta.clarities).map{it.id}.toSet()
+            val refs=memValues.mapNotNull{m->
+                val clarity=meta.clarities[m.id]?:return@mapNotNull null
+                if(clarity<20)return@mapNotNull null
+                val body=MemoryForgetting.text(m,clarity){repo.describeNatural(m)}
+                if(body.isBlank())return@mapNotNull null
+                ReviewMemoryRef(m.id,m.version,body,RelationshipBackup.hash("${m.id}@${m.version}\n$body"),m.id in coreIds)
+            }
+            Triple(innerView,learn,refs)
+        }
+        val targets=innerNow.thoughts+InnerEvents.recallableFadedCares(innerNow,query)
+        val rankedMemoryRefs=allMemRefs
+            .sortedWith(compareByDescending<ReviewMemoryRef>{it.core}
+                .thenByDescending{MemoryRecall.relevance(query,it.text)}
+                .thenBy{it.id})
+            .take(ReviewBatchModel.MAX_MEMORY_REFS)
+        var sentMemoryRefs:List<ReviewMemoryRef> = emptyList()
+        var sentTargetIds:List<String> = emptyList()
+        fun active()=unchanged()&&access.reviewCurrent(credential.stamp)&&
+            companion.reviewMemoryRefsCurrent(store.readableDatabase,role,sentMemoryRefs,now)&&
+            companion.reviewTargetsCurrent(store.readableDatabase,role,sentTargetIds,AppServices.companionClock())
+        val result=try{ReviewBatchModel.run(client,credential.config,credential.key,batch,valid,targets,learning,snapshot.roleProfile,now,
+            active=::active,streamAlive=::streamAlive,memoryRefs=rankedMemoryRefs,onRequestMemoryRefs={sentMemoryRefs=it},onRequestTargets={sentTargetIds=it}).also{
             BackgroundModelAlerts.clearPurposeAndConfig(store,ModelPurpose.REVIEW,credential.config.id)
         }}
         catch(e:CompanionModelFailure){
@@ -149,7 +174,7 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
             }
             throw e
         }
-        val saved=saveAfterReply(role,batch.id){companion.finishReviewBatch(batch,items,result.records,snapshot,now,result.events,::active)}
+        val saved=saveAfterReply(role,batch.id){companion.finishReviewBatch(batch,items,result.records,snapshot,now,result.events,::active,result.usedMemoryRefs,result.usedTargetIds)}
         if(saved){
             CompanionRuntime.changed()
             CompanionSemanticVectors.scheduleIndex(store.applicationContext,store.databaseName,AppServices.vaultNamespace,role)
