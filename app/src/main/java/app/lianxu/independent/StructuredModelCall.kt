@@ -14,7 +14,7 @@ internal class StructuredModelCall(private val client:TextChatClient) {
     companion object { const val MAX_ATTEMPTS=3;const val REQUEST_TIMEOUT_MS=120_000 }
     suspend fun <T> generate(stage:String,config:ModelConfig,key:String,messages:List<WireMessage>,
         active:()->Boolean={true},execute:(suspend(TextChatRequest)->TextChatResult)?=null,repairHint:(String)->String={""},inputReserve:Int=0,invalidOutput:ChatFailure=ChatFailure.STRUCTURED_FORMAT,refreshMessages:(suspend()->List<WireMessage>?)?=null,attemptLimit:Int=MAX_ATTEMPTS,
-        withReasoning:(T,String)->T={value,_->value},validate:(String)->T):T {
+        withReasoning:(T,String)->T={value,_->value},timeoutMillis:Int=REQUEST_TIMEOUT_MS,streamIdleTimeoutMillis:Int?=null,validate:(String)->T):T {
         var feedback=""
         val errors=linkedSetOf<String>()
         var candidate:String?=null
@@ -33,7 +33,7 @@ internal class StructuredModelCall(private val client:TextChatClient) {
                 val withDraft=base+draft+correction
                 if(fits(withDraft))outgoing=withDraft
             }
-            val request=TextChatRequest(outgoing,outputLimit=config.outputTokens,timeoutMillis=REQUEST_TIMEOUT_MS,jsonObject=true)
+            val request=TextChatRequest(outgoing,outputLimit=config.outputTokens,timeoutMillis=timeoutMillis,jsonObject=true,streamIdleTimeoutMillis=streamIdleTimeoutMillis)
             val result=withContext(Diagnostics.linkedContext(mapOf("stage" to stage,"model_attempt" to attempt))){
                 Diagnostics.event("companion.structured.attempt",mapOf("stage" to stage,"model_attempt" to attempt,"maximum" to attemptLimit))
                 execute?.invoke(request)?:client.complete(config,key,request)

@@ -27,8 +27,27 @@ internal class MemorySummaryGuard(private val now:()->Long={System.nanoTime()/1_
         val remainingAfterBatch:Int,
         val initialPendingRounds:Int,
     )
+    data class CompletedNotice(val runId:String,val at:Long)
     private val progressState=MutableStateFlow<Map<String,Progress>>(emptyMap())
     val progress=progressState.asStateFlow()
+    private val activeRunState=MutableStateFlow<Map<String,String>>(emptyMap())
+    val activeRuns=activeRunState.asStateFlow()
+    private val completedState=MutableStateFlow<Map<String,CompletedNotice>>(emptyMap())
+    val completed=completedState.asStateFlow()
+    fun setActiveRun(friendId:String,runId:String)=AppMutationGate.read {
+        activeRunState.value=activeRunState.value+(friendId to runId)
+        completedState.value=completedState.value-friendId
+    }
+    fun clearActiveRun(friendId:String,runId:String)=AppMutationGate.read {
+        if(activeRunState.value[friendId]==runId)activeRunState.value=activeRunState.value-friendId
+    }
+    fun markCompleted(friendId:String,runId:String)=AppMutationGate.read {
+        completedState.value=completedState.value+(friendId to CompletedNotice(runId,now()))
+    }
+    fun clearCompleted(friendId:String,runId:String?=null)=AppMutationGate.read {
+        val current=completedState.value[friendId]?:return@read
+        if(runId==null||current.runId==runId)completedState.value=completedState.value-friendId
+    }
     /** 发布追平进度；带 ticket 时先校验仍是持有者且租约有效，仅无进度或同 runId（或新持有者接管）时写入。 */
     fun updateProgress(friendId:String,value:Progress,ticket:Ticket?=null)=AppMutationGate.read {
         if(ticket!=null){

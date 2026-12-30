@@ -162,8 +162,8 @@ class InnerEventsTest {
         val old=ImageWire.body(cfg,base.request,false);val new=ImageWire.body(cfg,result.request,false)
         val a=old.getJSONArray("messages");val b=new.getJSONArray("messages")
         assertEquals(a.getJSONObject(0).toString(),b.getJSONObject(0).toString())
-        assertEquals("dynamic",b.getJSONObject(1).getString("content"));assertEquals("earlier",b.getJSONObject(2).getString("content"))
-        assertEquals("answer",b.getJSONObject(3).getString("content"));assertEquals("today",b.getJSONObject(4).getString("content"))
+        assertEquals("earlier",b.getJSONObject(1).getString("content"));assertEquals("answer",b.getJSONObject(2).getString("content"))
+        assertEquals("dynamic",b.getJSONObject(3).getString("content"));assertEquals("today",b.getJSONObject(4).getString("content"))
         assertEquals(old.opt("tools"),new.opt("tools"))
         assertEquals(base,CompanionPrompt.withInnerReferences(base,candidates){false}.first)
     }

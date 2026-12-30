@@ -101,7 +101,7 @@ internal object WorldBookEngine {
         if (books.isEmpty()) return request
         val inputLimit = if (adaptive) AdaptiveContext.inputLimit(capacity, outputLimit, toolReserve)
         else (capacity - outputLimit - toolReserve).coerceAtLeast(0)
-        val currentCost = request.messages.sumOf { ConservativeTokens.tokens(it.content) }
+        val currentCost = request.messages.sumOf { ConservativeTokens.tokens(it.content) + 8 }
         val remaining = (inputLimit - currentCost - 16).coerceAtLeast(0)
         if (remaining <= 0) return request
         val picked = select(books, currentInput, recentMessages, friendName, persona, remaining)
@@ -113,8 +113,8 @@ internal object WorldBookEngine {
         if (text.isBlank()) return request
         val messages = request.messages.toMutableList()
         val clean = messages.filterNot { it.worldBook }.toMutableList()
-        val insertAt = CompanionPrompt.dynamicInsertIndex(clean)
-        clean.add(insertAt, WireMessage("system", text, worldBook = true))
+        val insertAt = CompanionPrompt.postHistoryWorldBookInsertIndex(clean)
+        clean.add(insertAt, WireMessage("system", text, turnContext = true, worldBook = true))
         return request.copy(messages = clean)
     }
 

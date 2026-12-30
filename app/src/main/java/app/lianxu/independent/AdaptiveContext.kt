@@ -130,13 +130,24 @@ internal object AdaptiveContext {
     }
 
     /** Derived view only. Full context continues to validate sources, learning and actual outcomes. */
-    fun roleView(context:RoleContext,query:String,budget:Int,semantic:Map<SourceRef,Double> = emptyMap()):RoleContext {
+    fun roleView(
+        context:RoleContext,
+        query:String,
+        budget:Int,
+        semantic:Map<SourceRef,Double> = emptyMap(),
+        learningSemantic:Map<String,Double> = emptyMap(),
+        includeSoftImpressions:Boolean = false,
+    ):RoleContext {
         val full=context.visibleLearning()
-        var view=full.copy(knownSources=mapOf(full.current.turnId to full.current),entries=emptyList(),actions=emptyList(),learning=emptyList(),facts=emptyList())
+        var view=full.copy(knownSources=mapOf(full.current.turnId to full.current),entries=emptyList(),actions=emptyList(),learning=emptyList(),facts=emptyList(),softImpressions=emptyList())
         data class Unit(val score:Double,val key:String,val add:(RoleContext)->RoleContext)
         val units=mutableListOf<Unit>()
         fun score(source:SourceRef,text:String)=maxOf(semantic[source]?:0.0,MemoryRecall.relevance(query,text))
-        full.learning.forEach{item->units+=Unit(maxOf(if(item.state in setOf("active","paused"))0.6 else 0.2,score(item.source,item.scope+" "+item.content)),"learning:${item.id}"){it.copy(learning=it.learning+item)}}
+        full.learning.forEach{item->
+            val base=maxOf(learningSemantic[item.id]?:0.0,score(item.source,item.scope+" "+item.content))
+            val boost=if(item.state in setOf("active","paused"))0.6 else 0.2
+            units+=Unit(maxOf(boost,base+if(item.eligible)0.5 else 0.0),"learning:${item.id}"){it.copy(learning=it.learning+item)}
+        }
         full.entries.forEach{entry->
             val latest=entry==full.entries.lastOrNull()
             units+=Unit(maxOf(if(latest)1.1 else 0.0,score(entry.source,entry.flow.appraisal?.event.orEmpty()+" "+entry.flow.appraisal?.meaning)),"entry:${entry.source.turnId}"){it.copy(entries=it.entries+entry)}
@@ -149,6 +160,22 @@ internal object AdaptiveContext {
             next=next.copy(knownSources=full.knownSources.filterValues{it in refs})
             if(ConservativeTokens.tokens(gson.toJson(next))<=budget)view=next
         }
-        return view.copy(entries=view.entries.sortedBy{it.source.turnId},actions=view.actions.sortedBy{it.replyId})
+        // Single-day soft impressions fill remaining budget only (max 3), never displacing eligible learning.
+        val soft=if(includeSoftImpressions){
+            val softPicked=mutableListOf<RoleLearningState>()
+            val candidates=context.learning
+                .filter{!it.eligible&&it.state in setOf("candidate","developing")&&context.learningControls[it.id]?.let{c->!c.paused&&!c.deleted}!=false}
+                .map{it to maxOf(learningSemantic[it.id]?:0.0,score(it.source,"${it.scope} ${it.content}"))}
+                .filter{it.second>=MIN_RELEVANCE}
+                .sortedWith(compareByDescending<Pair<RoleLearningState,Double>>{it.second}.thenByDescending{it.first.source.turnId}.thenBy{it.first.id})
+            for((item,_) in candidates){
+                if(softPicked.size>=3)break
+                val trial=view.copy(softImpressions=softPicked+item)
+                val extraTokens=ConservativeTokens.tokens((softPicked+item).joinToString("\n"){"${it.scope} ${it.content}"})
+                if(ConservativeTokens.tokens(gson.toJson(view))+extraTokens<=budget)softPicked+=item
+            }
+            softPicked
+        }else emptyList()
+        return view.copy(entries=view.entries.sortedBy{it.source.turnId},actions=view.actions.sortedBy{it.replyId},softImpressions=soft)
     }
 }

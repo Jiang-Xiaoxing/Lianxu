@@ -860,6 +860,8 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         private lateinit var queryCache:QueryEmbeddingCache
         private var scoresJob:Deferred<Map<String,Double>>?=null
         private lateinit var memoryScores:Map<String,Double>
+        private var learningSemantic:Map<String,Double> = emptyMap()
+        private var thoughtSemantic:Map<String,Double> = emptyMap()
         private lateinit var initialRules:MemoryRules
         private var stateBudget=0
         private lateinit var historyCache:RoleReplayCache
@@ -925,8 +927,43 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
 
         private fun modelSourceValid()=imageRoute.sourceCurrent()&&AppMutationGate.dataEpoch()==st.epoch&&vault.configVersion(credentials.config.id)==credentials.configVersion
         private fun modelCurrent()=lease.isActive()&&modelSourceValid()
-        private suspend fun replySnapshot(budget:Int=stateBudget)=companion.snapshot(friendId,originalInput,tokenBudget=budget,cache=historyCache).also{
-            if(it.roleProfile!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
+        private suspend fun replySnapshot(budget:Int=stateBudget,includeSoft:Boolean=true):CompanionSnapshot {
+            val (snap,rc)=companion.snapshotWithRoleContext(friendId,source,originalInput,tokenBudget=budget,cache=historyCache,learningSemantic=learningSemantic,includeSoftImpressions=includeSoft)
+            if(snap.roleProfile!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
+            roleState=rc
+            return snap
+        }
+        private suspend fun loadSyncedRoleAndSemantic(includeSoft:Boolean=true):CompanionSnapshot {
+            repeat(2){
+                val (rcEpoch,rc)=companion.roleContextWithEpoch(friendId,source,historyCache)
+                val semanticOk=loadCompanionSemantic(rc,rcEpoch)
+                if(!semanticOk)return@repeat
+                val (snap,snapRc)=companion.snapshotWithRoleContext(friendId,source,originalInput,tokenBudget=stateBudget,cache=historyCache,learningSemantic=learningSemantic,includeSoftImpressions=includeSoft)
+                if(snap.roleProfile!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
+                if(snap.epoch==rcEpoch){
+                    roleState=snapRc
+                    return snap
+                }
+            }
+            throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
+        }
+        private suspend fun loadCompanionSemantic(freshRoleState:RoleContext,expectedEpoch:Long):Boolean {
+            val qText=originalInput.take(8000)
+            val embedCred=runCatching{ModelAccess(vault).credential(ModelPurpose.EMBEDDING)}.getOrNull()
+            val qVec=embedCred?.let{queryCache.peek(it.stamp,qText)}
+            if(embedCred==null||qVec==null){
+                learningSemantic=emptyMap();thoughtSemantic=emptyMap();return true
+            }
+            val spaceKey=embeddingSpaceKey(embedCred.config)
+            val cached=processing.read{db->
+                if(companion.stateEpoch(db,friendId)!=expectedEpoch)return@read null
+                val thoughts=InnerEvents.view(db,friendId,InnerPurpose.CHAT,appraisalTime).thoughts
+                val learnRows=freshRoleState.learning.filter{it.state!="paused"&&it.state!="faded"}
+                CompanionSemanticVectors.scoreRole(db,friendId,spaceKey,qVec,learnRows,thoughts)
+            }?:return false
+            learningSemantic=cached.learning
+            thoughtSemantic=cached.thoughts
+            return true
         }
 
         private suspend fun setup(scope:CoroutineScope):Boolean {
@@ -994,7 +1031,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             memoryScores=scoresJob?.await().orEmpty()
             scoresJob=null
             var rf=processing.references(friendId,ctx.input,current.userMessageId,memoryScores)
-            companionState=replySnapshot()
+            companionState=loadSyncedRoleAndSemantic(includeSoft=true)
             context=ctx;prompts=pr;rules=rl;refs=rf
         interpretationRefs=interpretation.understanding?.let{flow->listOf(PromptReference("本轮角色选择",buildString{
                 flow.appraisal?.let{append("当时的理解：${it.meaning}；")}
@@ -1170,48 +1207,68 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             return if(rules.adaptiveContext)values.map{if(it.sources.any{r->r in used})it.copy(mandatory=true)else it}else values
         }
     private fun toolReserve()=toolRunner().reservedTokens()
-    private fun jointReserve(recentSize:Int=context.recent.size)=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(recentSize+6)*8 else 0
+    private fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona) else 0
     private fun withFollowGuide(request:TextChatRequest)=CompanionPrompt.withFollowGuide(request,followEnabled)
-    private suspend fun attemptBuild(recent:List<Message>):PromptBuild {
-                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve(recent.size)+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer,assistantImageDescs=context.assistantImageDescs,thinkingActive=ThinkingFields.isThinkingActive(credentials.config))
-                val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona,rules.adaptiveContext)else base
+    private suspend fun attemptBuild(recent:List<Message>,includeSoft:Boolean=true,refsOverride:List<PromptReference> = references()):PromptBuild {
+                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,refsOverride,refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer,assistantImageDescs=context.assistantImageDescs,thinkingActive=ThinkingFields.isThinkingActive(credentials.config))
+                val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona,rules.adaptiveContext,learningSemantic=learningSemantic,includeSoftImpressions=includeSoft)else base
                 if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,withFollowGuide(prepared.request))!=null){
                     return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
                 }
         return prepared
     }
+    private suspend fun attemptBuildWithEviction(recent:List<Message>):PromptBuild {
+        val allRefs=references()
+        val first=attemptBuild(recent,includeSoft=true,refsOverride=allRefs)
+        if(first is PromptBuild.Ready)return first
+        val noSoftRefs=allRefs.filterNot{it.label==SOFT_IMPRESSION_LABEL}
+        val second=if(needsPlan||noSoftRefs.size<allRefs.size) attemptBuild(recent,includeSoft=false,refsOverride=noSoftRefs) else first
+        if(second is PromptBuild.Ready)return second
+        val coreOnly=noSoftRefs.filter{it.mandatory||it.stableCore}
+        return if(coreOnly.size<noSoftRefs.size) attemptBuild(recent,includeSoft=false,refsOverride=coreOnly) else second
+    }
     private suspend fun buildPrompt():PromptBuild {
         if(CompanionPrompt.profile(context.friend,prompts,context.persona)!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         var activeRecent=context.recent
-        var prepared=attemptBuild(activeRecent)
+        var prepared=attemptBuildWithEviction(activeRecent)
             while(prepared is PromptBuild.Blocked&&prepared.reason==ChatFailure.CONTEXT_CAPACITY){
                 val firstUserIdx=activeRecent.indexOfFirst{it.mine&&(it.text.isNotBlank()||it.image!=null||it.sticker!=null)}
                 val orphanIndex=activeRecent.withIndex().firstOrNull{(index,m)->
                     !m.mine&&(m.text.isNotBlank()||m.image!=null||m.sticker!=null)&&(m.id in context.orphanAssistantIds||firstUserIdx<0||index<firstUserIdx)
                 }?.index?:break
                 activeRecent=activeRecent.toMutableList().also{it.removeAt(orphanIndex)}
-                prepared=attemptBuild(activeRecent)
+                prepared=attemptBuildWithEviction(activeRecent)
             }
             if(prepared !is PromptBuild.Ready)return prepared
-            val candidates=InnerEvents.chatReferences(companion.innerWorld(friendId,InnerPurpose.CHAT),originalInput,appraisalTime)
             val checker=toolRunner()
-            val (ready,used)=CompanionPrompt.withInnerReferences(prepared,candidates){request->
-                checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
-            }
-            companionState=companionState.copy(innerVersions=used)
+            // Strict post-history order: dynMem -> dynCand -> worldBook -> notes -> inner -> tailSlot -> userBurst.
+            // Critical-capacity eviction yields worldBook first, then inner thoughts.
             val worldBooks=processing.read{db->WorldBookStore.linkedBooks(db,friendId)}
-            val withBooks=if(worldBooks.isEmpty()) ready else {
+            val trailingBurst=activeRecent.takeLastWhile{it.mine&&it.text.isNotBlank()}.map{it.text}
+            val innerQuery=(trailingBurst+context.input).filter{it.isNotBlank()}.joinToString("\n")
+            val candidates=InnerEvents.chatReferences(companion.innerWorld(friendId,InnerPurpose.CHAT),innerQuery,appraisalTime,thoughtSemantic)
+            val withBooks=if(worldBooks.isEmpty()) prepared else {
                 val wbReq=WorldBookEngine.fitIntoRequest(
-                    ready.request,worldBooks,context.input,activeRecent,context.friend.name,context.persona,
+                    prepared.request,worldBooks,context.input,activeRecent,context.friend.name,context.persona,
                     credentials.config.contextTokens,credentials.config.outputTokens,
-                    toolReserve=jointReserve(activeRecent.size)+if(rules.adaptiveContext)toolReserve()else 0,
+                    toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0,
                     adaptive=rules.adaptiveContext,
                 )
-                val finalWb=if(wbReq!==ready.request && checker.initialCapacityFailure(credentials.config,withFollowGuide(wbReq))!=null) ready.request else wbReq
-                ready.copy(request=finalWb,estimatedInputTokens=if(finalWb===ready.request)ready.estimatedInputTokens else finalWb.messages.sumOf{ConservativeTokens.tokens(it.content)})
+                val finalWb=if(wbReq!==prepared.request && checker.initialCapacityFailure(credentials.config,withFollowGuide(wbReq))!=null) prepared.request else wbReq
+                prepared.copy(request=finalWb,estimatedInputTokens=if(finalWb===prepared.request)prepared.estimatedInputTokens else finalWb.messages.sumOf{ConservativeTokens.tokens(it.content)+8})
             }
-            if(rules.adaptiveContext)processing.recordReferences(friendId,current.userMessageId,withBooks.selectedReferences.mapNotNull{it.memoryId.ifBlank{null}}.filter{it in refs.freshMemoryIds})
-            return withBooks
+            var (ready,used)=CompanionPrompt.withInnerReferences(withBooks,candidates){request->
+                checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
+            }
+            if(withBooks.request!==prepared.request && used.size<candidates.size){
+                val (noWbReady,noWbUsed)=CompanionPrompt.withInnerReferences(prepared,candidates){request->
+                    checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
+                }
+                if(noWbUsed.size>used.size){ready=noWbReady;used=noWbUsed}
+            }
+            companionState=companionState.copy(innerVersions=used)
+            if(rules.adaptiveContext)processing.recordReferences(friendId,current.userMessageId,ready.selectedReferences.mapNotNull{it.memoryId.ifBlank{null}}.filter{it in refs.freshMemoryIds})
+            return ready
     }
     private suspend fun fitExperiences(refreshAdaptive:Boolean=false){
             if(needsPlan)return

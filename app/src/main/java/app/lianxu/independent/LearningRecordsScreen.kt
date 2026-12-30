@@ -176,7 +176,7 @@ internal val RoleLearningState.displayStatus get()=when{
 
 internal val LearningRecord.evidenceNote get()=when(state.displayStatus){
     "你明确说过" -> "直接叮嘱 · 立即生效"
-    "观察中" -> "仅 1 天 · 暂不写入聊天"
+    "观察中" -> "初步印象 · 聊天轻度参考"
     "已成默契" -> "来自 ${state.evidenceDays.orEmpty().size} 天里 ${factCount} 句原话"
     "旧记录" -> "旧记录 · 印证日期未完整记录"
     else -> if(state.archived)"点开可重新启用" else "不会淡忘"
@@ -273,7 +273,7 @@ internal val LearningRecord.evidenceNote get()=when(state.displayStatus){
                     state.state=="faded" -> "已自然淡忘 · 聊天时不参考" to "很久没再提起，点下方可重新启用或一直记住"
                     state.remembered -> "已一直记住 · 聊天时会参考" to "不会随时间淡忘，也会置顶在学习列表里"
                     state.explicit -> "你明确叮嘱过，聊天时立即遵守" to record.evidenceNote
-                    state.displayStatus=="观察中" -> "仅在 1 天里出现过，暂不写入聊天" to "后续再印证后成为默契"
+                    state.displayStatus=="观察中" -> "初步印象 · 聊天轻度参考" to "后续再印证后成为默契"
                     state.displayStatus=="已成默契" -> "${record.evidenceNote} · 聊天时会参考" to "已成默契"
                     else -> (if(state.eligible)"旧记录 · 聊天时会参考" else "旧记录 · 暂不写入聊天") to "常提到会记更牢，很久不提会慢慢淡忘"
                 }

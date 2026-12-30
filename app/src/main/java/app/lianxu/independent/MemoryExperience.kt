@@ -226,9 +226,27 @@ internal class MemoryNavigation(
         editorSession=java.util.UUID.randomUUID().toString()
     }
     var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
-    var sourceRows by remember(friend.id){mutableStateOf<List<SourceDialogue>?>(null)};var sourceEdit by remember(friend.id){mutableStateOf<SourceDialogue?>(null)};var demote by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
+    var sourceState by remember(friend.id){mutableStateOf<SourceListState?>(null)};var sourceEdit by remember(friend.id){mutableStateOf<SourceDialogue?>(null)};var demote by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var failure by remember(friend.id){mutableStateOf<MemoryBatchRepository.Failure?>(null)}
+    var hasCommitted by remember(friend.id){mutableStateOf(false)}
     var pendingOpCount by remember(friend.id){mutableIntStateOf(0)}
+    fun loadSourcesPage(reset:Boolean){
+        val current=sourceState
+        if(!reset&&(current==null||current.loading||!current.hasMore))return
+        val before=if(reset)null else current?.rows?.lastOrNull()?.source?.turnId
+        sourceState=if(reset)SourceListState(loading=true) else current!!.copy(loading=true,error="")
+        scope.launch{
+            try{
+                val page=repo.sourcesPage(friend.id,limit=40,beforeUserMessageId=before)
+                val existing=if(reset)emptyList() else sourceState?.rows.orEmpty()
+                val merged=(existing+page.rows).distinctBy{it.source.turnId}
+                sourceState=SourceListState(rows=merged,hasMore=page.hasMore,loading=false)
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){
+                sourceState=(sourceState?:SourceListState()).copy(loading=false,error="读取原话失败，请重试")
+            }
+        }
+    }
     LaunchedEffect(friend.id,vm.processingRevision){
         memories=repo.memories(friend.id)
         loaded=true
@@ -238,6 +256,7 @@ internal class MemoryNavigation(
         budget=repo.coreBudget(friend.id)
         val status=batches.summaryStatus(friend.id)
         failure=status.failure
+        hasCommitted=status.hasCommitted
         val pending=status.pending
         task=when{
             pending!=null->ProcessingRepository.TaskStatus(pending.state,pending.attempt,pending.error)
@@ -485,10 +504,10 @@ internal class MemoryNavigation(
         MemoryManageSheet(
             vm=vm,role=friend.id,roleName=friend.name,task=task,summarizing=summarizing,
             failure=failure,pendingOpCount=pendingOpCount,reviews=reviews,budget=budget,
-            busy=busy,error=error,progress=summaryProgress[friend.id],candidates=candidates,
+            busy=busy,error=error,progress=summaryProgress[friend.id],candidates=candidates,hasCommitted=hasCommitted,
             onDismiss={manageOpen=false;if(navigation.directMaintenance)vm.back()},
             onCandidates={manageOpen=false;candidatesReturn="browse";mode="candidates"},
-            onSources={manageOpen=false;action{sourceRows=repo.sources(friend.id)}},
+            onSources={manageOpen=false;loadSourcesPage(reset=true)},
             onGotoCore={manageOpen=false;memoryFilter=1;query="";vectorsReturn=null;mode="browse"},
             action=::action,
         )
@@ -536,23 +555,14 @@ internal class MemoryNavigation(
             }
         }
     }
-    sourceRows?.let { rows ->
-        val close={sourceRows=null}
-        BackupSheet("聊天原话","",close,footer={BackupCancel(close,label="关闭")}) {
-            if(rows.isEmpty())Text("还没有聊天原话。",color=Muted)
-            rows.forEach { dialogue ->
-                SheetPanel {
-                    Text("我",style=MaterialTheme.typography.labelLarge,color=GreenText)
-                    Text(dialogue.user.text,color=Ink)
-                    dialogue.assistant?.let {
-                        HorizontalDivider(color=Line,thickness=.5.dp)
-                        Text(friend.name,style=MaterialTheme.typography.labelLarge,color=GreenText)
-                        Text(it.text,color=Ink)
-                    }
-                    SoftOutlinedButton({sourceRows=null;sourceEdit=dialogue},Modifier.align(Alignment.End),border=BorderStroke(1.dp,Line)) {Text("编辑 / 撤回原话",color=Ink)}
-                }
-            }
-        }
+    sourceState?.let { sState ->
+        MemorySourcesSheet(
+            roleName = friend.name,
+            state = sState,
+            onLoadMore = { loadSourcesPage(reset = false) },
+            onEdit = { dialogue -> sourceState = null; sourceEdit = dialogue },
+            onDismiss = { sourceState = null },
+        )
     }
     sourceEdit?.let{s->SourceEditor(repo,s,{sourceEdit=null}){impact->action{SourceChanges(repo).confirm(impact);sourceEdit=null}}}
 }
@@ -1172,6 +1182,7 @@ private fun MemoryBrowsePanel(
     failure: MemoryBatchRepository.Failure?, pendingOpCount: Int, reviews: List<MemoryBatchRepository.Review>,
     budget: CoreBudgetState?, busy: Boolean, error: String, progress: MemorySummaryGuard.Progress? = null,
     candidates: List<ProcessingRepository.Candidate>,
+    hasCommitted: Boolean = false,
     onDismiss: () -> Unit,
     onCandidates: () -> Unit, onSources: () -> Unit, onGotoCore: () -> Unit,
     action: (suspend () -> Unit) -> Unit
@@ -1183,6 +1194,8 @@ private fun MemoryBrowsePanel(
     val running = summarizing || task?.state == "RUNNING" || task?.state == "WAITING"
     val needsReview = reviews.any { !it.acknowledged }
     val retry = failure != null || task?.state == "FAILED"
+    val completedBadge = !running && !needsReview && !retry && task?.error != "CANCELLED" &&
+        task?.state == "IDLE" && hasCommitted
     val status = when {
         task?.state == "WAITING" -> "等待重试"
         running -> "正在总结…"
@@ -1191,6 +1204,7 @@ private fun MemoryBrowsePanel(
         task?.error == "CANCELLED" -> "已停止"
         retry -> "待重试"
         task == null -> "读取中…"
+        completedBadge -> "总结完成"
         task.state == "ARCHIVED" -> "已归档"
         task.state == "PENDING" || task.state == "PREPARED" -> "待总结"
         else -> taskDescription(task)
@@ -1217,6 +1231,7 @@ private fun MemoryBrowsePanel(
         !running && pendingOpCount > 0 && failure != null -> "已保存 $pendingOpCount 项操作，核对或续跑后补齐"
         !running && task?.state == "FAILED" -> taskDescription(task)
         task?.state == "WAITING" -> taskDescription(task)
+        completedBadge -> "本次总结已完成"
         else -> ""
     }
     val actionError = error.ifEmpty { vm.error }

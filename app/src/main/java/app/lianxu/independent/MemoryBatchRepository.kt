@@ -37,6 +37,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         val failure: Failure? = null,
         val paused: Boolean = false,
         val exhausted: Boolean = false,
+        val hasCommitted: Boolean = false,
     )
     // Android 8 treats SQL starting with ROL as a full transaction rollback.
     // The leading empty statement lets SQLite handle the named savepoint itself.
@@ -471,7 +472,8 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
                 failure=stored
             }
         }
-        return SummaryStatus(pending,failure,paused,exhausted)
+        val hasCommitted=db.rawQuery("SELECT 1 FROM memory_batches WHERE friend_id=? AND state='COMMITTED' LIMIT 1",arrayOf(friendId)).use{it.moveToFirst()}
+        return SummaryStatus(pending,failure,paused,exhausted,hasCommitted)
     }
     suspend fun summaryStatus(friendId:String):SummaryStatus=repo.read{db->summaryStatus(db,friendId)}
     /**

@@ -454,22 +454,37 @@ class SourceChanges(private val repo:ProcessingRepository){
         removedSticker
     }
 
-    private fun preview(db:SQLiteDatabase,friendId:String,turnId:Long,side:String,text:String,retract:Boolean):SourceImpact {
-        require(side in setOf("user","assistant"));require(retract||text.isNotBlank()&&text.length<=8000)
-        val source=repo.sources(db,friendId).firstOrNull{it.source.turnId==turnId}?:throw ProcessingRejected("SOURCE_CHANGED")
+    private fun preview(
+        db:SQLiteDatabase,friendId:String,turnId:Long,side:String,text:String,retract:Boolean,
+        expectedVersion:Long?=null,expectedRequestId:String?=null,expectedTargetMessageId:Long?=null,
+    ):SourceImpact {
+        require(side in setOf("user","assistant"))
+        val source=repo.sourceByTurnId(db,friendId,turnId)?:throw ProcessingRejected("SOURCE_CHANGED")
         rejectUnless(side=="user"||source.assistant!=null,"SOURCE_CHANGED")
+        if(expectedVersion!=null)rejectUnless(source.source.version==expectedVersion,"SOURCE_CHANGED")
+        if(expectedRequestId!=null)rejectUnless(source.requestId==expectedRequestId,"SOURCE_CHANGED")
+        val targetMsgId=if(side=="user")source.user.id else requireNotNull(source.assistant).id
+        if(expectedTargetMessageId!=null)rejectUnless(targetMsgId==expectedTargetMessageId,"SOURCE_CHANGED")
+        val existingLen=if(side=="user")source.user.text.length else requireNotNull(source.assistant).text.length
+        val maxLen=maxOf(8000,existingLen)
+        require(retract||(text.isNotBlank()&&text.length<=maxLen))
         val sources=setOf(turnId)
         val affected=repo.memories(db,friendId).filter{m->m.evidence.any{it.touches(friendId,sources)}}
         val candidates=repo.candidates(db,friendId).filter{c->c.proposed.evidence.any{it.touches(friendId,sources)}}
         val stamp=stableDigest(source.json().toString()+affected.joinToString{it.json().toString()}+candidates.joinToString{it.toString()})
         return SourceImpact(source,side,text,retract,affected,candidates,stamp)
     }
-    suspend fun preview(friendId:String,turnId:Long,side:String,text:String,retract:Boolean)=repo.read{preview(it,friendId,turnId,side,text,retract)}
+    suspend fun preview(
+        friendId:String,turnId:Long,side:String,text:String,retract:Boolean,
+        expectedVersion:Long?=null,expectedRequestId:String?=null,expectedTargetMessageId:Long?=null,
+    )=repo.read{preview(it,friendId,turnId,side,text,retract,expectedVersion,expectedRequestId,expectedTargetMessageId)}
     suspend fun confirm(impact:SourceImpact)=repo.txData{db->
         repo.store.memorySummary.requireEditable(impact.dialogue.source.characterId)
-        val old=impact.dialogue;val check=preview(db,old.source.characterId,old.source.turnId,impact.side,impact.text,impact.retract)
-        rejectUnless(check.stamp==impact.stamp,"SOURCE_CHANGED")
+        val old=impact.dialogue
         val message=if(impact.side=="user")old.user else requireNotNull(old.assistant)
+        val check=preview(db,old.source.characterId,old.source.turnId,impact.side,impact.text,impact.retract,
+            expectedVersion=old.source.version,expectedRequestId=old.requestId,expectedTargetMessageId=message.id)
+        rejectUnless(check.stamp==impact.stamp,"SOURCE_CHANGED")
         val revision=db.rawQuery("SELECT revision FROM message_state WHERE message_id=?",arrayOf(message.id.toString())).use {
             if(it.moveToFirst())it.getLong(0)+1 else 2L
         }

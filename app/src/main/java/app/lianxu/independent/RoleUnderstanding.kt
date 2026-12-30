@@ -29,7 +29,7 @@ internal data class RoleLearningState(val id:String,val kind:String,val scope:St
     val dots get()=if(pinned || heat>=70)3 else if(heat>=40)2 else 1
     val familiarity get()=when(state){"paused"->"已暂停";"faded"->"已淡出";else->listOf("刚了解","挺上心","已记牢")[dots-1]}
 }
-internal data class RoleContext(val role:String,val current:SourceRef,val knownSources:Map<Long,SourceRef>,val entries:List<RoleEntry>,val actions:List<RoleActualAction>,val learning:List<RoleLearningState>,val facts:List<CompanionExperience>,@Transient val relationInputs:List<RelationInput> = emptyList(),@Transient val relationPromises:List<RelationPromise> = emptyList(),val relationRecent:List<Map<String,Any>> = emptyList(),@Transient val relationState:RelationState?=null,@Transient val learningControls:Map<String,LearningControl> = emptyMap(),@Transient val projectionAt:Long=0)
+internal data class RoleContext(val role:String,val current:SourceRef,val knownSources:Map<Long,SourceRef>,val entries:List<RoleEntry>,val actions:List<RoleActualAction>,val learning:List<RoleLearningState>,val facts:List<CompanionExperience>,@Transient val relationInputs:List<RelationInput> = emptyList(),@Transient val relationPromises:List<RelationPromise> = emptyList(),val relationRecent:List<Map<String,Any>> = emptyList(),@Transient val relationState:RelationState?=null,@Transient val learningControls:Map<String,LearningControl> = emptyMap(),@Transient val projectionAt:Long=0,@Transient val softImpressions:List<RoleLearningState> = emptyList())
 
 /** C1 may already contain this turn's failed candidate; it is not evidence for its own retry. */
 internal fun RoleContext.beforeCurrent():RoleContext {

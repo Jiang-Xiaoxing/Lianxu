@@ -2,8 +2,12 @@ package app.lianxu.independent
 
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.FilterInputStream
@@ -46,11 +50,43 @@ class HttpsTextChatClient(
         streamReply(config,key,request,false,onEvent)
     private suspend fun streamReply(config:ModelConfig,key:String,request:TextChatRequest,legacyContentResult:Boolean,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult=coroutineScope{
         val chunks=Channel<TextStreamEvent>(Channel.RENDEZVOUS)
-        val consumer=launch{for(chunk in chunks)onEvent(chunk)}
-        val result=try{withTimeoutOrNull((timeoutMillis?:request.timeoutMillis).toLong()){
-            awaitReply(config,key,request,timeoutMillis?:request.timeoutMillis,legacyContentResult){chunk->runBlocking{chunks.send(chunk)}}
-        }?:overallTimeout(timeoutMillis?:request.timeoutMillis)}finally{chunks.close()}
-        consumer.join();result
+        val upstreamRef=AtomicReference<Job?>(null)
+        val consumer=launch{
+            try{
+                for(chunk in chunks)onEvent(chunk)
+            }catch(e:Throwable){
+                val cancelCause=e as? CancellationException ?: CancellationException("stream_consumer_aborted",e)
+                chunks.cancel(cancelCause)
+                upstreamRef.get()?.cancel(cancelCause)
+                throw e
+            }finally{
+                chunks.cancel()
+            }
+        }
+        val upstream=async{
+            try{
+                withTimeoutOrNull((timeoutMillis?:request.timeoutMillis).toLong()){
+                    awaitReply(config,key,request,timeoutMillis?:request.timeoutMillis,legacyContentResult){chunk->
+                        try{
+                            runBlocking{chunks.send(chunk)}
+                        }catch(_:ClosedSendChannelException){
+                            throw StreamRejected("interrupted",reason=ChatFailure.INTERRUPTED)
+                        }catch(_:CancellationException){
+                            throw StreamRejected("interrupted",reason=ChatFailure.INTERRUPTED)
+                        }catch(_:InterruptedException){
+                            Thread.currentThread().interrupt()
+                            throw StreamRejected("interrupted",reason=ChatFailure.INTERRUPTED)
+                        }
+                    }
+                }?:overallTimeout(timeoutMillis?:request.timeoutMillis)
+            }finally{
+                chunks.close()
+            }
+        }
+        upstreamRef.set(upstream)
+        val result=upstream.await()
+        consumer.join()
+        result
     }
     private suspend fun awaitReply(config:ModelConfig,key:String,request:TextChatRequest,budget:Int,legacyContentResult:Boolean=false,onEvent:((TextStreamEvent)->Unit)?=null):TextChatResult = suspendCancellableCoroutine {continuation->
         Diagnostics.registerSecret(key);val diagnosticTrace=Diagnostics.traceId()

@@ -150,6 +150,12 @@ internal class RolePlanner(client:TextChatClient) {
                     append("- ${prefix}${learningKinds[l.kind]?:"想法"}：${clip(l.content,120)}${l.scope.takeIf{it.isNotBlank()}?.let{"（适用：${clip(it,40)}）"}.orEmpty()}，${l.familiarity}，${learningStates[l.state]?:"进展还不明确"}\n")
                 }
             }
+            if(view.softImpressions.isNotEmpty()){
+                append("初步印象（轻度参考，随后续聊天自然核对）：\n")
+                view.softImpressions.forEach{l->
+                    append("- ${learningKinds[l.kind]?:"想法"}：${clip(l.content,120)}${l.scope.takeIf{it.isNotBlank()}?.let{"（适用：${clip(it,40)}）"}.orEmpty()}\n")
+                }
+            }
             if(view.facts.isNotEmpty()){
                 append("你记得的经历：\n")
                 view.facts.forEach{f->
@@ -185,7 +191,8 @@ internal class RolePlanner(client:TextChatClient) {
      *  Order the model sees: persona + these rules, history, references, this turn's notes, then the
      *  user's words, the time reference and the independent thinking system last. */
     fun prepareReply(base:PromptBuild.Ready,config:ModelConfig,input:String,facts:ExperienceProposal,context:RoleContext,now:Long,
-        readAllowed:Boolean,semantic:Map<SourceRef,Double>,toolReserve:Int,recordEnabled:Boolean=true,persona:UserPersona=UserPersona(),adaptive:Boolean=false):PromptBuild {
+        readAllowed:Boolean,semantic:Map<SourceRef,Double>,toolReserve:Int,recordEnabled:Boolean=true,persona:UserPersona=UserPersona(),adaptive:Boolean=false,
+        learningSemantic:Map<String,Double> = emptyMap(),includeSoftImpressions:Boolean=false):PromptBuild {
         val hints=mutableListOf<ToolInstruction>()
         val contract=replyContract(readAllowed,recordEnabled,persona,hints,base.request.messages.first().content.length+2)
         val gson=Gson()
@@ -199,16 +206,24 @@ internal class RolePlanner(client:TextChatClient) {
         val visible=base.request.messages.map{it.sourceMessageId}.toSet()
         val compact=context.beforeCurrent().copy(facts=context.facts.filterNot{it.source.turnId.toString() in visible})
         val noteBudget=ConservativeTokens.tokens(gson.toJson(empty))+limit-fixed
-        val view=AdaptiveContext.roleView(compact,input,if(adaptive)minOf(noteBudget,AdaptiveContext.MAX_NOTES_TOKENS) else noteBudget,semantic)
-        val head=base.request.messages.first()
-        check(head.role=="system"){"reply prompt must open with the persona system message"}
-        val current=base.request.messages.indexOfLast{it.role=="user"}
-        check(current>0){"reply prompt must carry the user's message"}
-        val notesText=replyNotes(facts,view,persona,now,recordEnabled)
-        val messages=base.request.messages.toMutableList()
-        messages[0]=head.copy(content=head.content+"\n\n"+contract,toolInstructions=head.toolInstructions+hints)
-        if(notesText.isNotBlank())messages.add(CompanionPrompt.dynamicInsertIndex(messages),WireMessage("system",notesText))
-        val cost=messages.sumOf{ConservativeTokens.tokens(it.content)+8}
+        val viewBudget=if(adaptive)minOf(noteBudget,AdaptiveContext.MAX_NOTES_TOKENS) else noteBudget
+        fun buildWith(withSoft:Boolean):Pair<List<WireMessage>,Int> {
+            val view=AdaptiveContext.roleView(compact,input,viewBudget,semantic,learningSemantic,withSoft)
+            val head=base.request.messages.first()
+            check(head.role=="system"){"reply prompt must open with the persona system message"}
+            val current=base.request.messages.indexOfLast{it.role=="user"}
+            check(current>0){"reply prompt must carry the user's message"}
+            val notesText=replyNotes(facts,view,persona,now,recordEnabled)
+            val messages=base.request.messages.toMutableList()
+            messages[0]=head.copy(content=head.content+"\n\n"+contract,toolInstructions=head.toolInstructions+hints)
+            if(notesText.isNotBlank())messages.add(CompanionPrompt.postHistoryInsertIndex(messages),WireMessage("system",notesText,turnContext=true))
+            return messages to messages.sumOf{ConservativeTokens.tokens(it.content)+8}
+        }
+        var (messages,cost)=buildWith(includeSoftImpressions)
+        if(cost>limit&&includeSoftImpressions){
+            val fallback=buildWith(false)
+            messages=fallback.first;cost=fallback.second
+        }
         if(cost>limit)return PromptBuild.Blocked(overflow)
         return base.copy(request=base.request.copy(messages=messages,jsonObject=false),estimatedInputTokens=cost)
     }

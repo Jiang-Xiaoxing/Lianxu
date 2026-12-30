@@ -38,7 +38,7 @@ class ReplyContractWordingTest {
             assertTrue(text.contains("[微信口吻]"))
             assertTrue(text.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
             assertTrue("思考段在开头固定系统区展开称呼",text.contains("心里想事情全程用简体中文"))
-            assertTrue(text.contains("直接打字发给${who}"))
+            assertTrue(text.contains("直接发给${who}"))
             assertTrue(text.contains("[内心独白]"))
             val user=base.request.messages.last{it.role=="user"}
             assertEquals("你好",user.content.substring(user.sourcePrefix))
@@ -70,7 +70,7 @@ class ReplyContractWordingTest {
     @Test fun nonExclusiveBoundaryIsPositiveInTheFixedHeader(){
         val text=(CompanionPrompt.build(Friend("a","合成角色","成年"),RolePrompts(),emptyList(),"你好",persona=UserPersona(address="小星")) as PromptBuild.Ready).request.messages.first().content
         assertTrue(text.contains("[活人感]"))
-        assertTrue(text.contains("你是此刻真真实实活在日常里的独立个体"))
+        assertTrue(text.contains("你是有独立心性的鲜活个体"))
         assertTrue(text.contains("[微信口吻]"))
         assertFalse("不用负面坏词","不诱导排他依赖" in text)
         assertFalse("不再出现粉红大象句","不要自行给正文加时间标签" in text)

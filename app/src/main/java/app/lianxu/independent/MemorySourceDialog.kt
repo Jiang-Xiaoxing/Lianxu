@@ -30,7 +30,10 @@ import java.time.Instant
     var side by rememberSaveable { mutableStateOf("user") }
     var userText by rememberSaveable { mutableStateOf(s.user.text) }
     var assistantText by rememberSaveable { mutableStateOf(s.assistant?.text.orEmpty()) }
+    val initialUserLimit=remember(s.source.turnId,s.source.version){maxOf(8000,s.user.text.length)}
+    val initialAssistantLimit=remember(s.source.turnId,s.source.version){maxOf(8000,s.assistant?.text?.length?:0)}
     val text=if(side=="user")userText else assistantText
+    val textLimit=if(side=="user")initialUserLimit else initialAssistantLimit
     var choice by rememberSaveable { mutableStateOf(SourceMemoryChoice.KEEP) }
     var impact by remember { mutableStateOf<SourceImpact?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -41,7 +44,13 @@ import java.time.Instant
         loading=true
         scope.launch {
             try {
-                val result=SourceChanges(repo).preview(s.source.characterId,s.source.turnId,side,text,retract)
+                val targetMessageId=if(side=="user")s.user.id else s.assistant?.id
+                val result=SourceChanges(repo).preview(
+                    s.source.characterId,s.source.turnId,side,text,retract,
+                    expectedVersion=s.source.version,
+                    expectedRequestId=s.requestId,
+                    expectedTargetMessageId=targetMessageId,
+                )
                 if(!retract && result.memories.isEmpty() && result.candidates.isEmpty()) confirm(result)
                 else impact=result
             } catch(e:CancellationException){throw e}
@@ -68,7 +77,11 @@ import java.time.Instant
                         contentAlignment=Alignment.Center) {Text(if(item=="user")"我的原话" else "角色原话",color=if(selected)GreenText else Muted)}
                 }
             }
-            AppField(text,{if(side=="user")userText=it.take(8000) else assistantText=it.take(8000)},"原话内容","source-text",minLines=4,enabled=!loading)
+            AppField(text,{next->
+                if(next.length<=textLimit||next.length<text.length){
+                    if(side=="user")userText=next else assistantText=next
+                }
+            },"原话内容","source-text",minLines=4,enabled=!loading)
             SheetPrimary("撤回这条原话",{preview(true)},enabled=editable&&!loading,tone=BackupConfirmTone.PRIVACY)
         } else {
             LianxuPlanPicker(SourceMemoryChoice.entries,choice,select={choice=it}) { item ->

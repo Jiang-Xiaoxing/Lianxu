@@ -128,7 +128,8 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
         val valid=repo.read{db->items.filter{ReplyAccountingQueue.valid(db,it)}}
         val snapshot=companion.reviewSnapshot(role)
         val job=currentCoroutineContext().job
-        fun unchanged()=job.isActive&&epoch==AppMutationGate.epoch()&&companion.accountingCurrent(store.readableDatabase,snapshot)&&valid.all{ReplyAccountingQueue.valid(store.readableDatabase,it)}
+        fun streamAlive()=job.isActive&&epoch==AppMutationGate.epoch()
+        fun unchanged()=streamAlive()&&companion.accountingCurrent(store.readableDatabase,snapshot)&&valid.all{ReplyAccountingQueue.valid(store.readableDatabase,it)}
         if(valid.isEmpty())return saveAfterReply(role,batch.id){companion.finishReviewBatch(batch,items,emptyMap(),snapshot,AppServices.companionClock(),active=::unchanged)}
         val credential=access.reviewCredential()?:return false
         fun active()=unchanged()&&access.reviewCurrent(credential.stamp)
@@ -136,7 +137,7 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
         val now=AppServices.companionClock()
         val (targets,learning)=repo.read{db->InnerEvents.view(db,role,InnerPurpose.NOW,now).thoughts to
             companion.roleContext(db,role,first,innerReview=true).beforeCurrent().learning}
-        val result=try{ReviewBatchModel.run(client,credential.config,credential.key,batch,valid,targets,learning,snapshot.roleProfile,now,::active).also{
+        val result=try{ReviewBatchModel.run(client,credential.config,credential.key,batch,valid,targets,learning,snapshot.roleProfile,now,streamAlive=::streamAlive,active=::active).also{
             BackgroundModelAlerts.clearPurposeAndConfig(store,ModelPurpose.REVIEW,credential.config.id)
         }}
         catch(e:CompanionModelFailure){
@@ -149,7 +150,10 @@ internal class ReplyAccounting(private val store:Store,private val access:ModelA
             throw e
         }
         val saved=saveAfterReply(role,batch.id){companion.finishReviewBatch(batch,items,result.records,snapshot,now,result.events,::active)}
-        if(saved)CompanionRuntime.changed()
+        if(saved){
+            CompanionRuntime.changed()
+            CompanionSemanticVectors.scheduleIndex(store.applicationContext,store.databaseName,AppServices.vaultNamespace,role)
+        }
         return saved
     }
 }

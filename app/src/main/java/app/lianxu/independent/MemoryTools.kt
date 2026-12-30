@@ -331,10 +331,9 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     /** Read-only planning, before any model/tool execution. Same messages and cost as the first send. */
     internal suspend fun initialCapacityFailure(config:ModelConfig,request:TextChatRequest):ChatFailure? {
-        if(noTools())return null
         val initialMessages=initialMessages(request)
-        if(noTools())return null
-        val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
+        val noToolsNow=noTools()
+        val offered=if(noToolsNow)emptyList() else definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
         val outgoing=CompanionPrompt.forSend(request.copy(messages=initialMessages),offered)
         if(requestCost(outgoing,offered)<config.contextTokens)return null
         val stripped=WorldBookEngine.strip(request)
