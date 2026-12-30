@@ -73,12 +73,18 @@ internal object RelationMomentText {
         }catch(e:CancellationException){throw e}catch(_:Exception){failed=true}
     }
     val current=diary
-    val expiry=current?.let{listOfNotNull(it.atmosphere?.event?.at?.plus(InnerEvents.DAY))+
-        it.thoughts.filter{row->row.event.topic=="spark"}.map{row->row.event.at+2*InnerEvents.DAY}}
-        ?.minOrNull()
+    val expiry=current?.let{
+        listOfNotNull(it.atmosphere?.event?.at?.plus(InnerEvents.DAY))+
+            it.thoughts.mapNotNull{row->
+                when(row.event.topic){
+                    "spark"->row.event.at+2*InnerEvents.DAY
+                    "care"->row.event.at+InnerEvents.CARE_FADE_MS
+                    else->null
+                }
+            }
+    }?.minOrNull()
     LaunchedEffect(expiry){expiry?.let{kotlinx.coroutines.delay((it-AppServices.companionClock()).coerceAtLeast(1));refresh++}}
-    var traces by rememberSaveable(role){mutableStateOf(false)}
-    var expanded by rememberSaveable(role,traces){mutableStateOf<String?>(null)}
+    var expanded by rememberSaveable(role){mutableStateOf<String?>(null)}
     val now=AppServices.companionClock()
     suspend fun edit(id:String,op:String):Boolean{
         return try{vm.companion.editInner(role,id,op).also{expanded=null;refresh++}}
@@ -87,38 +93,23 @@ internal object RelationMomentText {
     Column(Modifier.fillMaxSize().background(Chrome).testTag("relationship-page")){
         if(failed)SoftTextButton({refresh++}){Text("暂时无法读取或保存，点击重试")}
         if(current==null)return@Column
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()){
-            if(!traces)item("hero"){MoodHero(current.atmosphere,sky,status?.lastReviewedAt,now,animateWeather,::edit)}
-            item("tabs"){
-                Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal=18.dp)){
-                    listOf("此刻","留痕").forEachIndexed{index,label->
-                        val active=traces==(index==1)
-                        Column(Modifier.selectable(active,role=Role.Tab){traces=index==1}
-                            .testTag("relationship-tab-button-$index").padding(horizontal=6.dp)){
-                            Text(label,Modifier.padding(top=12.dp,bottom=8.dp),color=if(active)Ink else Muted,
-                                fontWeight=if(active)FontWeight.Bold else FontWeight.Normal,fontSize=16.sp)
-                            Spacer(Modifier.size(27.dp,2.dp).background(if(active)ContactTone.Sage.ink else Color.Transparent))
-                        }
-                        Spacer(Modifier.width(12.dp))
-                    }
+        val rows=current.thoughts
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(bottom=14.dp)){
+            item("hero"){MoodHero(current.atmosphere,sky,status?.lastReviewedAt,now,animateWeather,::edit)}
+            item("section-head"){
+                Row(Modifier.fillMaxWidth().padding(start=20.dp,end=20.dp,top=14.dp,bottom=4.dp),
+                    verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.SpaceBetween){
+                    Text("此刻",color=Ink,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+                    Text("${rows.size} 件",color=Muted,fontSize=12.sp)
                 }
-                HorizontalDivider(thickness=.5.dp,color=Line)
             }
-            val rows=if(traces)current.traces else current.thoughts
-            if(rows.isEmpty())item{Text(if(traces)"相处里的片刻与已了却的心事，会安静留在这里" else "心里暂时没有挂着的事",
-                Modifier.padding(22.dp),color=Muted,style=MaterialTheme.typography.bodySmall)}
-            if(traces){
-                val zone=ZoneId.systemDefault()
-                rows.groupBy{Instant.ofEpochMilli(it.event.at).atZone(zone).toLocalDate()}.forEach{(day,entries)->
-                    item(day.toString()){Text(day.format(DateTimeFormatter.ofPattern("M月d日")),Modifier.padding(start=22.dp,top=16.dp,bottom=4.dp),color=Muted,fontWeight=FontWeight.SemiBold)}
-                    items(entries,key={it.event.id}){entry->DiaryRow(entry,true,expanded,now,{expanded=it},::edit,Modifier.animateItem())}
-                }
-            }else items(rows,key={it.event.id}){entry->DiaryRow(entry,false,expanded,now,{expanded=it},::edit,Modifier.animateItem())}
+            if(rows.isEmpty())item("empty"){Text("心里暂时没有挂着的事",
+                Modifier.padding(horizontal=22.dp,vertical=16.dp),color=Muted,style=MaterialTheme.typography.bodySmall)}
+            items(rows,key={it.event.id}){entry->DiaryRow(entry,expanded,now,{expanded=it},::edit,Modifier.animateItem())}
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Text("这些感受来自相处中的点滴，只供她参考",color=Muted,style=MaterialTheme.typography.labelSmall)
-            val pending=status?.pendingRounds?:0
-            if(pending>0){
+        val pending=status?.pendingRounds?:0
+        if(pending>0){
+            Column(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 if(reviewing)Text("正在整理刚才的对话…",Modifier.padding(vertical=10.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
                 else Row(verticalAlignment=Alignment.CenterVertically){
                     Text(if(reviewFailed)"暂时未能整理，请检查网络或模型后重试" else "刚才有 ${pending} 轮新对话待回味 ·",
@@ -188,14 +179,21 @@ internal object RelationMomentText {
     },op==null)
 }
 
-@Composable private fun DiaryRow(entry:DiaryEntry,traces:Boolean,expanded:String?,now:Long,open:(String?)->Unit,onEdit:suspend (String,String)->Boolean,modifier:Modifier){
+@Composable private fun DiaryRow(entry:DiaryEntry,expanded:String?,now:Long,open:(String?)->Unit,onEdit:suspend (String,String)->Boolean,modifier:Modifier){
     val e=entry.event
     val selected=expanded==e.id
     var quotes by remember(selected){mutableStateOf(false)}
     val spark=e.topic=="spark"
-    val settled=e.op=="settle"
+    val warm=e.touches>=2 && !spark
     val shape=RoundedCornerShape(18.dp)
     val date=reviewTimeLabel(e.at,now,ZoneId.systemDefault())
+    val meta=when{
+        spark->"闪念 · $date"
+        warm->"$date · 反复惦记"
+        e.topic=="promise"->"$date · 约定"
+        e.topic=="knot"->"$date · 心结"
+        else->date
+    }
     val sage=ContactTone.Sage.ink
     val red=if(Paper.luminance()<.3f)Color(0xFFD98A7E)else Color(0xFFA2564B)
     val opacity by animateFloatAsState(if(expanded!=null && !selected).45f else 1f,label="便签展开")
@@ -205,46 +203,37 @@ internal object RelationMomentText {
                 .border(.5.dp,Line,shape).padding(16.dp).testTag("diary-open"),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 DiaryInk(entry,onEdit){body,act,enabled->
                     Row(verticalAlignment=Alignment.CenterVertically){
-                        Text(date,Modifier.weight(1f),color=Muted,style=MaterialTheme.typography.labelSmall)
+                        Text(meta,Modifier.weight(1f),color=Muted,style=MaterialTheme.typography.labelSmall)
                         Text("收起",Modifier.clickable(enabled){open(null)}.padding(6.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
                     }
                     body(19.sp)
-                    if(!traces)Text(if(spark)"两天内若没再提会自然淡去，不会主动打扰。" else "合适的聊天或下次自然主动联系时轻声参考。",
-                        color=Muted,style=MaterialTheme.typography.bodySmall)
-                    if(settled)SettlementReason(entry)
                     HorizontalDivider(thickness=.5.dp,color=Line)
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Text("源自 ${entry.quotes.size} 句原话 "+if(quotes)"▴" else "▾",
                             Modifier.weight(1f).clickable(enabled){quotes=!quotes}.padding(vertical=10.dp).testTag("diary-origin"),
                             style=MaterialTheme.typography.bodySmall,color=Muted)
                         Text("记错了",Modifier.clickable(enabled){act("correct")}.padding(8.dp),color=red,style=MaterialTheme.typography.bodySmall)
-                        if(!traces)Text("已了却",Modifier.background(ContactTone.Sage.fill,CircleShape).clickable(enabled){act("settle")}
+                        Text("已了却",Modifier.background(ContactTone.Sage.fill,CircleShape).clickable(enabled){act("settle")}
                             .padding(horizontal=12.dp,vertical=7.dp),color=sage,fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodySmall)
                     }
                     if(quotes)DiaryQuotes(entry.quotes,now)
                 }
             }
         }else{
-            Row(Modifier.fillMaxWidth().clickable{open(e.id)}.padding(horizontal=6.dp,vertical=14.dp).height(IntrinsicSize.Min),
-                horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                if(traces)Spacer(Modifier.fillMaxHeight().width(1.5.dp).background(if(settled)sage.copy(alpha=.45f)else Line))
-                else Spacer(Modifier.padding(top=8.dp).size(6.dp).then(if(spark)Modifier.border(1.dp,Muted.copy(alpha=.6f),CircleShape)
-                    else Modifier.background(Muted.copy(alpha=.75f),CircleShape)))
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                    if(traces)Text(date+if(settled)" · 已了却" else "",style=MaterialTheme.typography.labelSmall,color=Muted)
-                    Text(entry.line,color=if(spark||settled)Muted else Ink,style=MaterialTheme.typography.bodyLarge,
-                        textDecoration=if(settled)TextDecoration.LineThrough else null)
-                    if(!traces)Text(if(spark)"闪念 · 两天内若没再提会自然淡去" else date,style=MaterialTheme.typography.labelSmall,color=Muted)
-                    if(settled)SettlementReason(entry)
+            Row(Modifier.fillMaxWidth().clickable{open(e.id)}.padding(horizontal=4.dp,vertical=13.dp),
+                horizontalArrangement=Arrangement.spacedBy(11.dp),verticalAlignment=Alignment.Top){
+                Spacer(Modifier.padding(top=7.dp).size(6.dp).then(when{
+                    warm->Modifier.background(sage,CircleShape)
+                    spark->Modifier.border(1.dp,Muted.copy(alpha=.6f),CircleShape)
+                    else->Modifier.background(Muted.copy(alpha=.75f),CircleShape)
+                }))
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                    Text(entry.line,color=if(spark)Muted else Ink,style=MaterialTheme.typography.bodyLarge.copy(fontSize=14.5.sp,lineHeight=22.sp))
+                    Text(meta,style=MaterialTheme.typography.labelSmall,color=Muted)
                 }
-                if(!traces)Text("›",color=Muted)
+                Text("›",color=Muted.copy(alpha=.5f))
             }
-            if(!traces)HorizontalDivider(color=Line,thickness=.5.dp)
+            HorizontalDivider(color=Line,thickness=.5.dp)
         }
     }
-}
-
-@Composable private fun SettlementReason(entry:DiaryEntry){
-    val reason=if(entry.event.actor=="user")"你手动标记为已了却" else entry.settlement?.let{"你说「"+it.text+"」"}?:entry.event.line
-    Text(reason,style=MaterialTheme.typography.bodySmall,color=ContactTone.Sage.ink)
 }

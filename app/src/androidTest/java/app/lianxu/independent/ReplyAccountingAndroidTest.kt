@@ -378,7 +378,7 @@ class ReplyAccountingAndroidTest {
         repeat(5){closed()};val batch=requireNotNull(claim());val items=repo.read{ReplyAccountingQueue.frozen(it,"a",batch)}
         val records=items.associate{it.source.turnId to recorded(it.source.turnId)}.toMutableMap<Long,com.google.gson.JsonObject?>()
         records[items.last().source.turnId]=JsonParser.parseString("{}").asJsonObject
-        assertTrue(runCatching{core.finishReviewBatch(batch,items,records,core.snapshot("a"),System.currentTimeMillis()){true}}.isFailure)
+        assertTrue(runCatching{core.finishReviewBatch(batch,items,records,core.snapshot("a"),System.currentTimeMillis(),active={true})}.isFailure)
         assertEquals(batch,claim());assertEquals(5,repo.read{ReplyAccountingQueue.pending(it,"a").size})
         assertTrue(core.experiences("a").isEmpty());assertTrue(core.relationship("a").inputs.isEmpty())
     }
@@ -575,5 +575,136 @@ class ReplyAccountingAndroidTest {
         assertTrue(core.current(snap4))
         SourceChanges(repo).run{confirm(preview("a",turn.userMessageId,"user","复诊安排改了",false))}
         assertFalse(core.current(snap4))
+    }
+
+    @Test fun reviewIncludesReadOnlyMemoryRefsRejectsMidFlightEditAndEvictsInOrder():Unit=runBlocking {
+        // Seed a core long-term memory.
+        val mem=repo.manualSave("a",null,"晚星对芒果严重过敏",MemoryCategory.USER_PROFILE,false,true,MemoryAbout.USER)
+        val turn=closed(text="今天买了一杯饮品")
+        val seenContents=mutableListOf<String>()
+        var editedMidFlight=false
+        val model=processor{req->
+            val sys=req.messages.joinToString("\n"){it.content}
+            seenContents+=sys
+            if(!editedMidFlight){
+                editedMidFlight=true
+                // Edit the referenced long-term memory mid-flight -> commit MUST be discarded and queue kept.
+                repo.tx{db->repo.saveMemory(db,mem.copy(text="晚星对花生严重过敏",version=mem.version+1))}
+            }
+            TextChatResult.Success("""{"records":[{"source":1,"record":null}],"events":[{"kind":"thought","topic":"care","op":"create","line":"担心饮品里有过敏物","evidence":[{"source":1,"quote":"今天买了一杯饮品"}]}]}""")
+        }
+        assertFalse("Mid-flight memory change must discard review commit",model.reviewNow("a"))
+        assertTrue("Expected read-only memory ref field in notes",seenContents.first().contains("已知长期记忆参考"))
+        assertTrue("Memory ref must contain text",seenContents.first().contains("晚星对芒果严重过敏"))
+        assertFalse("Memory ref must not expose memory id",seenContents.first().contains(mem.id))
+        assertEquals(1,model.status("a").pendingRounds)
+        assertTrue(core.innerWorld("a").thoughts.isEmpty())
+
+        // Strict quote rule: quote taken only from long-term memory ref (not batch input) is ignored.
+        val quoteCheck=ReviewBatchModel.parse(
+            """{"records":[{"source":1,"record":null}],"events":[{"kind":"thought","topic":"care","op":"create","line":"提醒避开芒果","evidence":[{"source":1,"quote":"对芒果严重过敏"}]}]}""",
+            requireNotNull(claim("a")),
+            repo.read{db->ReplyAccountingQueue.frozen(db,"a",requireNotNull(ReplyAccountingQueue.batch(db,"a")))},
+            emptyList(),
+            AppServices.companionClock(),
+        )
+        assertTrue("Quote only from memory ref must be ignored",quoteCheck.events.isEmpty())
+
+        // Capacity fallback order: drop memory refs -> drop notes -> rethrow for split.
+        val attempts=mutableListOf<String>()
+        val cfg=ModelConfig("fake","fake","custom","https://example.invalid","fake",64000,2048)
+        val b=requireNotNull(repo.read{db->ReplyAccountingQueue.batch(db,"a")})
+        val batchItems=repo.read{db->ReplyAccountingQueue.frozen(db,"a",b)}
+        val fakeThought=InnerEvent("t1","seg0",1,"thought","care","create",null,null,"model",null,"旧挂念",1000L,1000L)
+        val fakeMem=ReviewMemoryRef("m1",1,"核心参考内容","fp",true)
+        val fallbackClient=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                val noteMsg=request.messages.getOrNull(1)?.takeIf{it.role=="system"}?.content.orEmpty()
+                attempts+=noteMsg
+                return if(attempts.size<=2)TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
+                else TextChatResult.Success("""{"records":[{"source":1,"record":null}],"events":[]}""")
+            }
+        }
+        val fbRes=ReviewBatchModel.run(fallbackClient,cfg,"k",b,batchItems,listOf(fakeThought),emptyList(),"p",2000L,active={true},streamAlive={true},memoryRefs=listOf(fakeMem))
+        assertEquals(3,attempts.size)
+        assertTrue(attempts[0].contains("已知长期记忆参考")&&attempts[0].contains("旧挂念"))
+        assertTrue(!attempts[1].contains("已知长期记忆参考")&&attempts[1].contains("旧挂念"))
+        assertEquals("",attempts[2])
+        assertTrue(fbRes.usedMemoryRefs.isEmpty())
+    }
+
+    @Test fun chatCurrentAllowsNaturallyFadedCareWhileChatAndWakeSkipItAndCorrectionInvalidates():Unit=runBlocking {
+        val originalClock=AppServices.companionClock
+        val base=System.currentTimeMillis()
+        var fakeNow=base
+        val clockCore=CompanionRepository(store){fakeNow}
+        try{
+            AppServices.companionClock={fakeNow}
+            val t1=closed(text="今晚加班有点累")
+            val t2=closed(text="明天还要继续加班")
+            val h1=RelationshipBackup.hash("今晚加班有点累")
+            val h2=RelationshipBackup.hash("明天还要继续加班")
+            repo.tx{db->
+                InnerEvents.insert(db,"a",InnerEvent("care-fade-1","sc1",1,"thought","care","create",null,null,"model",null,"担心他今晚加班太累",base,base,listOf(InnerEvidence(SourceRef("a",t1.userMessageId,1),h1))))
+                InnerEvents.insert(db,"a",InnerEvent("care-fade-2","sc2",1,"thought","care","create",null,null,"model",null,"担心他明天继续加班",base,base,listOf(InnerEvidence(SourceRef("a",t2.userMessageId,1),h2))))
+            }
+            val snap1=clockCore.snapshot("a").copy(innerVersions=listOf("care-fade-1"))
+            val snap2=clockCore.snapshot("a").copy(innerVersions=listOf("care-fade-2"))
+            assertTrue(repo.read{db->clockCore.chatCurrent(db,snap1)})
+            assertTrue(repo.read{db->clockCore.chatCurrent(db,snap2)})
+
+            // Advance 14 days so both cares naturally fade.
+            fakeNow=base+InnerEvents.CARE_FADE_MS
+            assertTrue(repo.read{db->InnerEvents.view(db,"a",InnerPurpose.CHAT,fakeNow).thoughts.isEmpty()})
+            assertTrue(repo.read{db->InnerEvents.view(db,"a",InnerPurpose.WAKE,fakeNow).thoughts.isEmpty()})
+            assertTrue("自然淡去但证据仍有效的 care 必须允许冷恢复",repo.read{db->clockCore.chatCurrent(db,snap1)})
+            assertTrue("自然淡去但证据仍有效的 care 必须允许冷恢复",repo.read{db->clockCore.chatCurrent(db,snap2)})
+
+            // Correcting care-fade-1 invalidates snap1 immediately.
+            assertTrue(clockCore.editInner("a","care-fade-1","correct"))
+            assertFalse(repo.read{db->clockCore.chatCurrent(db,snap1)})
+            assertTrue(repo.read{db->clockCore.chatCurrent(db,snap2)})
+
+            // Retracting/deleting the source message of care-fade-2 invalidates snap2 immediately.
+            SourceChanges(repo).run{confirm(preview("a",t2.userMessageId,"user","",true))}
+            assertFalse(repo.read{db->clockCore.chatCurrent(db,snap2)})
+        }finally{
+            AppServices.companionClock=originalClock
+        }
+    }
+
+    @Test fun reviewWithFadedCareStopsRetryImmediatelyAfterUserCorrectionAndRequeues():Unit=runBlocking {
+        val now=AppServices.companionClock()
+        val oldTime=now-16*InnerEvents.DAY
+        val oldTurn=closed(text="那周连续加班太累了")
+        val oldHash=RelationshipBackup.hash("那周连续加班太累了")
+        repo.tx{db->
+            InnerEvents.insert(db,"a",InnerEvent("faded-rt","sf-rt",1,"thought","care","create",null,null,"model",null,"担心他那周连续加班太累",oldTime,oldTime,listOf(InnerEvidence(SourceRef("a",oldTurn.userMessageId,1),oldHash))))
+        }
+        // Flush oldTurn from pending review queue so only the new turn is reviewed.
+        assertTrue(processor{TextChatResult.Success("""{"records":[{"source":1,"record":null}],"events":[]}""")}.reviewNow("a"))
+        closed(text="这周连续加班太累了")
+        var calls=0
+        val seenNotes=mutableListOf<String>()
+        val firstClient=processor{req->
+            calls++
+            seenNotes+=req.messages.joinToString("\n"){it.content}
+            assertTrue(core.editInner("a","faded-rt","correct"))
+            TextChatResult.Failure(ChatFailure.TRUNCATED)
+        }
+        assertFalse("中途纠错装包挂念后必须停发重试且不提交",firstClient.reviewNow("a"))
+        assertEquals("不得发出第 2 次重试请求",1,calls)
+        assertTrue(seenNotes.first().contains("担心他那周连续加班太累"))
+        assertTrue(seenNotes.first().contains("已淡去"))
+        assertEquals(1,firstClient.status("a").pendingRounds)
+
+        val secondNotes=mutableListOf<String>()
+        val secondClient=processor{req->
+            secondNotes+=req.messages.joinToString("\n"){it.content}
+            TextChatResult.Success("""{"records":[{"source":1,"record":null}],"events":[]}""")
+        }
+        assertTrue(secondClient.reviewNow("a"))
+        assertFalse(secondNotes.first().contains("担心他那周连续加班太累"))
+        assertEquals(0,secondClient.status("a").pendingRounds)
     }
 }

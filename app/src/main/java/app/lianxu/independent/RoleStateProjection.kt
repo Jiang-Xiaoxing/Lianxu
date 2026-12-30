@@ -147,8 +147,10 @@ internal fun RoleContext.visibleLearning():RoleContext {
 
 internal fun RoleContext.prompt(now:Long=System.currentTimeMillis(),zone:java.time.ZoneId=java.time.ZoneId.systemDefault()):String=buildString{
     append("[相处中留下的看法与习惯]\n")
-    learning.filter{it.eligible}.forEachIndexed{i,item->val label="看法和习惯${i+1}"
-        append("$label（${when(item.kind){"interest"->"兴趣";"habit"->"习惯";"viewpoint"->"看法";else->"其他学习"}}）：${item.content}；${item.familiarity}，适用于${item.scope}；${when(item.state){"candidate"->"只是刚形成的想法";"developing"->"还在尝试，可以修正";"active"->"目前已经确定";else->"还不确定能否沿用"}}；${item.reason}。当前明确请求优先，不需要对方批准才能形成看法。\n")
-    }
+    learning.filter{it.eligible}
+        .sortedWith(compareByDescending<RoleLearningState>{it.pinned}.thenByDescending{it.source.turnId}.thenBy{it.id})
+        .forEachIndexed{i,item->val label="看法和习惯${i+1}"
+            append("$label（${when(item.kind){"interest"->"兴趣";"habit"->"习惯";"viewpoint"->"看法";else->"其他学习"}}）：${item.content}；${item.familiarity}，适用于${item.scope}；${when(item.state){"candidate"->"只是刚形成的想法";"developing"->"还在尝试，可以修正";"active"->"目前已经确定";else->"还不确定能否沿用"}}；${item.reason}。当前明确请求优先，不需要对方批准才能形成看法。\n")
+        }
     append("这些是相处中自然长出的看法与习惯，供你聊天参考；稳定身份与核心原则不变，可以有你自己的判断和脾气。")
 }

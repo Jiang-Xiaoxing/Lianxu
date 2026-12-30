@@ -166,13 +166,21 @@ class InnerDiaryUiTest{
             await(proof);await(second)
             ui.onNodeWithText("已了却").performClick()
             ui.waitUntil(10000){!ui.onNodeWithTag("diary-open").isDisplayed()}
-            ui.onNodeWithText("留痕").performClick()
-            await(thought);capture("$theme-mood-traces")
+            ui.onNodeWithText("留痕").assertDoesNotExist()
+            ui.runOnIdle{vm.open("role-keepsake",role)}
+            ui.waitUntil(10000){ui.onAllNodesWithTag("keepsake-tab-thoughts").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("keepsake-tab-thoughts").performClick()
+            await(thought);capture("$theme-keepsake-thoughts")
+            ui.onNode(hasScrollAction()).performScrollToNode(hasText(thought))
             ui.onNodeWithText(thought).performClick()
-            await("源自 2 句原话 ▾")
+            ui.waitUntil(10000){ui.onAllNodesWithText("源自 2 句原话",substring=true).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNode(hasScrollAction()).performScrollToNode(hasText("记错了"))
             ui.onAllNodesWithText("记错了").onLast().performClick()
             ui.waitUntil(10000){runBlocking{vm.companion.innerWorld(role).thoughts.any{it.id=="doctor"}}}
-            ui.onNodeWithText("此刻").performClick()
+            ui.runOnIdle{vm.back()}
+            ui.waitUntil(10000){vm.page=="detail"}
+            ui.runOnIdle{vm.open("role-relationship",role)}
+            ui.waitUntil(10000){ui.onAllNodesWithTag("mood-hero").fetchSemanticsNodes().isNotEmpty()}
             await(thought)
             ui.onNodeWithText("记错了").performClick()
             await("此刻很安静")

@@ -144,4 +144,32 @@ class AdaptiveContextTest {
         val built = CompanionPrompt.build(friend, RolePrompts(), emptyList(), "garden", refs, capacity = 32000, adaptive = true, relatedLimit = 20) as PromptBuild.Ready
         assertEquals(20, built.selectedReferences.size)
     }
+
+    @Test fun allPinnedLearningItemsStayAheadOfOrdinaryLearningWithoutFiveCap() {
+        val days = setOf("2026-12-20", "2026-12-21")
+        val pinned = (1..7).map { i ->
+            RoleLearningState("pin-$i", "habit", "日常", "常驻偏好$i", "active", source(i.toLong()), pinned = true, evidenceDays = days)
+        }
+        val normal = (1..5).map { i ->
+            RoleLearningState("norm-$i", "interest", "花园", "花园兴趣$i" + "很长".repeat(25), "active", source((10 + i).toLong()), pinned = false, evidenceDays = days)
+        }
+        val full = RoleContext("a", source(30), (1..30).associate { it.toLong() to source(it.toLong()) }, emptyList(), emptyList(), normal + pinned, emptyList())
+        val selected = AdaptiveContext.roleView(full, "花园", 4000, includeActions = false, includeEntries = false)
+        val selectedIds = selected.learning.map { it.id }.toSet()
+        for (i in 1..7) assertTrue("Expected pin-$i kept in roleView", "pin-$i" in selectedIds)
+
+        // Tight budget (exact size of 7 pinned items) keeps all 7 pinned ahead of higher-relevance unpinned learning.
+        val pinnedOnlyBudget = ConservativeTokens.tokens(
+            Gson().toJson(AdaptiveContext.roleView(full.copy(learning = pinned), "花园", 10000, includeActions = false, includeEntries = false)),
+        )
+        val tight = AdaptiveContext.roleView(full, "花园", pinnedOnlyBudget, includeActions = false, includeEntries = false)
+        assertEquals(7, tight.learning.count { it.pinned })
+        assertTrue(tight.learning.none { !it.pinned })
+
+        // adaptive=false RoleContext.prompt also sorts pinned items before unpinned items.
+        val promptText = full.prompt()
+        val firstPinIdx = promptText.indexOf("常驻偏好7")
+        val firstNormIdx = promptText.indexOf("花园兴趣")
+        assertTrue(firstPinIdx in 0 until firstNormIdx)
+    }
 }

@@ -8,7 +8,8 @@ import java.util.UUID
 internal data class InnerEvidence(val ref:SourceRef,val hash:String)
 internal data class InnerEvent(val id:String,val segment:String,val slot:Int,val kind:String,val topic:String?,val op:String,
     val root:String?,val previous:String?,val actor:String,val tone:String?,val line:String,val at:Long,val recorded:Long,
-    val evidence:List<InnerEvidence> = emptyList())
+    val evidence:List<InnerEvidence> = emptyList(),
+    val touches:Int=1,val fadedByAge:Boolean=false)
 internal data class InnerView(val atmosphere:InnerEvent?,val thoughts:List<InnerEvent>,val traces:List<InnerEvent>){
     val current get()=listOfNotNull(atmosphere)+thoughts
 }
@@ -16,6 +17,7 @@ internal enum class InnerPurpose { NOW, CHAT, WAKE }
 
 internal object InnerEvents {
     const val DAY=86400000L
+    const val CARE_FADE_MS=14*DAY
     val tones=setOf("MISSING","HAPPY","CALM","HURT","ANGRY","KNOT")
     fun schema(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS inner_events(role TEXT NOT NULL REFERENCES friends(id) ON DELETE CASCADE,event_id TEXT NOT NULL,segment_id TEXT NOT NULL,
@@ -79,32 +81,59 @@ internal object InnerEvents {
     fun project(rows:List<InnerEvent>,purpose:InnerPurpose,now:Long):InnerView{
         val removed=rows.filter{it.actor=="user" && it.op=="correct"}.mapNotNull{it.previous}.toSet()
         val heads=linkedMapOf<String,InnerEvent>()
+        val seenEvidence=mutableMapOf<String,MutableSet<String>>()
         for(e in rows.sortedWith(compareBy({it.at},{it.id}))){
             if(e.id in removed || e.op=="correct")continue
             val root=e.root
-            if(root==null)heads[e.id]=e
-            else {
+            val evKeys=e.evidence.map{"${it.ref.turnId}@${it.ref.version}"}.toSet()
+            if(root==null){
+                heads[e.id]=e.copy(touches=1,fadedByAge=false)
+                seenEvidence[e.id]=evKeys.toMutableSet()
+            } else {
                 val prior=heads[root] ?: continue
-                if(prior.id==e.previous)heads[root]=e.copy(evidence=(prior.evidence+e.evidence).distinct())
+                if(prior.id==e.previous){
+                    val evs=seenEvidence.getOrPut(root){mutableSetOf()}
+                    val freshTouch=e.actor!="user" && e.op!="settle" && evKeys.any{it !in evs}
+                    evs+=evKeys
+                    heads[root]=e.copy(
+                        evidence=(prior.evidence+e.evidence).distinct(),
+                        touches=if(freshTouch)prior.touches+1 else prior.touches,
+                        fadedByAge=false,
+                    )
+                }
             }
         }
         val latest=heads.values.sortedWith(compareByDescending<InnerEvent>{it.at}.thenByDescending{it.id})
+            .map{e->
+                val faded=e.kind=="thought" && e.topic=="care" && e.op!="settle" && now-e.at>=CARE_FADE_MS
+                if(faded)e.copy(fadedByAge=true) else e
+            }
         return InnerView(latest.firstOrNull{it.kind=="atmosphere" && now-it.at in 0 until DAY},
-            latest.filter{it.kind=="thought" && it.op!="settle" && (it.topic!="spark" || purpose==InnerPurpose.NOW && now-it.at in 0 until 2*DAY)},
-            if(purpose==InnerPurpose.NOW)latest.filter{it.kind=="moment" || it.op=="settle"}else emptyList())
+            latest.filter{it.kind=="thought" && it.op!="settle" && !it.fadedByAge && (it.topic!="spark" || purpose==InnerPurpose.NOW && now-it.at in 0 until 2*DAY)},
+            if(purpose==InnerPurpose.NOW)latest.filter{it.kind=="moment" || it.op=="settle" || it.fadedByAge}else emptyList())
+    }
+    fun recallableFadedCares(view:InnerView,query:String,limit:Int=3):List<InnerEvent> {
+        if(query.isBlank())return emptyList()
+        return view.traces.filter{it.fadedByAge}
+            .map{it to MemoryRecall.relevance(query,it.line)}
+            .filter{it.second>=AdaptiveContext.MIN_RELEVANCE}
+            .sortedWith(compareByDescending<Pair<InnerEvent,Double>>{it.second}.thenByDescending{it.first.at}.thenByDescending{it.first.id})
+            .take(limit)
+            .map{it.first}
     }
     fun view(db:SQLiteDatabase,role:String,purpose:InnerPurpose,now:Long):InnerView =
         if(db.inTransaction())project(validRows(db,role),purpose,now) else db.transaction{project(validRows(db,role),purpose,now)}
     fun chatReferences(view:InnerView,query:String,now:Long,semantic:Map<String,Double> = emptyMap()):List<Pair<InnerEvent,String>> {
-        val candidates=view.thoughts.filter{it.topic!="spark"&&it.op!="settle"}
+        val candidates=view.thoughts.filter{it.topic!="spark"&&it.op!="settle"&&!it.fadedByAge}
         val matched=candidates
             .map{it to maxOf(semantic[it.id]?:0.0,MemoryRecall.relevance(query,it.line))}
             .filter{it.second>=AdaptiveContext.MIN_RELEVANCE}
-            .sortedWith(compareByDescending<Pair<InnerEvent,Double>>{it.second}.thenByDescending{it.first.at}.thenByDescending{it.first.id})
+            .sortedWith(compareByDescending<Pair<InnerEvent,Double>>{it.second+if(it.first.touches>=2)0.12 else 0.0}
+                .thenByDescending{it.first.touches>=2}.thenByDescending{it.first.at}.thenByDescending{it.first.id})
             .take(2)
             .map{it.first}
         val related=if(matched.isNotEmpty())matched else listOfNotNull(
-            candidates.sortedWith(compareByDescending<InnerEvent>{it.at}.thenByDescending{it.id}).firstOrNull(),
+            candidates.sortedWith(compareByDescending<InnerEvent>{it.touches>=2}.thenByDescending{it.at}.thenByDescending{it.id}).firstOrNull(),
         )
         return (listOfNotNull(view.atmosphere)+related).map{it to material(it,now)}
     }
