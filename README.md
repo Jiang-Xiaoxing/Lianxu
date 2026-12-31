@@ -10,7 +10,7 @@
 - **陪伴节律与自主联网**：按角色单独开启主动联系，支持「今日陪伴节律」、沉默约 **2–4 小时**自然唤醒、**5–180 分钟**短时追问与可穿透免打扰的单次必发定约；内置博查 / Tavily 搜索、公开网页正文深读、按需浏览器、B 站公开检索与文字字幕及白名单只读 MCP，同话题本地暂存 **30 分钟**供追问复用。
 - **本地存储与可控迁移**：所有资料留在手机本地数据库与私有媒体目录，支持单角色导出与整库流式备份（可选 ≥6 位密码加密模型 API 密钥）。
 
-[下载 2.0.0 正式版 APK](https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest) · [2.0.0 更新了什么](RELEASE-NOTES-2.0.0.md) · [三步开始使用](#开始使用) · [反馈问题](https://github.com/Jiang-Xiaoxing/Lianxu/issues)
+[下载最新正式版 APK](https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest) · [版本更新记录](https://github.com/Jiang-Xiaoxing/Lianxu/releases) · [三步开始使用](#开始使用) · [反馈问题](https://github.com/Jiang-Xiaoxing/Lianxu/issues)
 
 <p>
   <img src="images/home.png" width="230" alt="恋叙 2.0.0 首页，展示栖枝双鸟标题、圆形新建按钮与最近对话列表">
@@ -36,7 +36,7 @@
 
 ## 开始使用
 
-1. **下载并安装**：前往 [Releases 最新版本](https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest) 下载 `Lianxu-2.0.0.apk` 并阅读 [2.0.0 更新说明](RELEASE-NOTES-2.0.0.md)。**已有旧正式版的用户，请先在应用内导出完整备份，再保留原应用直接覆盖安装，切勿先卸载。**
+1. **下载并安装**：前往 [Releases 最新版本](https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest) 下载对应正式版 APK 并查看更新说明。**已有旧正式版的用户，请先在应用内导出完整备份，再保留原应用直接覆盖安装，切勿先卸载。**
 2. **创建角色或恢复数据**：首次打开进入引导后即可创建首位角色（也可先进入主页）；换机或老用户可在「设置 → 备份与诊断 → 备份与恢复」导入备份，确认范围后再写入。
 3. **配置模型并开始聊天**：在「设置 → 大模型配置」选择内置预设或自定义 HTTPS 协议，填入 API Key 与模型 ID，点击「测试连接」验证通过并设为聊天模型；随后按需在「设置 → 工具包」与「设置 → 记忆规则 / 回复延迟」调整语音、联网、记忆与主动联系。
 
@@ -144,7 +144,7 @@
 
 ## 更多资料与许可
 
-- **版本说明**：[2.0.0 更新公告](RELEASE-NOTES-2.0.0.md) · [全部 Releases](https://github.com/Jiang-Xiaoxing/Lianxu/releases)
+- **版本说明**：[最新版本](https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest) · [全部 Releases](https://github.com/Jiang-Xiaoxing/Lianxu/releases)
 - **开发与设计文档**：[开发与测试](docs/DEVELOPMENT.md) · [界面设计](docs/UI-DESIGN.md) · [历史架构说明（v0.19）](docs/ARCHITECTURE.md)
 - **反馈问题**：提交 [Issue](https://github.com/Jiang-Xiaoxing/Lianxu/issues) 时请附上恋叙版本、Android 版本、复现步骤与预期/实际现象。
 - **开源许可**：源码采用 **GPL-3.0-only** 许可，第三方依赖、字体与资源许可请保留署名。[LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
