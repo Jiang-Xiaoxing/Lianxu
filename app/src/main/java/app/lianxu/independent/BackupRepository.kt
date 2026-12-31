@@ -455,10 +455,12 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 QizhiSessionStore.clearForNamespace(store.applicationContext, store.databaseFileName, vault.statusNamespace)
                 QizhiMemoryStore.clearForNamespace(store.applicationContext, store.databaseFileName, vault.statusNamespace)
                 PluginStore.clearAllRoleData(store.applicationContext)
+                ImageGenRefFiles.clearAll(store.applicationContext)
             }
             replaced.forEach{id->
                 finishRestoreStep { ChatReplyNotifications.cancelForRole(store.applicationContext,id) }
                 finishRestoreStep { BreezeVoiceAccount(store.applicationContext).clearRole(id) }
+                finishRestoreStep { ImageGenRefFiles.clearRole(store.applicationContext,id) }
             }
             staged?.let{ finishRestoreStep { LocalStep.FINISH_MODELS.observe { vault.finishRestore(it) } } }
             imported
@@ -499,6 +501,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             Stickers.collect(store)
             ChatReplyNotifications.cancelForRole(store.applicationContext,plan.friendId)
             BreezeVoiceAccount(store.applicationContext).clearRole(plan.friendId)
+            ImageGenRefFiles.clearRole(store.applicationContext,plan.friendId)
             PluginStore.clearRoleData(store.applicationContext,plan.friendId)
             PluginLifecycleBus.onRoleRevoked(plan.friendId)
         }

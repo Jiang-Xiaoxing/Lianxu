@@ -226,6 +226,7 @@ class MainActivity:ComponentActivity(){
                     "role-companion"->CompanionSettingsScreen(vm)
                     "toolbox"->ToolboxScreen(vm)
                     "role-voice"->BreezeRoleSettings(vm)
+                    "role-image-gen"->RoleImageGenSettingsScreen(vm)
                     "toolbox-stickers"->StickerLibrary(vm)
                     "toolbox-network"->NetworkPage(vm)
                     "toolbox-plugin"->ExternalToolPage(vm,route.second)
@@ -254,6 +255,8 @@ class MainActivity:ComponentActivity(){
                         onOpenVectorBackfill={if(vm.modelsVectorReturnPending)vm.back() else vm.open("settings-memory-hub")},
                         imageGenAccount=vm.imageGenAccount,
                         onCancelImageGenService={vm.imageGenRuntime.cancelForService(it)},
+                        onCaptureImageGenTargets={vm.imageGenRuntime.captureActiveTargetsForService(it)},
+                        onCancelImageGenTargets={vm.imageGenRuntime.cancelCapturedAfterCommit(it)},
                     )
                     "models-purposes"->ModelConfigScreen(
                         onBack={vm.back()},
@@ -263,6 +266,8 @@ class MainActivity:ComponentActivity(){
                         onOpenVectorBackfill={if(vm.modelsVectorReturnPending)vm.back() else vm.open("settings-memory-hub")},
                         imageGenAccount=vm.imageGenAccount,
                         onCancelImageGenService={vm.imageGenRuntime.cancelForService(it)},
+                        onCaptureImageGenTargets={vm.imageGenRuntime.captureActiveTargetsForService(it)},
+                        onCancelImageGenTargets={vm.imageGenRuntime.cancelCapturedAfterCommit(it)},
                     )
                     "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
                     "settings-memory"->MemoryRulesScreen(vm)
@@ -737,12 +742,21 @@ class MainActivity:ComponentActivity(){
             }
             var contactSummary by remember(friend.id) { mutableStateOf(NextContactSummary.disabled()) }
             var worldBookBoundCount by remember(friend.id) { mutableIntStateOf(0) }
+            var imageGenSummary by remember(friend.id) { mutableStateOf("") }
             LaunchedEffect(vm, friend.id, vm.processingRevision, vm.worldBookRevision) {
                 val enabled = (vm.companion.contactPolicies()[friend.id] ?: "disabled") == "enabled"
                 val queued = if (enabled) vm.queuedContacts(friend.id) else emptyList()
                 val wake = if (enabled) vm.wakeDue(friend.id) else 0L
                 contactSummary = NextContactSummary.from(enabled, queued, wake, AppServices.companionClock(), ZoneId.systemDefault())
                 worldBookBoundCount = vm.worldBooks.linkIds(friend.id).size
+                imageGenSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val b = vm.imageGenAccount.roleBinding(friend.id)
+                    val parts = buildList {
+                        if (b.enabled) add("已开启")
+                        if (b.refImageIds.isNotEmpty()) add("${b.refImageIds.size} 张参考图")
+                    }
+                    parts.joinToString(" · ")
+                }
             }
             DirectoryGroup {
                 DirectoryRow("edit","编辑角色设定","名字、角色设定与自定义提示词","role-prompts-open",chevron=true){vm.open("role-prompts",friend.id)}
@@ -750,6 +764,8 @@ class MainActivity:ComponentActivity(){
                 DirectoryRow("book","世界书",tag="role-worldbooks-open",value=if(worldBookBoundCount>0)"$worldBookBoundCount 本" else "",chevron=true){vm.open("role-worldbooks",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("voice","语音设置","允许发语音、音色与语气导演","role-voice-open",chevron=true){vm.open("role-voice",friend.id)}
+                DirectoryDivider()
+                DirectoryRow("design","画图设置",tag="role-image-gen-open",value=imageGenSummary,chevron=true){vm.open("role-image-gen",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("bell","主动联系",contactSummary.detailDescription,"role-companion-open",
                     value=contactSummary.detailValue,

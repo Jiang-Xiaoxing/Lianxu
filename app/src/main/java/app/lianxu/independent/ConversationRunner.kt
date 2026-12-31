@@ -32,7 +32,7 @@ internal fun sameHopAbsorbId(lead:MemoryWriteLead?,finalTextBubbles:List<String>
 private data class LockedSilentAnswer(val priorConfirmed:Int,val confirmed:Int,val cleanedText:String,val rawText:String,val sourceGen:Int)
 
 /** User text is durable before draft acknowledgement; only the owning attempt can append a reply. */
-class ConversationRunner internal constructor(private val scope:CoroutineScope,private val store:Store,private val vault:ModelVault,private val client:TextChatClient,private val processing:ProcessingRepository,private val memory:MemoryEngine,private val changed:suspend()->Unit,private val notice:(String)->Unit,private val settled:suspend()->Unit={},private val displayReplies:Boolean=false,private val ownForegroundRequests:Boolean=false,private val isReadingChat:((String)->Boolean)?=null,private val appInForeground:(()->Boolean)?=null,private val onIdle:()->Unit={},private val pacingClock:()->Long=android.os.SystemClock::elapsedRealtime,private val imageGenAccount:ImageGenAccount?=null,private val imageGenRuntime:ImageGenRuntime?=null) {
+class ConversationRunner internal constructor(private val scope:CoroutineScope,private val store:Store,private val vault:ModelVault,private val client:TextChatClient,private val processing:ProcessingRepository,private val memory:MemoryEngine,private val changed:suspend()->Unit,private val notice:(String)->Unit,private val settled:suspend()->Unit={},private val displayReplies:Boolean=false,private val ownForegroundRequests:Boolean=false,private val isReadingChat:((String)->Boolean)?=null,private val appInForeground:(()->Boolean)?=null,private val onIdle:()->Unit={},private val pacingClock:()->Long=android.os.SystemClock::elapsedRealtime,private val imageGenAccount:ImageGenAccount?=null,private val imageGenRuntime:ImageGenRuntime?=null,private val onImageGenChanged:(suspend()->Unit)?=null) {
     private val ledger=ChatLedger(store)
     private val modelStatus=ModelStatusStore(store,vault.statusNamespace)
     private val companion=CompanionRepository(store){AppServices.companionClock()}
@@ -764,6 +764,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.settled.committed=true
         val committed=requireNotNull(committedReply)
+        if(reply.imageGenIntent!=null){if(onImageGenChanged!=null)onImageGenChanged.invoke() else imageGenRuntime?.refresh()}
         dispatchSavedReply(turn,reply,transcript,pace,st.notifications,st.owner,committed.messageId,context.input,committed.sourceRevision)
         changed()
     }
@@ -780,6 +781,17 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             arrayOf(turn.id,turn.attempt.toString())).use{if(it.moveToFirst()&&!it.isNull(0))CommittedReply(it.getLong(0),it.getLong(1))else null}
             ?.also{committed->
                 HistoryReasoningIndex.record(db,turn.friendId,committed.messageId,reply.reasoning,reply.historyReasoningSpan,reply.historyReasoningOrigin.orEmpty())
+                if(reply.imageGenIntent!=null){
+                    val resolved=imageGenAccount?.resolveForRole(turn.friendId)
+                    if(resolved!=null){
+                        val binding=ImageGenPrefs.readRoleBinding(db,turn.friendId)
+                        val activeId=ImageGenPrefs.effectiveSelectedServiceId(db)
+                        val svc=ImageGenPrefs.readServices(db).firstOrNull{it.id==resolved.service.id}
+                        if(binding.enabled&&activeId==resolved.service.id&&svc!=null&&svc.revision==resolved.service.revision&&svc.keyGen==resolved.service.keyGen){
+                            ImageGenJobs.enqueueAwaitingConfirmInTx(db,turn,committed.sourceRevision,resolved,reply.imageGenIntent)
+                        }
+                    }
+                }
             }
     }
 
@@ -903,7 +915,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             val svc=ImageGenPrefs.readServices(db).firstOrNull{it.id==resolved.service.id}
             if(binding.enabled&&activeId==resolved.service.id&&
                 svc!=null&&svc.revision==resolved.service.revision&&svc.keyGen==resolved.service.keyGen){
-                pendingImageGenJob=ImageGenJobs.enqueueInTx(db,current,committedNow.sourceRevision,resolved,intent)
+                pendingImageGenJob=ImageGenJobs.enqueueAwaitingConfirmInTx(db,current,committedNow.sourceRevision,resolved,intent)
             }
         }
 
@@ -1219,7 +1231,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     false
                 }
             }
-        },onSilentWriteLocked={cleaned,raw->lockSilentWriteRetry(cleaned,raw)},onSilentWriteFinal={finalizeSilentWriteRetry()},onSilentWriteReleased={flush,plainFinal->releaseSilentWriteRetry(flush,plainFinal)},imageGenOffered=imageGenResolved!=null,pluginDispatcher=pluginDispatcher){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
+        },onSilentWriteLocked={cleaned,raw->lockSilentWriteRetry(cleaned,raw)},onSilentWriteFinal={finalizeSilentWriteRetry()},onSilentWriteReleased={flush,plainFinal->releaseSilentWriteRetry(flush,plainFinal)},imageGenOffered=imageGenResolved!=null,pluginDispatcher=pluginDispatcher,liveStickerOffer={if(priorSticker==null)StickerCandidates.load(store) else null}){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
     private fun controlReferences()=listOfNotNull(ControlPresentation.reference(executedControl))+(if(executedControl==null)interpretationRefs else emptyList())
     private fun references():List<PromptReference>{
             // The template tone is a proactive style; a reply must not be steered by it.
@@ -1281,22 +1293,22 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     toolReserve=if(rules.adaptiveContext)toolReserve()else 0,
                     adaptive=rules.adaptiveContext,
                 )
-                val finalWb=if(wbReq!==prepared.request && checker.initialCapacityFailure(credentials.config,withFollowGuide(wbReq))!=null) prepared.request else wbReq
+                val finalWb=if(wbReq!==prepared.request && !checker.fitsStrictly(credentials.config,withFollowGuide(wbReq))) prepared.request else wbReq
                 prepared.copy(request=finalWb,estimatedInputTokens=if(finalWb===prepared.request)prepared.estimatedInputTokens else finalWb.messages.sumOf{ConservativeTokens.tokens(it.content)+8})
             }
             var (ready,used)=CompanionPrompt.withInnerReferences(withBooks,candidates,fits={request->
-                checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
+                checker.fitsStrictly(credentials.config,withFollowGuide(request))
             },now=appraisalTime)
             if(withBooks.request!==prepared.request && used.size<candidates.size){
                 val (noWbReady,noWbUsed)=CompanionPrompt.withInnerReferences(prepared,candidates,fits={request->
-                    checker.initialCapacityFailure(credentials.config,withFollowGuide(request))==null
+                    checker.fitsStrictly(credentials.config,withFollowGuide(request))
                 },now=appraisalTime)
                 if(noWbUsed.size>used.size){ready=noWbReady;used=noWbUsed}
             }
             val pluginText=pluginPlan?.contextText.orEmpty()
             if(pluginText.isNotBlank()){
                 val withPlugin=CompanionPrompt.withPluginContext(ready,pluginText)
-                if(checker.initialCapacityFailure(credentials.config,withFollowGuide(withPlugin.request))==null){
+                if(checker.fitsStrictly(credentials.config,withFollowGuide(withPlugin.request))){
                     ready=withPlugin
                 }
             }
@@ -1331,6 +1343,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             ReplyGate.leave(friendId);st.gated=false
             suspend fun refresh(){
                 promptNow=java.time.Instant.ofEpochMilli(AppServices.companionClock());promptZone=contactZone
+                stickerOffer=if(priorSticker==null)withContext(Dispatchers.IO){StickerCandidates.load(store)} else null
                 context=ledger.context(current.id);prompts=RolePromptStore.decode(context.rawPrompts);rules=processing.memoryRules().first
                 refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source,historyCache,learningOnly=true);fitExperiences(refreshAdaptive=true);built=buildPrompt()
             }
@@ -1406,7 +1419,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     }
                     val stripped=strippedSpoken+strippedOrdered
                     if(stripped>0)Diagnostics.event("sticker.bracket_fallback",mapOf("character" to friendId,"turn" to current.id,"attempt" to current.attempt,"mode" to "strip_extra","stripped" to stripped))
-                }else if(ordered==null && tools.stickerFallbackAllowed && stickerOffer!=null){
+                }else if(ordered==null && tools.stickerFallbackAllowed && tools.isStickerOfferActive && stickerOffer!=null){
                     val fallback=StickerBracketFallback.parse(result.text,stickerOffer,speaker)
                     val resolved=fallback?.let{withContext(Dispatchers.IO){Stickers.resolve(store,current,it.entry)}}
                     if(fallback!=null && resolved!=null){
@@ -1534,7 +1547,8 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     recoveredWrites=tools.recoveredWrites().takeIf{it.isNotEmpty()},
                     assistantQuotes=assistantQuotes,
                     historyReasoningSpan=reasoningSpan,
-                    historyReasoningOrigin=reasoningOrigin)
+                    historyReasoningOrigin=reasoningOrigin,
+                    imageGenIntent=tools.pendingImageGen)
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 val pendingVoice=receipt.voiceTarget!=null&&parts?.any{it.voice}==true
@@ -1571,7 +1585,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     imageRoute.commit(db)
                     val memorySaved=tools.commit(db,receipt.memory,receipt.recoveredWrites.orEmpty())
                     companion.finishReply(db,current,companionState)
-                    committedReply=finishDelivery(db, current, receipt, memorySaved)
+                    committedReply=finishDelivery(db, current, receipt.copy(imageGenIntent=null), memorySaved)
                     enqueueImageGen(db, committedReply, tools.pendingImageGen)
                 },displayReasoning=result.displayReasoning,sticker=receipt.sticker,layout=receipt.replyLayout){
                     receivedCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)
@@ -1589,7 +1603,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     }
                     ChatReplyTestProbe.afterCommitBeforeVoiceDispatch?.invoke()
                     val committed=requireNotNull(committedReply)
-                    pendingImageGenJob?.let{job->pendingImageGenJob=null;imageGenRuntime?.submit(job)}
+                    pendingImageGenJob?.let{pendingImageGenJob=null;if(onImageGenChanged!=null)onImageGenChanged.invoke() else imageGenRuntime?.refresh()}
                     dispatchSavedReply(current,receipt,transcript,pace,st.notifications,st.owner,committed.messageId,context.input,committed.sourceRevision)
                     memory.afterChat(friendId)
                     settled()

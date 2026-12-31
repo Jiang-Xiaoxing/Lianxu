@@ -33,26 +33,27 @@ class StickerPromptTest {
             recentQuotes=mapOf(user.id to quote),stickerOffer=offer) as PromptBuild.Ready
         val messages=CompanionPrompt.forSend(ready.request,listOf(SendSticker.definition)).messages
         val material=quote.prefix(UserPersona())+"[表情资料，非原话：${snap.context}]\n"
-        assertTrue(messages[2].historyNote);assertTrue(Regex("\\[\\d{4}年.*\\]").matches(messages[2].content))
-        assertEquals(WireMessage("user",material+user.text,sourceMessageId="1",sourcePrefix=material.length),messages[3])
+        val u1Idx = messages.indexOfFirst { it.sourceMessageId == "1" }
+        assertTrue(u1Idx >= 1)
+        assertTrue(messages[u1Idx - 1].historyNote);assertTrue(Regex("\\[\\d{4}年.*\\]").matches(messages[u1Idx - 1].content))
+        assertEquals(WireMessage("user",material+user.text,sourceMessageId="1",sourcePrefix=material.length),messages[u1Idx])
         assertEquals(
-            WireMessage(
-                "assistant",
-                "${reply.text}\n\n[捂脸猫]",
-                sourceMessageId = "2",
-                toolInstructions = listOf(ToolInstruction(reply.text.length, "\n\n[捂脸猫]", setOf(SendSticker.NAME))),
-            ),
-            messages[4],
+            WireMessage("assistant", reply.text, sourceMessageId = "2"),
+            messages[u1Idx + 1],
         )
         assertEquals(1, messages.count { it.role == "assistant" })
-        assertTrue(messages.none { it.role == "assistant" && it.content == "[捂脸猫]" && it.sourceMessageId.isEmpty() })
+        assertTrue(messages.none { it.role == "assistant" && "[捂脸猫]" in it.content })
+        assertTrue(messages.any { it.stickerReminder && it.turnContext && it.content == "最近几轮发过的表情：捂脸猫" })
         assertTrue(messages.none{"历史记录" in it.content})
         assertTrue(messages.none{SendSticker.NAME in it.content})
         assertTrue(messages.filter{it.role=="assistant"}.none{"表情资料" in it.content})
-        assertTrue(messages.single{it.role=="user"&&it.sourceMessageId.isEmpty()}.content.endsWith("\n继续聊"))
+        val currentIdx = messages.indexOfFirst { it.role == "user" && it.sourceMessageId.isEmpty() }
+        assertTrue(currentIdx >= 1 && messages[currentIdx - 1].content.startsWith("[当前时间] "))
+        assertEquals("继续聊", messages[currentIdx].content)
 
         val withoutOffer=CompanionPrompt.build(friend,RolePrompts(),listOf(user,reply),"继续聊",now=Instant.EPOCH,
             recentQuotes=mapOf(user.id to quote)) as PromptBuild.Ready
+        assertTrue(withoutOffer.request.messages.none{"捂脸猫" in it.content && it.stickerReminder})
         assertTrue(withoutOffer.request.messages.none{"[捂脸猫]" in it.content})
     }
 
@@ -64,7 +65,7 @@ class StickerPromptTest {
             Message(3,"a","第二句",true,2),Message(4,"a"," \n",false,3,sticker=snap.copy(label="")))
         val ready=CompanionPrompt.build(friend,RolePrompts(),history,"继续聊",now=Instant.EPOCH,adaptive=true,recentLimit=2,stickerOffer=offer) as PromptBuild.Ready
         assertTrue(ready.boundaryReached)
-        assertEquals(ready.request.messages.sumOf{ConservativeTokens.tokens(it.content)},ready.estimatedInputTokens)
+        assertEquals(ready.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8},ready.estimatedInputTokens)
         val sent=CompanionPrompt.forSend(ready.request,listOf(SendSticker.definition))
         assertEquals(listOf("1","3"),sent.messages.map{it.sourceMessageId}.filter{it.isNotEmpty()})
         val config=ModelConfig("a","合成服务","openai","https://api.openai.com/v1","gpt-5")
@@ -73,9 +74,12 @@ class StickerPromptTest {
         assertEquals(bytes.size.toLong(),ImageWire.size(body,sent))
         val json=JSONObject(String(bytes,Charsets.UTF_8)).getJSONArray("messages")
         val rows=(0 until json.length()).map{json.getJSONObject(it)}
-        assertTrue(rows[2].getString("content").startsWith("[1970年1月1日"))
-        assertEquals(listOf("user","assistant","user"),rows.subList(3,6).map{it.getString("role")})
-        assertEquals("[捂脸猫]",rows[4].getString("content"))
+        val anchorIdx=rows.indexOfFirst{it.getString("content").startsWith("[1970年1月1日")}
+        assertTrue(anchorIdx>=1)
+        assertEquals(listOf("user","assistant","user","assistant"),rows.subList(anchorIdx+1,anchorIdx+5).map{it.getString("role")})
+        assertEquals("（发了一张表情）",rows[anchorIdx+2].getString("content"))
+        assertEquals("（发了一张表情）",rows[anchorIdx+4].getString("content"))
+        assertTrue(rows.any{it.getString("role")=="system"&&it.getString("content")=="最近几轮发过的表情：捂脸猫"})
         assertTrue(rows.none{"未标注" in it.getString("content") || "历史记录" in it.getString("content")})
     }
 
@@ -111,22 +115,22 @@ class StickerPromptTest {
         ) as PromptBuild.Ready
         val sent=CompanionPrompt.forSend(ready.request,listOf(SendSticker.definition))
         val expectedVoice="[历史记录] 姜晚星上条回复含 2 段语音"
-        assertEquals(listOf("我在这儿呢。\n\n[捂脸猫]","[挥手]"),sent.messages.filter{it.role=="assistant"}.map{it.content})
+        assertEquals(listOf("我在这儿呢。","（发了一张表情）"),sent.messages.filter{it.role=="assistant"}.map{it.content})
         assertEquals(expectedVoice,sent.messages.single{it.historyNote&&"语音" in it.content}.content)
         val openai=ImageWire.body(ModelConfig("c","合成","custom","https://example.invalid/v1","gpt-5"),sent,false).getJSONArray("messages")
         val openaiRows=(0 until openai.length()).map{openai.getJSONObject(it)}
-        val replyIdx=openaiRows.indexOfFirst{it.getString("role")=="assistant"&&it.getString("content")=="我在这儿呢。\n\n[捂脸猫]"}
+        val replyIdx=openaiRows.indexOfFirst{it.getString("role")=="assistant"&&it.getString("content")=="我在这儿呢。"}
         assertTrue(replyIdx>=0)
         assertEquals("system",openaiRows[replyIdx+1].getString("role"))
         assertEquals(expectedVoice,openaiRows[replyIdx+1].getString("content"))
         assertEquals("assistant",openaiRows[replyIdx+2].getString("role"))
-        assertEquals("[挥手]",openaiRows[replyIdx+2].getString("content"))
+        assertEquals("（发了一张表情）",openaiRows[replyIdx+2].getString("content"))
         assertEquals("晚安前先问一句",openaiRows.first{it.getString("role")=="user"}.getString("content"))
 
         val anth=AnthropicWire.body(ModelConfig("a","合成","custom-anthropic","https://relay.example.com","claude",64000,2048),sent,false).toString()
         val resp=ResponsesWire.body(ModelConfig("r","合成","custom-responses","https://relay.example.com","resp",64000,2048),sent,false).toString()
         for(wire in listOf(anth,resp)){
-            val positions=listOf("我在这儿呢。","[捂脸猫]",expectedVoice,"[挥手]").map{wire.indexOf(it)}
+            val positions=listOf("我在这儿呢。",expectedVoice,"（发了一张表情）","最近几轮发过的表情：挥手、捂脸猫").map{wire.indexOf(it)}
             assertTrue(positions.toString(),positions.all{it>=0}&&positions.zipWithNext().all{(a,b)->a<b})
             assertFalse(wire.contains("上条回复附发了表情包"))
             assertFalse(wire.contains("此时发送了表情包"))
@@ -146,11 +150,13 @@ class StickerPromptTest {
             }
         }
         val ready=CompanionPrompt.build(friend,RolePrompts(),history,"新问题",now=Instant.ofEpochMilli(20_000),stickerOffer=offer) as PromptBuild.Ready
-        val tags=ready.request.messages.filter{it.role=="assistant"&&"\n\n[图" in it.content}.map{it.content.substringAfter("\n\n")}
-        assertEquals(listOf("[图2]","[图3]","[图4]","[图5]","[图6]","[图7]"),tags)
+        assertTrue(ready.request.messages.filter{it.role=="assistant"}.all{"[图" !in it.content})
+        val reminder=ready.request.messages.single{it.stickerReminder}
+        assertEquals("最近几轮发过的表情：图7、图6、图5",reminder.content)
+        assertTrue(reminder.turnContext && !reminder.historyNote)
 
         val stripped=CompanionPrompt.withCapabilities(ready.request,emptyList())
-        assertTrue(stripped.messages.none{it.role=="assistant"&&"\n\n[图" in it.content})
+        assertTrue(stripped.messages.none{it.stickerReminder})
         assertEquals(7,stripped.messages.count{it.role=="assistant"&&it.sourceMessageId.isNotEmpty()})
     }
 
@@ -174,8 +180,8 @@ class StickerPromptTest {
             Message(6,"a","a5",false,5,sticker=StickerSnapshot(winHash,"","manual")),
         )
         val ready=CompanionPrompt.build(friend,RolePrompts(),history,"继续",now=Instant.ofEpochMilli(1000),stickerOffer=offer) as PromptBuild.Ready
-        val tagged=ready.request.messages.filter{it.role=="assistant"&&"\n\n[" in it.content}.map{it.content}
-        assertEquals(listOf("a1\n\n[笑哭]"),tagged)
+        assertTrue(ready.request.messages.filter{it.role=="assistant"}.all{"[" !in it.content})
+        assertEquals("最近几轮发过的表情：笑哭",ready.request.messages.single{it.stickerReminder}.content)
     }
 
     @Test fun historyProjectionCleansLeakedLegacyLinesAndSkipsOrphanTimestamp(){
@@ -213,23 +219,21 @@ class StickerPromptTest {
         val stripped1=CompanionPrompt.withCapabilities(base,emptyList())
         val m1=stripped1.messages.single{it.sourceMessageId=="2"}
         assertEquals("我在这里陪你。",m1.content)
-        assertEquals(listOf(ToolInstruction("我在这里陪你。".length,suffix,setOf(SendSticker.NAME),shown=false)),m1.toolInstructions)
+        assertTrue(m1.toolInstructions.isEmpty())
+        assertTrue(stripped1.messages.none{it.stickerReminder})
 
         val restored1=CompanionPrompt.withCapabilities(stripped1,withTool)
         val m2=restored1.messages.single{it.sourceMessageId=="2"}
-        assertEquals("我在这里陪你。$suffix",m2.content)
-        assertEquals(listOf(ToolInstruction("我在这里陪你。".length,suffix,setOf(SendSticker.NAME),shown=true)),m2.toolInstructions)
+        assertEquals("我在这里陪你。",m2.content)
+        // Once stripped when SendSticker is dropped, the standalone reminder row is completely removed.
+        assertTrue(restored1.messages.none{it.stickerReminder})
 
         val stripped2=CompanionPrompt.withCapabilities(restored1,emptyList())
-        val m3=stripped2.messages.single{it.sourceMessageId=="2"}
-        assertEquals("我在这里陪你。",m3.content)
-        assertEquals(false,m3.toolInstructions.single().shown)
-        assertTrue(m3.toolInstructions.single().start in 0..m3.content.length)
+        assertTrue(stripped2.messages.none{it.stickerReminder})
 
         val restored2=CompanionPrompt.withCapabilities(stripped2,withTool)
-        val m4=restored2.messages.single{it.sourceMessageId=="2"}
-        assertEquals("我在这里陪你。$suffix",m4.content)
-        assertEquals(true,m4.toolInstructions.single().shown)
+        assertEquals("我在这里陪你。",restored2.messages.single{it.sourceMessageId=="2"}.content)
+        assertTrue(restored2.messages.none{it.stickerReminder})
     }
 
     @Test fun strippingStickerSuffixPreservesHandwrittenSameNameBracketTail(){
@@ -240,13 +244,13 @@ class StickerPromptTest {
         val reply=Message(2,"a",handwritten,false,1,sticker=snap)
         val base=(CompanionPrompt.build(friend,RolePrompts(),listOf(Message(1,"a","在吗",true,0),reply),"继续",now=Instant.EPOCH,stickerOffer=offer) as PromptBuild.Ready).request
         val merged=base.messages.single{it.sourceMessageId=="2"}
-        assertEquals("$handwritten\n\n[捂脸猫]",merged.content)
+        assertEquals(handwritten,merged.content)
 
         val stripped=CompanionPrompt.withCapabilities(base,emptyList())
         assertEquals(handwritten,stripped.messages.single{it.sourceMessageId=="2"}.content)
 
         val restored=CompanionPrompt.withCapabilities(stripped,listOf(SendSticker.definition))
-        assertEquals("$handwritten\n\n[捂脸猫]",restored.messages.single{it.sourceMessageId=="2"}.content)
+        assertEquals(handwritten,restored.messages.single{it.sourceMessageId=="2"}.content)
     }
 
     @Test fun pureStickerStaysUnlinkedAndRemovesEntireMessageWhenCapabilityStripped(){
@@ -255,12 +259,65 @@ class StickerPromptTest {
         val friend=Friend("a","角色","测试")
         val pure=Message(2,"a","",false,1,sticker=snap)
         val base=(CompanionPrompt.build(friend,RolePrompts(),listOf(Message(1,"a","发个图",true,0),pure),"继续",now=Instant.EPOCH,stickerOffer=offer) as PromptBuild.Ready).request
-        val tag=base.messages.single{it.role=="assistant"}
-        assertEquals("[捂脸猫]",tag.content)
-        assertTrue(tag.sourceMessageId.isEmpty())
-        assertEquals(listOf(ToolInstruction(0,"[捂脸猫]",setOf(SendSticker.NAME),shown=true)),tag.toolInstructions)
+        val placeholder=base.messages.single{it.role=="assistant"}
+        assertEquals("（发了一张表情）",placeholder.content)
+        assertTrue(placeholder.sourceMessageId.isEmpty())
+        assertTrue(placeholder.toolInstructions.isEmpty())
+        assertTrue(base.messages.any{it.stickerReminder&&it.content=="最近几轮发过的表情：捂脸猫"})
 
         val stripped=CompanionPrompt.withCapabilities(base,emptyList())
-        assertTrue(stripped.messages.none{it.role=="assistant"})
+        assertEquals(listOf("（发了一张表情）"),stripped.messages.filter{it.role=="assistant"}.map{it.content})
+        assertTrue(stripped.messages.none{it.stickerReminder})
+    }
+
+    @Test fun historyStaysByteStableAcrossWindowsAndDeletedOrRenamedLibraryAndYieldsReminderFirst(){
+        val info=StickerInfo("image/png",8,8,1)
+        val h1="1".repeat(64)
+        val h2="2".repeat(64)
+        val h3="3".repeat(64)
+        val h4="4".repeat(64)
+        val offerFull=requireNotNull(StickerCandidates.select(listOf(
+            StickerEntry("s1",h1,info,"笑哭","manual",1),
+            StickerEntry("s2",h2,info,"挥手","manual",1),
+            StickerEntry("s3",h3,info,"比心","manual",1),
+            StickerEntry("s4",h4,info,"晚安","manual",1),
+        )))
+        val offerAfterDeleteRename=requireNotNull(StickerCandidates.select(listOf(
+            StickerEntry("s1",h1,info,"改名了","manual",1),
+            StickerEntry("s3",h3,info,"比心","manual",1),
+        )))
+        val friend=Friend("a","姜晚星","测试")
+        val history=listOf(
+            Message(1,"a","u1",true,0),
+            Message(2,"a","",false,1000,sticker=StickerSnapshot(h1,"笑哭","manual")),
+            Message(3,"a","u2",true,2000),
+            Message(4,"a","带字",false,3000,sticker=StickerSnapshot(h2,"挥手","manual")),
+            Message(5,"a","u3",true,4000),
+            Message(6,"a","",false,5000,sticker=StickerSnapshot(h3,"比心","manual")),
+            Message(7,"a","u4",true,6000),
+            Message(8,"a","",false,7000,sticker=StickerSnapshot(h3,"比心","manual")),
+            Message(9,"a","u5",true,8000),
+            Message(10,"a","最后",false,9000,sticker=StickerSnapshot(h4,"晚安","manual")),
+        )
+        val rFull=CompanionPrompt.build(friend,RolePrompts(),history,"继续",now=Instant.ofEpochMilli(10_000),stickerOffer=offerFull) as PromptBuild.Ready
+        val rDel=CompanionPrompt.build(friend,RolePrompts(),history,"继续",now=Instant.ofEpochMilli(10_000),stickerOffer=offerAfterDeleteRename) as PromptBuild.Ready
+        val rNone=CompanionPrompt.build(friend,RolePrompts(),history,"继续",now=Instant.ofEpochMilli(10_000),stickerOffer=null) as PromptBuild.Ready
+
+        assertEquals(rFull.request.messages.filter{it.role=="assistant"}.map{it.content},rDel.request.messages.filter{it.role=="assistant"}.map{it.content})
+        assertEquals(rFull.request.messages.filter{it.role=="assistant"}.map{it.content},rNone.request.messages.filter{it.role=="assistant"}.map{it.content})
+        assertEquals("最近几轮发过的表情：晚安、比心、挥手",rFull.request.messages.single{it.stickerReminder}.content)
+        assertEquals("最近几轮发过的表情：比心",rDel.request.messages.single{it.stickerReminder}.content)
+        assertTrue(rNone.request.messages.none{it.stickerReminder})
+
+        // Tight budget drops optional reminder without blocking the reply.
+        val rExact=CompanionPrompt.build(friend,RolePrompts(),history,"继续",now=Instant.ofEpochMilli(10_000),stickerOffer=offerFull,capacity=100_000,outputLimit=2048) as PromptBuild.Ready
+        val baseOnlyCost=rExact.request.messages.filterNot{it.stickerReminder}.sumOf{ConservativeTokens.tokens(it.content)+8}
+        val rTight=CompanionPrompt.build(friend,RolePrompts(),history,"继续",now=Instant.ofEpochMilli(10_000),stickerOffer=offerFull,capacity=baseOnlyCost+2048,outputLimit=2048) as PromptBuild.Ready
+        assertTrue(rTight.request.messages.none{it.stickerReminder})
+
+        // Valid handwritten bracket text stays untouched in history.
+        val handwrittenHistory=listOf(Message(1,"a","u1",true,0),Message(2,"a","我写了[自定义标签]",false,1000))
+        val rHand=CompanionPrompt.build(friend,RolePrompts(),handwrittenHistory,"继续",now=Instant.ofEpochMilli(2000),stickerOffer=offerFull) as PromptBuild.Ready
+        assertEquals("我写了[自定义标签]",rHand.request.messages.single{it.role=="assistant"}.content)
     }
 }

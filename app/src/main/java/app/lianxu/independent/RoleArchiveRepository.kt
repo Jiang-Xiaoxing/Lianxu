@@ -83,7 +83,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         if(target!=null)PluginRegistry.clearRoleBindingsInTx(db,id)
         if(target!=null) db.delete("research_tasks","friend_id=? AND message_id IS NULL",arrayOf(id))
         // Old job snapshots must never commit into newly imported character settings.
-        if(target!=null){if(archive.scope=="role")clearJobs(db,id,onlyPending=true);Store.replaceDraftGeneration(db,id)}
+        if(target!=null){if(archive.scope=="role"){clearJobs(db,id,onlyPending=true);ImageGenPrefs.clearRole(db,id,clearMessageSources=false)};Store.replaceDraftGeneration(db,id)}
         val friend=root["character"].asJsonObject.deepCopy().apply{addProperty("id",id)}
         if(target==null)db.insertOrThrow("friends",null,values(friend)) else db.update("friends",values(friend),"id=?",arrayOf(id))
         checkpoint()
@@ -112,6 +112,7 @@ internal class RoleArchiveRepository(private val store:Store) {
             Stickers.collect(store)
             PluginStore.clearRoleData(store.applicationContext,id)
         }
+        ImageGenRefFiles.clearRole(store.applicationContext,id)
         PluginLifecycleBus.onRoleRevoked(id)
     }}
     private fun clearJobs(db:SQLiteDatabase,id:String,onlyPending:Boolean=false){

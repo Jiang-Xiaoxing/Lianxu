@@ -130,6 +130,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private val onSilentWriteReleased:suspend (flushBuffered:Boolean,plainFinal:Boolean)->Unit={_,_->},
     private val imageGenOffered:Boolean=false,
     private val pluginDispatcher:PluginHopDispatcher?=null,
+    private val liveStickerOffer:(()->StickerCandidates?)?=null,
     private val active:()->Boolean) {
     private var contactAttempts=0
     private var recordAttempts=0
@@ -298,15 +299,53 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         private set
     var stickerFallbackAllowed:Boolean=false
         private set
+    private var stickerCatalogRevoked:Boolean=false
+    internal val isStickerOfferActive:Boolean get()=stickerOffer!=null && !stickerCatalogRevoked
     private val stickerGuide=stickerOffer?.guide
+
+    private fun syncLiveStickerOffer() {
+        val activeOffer=stickerOffer ?: return
+        val liveFn=liveStickerOffer ?: return
+        if(stickerCatalogRevoked)return
+        val live=runCatching{liveFn()}.getOrNull()
+        val stillValid=live!=null && activeOffer.entries.all{(display,entry)->
+            val match=live.byLabel[StickerCandidates.lookupKey(display)]
+            match!=null && match.hash==entry.hash &&
+                StickerCandidates.normalizeLabel(match.label)==StickerCandidates.normalizeLabel(entry.label)
+        }
+        if(!stillValid){
+            stickerCatalogRevoked=true
+            stickerFallbackAllowed=false
+            messages.removeAll{it.stickerReminder}
+            val guide=stickerGuide
+            if(guide!=null && messages.isNotEmpty() && messages[0].role=="system"){
+                val head=messages[0]
+                val inst=head.toolInstructions.lastOrNull{it.tools==setOf(SendSticker.NAME) && it.text==guide}
+                if(inst!=null){
+                    val canRemove=inst.shown && inst.start>=0 && inst.start+inst.text.length<=head.content.length &&
+                        head.content.substring(inst.start,inst.start+inst.text.length)==inst.text
+                    val newContent=if(canRemove)head.content.removeRange(inst.start,inst.start+inst.text.length) else head.content
+                    val removedLen=head.content.length-newContent.length
+                    val newInstructions=head.toolInstructions.mapNotNull{part->
+                        when{
+                            part===inst->null
+                            part.start>inst.start->part.copy(start=part.start-removedLen)
+                            else->part
+                        }
+                    }
+                    messages[0]=head.copy(content=newContent,toolInstructions=newInstructions)
+                }
+            }
+        }
+    }
 
     private fun handleImageGenCall(call:ChatToolCall,offeredNames:Set<String>):Map<String,Any> {
         if(call.name !in offeredNames)return mapOf("ok" to false,"error" to "tool_unavailable")
-        if(pendingImageGen!=null)return mapOf("ok" to false,"error" to "already_queued","note" to "本轮已登记一张画图任务，直接照常回复文字即可。")
+        if(pendingImageGen!=null)return mapOf("ok" to false,"error" to "already_queued","note" to "本轮已登记一张待确认的画图草稿，直接照常回复文字即可。")
         val intent=ImageGenJobs.parseIntent(call.id,call.arguments)
             ?:return mapOf("ok" to false,"error" to "invalid_arguments","note" to "prompt 须为 1～1500 字，aspect 可选 portrait、square 或 landscape。")
         pendingImageGen=intent
-        return mapOf("ok" to true,"status" to "queued")
+        return mapOf("ok" to true,"status" to "awaiting_confirm","note" to "已生成待对方确认的画图草稿，收到结果后正常回复文字即可。")
     }
     private fun drainPresentationImageGen(calls:List<ChatToolCall>,offeredNames:Set<String>):List<ChatToolCall> {
         for(c in calls)if(c.name==ImageGenJobs.TOOL_NAME&&pendingImageGen==null)handleImageGenCall(c,offeredNames)
@@ -316,7 +355,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets()):List<Map<String,Any>> {
         val live=liveRules()
         val director=voiceDirector()
-        val offerSticker=stickerOffer!=null && selectedSticker==null
+        val offerSticker=isStickerOfferActive && selectedSticker==null
         val offerVoice=target!=null
         val offerQuote=allowQuotes
         return listOfNotNull(
@@ -330,6 +369,14 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
         return if(offered.isEmpty()) 0 else estimatedToolReserve(gson.toJson(offered),rules.proactiveRecall&&liveRules().proactiveRecall,stickerGuide)
     }
+    /** Strict full-request capacity check without silently stripping any optional context block. */
+    internal suspend fun fitsStrictly(config:ModelConfig,request:TextChatRequest):Boolean {
+        val initialMessages=initialMessages(request)
+        val noToolsNow=noTools()
+        val offered=if(noToolsNow)emptyList() else definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
+        val outgoing=CompanionPrompt.forSend(request.copy(messages=initialMessages),offered)
+        return requestCost(outgoing,offered)<config.contextTokens
+    }
     /** Read-only planning, before any model/tool execution. Same messages and cost as the first send. */
     internal suspend fun initialCapacityFailure(config:ModelConfig,request:TextChatRequest):ChatFailure? {
         val initialMessages=initialMessages(request)
@@ -337,8 +384,13 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val offered=if(noToolsNow)emptyList() else definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
         val outgoing=CompanionPrompt.forSend(request.copy(messages=initialMessages),offered)
         if(requestCost(outgoing,offered)<config.contextTokens)return null
-        val noPlugin=PluginTurnPlan.strip(request)
-        if(noPlugin!==request){
+        val noReminder=CompanionPrompt.stripStickerReminder(request)
+        if(noReminder!==request){
+            val noReminderOut=CompanionPrompt.forSend(noReminder.copy(messages=initialMessages(noReminder)),offered)
+            if(requestCost(noReminderOut,offered)<config.contextTokens)return null
+        }
+        val noPlugin=PluginTurnPlan.strip(noReminder)
+        if(noPlugin!==noReminder){
             val noPluginOut=CompanionPrompt.forSend(noPlugin.copy(messages=initialMessages(noPlugin)),offered)
             if(requestCost(noPluginOut,offered)<config.contextTokens)return null
         }
@@ -397,7 +449,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     /** 同轮联网结果只走工具消息,不再保留系统背景便签。 */
     private fun noTools(eligibility:VoiceEligibility=voiceEligibility()):Boolean {
         val live=liveRules()
-        return (research==null || researchCalls>=RESEARCH_CALL_LIMIT || researchTargets().isEmpty())&&stickerOffer==null&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!allowQuotes&&!recallCurrent()&&!(writeCurrent()&&writeSourceAllowed)&&pluginDispatcher?.hasTools()!=true
+        return (research==null || researchCalls>=RESEARCH_CALL_LIMIT || researchTargets().isEmpty())&&!isStickerOfferActive&&eligibility.target==null&&contactChanged==null&&recordTool==null&&!relationEnabled&&!allowQuotes&&!recallCurrent()&&!(writeCurrent()&&writeSourceAllowed)&&pluginDispatcher?.hasTools()!=true
     }
     private fun messageMaps(messages:List<WireMessage>)=messages.map{m->buildMap<String,Any>{
         put("role",m.role);put("content",m.content)
@@ -475,7 +527,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         return AssistantReplyQuotes.resolveParts(parts,candidates)
     }
     private fun parseSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?):SendSticker.Selection? {
-            val offer=stickerOffer?:return null
+            syncLiveStickerOffer()
+            val offer=stickerOffer?.takeIf{!stickerCatalogRevoked}?:return null
             return SendSticker.parse(call.arguments,offer,allowVoice=offeredVoice!=null,
                 keepContentIfMissing=result.toolCalls.all {
                     it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME||it.name==ResearchRuntime.TOOL
@@ -484,7 +537,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
         /** Validate shape/segments without resolving or pinning anything. */
     private fun peekSticker(result:TextChatResult.Success,call:ChatToolCall,offeredVoice:VoiceTarget?):SendSticker.Selection? {
-            val offer=stickerOffer?:return null
+            syncLiveStickerOffer()
+            val offer=stickerOffer?.takeIf{!stickerCatalogRevoked}?:return null
             return SendSticker.parse(call.arguments,offer,allowVoice=offeredVoice!=null,
                 keepContentIfMissing=result.toolCalls.all {
                     it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME||it.name==AssistantReplyQuotes.TOOL_NAME||it.name==ResearchRuntime.TOOL
@@ -719,6 +773,71 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         }
         Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"output" to Diagnostics.rawJson(output)))
     }
+    private fun handleSingleUnoffered(result:TextChatResult.Success,only:ChatToolCall,offeredVoice:VoiceTarget?):TextChatResult {
+        if(only.name==OrderedChatReply.TOOL_NAME && voiceWasOffered){
+            val parsed=OrderedChatReply.parse(only.arguments)
+            if(parsed!=null){
+                val plain=parsed.parts.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it }
+                val opening=orderedReply
+                val combined=bindQuotes(if(opening!=null)opening.parts+plain else plain)
+                orderedReply=OrderedChatReply.Parsed(combined,parsed.followMinutes ?: opening?.followMinutes)
+                spokenReply=null
+                trace(offeredVoice).rejected(offeredVoice,VoiceReason.NOT_OFFERED)
+                return result.copy(text=OrderedChatReply.body(combined),toolCalls=emptyList(),continuation=null,displayReasoning=displayReasoning)
+            }
+        }
+        if(only.name==OrderedChatReply.TOOL_NAME) trace(offeredVoice).rejected(offeredVoice,VoiceReason.NOT_OFFERED)
+        return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+    }
+    private fun tryAppendDeferredOrRejectedCall(
+        call:ChatToolCall,
+        hasResearch:Boolean,
+        offeredNames:Set<String>,
+        expressionAcceptedIds:Set<String>,
+        withWrite:ChatToolCall?,
+        hopDeferredCallId:String?,
+    ):Boolean {
+        if(hasResearch && isPresentationTool(call.name)){
+            val offeredHere=call.name in offeredNames
+            val accepted=offeredHere&&call.id in expressionAcceptedIds
+            val output=if(accepted) mapOf("success" to true,"status" to "accepted")
+                else mapOf("success" to false,"status" to "not_sent",
+                    "error" to if(offeredHere) "invalid_arguments" else "tool_unavailable",
+                    "note" to if(offeredHere) "这次表达没有发出，请检查参数后重试。" else "本轮没有提供这个工具，未执行。")
+            messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+            return true
+        }
+        if(call == withWrite){
+            val err=if(call.name==AssistantReplyQuotes.TOOL_NAME)"quote_deferred" else "voice_deferred"
+            val output=mapOf("success" to false,"error" to err,"note" to "请结合记忆处理结果重新组织这次回复。")
+            messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+            return true
+        }
+        if(call.name==ImageGenJobs.TOOL_NAME){
+            messages+=WireMessage("tool",gson.toJson(handleImageGenCall(call,offeredNames)),toolCallId=call.id,name=call.name)
+            return true
+        }
+        if(call.name==SendSticker.NAME){
+            if(call.id==hopDeferredCallId){
+                val output=mapOf("success" to true,"status" to "sticker_ready","note" to "表情已备好，将接在你接下来的回复末尾一起发出；请直接写出你想对对方说的话。")
+                messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+                return true
+            }
+            if(SendSticker.NAME !in offeredNames){
+                val output=mapOf("success" to false,"error" to "tool_unavailable","note" to "本轮没有提供这个工具，未执行。")
+                messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+                Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"status" to "tool_unavailable"))
+                return true
+            }
+            val note=if(parallelStickerRetries+1>=PARALLEL_STICKER_RETRY_LIMIT)
+                "本轮不能再发表情，请继续处理其他工具结果或用文字回复。"
+            else "本次没有发表情。请先处理其他工具结果，最终回复时可用有效参数单独调用 send_sticker。"
+            val output=mapOf("success" to false,"error" to "sticker_not_sent","note" to note)
+            messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
+            return true
+        }
+        return false
+    }
     private suspend fun handleSuccessHop(result:TextChatResult.Success,eligibility:VoiceEligibility,sources:List<ResearchTarget>,offered:List<Map<String,Any>>,offeredVoice:VoiceTarget?,availableWriteEvidence:Map<String,MemoryEvidence>,stepTargets:Map<String,Target>,stepVisibleTargets:List<VisibleMemoryTarget>,stepStagedMemories:Map<String,String>,stepStagedTexts:Map<String,String>,actor:String):TextChatResult? {
             val pureSilentHop=!hasPluginCalls(result.toolCalls)&&result.toolCalls.isNotEmpty()&&result.toolCalls.all(::isPureSilentWriteCall)
             if(lockedSilentWrite!=null && !pureSilentHop){
@@ -752,21 +871,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val singleUnoffered=result.toolCalls.size==1 && result.toolCalls[0].name !in offeredNames
             // 查资料的非提供/超额/坏参数按调用编号单独回错；其余单调用未提供保持原有整轮拒绝。
             if(singleUnoffered && result.toolCalls[0].name!=ResearchRuntime.TOOL) {
-                val only=result.toolCalls[0]
-                if(only.name==OrderedChatReply.TOOL_NAME && voiceWasOffered){
-                    val parsed=OrderedChatReply.parse(only.arguments)
-                    if(parsed!=null){
-                        val plain=parsed.parts.map{ if(it.voice)it.copy(voice=false,audioOrigin=null) else it }
-                        val opening=orderedReply
-                        val combined=bindQuotes(if(opening!=null)opening.parts+plain else plain)
-                        orderedReply=OrderedChatReply.Parsed(combined,parsed.followMinutes ?: opening?.followMinutes)
-                        spokenReply=null
-                        trace(offeredVoice).rejected(offeredVoice,VoiceReason.NOT_OFFERED)
-                        return result.copy(text=OrderedChatReply.body(combined),toolCalls=emptyList(),continuation=null,displayReasoning=displayReasoning)
-                    }
-                }
-                if(only.name==OrderedChatReply.TOOL_NAME) trace(offeredVoice).rejected(offeredVoice,VoiceReason.NOT_OFFERED)
-                return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
+                return handleSingleUnoffered(result,result.toolCalls[0],offeredVoice)
             }
             val hasResearch=result.toolCalls.any{it.name==ResearchRuntime.TOOL}
             val stickers=result.toolCalls.filter{it.name==SendSticker.NAME}
@@ -818,26 +923,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             for(call in result.toolCalls){
                 currentCoroutineContext().ensureActive()
                 if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
-                if(hasResearch && isPresentationTool(call.name)){
-                    val offeredHere=call.name in offeredNames
-                    val accepted=offeredHere&&call.id in expressionAcceptedIds
-                    val output=if(accepted) mapOf("success" to true,"status" to "accepted")
-                        else mapOf("success" to false,"status" to "not_sent",
-                            "error" to if(offeredHere) "invalid_arguments" else "tool_unavailable",
-                            "note" to if(offeredHere) "这次表达没有发出，请检查参数后重试。" else "本轮没有提供这个工具，未执行。")
-                    messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
-                    continue
-                }
-                if (call == withWrite) {
-                    val err=if(call.name==AssistantReplyQuotes.TOOL_NAME)"quote_deferred" else "voice_deferred"
-                    val output = mapOf("success" to false, "error" to err, "note" to "请结合记忆处理结果重新组织这次回复。")
-                    messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
-                    continue
-                }
-                if(call.name==ImageGenJobs.TOOL_NAME){
-                    messages+=WireMessage("tool",gson.toJson(handleImageGenCall(call,offeredNames)),toolCallId=call.id,name=call.name)
-                    continue
-                }
+                if(tryAppendDeferredOrRejectedCall(call,hasResearch,offeredNames,expressionAcceptedIds,withWrite,hopDeferredCallId))continue
                 if(call.name==ResearchRuntime.TOOL){
                     val failure=executeResearch(call,sources,offeredNames,beforeTool){beforeTool=""}
                     if(failure!=null)return failure
@@ -846,25 +932,6 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 if(pluginDispatcher?.handles(call.name)==true){
                     runPluginCall(call,beforeTool)
                     beforeTool=""
-                    continue
-                }
-                if(call.name==SendSticker.NAME){
-                    if(call.id==hopDeferredCallId){
-                        val output=mapOf("success" to true,"status" to "sticker_ready","note" to "表情已备好，将接在你接下来的回复末尾一起发出；请直接写出你想对对方说的话。")
-                        messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
-                        continue
-                    }
-                    if(SendSticker.NAME !in offeredNames){
-                        val output=mapOf("success" to false,"error" to "tool_unavailable","note" to "本轮没有提供这个工具，未执行。")
-                        messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
-                        Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"status" to "tool_unavailable"))
-                        continue
-                    }
-                    val note=if(parallelStickerRetries+1>=PARALLEL_STICKER_RETRY_LIMIT)
-                        "本轮不能再发表情，请继续处理其他工具结果或用文字回复。"
-                    else "本次没有发表情。请先处理其他工具结果，最终回复时可用有效参数单独调用 send_sticker。"
-                    val output=mapOf("success" to false,"error" to "sticker_not_sent","note" to note)
-                    messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
                     continue
                 }
                 if(call.name !in offeredNames){
@@ -1020,6 +1087,8 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val stepVisibleTargets=visibleTargets.toList()
             val stepStagedMemories=stagedMemories.toMap()
             val stepStagedTexts=stagedMemoryTexts.toMap()
+            sanitizePluginBeforeSend()
+            syncLiveStickerOffer()
             val eligibility=voiceEligibility()
             val offeredVoice=eligibility.target
             if(offeredVoice!=null)voiceWasOffered=true
@@ -1033,13 +1102,16 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     ((deferredSticker!=null||selectedSticker!=null)&&name==SendSticker.NAME)||
                     (parallelStickerRetries>=PARALLEL_STICKER_RETRY_LIMIT&&name==SendSticker.NAME)
             }
-            sanitizePluginBeforeSend()
             val preparedMessages=CompanionPrompt.forSend(request.copy(messages=messages.toList()),stepDefinitions).messages
             val continuationCost=preparedMessages.sumOf{it.continuation?.tokenCost?:0}
             if(continuationCost>=config.contextTokens-request.outputLimit)return TextChatResult.Failure(ChatFailure.CONTEXT_CAPACITY)
             val budgetMax=config.contextTokens-continuationCost
             var activeDefs=stepDefinitions
             var prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
+            if(prepared==null&&messages.any{it.stickerReminder}){
+                messages.removeAll{it.stickerReminder}
+                prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
+            }
             if(prepared==null&&messages.any{it.pluginContext}){
                 messages.removeAll{it.pluginContext}
                 prepared=prepareOrNull(actor,request,activeDefs,budgetMax)
@@ -1057,6 +1129,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             var offered=offeredFor(readyPrepared.tools)
             sanitizePluginBeforeSend()
             var outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+            if(requestCost(outgoing,offered)>config.contextTokens&&messages.any{it.stickerReminder}){
+                messages.removeAll{it.stickerReminder}
+                outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)
+            }
             if(requestCost(outgoing,offered)>config.contextTokens&&messages.any{it.pluginContext}){
                 messages.removeAll{it.pluginContext}
                 outgoing=CompanionPrompt.forSend(request.copy(messages=messages.toList()),offered)

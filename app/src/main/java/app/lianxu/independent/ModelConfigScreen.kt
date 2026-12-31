@@ -94,6 +94,8 @@ private val chatPurposeLabels = listOf(
     onOpenVectorBackfill:(()->Unit)?=null,
     imageGenAccount:ImageGenAccount?=null,
     onCancelImageGenService:(String)->Unit={},
+    onCaptureImageGenTargets:((String)->List<ImageGenRuntime.CancelTarget>)?=null,
+    onCancelImageGenTargets:((List<ImageGenRuntime.CancelTarget>)->Unit)?=null,
 ) {
     LaunchedEffect(state.vaultVersion){state.refresh()}
     val catalogRevision=state.catalogVersion
@@ -252,6 +254,8 @@ private val chatPurposeLabels = listOf(
             existing = editingImageGen,
             account = imageGenAccount,
             onCancelRunningForService = onCancelImageGenService,
+            onCaptureTargetsForService = onCaptureImageGenTargets,
+            onCancelCapturedTargets = onCancelImageGenTargets,
             onDone = { editingImageGen = null; screen = "overview" },
         )
         return@SoftPage

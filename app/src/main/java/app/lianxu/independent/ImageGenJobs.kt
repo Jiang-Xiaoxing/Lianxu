@@ -2,10 +2,11 @@ package app.lianxu.independent
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** Parsed intent emitted by the generate_image non-final chat tool. */
+/** Parsed intent emitted by the generate_image non-final chat tool (zero secrets). */
 internal data class ImageGenIntent(
     val callId: String,
     val prompt: String,
@@ -28,8 +29,18 @@ internal data class ImageGenJob(
     val pollPath: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val errorText: String = "",
+    val size: String = "",
+    val count: Int = 1,
+    val refImageIds: List<String> = emptyList(),
+    val originalPrompt: String = prompt,
+    /** Frozen batch source pairs (userMessageId to sourceRevision) for merged/burst replies. */
+    val sourceRefs: List<Pair<Long, Long>> = emptyList(),
 ) {
     val isTerminal get() = state in setOf(STATE_COMPLETED, STATE_FAILED, STATE_CANCELLED)
+    val isAwaitingConfirm get() = state == STATE_AWAITING_CONFIRM
+
+    fun effectiveSourceRefs(): List<Pair<Long, Long>> =
+        sourceRefs.ifEmpty { listOf(sourceUserMessageId to sourceRevision) }
 
     fun json(): JSONObject = JSONObject()
         .put("jobId", jobId)
@@ -37,17 +48,30 @@ internal data class ImageGenJob(
         .put("sourceTurnId", sourceTurnId)
         .put("sourceUserMessageId", sourceUserMessageId)
         .put("sourceRevision", sourceRevision)
+        .put(
+            "sourceRefs",
+            JSONArray().apply {
+                effectiveSourceRefs().forEach { (id, rev) ->
+                    put(JSONObject().put("id", id).put("rev", rev))
+                }
+            },
+        )
         .put("serviceId", serviceId)
         .put("serviceRevision", serviceRevision)
         .put("keyGen", keyGen)
         .put("prompt", prompt)
+        .put("originalPrompt", originalPrompt.ifBlank { prompt })
         .put("aspect", aspect)
+        .put("size", size)
+        .put("count", count.coerceIn(1, 4))
+        .put("refImageIds", JSONArray(refImageIds))
         .put("state", state)
         .put("pollPath", pollPath)
         .put("createdAt", createdAt)
         .put("errorText", errorText)
 
     companion object {
+        const val STATE_AWAITING_CONFIRM = "awaiting_confirm"
         const val STATE_QUEUED = "queued"
         const val STATE_RUNNING = "running"
         const val STATE_CANCELLING = "cancelling"
@@ -58,21 +82,51 @@ internal data class ImageGenJob(
         fun from(o: JSONObject): ImageGenJob? {
             val id = o.optString("jobId", "").takeIf { it.isNotBlank() } ?: return null
             val friend = o.optString("friendId", "").takeIf { it.isNotBlank() } ?: return null
+            val prompt = o.optString("prompt", "")
+            val original = o.optString("originalPrompt", "").ifBlank { prompt }
+            val refsArr = o.optJSONArray("refImageIds")
+            val refs = buildList {
+                if (refsArr != null) {
+                    for (i in 0 until refsArr.length()) {
+                        val refId = refsArr.optString(i, "").trim()
+                        if (ImageGenRefFiles.validId(refId) && refId !in this) add(refId)
+                        if (size >= ImageGenRefFiles.MAX_REFS) break
+                    }
+                }
+            }
+            val srcUserId = o.optLong("sourceUserMessageId", 0L)
+            val srcRev = o.optLong("sourceRevision", 1L)
+            val refsSourceArr = o.optJSONArray("sourceRefs")
+            val parsedSourceRefs = buildList {
+                if (refsSourceArr != null) {
+                    for (i in 0 until refsSourceArr.length()) {
+                        val entry = refsSourceArr.optJSONObject(i) ?: continue
+                        val mid = entry.optLong("id", 0L)
+                        val rev = entry.optLong("rev", 0L)
+                        if (mid > 0L && rev > 0L) add(mid to rev)
+                    }
+                }
+            }.distinct()
             return ImageGenJob(
                 jobId = id,
                 friendId = friend,
                 sourceTurnId = o.optString("sourceTurnId", ""),
-                sourceUserMessageId = o.optLong("sourceUserMessageId", 0L),
-                sourceRevision = o.optLong("sourceRevision", 1L),
+                sourceUserMessageId = srcUserId,
+                sourceRevision = srcRev,
                 serviceId = o.optString("serviceId", ""),
                 serviceRevision = o.optString("serviceRevision", ""),
                 keyGen = o.optString("keyGen", ""),
-                prompt = o.optString("prompt", ""),
+                prompt = prompt,
                 aspect = o.optString("aspect", "portrait"),
                 state = o.optString("state", STATE_FAILED),
                 pollPath = o.optString("pollPath", ""),
                 createdAt = o.optLong("createdAt", 0L),
                 errorText = o.optString("errorText", ""),
+                size = o.optString("size", "").trim().take(40),
+                count = o.optInt("count", 1).coerceIn(1, 4),
+                refImageIds = refs,
+                originalPrompt = original,
+                sourceRefs = parsedSourceRefs,
             )
         }
     }
@@ -88,7 +142,7 @@ internal object ImageGenJobs {
         "type" to "function",
         "function" to mapOf(
             "name" to TOOL_NAME,
-            "description" to "需要给对方画一张图或发一张场景照时，先发起本次工具调用（prompt 写清画面场景与细节，aspect 可选 portrait、square 或 landscape）；收到已排队的工具结果后，再正常回复文字，图片会在后台生成完成后自动发到聊天里。",
+            "description" to "需要给对方画一张图或发一张场景照时，先发起本次工具调用（prompt 写清画面场景与细节，aspect 可选 portrait、square 或 landscape）；收到待确认的工具结果后，再正常回复文字，对方确认后会生成并发到聊天里。",
             "parameters" to mapOf(
                 "type" to "object",
                 "properties" to mapOf(
@@ -152,7 +206,61 @@ internal object ImageGenJobs {
         db.delete("preferences", "key=?", arrayOf(ImageGenPrefs.jobKey(jobId)))
     }
 
-    /** Enqueues one job strictly inside the committed reply SQLite transaction. */
+    /** Captures all living user messages and source revisions belonging to a turn's burst/merged batch. */
+    fun batchSourceRefs(db: SQLiteDatabase, turn: ChatTurn, fallbackRevision: Long): List<Pair<Long, Long>> {
+        val raw = db.rawQuery("SELECT value FROM preferences WHERE key=?", arrayOf(ReplyDelay.BATCH_PREFIX + turn.id))
+            .use { if (it.moveToFirst()) it.getString(0)?.trim()?.toLongOrNull() else null }
+        val start = raw?.takeIf { it in 1L..turn.userMessageId } ?: turn.userMessageId
+        val rows = db.rawQuery(
+            """SELECT t.user_message_id, t.source_revision FROM chat_turns t
+                JOIN messages m ON m.id = t.user_message_id
+                LEFT JOIN message_state s ON s.message_id = m.id
+                WHERE t.friend_id = ? AND t.user_message_id >= ? AND t.user_message_id <= ?
+                  AND m.mine = 1 AND COALESCE(s.deleted, 0) = 0
+                ORDER BY t.user_message_id""",
+            arrayOf(turn.friendId, start.toString(), turn.userMessageId.toString()),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) add(c.getLong(0) to c.getLong(1))
+            }
+        }
+        if (rows.isEmpty()) return listOf(turn.userMessageId to fallbackRevision)
+        return rows.map { (id, rev) -> if (id == turn.userMessageId) id to fallbackRevision else id to rev }
+    }
+
+    /** Enqueues a draft awaiting explicit user confirmation inside the committed reply transaction. */
+    fun enqueueAwaitingConfirmInTx(
+        db: SQLiteDatabase,
+        turn: ChatTurn,
+        sourceRevision: Long,
+        resolved: ResolvedImageGen,
+        intent: ImageGenIntent,
+        now: Long = System.currentTimeMillis(),
+    ): ImageGenJob {
+        val job = ImageGenJob(
+            jobId = UUID.randomUUID().toString(),
+            friendId = turn.friendId,
+            sourceTurnId = turn.id,
+            sourceUserMessageId = turn.userMessageId,
+            sourceRevision = sourceRevision,
+            sourceRefs = batchSourceRefs(db, turn, sourceRevision),
+            serviceId = resolved.service.id,
+            serviceRevision = resolved.service.revision,
+            keyGen = resolved.service.keyGen,
+            prompt = intent.prompt,
+            originalPrompt = intent.prompt,
+            aspect = intent.aspect,
+            state = ImageGenJob.STATE_AWAITING_CONFIRM,
+            createdAt = now,
+            size = resolved.binding.size,
+            count = resolved.binding.count.coerceIn(1, 4),
+            refImageIds = resolved.binding.refImageIds,
+        )
+        write(db, job)
+        return job
+    }
+
+    /** Enqueues one queued job inside a transaction (kept for unit/integration helpers). */
     fun enqueueInTx(
         db: SQLiteDatabase,
         turn: ChatTurn,
@@ -167,30 +275,48 @@ internal object ImageGenJobs {
             sourceTurnId = turn.id,
             sourceUserMessageId = turn.userMessageId,
             sourceRevision = sourceRevision,
+            sourceRefs = batchSourceRefs(db, turn, sourceRevision),
             serviceId = resolved.service.id,
             serviceRevision = resolved.service.revision,
             keyGen = resolved.service.keyGen,
             prompt = intent.prompt,
+            originalPrompt = intent.prompt,
             aspect = intent.aspect,
             state = ImageGenJob.STATE_QUEUED,
             createdAt = now,
+            size = resolved.binding.size,
+            count = resolved.binding.count.coerceIn(1, 4),
+            refImageIds = resolved.binding.refImageIds,
         )
         write(db, job)
         return job
     }
 
-    /** Cold-start recovery: fail all unfinished jobs; never re-send paid POST requests. */
-    fun recoverInterrupted(db: SQLiteDatabase): List<ImageGenJob> {
+    /**
+     * Cold-start recovery:
+     * - Valid STATE_AWAITING_CONFIRM jobs stay awaiting confirmation; invalid ones are deleted.
+     * - Interrupted QUEUED/RUNNING/CANCELLING jobs become STATE_FAILED (never auto-resend POST).
+     */
+    fun recoverInterrupted(
+        db: SQLiteDatabase,
+        isAwaitingValid: (SQLiteDatabase, ImageGenJob) -> Boolean = { _, _ -> false },
+    ): List<ImageGenJob> {
         val jobs = listAll(db)
-        val interrupted = mutableListOf<ImageGenJob>()
+        val affected = mutableListOf<ImageGenJob>()
         for (job in jobs) {
-            if (!job.isTerminal) {
+            if (job.isTerminal) continue
+            if (job.isAwaitingConfirm) {
+                if (!isAwaitingValid(db, job)) {
+                    delete(db, job.jobId)
+                    affected += job
+                }
+            } else {
                 val failed = job.copy(state = ImageGenJob.STATE_FAILED, errorText = "画图已中断")
                 write(db, failed)
-                interrupted += failed
+                affected += failed
             }
         }
-        return interrupted
+        return affected
     }
 
     private fun cancelMatching(db: SQLiteDatabase, match: (ImageGenJob) -> Boolean): List<ImageGenJob> {
@@ -220,7 +346,15 @@ internal object ImageGenJobs {
 
     fun invalidateBySource(db: SQLiteDatabase, friendId: String, userMessageIds: Set<Long>): List<ImageGenJob> =
         if (userMessageIds.isEmpty()) emptyList()
-        else cancelMatching(db) { it.friendId == friendId && it.sourceUserMessageId in userMessageIds }
+        else cancelMatching(db) { job ->
+            job.friendId == friendId && job.effectiveSourceRefs().any { it.first in userMessageIds }
+        }
+
+    fun invalidateByRefIds(db: SQLiteDatabase, friendId: String, removedRefIds: Set<String>): List<ImageGenJob> =
+        if (removedRefIds.isEmpty()) emptyList()
+        else cancelMatching(db) { job ->
+            job.friendId == friendId && job.refImageIds.any { it in removedRefIds }
+        }
 
     fun invalidateAll(db: SQLiteDatabase): List<ImageGenJob> = cancelMatching(db) { true }
 

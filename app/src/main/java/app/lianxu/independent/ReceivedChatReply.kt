@@ -31,7 +31,9 @@ internal data class ReceivedChatReply(
     val assistantQuotes:Map<Int,Long>?=null,
     /** Lightweight native reasoning_content span & origin stamp for local indexing (never stores raw reasoning text). */
     val historyReasoningSpan:HistoryReasoningSpan?=null,
-    val historyReasoningOrigin:String?=null
+    val historyReasoningOrigin:String?=null,
+    /** Keyless image generation intent awaiting user confirmation on live or cold-recovered finishDelivery. */
+    val imageGenIntent:ImageGenIntent?=null
 ) {
     companion object {
         fun create(db:SQLiteDatabase){

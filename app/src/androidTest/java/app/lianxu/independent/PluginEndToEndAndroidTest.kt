@@ -50,11 +50,11 @@ class PluginEndToEndAndroidTest {
         ui.waitForIdle()
     }
 
-    private fun shot(name: String) {
+    private fun shot(name: String, dirName: String = "research-250-m3") {
         ui.waitForIdle()
         Thread.sleep(300)
         val inst = InstrumentationRegistry.getInstrumentation()
-        val dir = File(inst.targetContext.getExternalFilesDir(null), "research-250-m3").apply { mkdirs() }
+        val dir = File(inst.targetContext.getExternalFilesDir(null), dirName).apply { mkdirs() }
         val bmp = inst.uiAutomation.takeScreenshot()
         try {
             File(dir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -113,12 +113,16 @@ class PluginEndToEndAndroidTest {
         shot("02-toolbox-dark.png")
         setNightMode(false)
 
-        // 2. Open PluginDetailScreen -> toggle seed-lin ON + toggle skill mode pill (light & dark).
+        // 2. Open PluginDetailScreen -> open roles dialog to toggle seed-lin ON + toggle skill mode row (light & dark).
         ui.onNodeWithTag("open-plugin-card-${notesPlugin.id}").performScrollTo().performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithTag("plugin-detail-page").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("plugin-role-switch-seed-lin").performScrollTo().performClick()
+        ui.onNodeWithTag("plugin-roles-row").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-roles-dialog").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("plugin-role-switch-seed-lin").performClick()
         ui.waitUntil(5000) { notesPlugin.id in reg.roleBindings("seed-lin").enabledPluginIds }
-        ui.onNodeWithTag("plugin-skill-mode-notes_guide").performScrollTo().performClick()
+        ui.onNodeWithTag("plugin-roles-done").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-roles-dialog").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("plugin-skill-mode-notes_guide").performClick()
         ui.waitUntil(5000) { reg.get(notesPlugin.id)?.effectiveSkillMode(notesPlugin.manifest.skills.first()) == SkillActivationMode.ALWAYS }
         ui.onNodeWithTag("plugin-skill-mode-notes_guide").performClick()
         ui.waitUntil(5000) { reg.get(notesPlugin.id)?.effectiveSkillMode(notesPlugin.manifest.skills.first()) == SkillActivationMode.ON_DEMAND }
@@ -223,9 +227,11 @@ class PluginEndToEndAndroidTest {
         val listRaw = listRes.getOrThrow()
         assertTrue("JS tool must see stored notes, got: ${listRaw.take(300)}", listRaw.contains("\"count\":100") && listRaw.contains("便签1") && listRaw.contains("便签99"))
 
-        // 5. Uninstall plugin via detail screen -> chat history intact, plugin dir & registry wiped.
+        // 5. Uninstall plugin via detail screen overflow menu -> chat history intact, plugin dir & registry wiped.
         ui.runOnIdle { vm.open("toolbox-open-plugin", notesPlugin.id) }
-        ui.waitUntil(10000) { ui.onAllNodesWithTag("plugin-uninstall-btn").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("plugin-more-btn").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("plugin-more-btn").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-clear-data-btn").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("plugin-uninstall-btn").performClick()
         ui.onNodeWithTag("plugin-uninstall-confirm").performClick()
         ui.waitUntil(10000) { reg.get(notesPlugin.id) == null && vm.page == "toolbox" }
@@ -235,6 +241,108 @@ class PluginEndToEndAndroidTest {
 
         // Clean up the standalone skill too.
         reg.uninstall(mdPlugin.id)
+    }
+
+    @Test fun v4PureSkillDetailLayoutDialogsFullTextCopyAndScreenshots() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = PluginStore.rootDir(ctx)
+        val vault = PluginVault(ctx, vm.processing.store.databaseName)
+        val reg = PluginRegistry(ProcessingRepository(vm.processing.store), root, vault)
+        val installer = PluginInstaller(root, reg, vault)
+
+        val keywords = listOf("画一张", "画张", "插画", "水彩", "手绘", "线稿", "夜景", "雨天", "场景图", "构图")
+        val tailMarker = "TAIL_MARKER_FULL_TEXT_OK_3200"
+        val longBody = buildString {
+            appendLine("---")
+            appendLine("name: \"水彩分镜指南\"")
+            appendLine("description: \"聊到画场景、配图构图或氛围参考时的轻巧整理笔记\"")
+            appendLine("triggers: [${keywords.joinToString(", ") { "\"$it\"" }}]")
+            appendLine("---")
+            appendLine("# 画面起稿")
+            appendLine("- 先确定画面里的光源位置，留出透气的主视觉区域。")
+            appendLine("- 人物轮廓保持干净，前景与背景之间用明暗层次区分。")
+            appendLine()
+            appendLine("## 色彩搭配")
+            appendLine("- 雨夜场景用暖黄灯影衬托青灰空气，避免整体偏脏。")
+            appendLine("- 阳光午后多用米白与浅赭过渡，纸面留白更耐看。")
+            appendLine()
+            appendLine("### 细节检查")
+            repeat(65) { idx ->
+                appendLine("- 第 ${idx + 1} 条构图提示：注意视线引导与近中远三层关系，保持笔触松弛、边缘自然过渡，让观者第一眼落到主体情绪上。")
+            }
+            appendLine()
+            appendLine(tailMarker)
+        }
+        assertTrue(longBody.length > 3000)
+
+        val preview = installer.stageMarkdown(longBody.byteInputStream(Charsets.UTF_8), "watercolor-guide.md")
+        val skillPlugin = installer.commitInstall(preview.stagingId, preview.digestSha256)
+        val skill = skillPlugin.manifest.skills.single()
+        assertFalse(skillPlugin.manifest.permissions.storage)
+        ui.runOnIdle { vm.bumpPluginRevision() }
+        try {
+            ui.runOnIdle { vm.open("toolbox-open-plugin", skillPlugin.id) }
+            ui.waitUntil(10000) {
+                ui.onAllNodesWithTag("plugin-skill-content-${skill.id}").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // 1. Capture light & dark v4 detail screenshots (roles collapsed to 1 row, 10 triggers collapsed, full paper body).
+            setNightMode(false)
+            shot("07-plugin-detail-light.png", "research-250-beta5")
+            setNightMode(true)
+            shot("08-plugin-detail-dark.png", "research-250-beta5")
+            setNightMode(false)
+
+            // 2. Pure skill overflow menu must NOT show 清空数据.
+            ui.onNodeWithTag("plugin-more-btn").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-uninstall-btn").fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(ui.onAllNodesWithTag("plugin-clear-data-btn").fetchSemanticsNodes().isEmpty())
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-uninstall-btn").fetchSemanticsNodes().isEmpty() }
+
+            // 3. Roles row shows 未选择 -> opens centered dialog -> toggles seed-lin ON -> closes -> summary updates.
+            ui.onNodeWithText("未选择").assertExists()
+            ui.onNodeWithTag("plugin-roles-row").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-roles-dialog").fetchSemanticsNodes().isNotEmpty() }
+            val seedName = vm.friends.first { it.id == "seed-lin" }.name
+            ui.onNodeWithTag("plugin-role-switch-seed-lin").performClick()
+            ui.waitUntil(5000) { skillPlugin.id in reg.roleBindings("seed-lin").enabledPluginIds }
+            ui.onNodeWithTag("plugin-roles-done").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-roles-dialog").fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithText(seedName).assertExists()
+
+            // 4. Triggers row shows 前2个等 10 个 -> opens centered dialog showing ALL 10 keywords.
+            ui.onNodeWithText("画一张、画张等 10 个").assertExists()
+            ui.onNodeWithTag("plugin-keywords-row").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-keywords-dialog").fetchSemanticsNodes().isNotEmpty() }
+            keywords.forEach { kw ->
+                assertTrue(
+                    "Keyword missing in dialog: $kw",
+                    ui.onAllNodesWithText(kw, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+                )
+            }
+            ui.onNodeWithTag("plugin-keywords-close").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithTag("plugin-keywords-dialog").fetchSemanticsNodes().isEmpty() }
+
+            // 5. Skill content displays complete untruncated text past 3000 chars and copy button copies full text.
+            val nodeText = ui.onNodeWithTag("plugin-skill-content-${skill.id}")
+                .fetchSemanticsNode()
+                .config
+                .get(androidx.compose.ui.semantics.SemanticsProperties.Text)
+                .joinToString("") { it.text }
+            assertTrue("Rendered markdown must include full tail marker", nodeText.contains(tailMarker))
+            assertTrue("Rendered markdown must include heading text", nodeText.contains("画面起稿") && nodeText.contains("色彩搭配"))
+
+            ui.onNodeWithTag("plugin-skill-copy-${skill.id}").performClick()
+            var copied = ""
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                copied = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+            }
+            assertTrue("Clipboard must contain full untruncated markdown", copied.contains("# 画面起稿") && copied.contains(tailMarker))
+        } finally {
+            reg.uninstall(skillPlugin.id)
+        }
     }
 
     companion object {

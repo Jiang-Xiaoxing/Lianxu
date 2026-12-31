@@ -1020,7 +1020,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         // Re-opening the page that owns a return target must not overwrite that target
         // with itself (which turns back navigation into a loop).
         if (this.page == page && activeId == id &&
-            page in setOf("detail", "role-voice", "role-companion", "qizhi-settings", "qizhi-memory", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
+            page in setOf("detail", "role-voice", "role-image-gen", "role-companion", "qizhi-settings", "qizhi-memory", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
         if (page == "toolbox-image") {
             val pending = visionAuto?.takeIf { it.session == 0L && it.role == id && !it.invalidated }
             visionAuto?.takeIf { it !== pending }?.cancel()
@@ -1100,6 +1100,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page == "card-export") { page = "detail"; error = ""; return }
         if (page == "role-keepsake") { page = "detail"; error = ""; return }
         if (page == "role-card") { page = "detail"; roleCardSummarizer.cancel(); error = ""; return }
+        if (page == "role-image-gen") { page = "detail"; error = ""; return }
         if (page == "role-voice") {
             if (voiceGuideNotice != null || roleVoiceReturn == "chat") {
                 open("chat", activeId); goingBack = true; return

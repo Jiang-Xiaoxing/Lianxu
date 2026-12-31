@@ -17,7 +17,7 @@ data class WireMessage(val role:String,val content:String,val toolCalls:List<Cha
     /** Length of the program-added time head in front of a history message; the original text starts after it. */
     val sourcePrefix:Int=0,val capabilityRange:IntRange?=null,val turnContext:Boolean=false,val thinkingContext:Boolean=false,@Transient val continuation:ProviderContinuation?=null,
     val imageRefs:List<ChatImageRef> = emptyList(),val images:List<WireImage> = emptyList(),val videos:List<WireVideo> = emptyList(),val toolInstructions:List<ToolInstruction> = emptyList(),
-    @Transient val historyNote:Boolean=false, @Transient val worldBook:Boolean=false, @Transient val pluginContext:Boolean=false, @Transient val candidateIds:List<String> = emptyList(),
+    @Transient val historyNote:Boolean=false, @Transient val worldBook:Boolean=false, @Transient val pluginContext:Boolean=false, @Transient val stickerReminder:Boolean=false, @Transient val candidateIds:List<String> = emptyList(),
     @Transient val historyReasoning:HistoryReasoningCarry?=null, @Transient val tailSlot:Boolean=false) {
     init {require(role in setOf("system","user","assistant","tool"));require(content.isNotBlank()||(role=="assistant"&&toolCalls.isNotEmpty())||(role=="user"&&(imageRefs.isNotEmpty()||images.isNotEmpty()||videos.isNotEmpty())));require(role!="tool"||toolCallId.isNotBlank());require(role=="user"||(imageRefs.isEmpty()&&images.isEmpty()&&videos.isEmpty()))}
 }

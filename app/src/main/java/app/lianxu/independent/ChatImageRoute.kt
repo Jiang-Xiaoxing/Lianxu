@@ -232,9 +232,13 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             var ready=baseRequest.copy(messages=messages)
             LocalStep.REQUEST_CAPACITY.observe(turn, reportSuccess = false) {
                 if(!capacity(chat,ready)){
-                    val stripped=WorldBookEngine.strip(ready)
-                    if(stripped!==ready && capacity(chat,stripped)) ready=stripped
-                    else throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY,meta=chatFailureMeta(chatKey))
+                    val noReminder=CompanionPrompt.stripStickerReminder(ready)
+                    if(noReminder!==ready && capacity(chat,noReminder)) ready=noReminder
+                    else {
+                        val stripped=WorldBookEngine.strip(noReminder)
+                        if(stripped!==noReminder && capacity(chat,stripped)) ready=stripped
+                        else throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY,meta=chatFailureMeta(chatKey))
+                    }
                 }
             }
             requireCurrent()
@@ -313,9 +317,13 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             }
             var reqForSend=baseRequest
             var direct=buildDirect(reqForSend)
+            if(directProblem(direct)==ChatFailure.CONTEXT_CAPACITY){
+                val noReminder=CompanionPrompt.stripStickerReminder(direct)
+                if(noReminder!==direct){reqForSend=CompanionPrompt.stripStickerReminder(reqForSend);direct=noReminder}
+            }
             if(directOptional!=null&&directProblem(direct)!=null){
                 // 可选补带图超出容量/32 MiB 预算时优先退掉它，不阻断聊天。
-                reqForSend=windowed(must)
+                reqForSend=CompanionPrompt.stripStickerReminder(windowed(must))
                 direct=buildDirect(reqForSend)
             }
             if(directProblem(direct)==ChatFailure.CONTEXT_CAPACITY){
