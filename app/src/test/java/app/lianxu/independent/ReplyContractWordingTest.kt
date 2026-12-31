@@ -41,8 +41,8 @@ class ReplyContractWordingTest {
             assertTrue(text.contains("直接发给${who}"))
             assertTrue(text.contains("[内心独白]"))
             val user=base.request.messages.last{it.role=="user"}
-            assertEquals("你好",user.content.substring(user.sourcePrefix))
-            assertTrue(user.content.startsWith("[当前时间] "))
+            assertEquals("你好",user.content);assertEquals(0,user.sourcePrefix)
+            assertTrue(base.request.messages[base.request.messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
             for(systemText in listOf(text,replySystem(persona).substringBefore("{\""))) {
                 assertFalse(systemText.contains("{{"));assertFalse(systemText.contains("}}"))
             }

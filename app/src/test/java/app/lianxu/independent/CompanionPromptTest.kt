@@ -29,10 +29,11 @@ class CompanionPromptTest {
         assertFalse(m.any{"语气示例" in it.content||it.content in setOf("示例用户","示例回复")})
         assertEquals("近期原话",m[2].content);assertEquals("近期回复",m[3].content);assertEquals(0,m[2].sourcePrefix);assertTrue(m[1].historyNote);assertEquals("[1970年1月1日 星期四 08:00]",m[1].content)
         assertTrue(m[4].turnContext && m[4].content.contains("有效事实"));assertTrue(m[5].turnContext && m[5].content.contains("待确认"))
-        assertEquals("当前\n用户原文",m[7].content.substring(m[7].sourcePrefix));assertTrue(m[7].content.startsWith("[当前时间] 2026年10月25日 星期日 20:00"));assertTrue(m[7].content.contains("距上条消息约"))
         assertTrue(m[6].tailSlot)
+        assertTrue(m[7].role=="system" && m[7].historyNote && m[7].turnContext && m[7].content.startsWith("[当前时间] 2026年10月25日 星期日 20:00") && m[7].content.contains("距上条消息约"))
+        assertEquals("当前\n用户原文",m[8].content);assertEquals(0,m[8].sourcePrefix)
         assertTrue(m[0].content.contains("[内心独白]"));assertEquals(1,m.count{it.turnContext&&it.tailSlot});assertTrue(m.none{it.thinkingContext});assertFalse(m.any{"内部判断提示" in it.content})
-        assertEquals(1,m.count{it.content.contains("[当前时间]")});assertEquals(1,m.count{it.content.substring(it.sourcePrefix)=="当前\n用户原文"});assertEquals(1,m.count{it.content.contains("[内心独白]")});assertEquals("自定义表达 {{character}}",p.expression)
+        assertEquals(1,m.count{it.content.contains("[当前时间]")});assertEquals(1,m.count{it.role=="user"&&it.content.substring(it.sourcePrefix)=="当前\n用户原文"});assertEquals(1,m.count{it.content.contains("[内心独白]")});assertEquals("自定义表达 {{character}}",p.expression)
     }
     /** 「内部判断提示」已整套删掉：角色以前写过、开过的也不再拼进去，末尾只留程序时间参考。 */
     @Test fun oldInternalPromptIsIgnoredAndTailKeepsOnlyTime(){
@@ -40,7 +41,7 @@ class CompanionPromptTest {
         assertFalse("internalPrompt" in RolePromptStore.encode(old));assertFalse("thinkingNone" in RolePromptStore.encode(old))
         for(p in listOf(RolePrompts(),old)){
             val m=(CompanionPrompt.build(f,p,emptyList(),"hi") as PromptBuild.Ready).request.messages
-            assertFalse(m.any{"内部判断提示" in it.content||"旧的内部规则" in it.content});val user=m.last{it.role=="user"};assertTrue(user.content.startsWith("[当前时间] "));assertEquals("hi",user.content.substring(user.sourcePrefix))
+            assertFalse(m.any{"内部判断提示" in it.content||"旧的内部规则" in it.content});val user=m.last{it.role=="user"};val clock=m[m.indexOf(user)-1];assertTrue(clock.role=="system"&&clock.historyNote&&clock.turnContext&&clock.content.startsWith("[当前时间] "));assertEquals("hi",user.content);assertEquals(0,user.sourcePrefix)
             assertEquals(1,m.count{it.content.contains("[内心独白]")});assertTrue(m.first().content.contains("[内心独白]"))
         }
     }
@@ -94,7 +95,8 @@ class CompanionPromptTest {
         assertTrue(role.text in messages[1].content)
         assertFalse(messages.any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
         assertTrue(messages[2].tailSlot)
-        val user=messages[3];assertEquals("user",user.role);assertEquals("哎",user.content.substring(user.sourcePrefix));assertTrue(user.content.startsWith("[当前时间] "))
+        assertTrue(messages[3].role=="system"&&messages[3].historyNote&&messages[3].turnContext&&messages[3].content.startsWith("[当前时间] "))
+        val user=messages[4];assertEquals("user",user.role);assertEquals("哎",user.content);assertEquals(0,user.sourcePrefix)
     }
     @Test fun memorySelectionAndCapacityChargeOnlyTheEmittedMessages(){
         val ref=PromptReference("事实","短记忆",mandatory=true,memoryId="M1")
@@ -145,7 +147,7 @@ class CompanionPromptTest {
         assertTrue(fixed.contains(CompanionPrompt.FOREGROUND_GUIDELINE))
         assertTrue(fixed.contains(CompanionPrompt.RECALL_HINT))
         assertTrue(fixed.contains("自定义语气"));assertTrue(fixed.contains("保留附加要求"))
-        val user=m.single{it.role=="user"};assertEquals(raw,user.content.substring(user.sourcePrefix));assertTrue(user.content.startsWith("[当前时间] "));assertTrue(fixed.contains("[内心独白]"));assertEquals(1,m.count{it.turnContext&&it.tailSlot})
+        val user=m.single{it.role=="user"};assertEquals(raw,user.content);assertEquals(0,user.sourcePrefix);assertTrue(m[m.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")});assertTrue(fixed.contains("[内心独白]"));assertEquals(1,m.count{it.turnContext&&it.tailSlot})
         assertTrue(m.any{"[隐约有点印象的事" in it.content&&"未确认建议" in it.content})
     }
     @Test fun proactiveRecallGuidanceStaysPositiveAndOnlyShowsWithSearchTools(){

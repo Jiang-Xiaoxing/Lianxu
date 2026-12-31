@@ -24,7 +24,8 @@ class UserPersonaTest {
         assertTrue(fixed.indexOf("[用户自填资料]")<fixed.indexOf("[活人感]"));assertTrue(result.request.tools.isEmpty())
         assertFalse("原自写要求" in fixed)
         val user=result.request.messages.last{it.role=="user"}
-        assertTrue(user.content.startsWith("[当前时间] "));assertEquals("你好",user.content.substring(user.sourcePrefix))
+        assertEquals("你好",user.content);assertEquals(0,user.sourcePrefix)
+        assertTrue(result.request.messages[result.request.messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
         assertEquals(1,result.request.messages.count{it.turnContext&&it.tailSlot})
     }
     @Test fun legacyCharacterDefinitionStaysIntactWhenNewFieldIsMissing(){

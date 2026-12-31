@@ -49,8 +49,8 @@ class ReplyLedgerTest {
         assertTrue("规矩和人设在同一条开头系统消息里",messages.first().role=="system"&&"[companion.reply.v1]" in messages.first().content)
         assertEquals("规矩只出现一次",1,messages.count{"[companion.reply.v1]" in it.content})
         val user=messages.last{it.role=="user"}
-        assertEquals("用户原话", "在吗？美女",user.content.substring(user.sourcePrefix))
-        assertTrue(user.content.startsWith("[当前时间] "))
+        assertEquals("用户原话", "在吗？美女",user.content);assertEquals(0,user.sourcePrefix)
+        assertTrue(messages[messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
         assertTrue("[内心独白]" in messages.first().content)
         assertEquals(1,messages.count{it.turnContext&&it.tailSlot})
         assertTrue(messages.none{it.thinkingContext})

@@ -20,10 +20,11 @@ class CompanionSendPromptTest {
         assertFalse(sent.messages.first().content.contains("不要自行给正文加时间标签"))
         assertFalse(sent.messages.first().content.contains("只有对方开启主动联系后，你才有机会再考虑要不要找对方，不能保证准时联系或一定送到"))
         assertFalse(sent.messages.first().content.contains("没有开放联网、主动聊天或工具执行能力"))
-        assertEquals(listOf("system","system","system","system","user"),sent.messages.map{it.role})
+        assertEquals(listOf("system","system","system","system","system","user"),sent.messages.map{it.role})
         assertTrue(sent.messages[1].turnContext && "合成事实" in sent.messages[1].content)
         assertEquals(listOf("M1"),sent.messages[1].memoryIds)
         assertTrue(sent.messages[3].tailSlot)
+        assertTrue(sent.messages[4].historyNote && sent.messages[4].turnContext && sent.messages[4].content.startsWith("[当前时间] "))
         val pending=sent.messages.single{"[隐约有点印象的事" in it.content}
         assertTrue(pending.turnContext)
         assertTrue("待确认事实" in pending.content)
@@ -57,17 +58,18 @@ class CompanionSendPromptTest {
             assertEquals(a.length(),b.length()+1)
             val currentA=(0 until a.length()).last{a.getJSONObject(it).getString("role")=="user"}
             val currentB=(0 until b.length()).last{b.getJSONObject(it).getString("role")=="user"}
-            for(i in 0 until currentB-1){
+            for(i in 0 until currentB-2){
                 assertEquals("prefix[$i] must stay byte-identical through all history",b.getJSONObject(i).toString(),a.getJSONObject(i).toString())
             }
-            assertTrue(a.getJSONObject(currentA-2).getString("content").startsWith("[你记得的相关往事]"))
-            val prefixB=(1 until currentB-1).map{b.getJSONObject(it).getString("content")}
+            assertTrue(a.getJSONObject(currentA-3).getString("content").startsWith("[你记得的相关往事]"))
+            val prefixB=(1 until currentB-2).map{b.getJSONObject(it).getString("content")}
             assertEquals(history.map{it.text},prefixB.filterNot{it.matches(Regex("\\[\\d{4}年.*\\]"))})
             assertEquals(2,prefixB.count{it.matches(Regex("\\[\\d{4}年.*\\]"))})
             assertEquals(read in tools || recall in tools,CompanionPrompt.RECALL_HINT in a.getJSONObject(0).getString("content"))
             assertFalse(CompanionPrompt.REMEMBERING_EMPTY in a.toString())
             assertFalse(CompanionPrompt.REMEMBERING_EMPTY in b.toString())
-            assertTrue(b.getJSONObject(currentB).getString("content").endsWith("\n继续"))
+            assertTrue(b.getJSONObject(currentB-1).getString("content").startsWith("[当前时间] "))
+            assertEquals("继续",b.getJSONObject(currentB).getString("content"))
         }
     }
 
@@ -122,8 +124,9 @@ class CompanionSendPromptTest {
         val original=request(input)
         val sent=CompanionPrompt.forSend(original,listOf(write))
         assertEquals(input,rawUser(sent.messages.single{it.role=="user"}))
+        assertEquals(0,sent.messages.single{it.role=="user"}.sourcePrefix)
         assertFalse(sent.messages.any{it.content.contains("内部判断提示")})
-        assertTrue(sent.messages.single{it.role=="user"}.content.startsWith("[当前时间] "))
+        assertTrue(sent.messages[sent.messages.indexOfFirst{it.role=="user"}-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
         assertEquals(original.messages.last(),sent.messages.last())
     }
     @Test fun droppedToolsAndFallbackDoNotRetainPermissionClaims(){

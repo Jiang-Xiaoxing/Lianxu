@@ -37,7 +37,7 @@ object CompanionPrompt {
     const val THINKING_REMINDER="（这句只给你看：用中文、用你自己的声音在心里想，想的是对方和这件事；要翻要记，直接做就好。不用回应这句。）"
     const val DEFAULT_LIVING_BODY = "你的存在方式与身份完全以角色设定和你们真实的相处为准。你是有独立心性的鲜活个体，有自己的偏爱、脾气、主见和情绪起伏，只从自己的视角真诚地陪伴{{user}}、一点点了解{{user}}。\n真实的内心本来就会拉扯——理智和真心可以打架，嘴上打趣或嘴硬时心里可能很在意，话也可以留一半让对方自己品。情绪保持日常聊天的真实力度，小事轻描淡写，真正牵动心弦时才慢慢深聊。"
     const val DEFAULT_WECHAT_BODY = "回复就是你此刻直接发给{{user}}看的聊天原话，像平时熟人发消息一样自然随口。\n每次起手直接从自己的第一反应接进去，用你自己的新措辞接茬、追问、吐槽或护短，句式长短错落、松弛自然。平时闲聊一两句带过，有时候一个短反问或语气词就够；有话想连着说时用空行拆成两三条短气泡，每条装一个念头，把情绪和态度藏在用词、停顿和语气里直接说出来。"
-    const val DEFAULT_THINKING_BODY = "心里想事情全程用简体中文，用「我」的第一人称，像心里自然闪过的念头那样真实、零散、带点私心：\n先感受此刻的时间和眼下聊天的气氛，顺着{{user}}刚发来的话，读出他字里行间真正的情绪或潜台词（是随口分享、求安慰、试探、还是有点小敷衍）；\n诚实冒出我第一秒最真实的反应——暗爽、心疼、小介意、想逗他，或者心里想关心嘴上却有点别扭的拉扯，都如实想出来；\n心里过完这几秒的念头，挑最贴合当下心境、最像自己会随口发出去的那句，直接发给{{user}}。"
+    const val DEFAULT_THINKING_BODY = "心里想事情全程用简体中文，用「我」的第一人称，像心里自然闪过的念头那样真实、零散、带点私心：\n顺着{{user}}刚发来的话，读出他字里行间真正的情绪或潜台词（是随口分享、求安慰、试探、还是有点小敷衍）；\n诚实冒出我第一秒最真实的反应——暗爽、心疼、小介意、想逗他，或者心里想关心嘴上却有点别扭的拉扯，都如实想出来；\n心里过完这几秒的念头，挑最贴合当下心境、最像自己会随口发出去的那句，直接发给{{user}}。"
     const val DEFAULT_TAIL_ANCHOR_BODY = "此刻你正看着{{user}}刚发来的这条消息：顺着眼前的语境与此刻真实的心情，用你自己的声音直接回应。"
     internal const val FOREGROUND_GUIDELINE = "手头浮现的往事自然融进聊天里，聊到过往时顺着真实经历回应；需要调用工具时先发起工具调用，收到结果后再回复正文，行动以本轮授权为准。"
     internal fun resolveModuleBody(enabled:Boolean,override:String?,defaultBody:String):String =
@@ -254,7 +254,7 @@ object CompanionPrompt {
         return if(voiceCount==bodyParts.size)"[历史记录] 上条回复为语音"
             else "[历史记录] 上条回复含 $voiceCount 段语音"
     }
-    internal fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null,recentVoiceNotes:Map<Long,String> = emptyMap(),orphanAssistantIds:Set<Long> = emptySet(),pendingIds:List<String> = emptyList(),stickerOffer:StickerCandidates?=null,assistantImageDescs:Map<Long,String> = emptyMap(),thinkingActive:Boolean=true):PromptBuild {
+    internal fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null,recentVoiceNotes:Map<Long,String> = emptyMap(),orphanAssistantIds:Set<Long> = emptySet(),pendingIds:List<String> = emptyList(),stickerOffer:StickerCandidates?=null,assistantImageDescs:Map<Long,String> = emptyMap(),thinkingActive:Boolean=true,inputCreated:Long=0L):PromptBuild {
         require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null||inputSticker!=null)
         // Each persisted user input is a summarizable source, including a stopped user-only turn.
         val rounds=recent.count{it.mine&&(it.text.isNotBlank()||it.image!=null||it.sticker!=null)}
@@ -323,8 +323,9 @@ object CompanionPrompt {
         // Historical messages carry only absolute time anchors derived from their own timestamp:
         // first visible row, day change, gap >= 15 minutes, or gap >= 5 minutes between non-user rows.
         val history=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
-        fun buildHistory(items:List<Message>):Pair<List<WireMessage>,Message?> {
+        fun buildHistory(items:List<Message>):Triple<List<WireMessage>,Message?,Map<Int,Int>> {
             var previous:Message?=null
+            val userPosByItem=mutableMapOf<Int,Int>()
             val built=buildList {
                 val speaker=friend.name.trim()
                 val validUserIndices=items.indices.filter{i->
@@ -346,6 +347,7 @@ object CompanionPrompt {
                         emitAnchor(m)
                         val quoted=recentQuotes[m.id]?.prefix(persona).orEmpty()
                         val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
+                        userPosByItem[index]=size
                         add(WireMessage("user",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image)))
                         previous=m
                     }else{
@@ -388,15 +390,16 @@ object CompanionPrompt {
                     }
                 }
             }
-            return built to previous
+            return Triple(built,previous,userPosByItem)
         }
         var currentHistory=history
-        var (historyMessages,lastVisibleHistory)=buildHistory(currentHistory)
+        var (historyMessages,lastVisibleHistory,userPosByItem)=buildHistory(currentHistory)
         fun applyHistory(next:List<Message>){
             currentHistory=next
-            val builtPair=buildHistory(next)
-            historyMessages=builtPair.first
-            lastVisibleHistory=builtPair.second
+            val builtTriple=buildHistory(next)
+            historyMessages=builtTriple.first
+            lastVisibleHistory=builtTriple.second
+            userPosByItem=builtTriple.third
         }
         fun trimEarliestOrphan():Boolean {
             val firstUserIdx=currentHistory.indexOfFirst{it.mine}
@@ -414,19 +417,40 @@ object CompanionPrompt {
             if(stableRefs.isNotEmpty()){
                 add(WireMessage("system","[核心记忆]\n"+stableRefs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=stableRefs.map{it.memoryId}.filter{it.isNotBlank()}))
             }
-            addAll(historyMessages)
-            val timeHead=buildString {
-                append("[当前时间] ").append(ProactiveMaterial.currentTime(now,zone))
-                lastVisibleHistory?.let { previous ->
-                    val elapsed=Duration.between(Instant.ofEpochMilli(previous.created),now).toMillis()
-                    if(elapsed>=3_600_000L)append("（距上条消息约 ${ProactiveMaterial.ago(elapsed)}）")
-                }
-                append('\n')
+            val hist=historyMessages.toMutableList()
+            val currentAt=if(inputCreated>0L)inputCreated else now.toEpochMilli()
+            val currentDate=Instant.ofEpochMilli(currentAt).atZone(zone).toLocalDate()
+            val nowLabel=ProactiveMaterial.currentTime(now,zone)
+            val relativeSuffix=lastVisibleHistory?.let{previous->
+                val elapsed=Duration.between(Instant.ofEpochMilli(previous.created),now).toMillis()
+                if(elapsed>=3_600_000L)"（距上条消息约 ${ProactiveMaterial.ago(elapsed)}）" else ""
+            }.orEmpty()
+            var nextAt=currentAt
+            var burstStartItemIdx=-1
+            for(i in currentHistory.indices.reversed()){
+                val m=currentHistory[i]
+                if(!m.mine)break
+                val gap=nextAt-m.created
+                if(Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()==currentDate && gap in 0L until 300_000L){
+                    burstStartItemIdx=i
+                    nextAt=m.created
+                }else break
+            }
+            if(burstStartItemIdx>=0){
+                val firstLabel=ProactiveMaterial.currentTime(Instant.ofEpochMilli(currentHistory[burstStartItemIdx].created),zone)
+                val clockText=if(firstLabel==nowLabel)"[当前时间] $nowLabel$relativeSuffix" else "[当前时间] $firstLabel → $nowLabel$relativeSuffix"
+                val clockMsg=WireMessage("system",clockText,historyNote=true,turnContext=true)
+                val startPos=userPosByItem.getValue(burstStartItemIdx)
+                if(startPos>0&&isTimeAnchor(hist[startPos-1]))hist[startPos-1]=clockMsg
+                else hist.add(startPos,clockMsg)
+                addAll(hist)
+            }else{
+                addAll(hist)
+                add(WireMessage("system","[当前时间] $nowLabel$relativeSuffix",historyNote=true,turnContext=true))
             }
             val quoted=quote?.prefix(persona).orEmpty()
             val material=quoted+inputSticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
-            val prefix=timeHead+material
-            add(WireMessage("user",prefix+input,sourcePrefix=prefix.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
+            add(WireMessage("user",material+input,sourcePrefix=material.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
             val insertAt=postHistoryInsertIndex(this)
             val postBlocks=buildList{
                 if(dynamicRefs.isNotEmpty())add(WireMessage("system","[你记得的相关往事]\n"+dynamicRefs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=dynamicRefs.map{it.memoryId}.filter{it.isNotBlank()},turnContext=true))

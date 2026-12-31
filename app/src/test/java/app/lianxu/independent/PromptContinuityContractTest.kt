@@ -12,7 +12,12 @@ class PromptContinuityContractTest {
     private val search = mapOf<String, Any>("type" to "function", "function" to mapOf("name" to "agent_history_search"))
 
     private fun sent(history: List<Message>, input: String, tools: List<Map<String, Any>> = emptyList()): TextChatRequest {
-        val ready = CompanionPrompt.build(friend, RolePrompts(), history, input, adaptive = true) as PromptBuild.Ready
+        val ready = CompanionPrompt.build(
+            friend, RolePrompts(), history, input,
+            now = java.time.Instant.ofEpochMilli(120_000L),
+            zone = java.time.ZoneId.of("UTC"),
+            adaptive = true,
+        ) as PromptBuild.Ready
         return CompanionPrompt.forSend(ready.request, tools)
     }
 

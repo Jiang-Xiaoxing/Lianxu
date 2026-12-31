@@ -48,14 +48,14 @@ class GoTimeReferenceRealUiTest {
             try {
                 val originals=store.messagesFor(friendId).associateBy{it.id.toString()}
                 history.forEach{check(it.sourcePrefix==0&&originals.getValue(it.sourceMessageId).text==it.content)}
-                check(originals.getValue(current.sourceMessageId).text==current.content.substring(current.sourcePrefix))
+                check(current.sourcePrefix==0&&originals.getValue(current.sourceMessageId).text==current.content)
             }finally{store.close()}
-            check(request.messages.none{it.turnContext||it.thinkingContext})
-            check(current.content.startsWith("[当前时间] "))
+            val clockMsg=request.messages[request.messages.indexOf(current)-1]
+            check(clockMsg.role=="system"&&clockMsg.historyNote&&clockMsg.turnContext&&clockMsg.content.startsWith("[当前时间] "))
             check(request.messages.first().content.contains(CompanionPrompt.thinkingLanguage("明溪")))
             check(!current.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
             check(request.messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()}==1)
-            val clock=checkNotNull(Regex("时间] [^\\n]*?([0-9]{2}:[0-9]{2})").find(current.content)).groupValues[1]
+            val clock=checkNotNull(Regex("时间] [^\\n]*?([0-9]{2}:[0-9]{2})").find(clockMsg.content)).groupValues[1]
             synchronized(lock){row.put("currentTimeFromPrompt",clock).put("input",request.latestUserText()).put("rawHistoryChecked",true).put("thinkingReminderChecked",true).put("toolContinuation",request.messages.any{it.role=="tool"})}
             val real=HttpsTextChatClient(HttpsConnectionFactory{url->
                 check(url.toExternalForm()=="https://opencode.ai/inference/go/openai/v1/chat/completions")

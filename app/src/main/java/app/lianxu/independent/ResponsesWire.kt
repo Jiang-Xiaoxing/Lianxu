@@ -83,6 +83,7 @@ internal object ResponsesWire {
                         ),
                     )
                 }
+                m.role == "system" && m.turnContext && m.historyNote -> userItem(m)?.let { input.put(it) }
                 m.role == "system" && m.turnContext -> if (m.content.isNotBlank()) {
                     input.put(
                         JSONObject().put("role", "user").put(

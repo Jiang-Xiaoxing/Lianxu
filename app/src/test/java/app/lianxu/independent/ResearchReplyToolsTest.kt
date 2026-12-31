@@ -27,8 +27,8 @@ class ResearchReplyToolsTest {
         // 消息顺序、这一问、本轮时间与思考段都原样保留。
         assertEquals(built.messages.map { it.role }, cleaned.messages.map { it.role })
         val user=cleaned.messages.single { it.role == "user" }
-        assertEquals("青桐书屋几点开门", user.content.substring(user.sourcePrefix))
-        assertTrue(user.content.startsWith("[当前时间] "))
+        assertEquals("青桐书屋几点开门", user.content);assertEquals(0, user.sourcePrefix)
+        assertTrue(cleaned.messages[cleaned.messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
         assertEquals(1, cleaned.messages.count { it.turnContext && it.tailSlot })
         assertEquals(1, cleaned.messages.count { "[内心独白]" in it.content })
         // 清过再清不变，且和 forSend 的这两处结果一致。

@@ -138,10 +138,10 @@ class ChatImagesAndroidTest {
             val content=(0 until rows.length()).map{rows.getJSONObject(it).getString("content")}
             val firstUserRow=content.single{it.endsWith("先说主体")}
             assertTrue("辅助模型图片观察" in firstUserRow)
-            val currentIdx=content.indexOfLast{it.endsWith("\n哎")}
-            assertTrue(currentIdx>=0)
+            val currentIdx=content.indexOfLast{it=="哎"}
+            assertTrue(currentIdx>=1)
             assertFalse(content.drop(currentIdx).any{"辅助模型图片观察" in it})
-            assertTrue(content.last().startsWith("[当前时间]"))
+            assertTrue(content[currentIdx-1].startsWith("[当前时间]"))
             val sources=repo.sources("a");assertEquals(listOf(1,0),sources.map{it.imageObservations.size});assertEquals("先说主体",sources[0].user.text)
             assertEquals("image",MemoryNumberedReferences(sources,emptyList()).sourceRows().getJSONObject(2).getString("side"))
             println("IMAGE_ROUTE_AUX visionHashes=${vision.map{decodedHashes(it)}} chatImages=${chat.map{decodedHashes(it).size}} second=${result.text}")

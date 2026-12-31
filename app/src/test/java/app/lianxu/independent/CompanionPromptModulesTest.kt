@@ -128,10 +128,11 @@ class CompanionPromptModulesTest {
             Message(3, friend.id, "下午呢", true, start.plusSeconds(120 + 1_800).toEpochMilli()), // +30m gap
         )
         val ready = CompanionPrompt.build(friend, RolePrompts(), history, "晚上见", now = start.plusSeconds(3000), zone = zone) as PromptBuild.Ready
-        val anchors = ready.request.messages.filter { it.historyNote }.map { it.content }
+        val anchors = ready.request.messages.filter { it.historyNote && !it.turnContext }.map { it.content }
         assertEquals(2, anchors.size)
         assertTrue(anchors[0].contains("10:29"))
         assertTrue(anchors[1].contains("11:01"))
+        assertEquals(1, ready.request.messages.count { it.historyNote && it.turnContext && it.content.startsWith("[当前时间] ") })
     }
 
     @Test fun tailSitsBeforeUnansweredUserBurstReusesAcrossHopsAndNeverCountsAsEvidence() {
@@ -155,7 +156,8 @@ class CompanionPromptModulesTest {
         assertEquals(0, sent.messages[tailIdx].sourcePrefix)
         assertTrue(sent.messages[tailIdx].content.contains(sentinel))
         assertEquals("2", sent.messages[tailIdx - 1].sourceMessageId)
-        assertEquals("3", sent.messages[tailIdx + 1].sourceMessageId)
+        assertTrue(sent.messages[tailIdx + 1].role == "system" && sent.messages[tailIdx + 1].historyNote && sent.messages[tailIdx + 1].turnContext && sent.messages[tailIdx + 1].content.startsWith("[当前时间] "))
+        assertEquals("3", sent.messages[tailIdx + 2].sourceMessageId)
 
         // Multi-hop tool continuation keeps exactly one tailSlot in place.
         val hop = CompanionPrompt.forSend(
@@ -187,7 +189,9 @@ class CompanionPromptModulesTest {
         assertFalse(oaiMsgs.getJSONObject(0).getString("content").contains(sentinel))
         assertEquals("system", oaiMsgs.getJSONObject(1).getString("role"))
         assertTrue(oaiMsgs.getJSONObject(1).getString("content").contains(sentinel))
-        assertEquals("user", oaiMsgs.getJSONObject(2).getString("role"))
+        assertEquals("system", oaiMsgs.getJSONObject(2).getString("role"))
+        assertTrue(oaiMsgs.getJSONObject(2).getString("content").startsWith("[当前时间] "))
+        assertEquals("user", oaiMsgs.getJSONObject(3).getString("role"))
 
         // 2. Anthropic Messages
         val antCfg = ModelConfig("c2", "c2", "anthropic", "https://api.anthropic.com", "claude-sonnet-4-6", 64000, 2048)
