@@ -456,7 +456,8 @@ class MemoryPortTest {
                 assertFalse("[记忆工具编号]" in system)
                 assertFalse("S1 ->" in system)
                 val user=r.messages.last{it.role=="user"}
-                assertTrue(user.content.startsWith("[当前时间] "));assertTrue(r.messages.none{it.turnContext||it.thinkingContext});assertFalse(user.content.contains("内部判断提示"))
+                assertEquals(0,user.sourcePrefix)
+                assertTrue(r.messages[r.messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")});assertFalse(user.content.contains("内部判断提示"))
                 TextChatResult.Success("final")
             })
             assertTrue(result is TextChatResult.Success);assertTrue(ChatLedger(store).finish(t.id,t.attempt,"final"))

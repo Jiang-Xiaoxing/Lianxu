@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        239L->listOf(
+            "优化默认「内心独白」起手引导，减少推理模型每轮思考开头机械报时。",
+            "将「当前时间」从聊天正文彻底拆为独立时间行并按 5 分钟真实间隔归组，思考中途连发不再被时间戳劈开，三类协议稳守前缀缓存。"
+        )
         238L->listOf(
             "打通记忆 × 学习 × 此刻挂念闭环：后台整理现可只读结合长期记忆自然归纳习惯与贴心挂念，挂念新增「反复惦记」热度、普通惦记 14 天自然淡去与重提唤回，你点选「一直记住」的学习不限条数最先装入。",
             "「内心世界 → 心情」变得更纯净，原本的往日留痕升级为「纪念册 → 她的心事」手账：支持按月折叠、按分类筛选、关键词搜索与点开看原话纠错。"
@@ -265,6 +269,11 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        239L->listOf(
+            "优化默认「内心独白」起手引导：去掉开头要求先看时间的机械指令，改为直接顺着对方刚发来的话读懂情绪与潜台词，显著减少推理模型每轮思考开头重复报时。",
+            "将每轮「当前时间」从用户消息正文彻底拆出为独立时间行，并按真实发送时间 5 分钟归组：几秒至几分钟内的顺手连发（含思考中途补发、纯图与表情）合并为整组前的一条时间行且自动去重，不再把连续两句话劈开；满 5 分钟或跨日则各自标真实时间，时间轴严格递增不倒挂。",
+            "同步适配 OpenAI、Anthropic 与 Responses 三类协议：独立时间行在首轮空历史及关闭尾槽下均不挤入顶部系统提示词、稳守前缀缓存，也不额外套用参考资料外壳，并支持延迟重试按真实发送时间归组。"
+        )
         238L->listOf(
             "后台整理打通长期记忆只读参考：对话结束后整理心情、挂念与学习时，可结合最多 6 条最相关的核心/长期记忆自然串联上下文，所有依据仍严格取自本轮逐字原话，不改动长期记忆也不额外增加接口调用。",
             "此刻挂念升级热度排序与自动新陈代谢：多次聊到的惦记自动标为「反复惦记」并优先在聊天与主动联系里想起；普通日常惦记满 14 天未再提会自然淡去移出「此刻」，日后重提还能重新唤回；约定与心结永不因时间过期。",

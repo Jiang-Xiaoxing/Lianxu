@@ -479,7 +479,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(changed)Diagnostics.event("chat.transition",mapOf("turn" to id,"attempt" to attempt,"state" to state.name,"reason" to error?.name))
         changed
     }
-    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp,val orphanAssistantIds:Set<Long> = emptySet(),val assistantImageDescs:Map<Long,String> = emptyMap(),val compatStamps:Set<String> = emptySet()) {
+    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp,val orphanAssistantIds:Set<Long> = emptySet(),val assistantImageDescs:Map<Long,String> = emptyMap(),val compatStamps:Set<String> = emptySet(),val inputCreated:Long=0L) {
         fun matchesStamp(expected:String):Boolean=expected==stamp||expected==legacyStamp||expected in compatStamps
     }
     /** Persisted assistant voice layouts only; never reads local audio cache files. */
@@ -512,7 +512,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val t=turn(db,id)?:error("Missing turn")
         val friend=db.rawQuery("SELECT id,name,bio,prompt,tone FROM friends WHERE id=?",arrayOf(t.friendId)).use{c->check(c.moveToFirst());Friend(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4))}
         val (recent,orphanAssistantIds)=completedWithOrphans(db,t.friendId)
-        val input=db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(t.userMessageId.toString())).use{c->check(c.moveToFirst());c.getString(0)}
+        val (input,inputCreated)=db.rawQuery("SELECT body,created FROM messages WHERE id=?",arrayOf(t.userMessageId.toString())).use{c->check(c.moveToFirst());c.getString(0) to c.getLong(1)}
         val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(t.friendId))).use{c->if(c.moveToFirst())c.getString(0) else ""}
         val persona=store.persona(db)
         val openingEligible=!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state IN ('COMPLETED','SUPERSEDED') AND assistant_message_id IS NOT NULL LIMIT 1",arrayOf(t.friendId)).use{it.moveToFirst()}
@@ -565,7 +565,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             val (oldLegacy,oldFull)=computeStamps(legacyOpeningEligible)
             setOf(oldLegacy,oldFull)
         } else emptySet()
-        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds,assistantImageDescs,compatStamps)
+        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds,assistantImageDescs,compatStamps,inputCreated)
     }
     suspend fun inputText(id:String):String=withContext(Dispatchers.IO){
         atomic{db->

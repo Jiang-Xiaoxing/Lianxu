@@ -561,7 +561,8 @@ class ChatDeletionAndroidTest {
         assertFalse(plain.request.messages.any { it.content == oldLong })
         assertTrue(plain.request.messages.any { it.content == middleLong })
         assertTrue(plain.request.messages.any { it.content == newer })
-        assertTrue(plain.request.messages.any { it.role == "user" && it.sourcePrefix > 0 && it.content.substring(it.sourcePrefix) == "短消息" })
+        assertTrue(plain.request.messages.any { it.role == "user" && it.sourcePrefix == 0 && it.content == "短消息" })
+        assertTrue(plain.request.messages.any { it.role == "system" && it.historyNote && it.content.startsWith("[当前时间] ") })
 
         var adaptiveCapacity = 4096
         while (AdaptiveContext.inputLimit(adaptiveCapacity, output) < target) adaptiveCapacity += 256

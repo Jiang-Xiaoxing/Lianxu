@@ -40,8 +40,9 @@ class ChatTimeLabelsTest {
         assertEquals(recent.map{it.text},history.map{it.content.substring(it.sourcePrefix)})
         assertEquals("早",recent[0].text)
         val current=ready.request.messages.last{it.role=="user"}
-        assertEquals("现在",current.content.substring(current.sourcePrefix))
-        assertTrue(current.content.startsWith("[当前时间] 2026年11月11日 星期三 09:00"))
+        val clock=ready.request.messages[ready.request.messages.indexOf(current)-1]
+        assertEquals("现在",current.content);assertEquals(0,current.sourcePrefix)
+        assertTrue(clock.role=="system"&&clock.historyNote&&clock.turnContext&&clock.content.startsWith("[当前时间] 2026年11月11日 星期三 09:00"))
         assertFalse("第1条" in current.content)
     }
 }

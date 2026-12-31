@@ -101,8 +101,8 @@ class RoleConsistencyTest {
             assertTrue(request.tools.isEmpty())
         }
         val user=reply.messages.single{it.role=="user"}
-        assertEquals(input,user.content.substring(user.sourcePrefix))
-        assertTrue(user.content.startsWith("[当前时间] "))
+        assertEquals(input,user.content);assertEquals(0,user.sourcePrefix)
+        assertTrue(reply.messages[reply.messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
         val payload=JsonParser.parseString(appraisal.messages.last().content).asJsonObject
         assertEquals(input,payload.get("current_input").asString);assertEquals(profile,payload.get("role_definition").asString)
         assertEquals("active",payload.getAsJsonObject("valid_context").getAsJsonArray("learning").single().asJsonObject.get("state").asString)

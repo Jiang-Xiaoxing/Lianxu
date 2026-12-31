@@ -20,8 +20,8 @@ class JointReplyPlanningTest {
         assertTrue(result.request.messages.first().content.contains("[companion.reply.v1]"))
         val messages=result.request.messages
         val user=messages.last{it.role=="user"}
-        assertEquals("你好",user.content.substring(user.sourcePrefix))
-        assertTrue(user.content.startsWith("[当前时间] "))
+        assertEquals("你好",user.content);assertEquals(0,user.sourcePrefix)
+        assertTrue(messages[messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
         assertTrue("[内心独白]" in messages.first().content)
         assertEquals(1,messages.count{it.turnContext&&it.tailSlot})
         assertEquals(1,messages.count{"[内心独白]" in it.content})

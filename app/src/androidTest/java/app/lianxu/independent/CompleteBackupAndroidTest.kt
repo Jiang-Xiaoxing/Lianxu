@@ -503,8 +503,10 @@ class CompleteBackupAndroidTest {
         assertFalse(reply.any{"[语气示例]" in it.content})
         val userRows=reply.filter{it.role=="user"}
         assertEquals(1,userRows.size)
-        assertTrue(userRows.single().content.startsWith("[当前时间] "))
-        assertEquals(listOf("本轮独立问题"),userRows.map{it.content.substring(it.sourcePrefix)})
+        val clockRow=reply[reply.indexOf(userRows.single())-1]
+        assertTrue(clockRow.role=="system"&&clockRow.historyNote&&clockRow.turnContext&&clockRow.content.startsWith("[当前时间] "))
+        assertEquals(listOf("本轮独立问题"),userRows.map{it.content})
+        assertEquals(listOf(0),userRows.map{it.sourcePrefix})
         assertTrue(other.vault.list().isEmpty())
     }
     @Test fun fullBackupKeepsCustomThinkingAndLegacyDefaultPerRole()=runBlocking {

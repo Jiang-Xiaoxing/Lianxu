@@ -30,12 +30,14 @@ class ChatTimeReferenceUiTest {
                 val originals=store.messagesFor("seed-lin").associateBy{it.id.toString()}
                 sourced.forEach{m->
                     val original=originals.getValue(m.sourceMessageId).text
-                    if(m===current){assertTrue(m.sourcePrefix>0);assertEquals(original,m.content.substring(m.sourcePrefix));assertTrue(m.content.startsWith("[当前时间] "))}
+                    if(m===current){assertEquals(0,m.sourcePrefix);assertEquals(original,m.content)}
                     else{assertEquals(original,m.content);assertEquals(0,m.sourcePrefix)}
                 }
             }finally{store.close()}
-            val reference=current.content
-            assertTrue(request.messages.none{it.turnContext||it.thinkingContext})
+            val clock=request.messages[request.messages.indexOf(current)-1]
+            val reference=clock.content
+            assertTrue(clock.role=="system"&&clock.historyNote&&clock.turnContext)
+            assertTrue(request.messages.none{it.thinkingContext})
             assertTrue(reference.contains("[当前时间]")&&reference.contains("仅供感受时间节奏").not())
             assertTrue(reference.startsWith("[当前时间] "))
             assertFalse(current.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))

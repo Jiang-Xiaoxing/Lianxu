@@ -26,21 +26,25 @@ class PromptSlimAndRetireRelationTest {
 
         // User -> User: 14m59s (no 2nd anchor) vs 15m00s (2nd anchor).
         val uuShort = buildWith(listOf(Message(1, "r1", "甲", true, t0), Message(2, "r1", "乙", true, t0 + 899_999L)), t0 + 910_000L)
-        assertEquals(1, uuShort.count { it.historyNote })
+        assertEquals(1, uuShort.count { it.historyNote && !it.turnContext })
         val uuLong = buildWith(listOf(Message(1, "r1", "甲", true, t0), Message(2, "r1", "乙", true, t0 + 900_000L)), t0 + 910_000L)
-        assertEquals(2, uuLong.count { it.historyNote })
+        assertEquals(1, uuLong.count { it.historyNote && !it.turnContext })
+        assertEquals(1, uuLong.count { it.historyNote && it.turnContext && it.content.startsWith("[当前时间] ") })
+        // When current turn is far later (>= 5m after 乙), 乙 keeps its own standalone 2nd historical anchor.
+        val uuLongSeparated = buildWith(listOf(Message(1, "r1", "甲", true, t0), Message(2, "r1", "乙", true, t0 + 900_000L)), t0 + 900_000L + 300_000L)
+        assertEquals(2, uuLongSeparated.count { it.historyNote && !it.turnContext })
 
         // Assistant -> Assistant: 4m59s (no 2nd anchor) vs 5m00s (2nd anchor).
         val aaShort = buildWith(listOf(Message(1, "r1", "答一", false, t0), Message(2, "r1", "答二", false, t0 + 299_999L)), t0 + 400_000L)
-        assertEquals(1, aaShort.count { it.historyNote })
+        assertEquals(1, aaShort.count { it.historyNote && !it.turnContext })
         val aaLong = buildWith(listOf(Message(1, "r1", "答一", false, t0), Message(2, "r1", "答二", false, t0 + 300_000L)), t0 + 400_000L)
-        assertEquals(2, aaLong.count { it.historyNote })
+        assertEquals(2, aaLong.count { it.historyNote && !it.turnContext })
 
         // Cross-day even within 15 minutes still emits an anchor.
         val late = Instant.parse("2026-12-30T15:58:00Z").toEpochMilli() // 23:58 CST
         val nextDay = Instant.parse("2026-12-30T16:02:00Z").toEpochMilli() // 00:02 CST next day
         val cross = buildWith(listOf(Message(1, "r1", "晚安", true, late), Message(2, "r1", "早安", false, nextDay)), nextDay + 10_000L)
-        assertEquals(2, cross.count { it.historyNote })
+        assertEquals(2, cross.count { it.historyNote && !it.turnContext })
     }
 
     @Test fun postHistoryInsertKeepsTimeAnchorGluedToTrailingUserBurst() {
@@ -76,11 +80,13 @@ class PromptSlimAndRetireRelationTest {
             f, RolePrompts(), recent, "继续",
             now = Instant.ofEpochMilli(t2 + 60_000L), zone = zone, stickerOffer = offer,
         ) as PromptBuild.Ready
-        assertEquals(3, ready.request.messages.count { it.historyNote })
+        // message 3 (10:40) is within 5m of now (10:41), so its anchor merges into the [当前时间] clock line.
+        assertEquals(2, ready.request.messages.count { it.historyNote && !it.turnContext })
+        assertEquals(1, ready.request.messages.count { it.historyNote && it.turnContext && it.content.startsWith("[当前时间] ") })
         val withoutSticker = CompanionPrompt.withCapabilities(ready.request, emptyList())
         assertTrue(withoutSticker.messages.none { it.content == "[比心]" })
         // Exclusive anchor for message 2 (10:20) must be removed along with the sticker-only bubble.
-        assertEquals(2, withoutSticker.messages.count { it.historyNote })
+        assertEquals(1, withoutSticker.messages.count { it.historyNote && !it.turnContext })
         assertTrue(withoutSticker.messages.none { "10:20" in it.content })
 
         // Also when sticker-only is the last history message before [当前时间].
@@ -93,7 +99,8 @@ class PromptSlimAndRetireRelationTest {
             now = Instant.ofEpochMilli(t2), zone = zone, stickerOffer = offer,
         ) as PromptBuild.Ready
         val endDropped = CompanionPrompt.withCapabilities(readyEnd.request, emptyList())
-        assertEquals(1, endDropped.messages.count { it.historyNote })
+        assertEquals(1, endDropped.messages.count { it.historyNote && !it.turnContext })
+        assertEquals(1, endDropped.messages.count { it.historyNote && it.turnContext && it.content.startsWith("[当前时间] ") })
         assertTrue(endDropped.messages.none { "10:20" in it.content })
     }
 
@@ -110,8 +117,8 @@ class PromptSlimAndRetireRelationTest {
             f, RolePrompts(), recent, "下午好",
             now = Instant.ofEpochMilli(now), zone = zone,
         ) as PromptBuild.Ready
-        val user = ready.request.messages.last { it.role == "user" }
-        assertTrue("Expected ~4 hours gap from message 1, got: ${user.content}", "距上条消息约 4 小时" in user.content)
+        val clock = ready.request.messages.single { it.role == "system" && it.historyNote && it.turnContext }
+        assertTrue("Expected ~4 hours gap from message 1, got: ${clock.content}", "距上条消息约 4 小时" in clock.content)
     }
 
     @Test fun replyReferencesAndRoleContextPromptStripDeprecatedMeta() {

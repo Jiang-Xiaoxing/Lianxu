@@ -876,6 +876,8 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         private lateinit var planner:RolePlanner
         private var appraisalTime=0L
         private var contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault()
+        private var promptNow:java.time.Instant=java.time.Instant.now()
+        private var promptZone:java.time.ZoneId=contactZone
         private lateinit var context:ChatLedger.Context
         private lateinit var prompts:RolePrompts
         private lateinit var rules:MemoryRules
@@ -1235,7 +1237,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
     private fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona) else 0
     private fun withFollowGuide(request:TextChatRequest)=CompanionPrompt.withFollowGuide(request,followEnabled)
     private suspend fun attemptBuild(recent:List<Message>,includeSoft:Boolean=true,refsOverride:List<PromptReference> = references()):PromptBuild {
-                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,refsOverride,refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer,assistantImageDescs=context.assistantImageDescs,thinkingActive=ThinkingFields.isThinkingActive(credentials.config))
+                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,refsOverride,refs.pending,now=promptNow,zone=promptZone,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer,assistantImageDescs=context.assistantImageDescs,thinkingActive=ThinkingFields.isThinkingActive(credentials.config),inputCreated=context.inputCreated)
                 val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona,rules.adaptiveContext,learningSemantic=learningSemantic,includeSoftImpressions=includeSoft)else base
                 if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,withFollowGuide(prepared.request))!=null){
                     return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
@@ -1305,28 +1307,30 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
     private suspend fun fitExperiences(refreshAdaptive:Boolean=false){
             if(needsPlan)return
             if(rules.adaptiveContext){if(refreshAdaptive)companionState=replySnapshot();return}
-            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer,assistantImageDescs=context.assistantImageDescs,thinkingActive=ThinkingFields.isThinkingActive(credentials.config))
+            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,now=promptNow,zone=promptZone,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds,pendingIds=refs.pendingIds,stickerOffer=stickerOffer,assistantImageDescs=context.assistantImageDescs,thinkingActive=ThinkingFields.isThinkingActive(credentials.config),inputCreated=context.inputCreated)
             val empty=replySnapshot(0)
             val emptyCost=if(empty.replyPrompt.isBlank())0 else ConservativeTokens.tokens(empty.replyPrompt)+8
             val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-emptyCost else 0
             companionState=replySnapshot(available.coerceAtLeast(0))
         }
     private suspend fun preparePromptOrFail():PromptBuild.Ready? {
+        promptNow=java.time.Instant.ofEpochMilli(AppServices.companionClock());promptZone=contactZone
         fitExperiences(refreshAdaptive=false)
         var built=buildPrompt()
         Diagnostics.event("prompt.assembled",mapOf("character" to friendId,"turn" to current.id,"recent_rounds" to context.recent.size,"reference_count" to refs.valid.size,"pending_count" to refs.pending.size,"result" to built.javaClass.simpleName))
         if(built is PromptBuild.Blocked){
-            val fixedOnly=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,refs.valid.filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,thinkingActive=ThinkingFields.isThinkingActive(credentials.config))
+            val fixedOnly=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,refs.valid.filter{it.mandatory},now=promptNow,zone=promptZone,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,thinkingActive=ThinkingFields.isThinkingActive(credentials.config),inputCreated=context.inputCreated)
             if(fixedOnly is PromptBuild.Blocked&&processing.coreBudget(friendId).overGoal){ledger.fail(current.id,current.attempt,ChatFailure.CORE_CAPACITY);changed();return null}
         }
         // 本次等待共享一个 300 秒单调截止，避免等后台与再总结两层各等 300 秒叠成 600 秒。
         val waitDeadlineNs=System.nanoTime()+300_000L*1_000_000L
         while(built.waitsForSummary()&&context.recent.isNotEmpty()){
-            val fixed=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,references().filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,thinkingActive=ThinkingFields.isThinkingActive(credentials.config))
+            val fixed=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,references().filter{it.mandatory},now=promptNow,zone=promptZone,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,thinkingActive=ThinkingFields.isThinkingActive(credentials.config),inputCreated=context.inputCreated)
             val available=AdaptiveContext.inputLimit(credentials.config.contextTokens,credentials.config.outputTokens,toolReserve()+jointReserve())-((fixed as? PromptBuild.Ready)?.estimatedInputTokens?:credentials.config.contextTokens)
             // This turn itself waits for the summary here, so it must not hold the summary's save back.
             ReplyGate.leave(friendId);st.gated=false
             suspend fun refresh(){
+                promptNow=java.time.Instant.ofEpochMilli(AppServices.companionClock());promptZone=contactZone
                 context=ledger.context(current.id);prompts=RolePromptStore.decode(context.rawPrompts);rules=processing.memoryRules().first
                 refs=processing.references(friendId,context.input,current.userMessageId,memoryScores);roleState=companion.roleContext(friendId,source,historyCache,learningOnly=true);fitExperiences(refreshAdaptive=true);built=buildPrompt()
             }

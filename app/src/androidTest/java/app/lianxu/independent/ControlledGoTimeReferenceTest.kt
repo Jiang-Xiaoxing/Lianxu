@@ -171,7 +171,8 @@ class ControlledGoTimeReferenceTest {
                 val sentHistory=request.messages.filter{it.sourceMessageId.isNotEmpty()&&it!==currentUser}
                 check(sentHistory.map{it.content}==history.map{it.text}&&sentHistory.all{it.sourcePrefix==0})
                 check(request.messages.none{it.turnContext||it.thinkingContext})
-                check(currentUser.content.startsWith("[当前时间] "))
+                check(currentUser.sourcePrefix==0&&currentUser.content==input)
+                check(request.messages[request.messages.indexOf(currentUser)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
                 check(request.messages.first().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
                 check(!currentUser.content.endsWith("\n\n"+CompanionPrompt.THINKING_REMINDER))
                 check(request.messages.sumOf{Regex.fromLiteral("[思考语言]").findAll(it.content).count()}==1)

@@ -46,8 +46,8 @@ class ToolReceiptStateAndroidTest {
         val r=runner{request->
             count++
             val user=request.messages.last{it.role=="user"}
-            assertEquals(input,user.content.substring(user.sourcePrefix))
-            assertTrue(user.content.startsWith("[当前时间] "))
+            assertEquals(input,user.content);assertEquals(0,user.sourcePrefix)
+            assertTrue(request.messages[request.messages.indexOf(user)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
             assertTrue(request.messages.none{it.turnContext||it.thinkingContext})
             assertTrue(request.messages.first().content.contains("[思考语言]"))
             assertEquals(1,request.messages.sumOf{m->Regex.fromLiteral("[思考语言]").findAll(m.content).count()})

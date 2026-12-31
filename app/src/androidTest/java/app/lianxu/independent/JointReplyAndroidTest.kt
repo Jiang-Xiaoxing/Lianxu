@@ -298,10 +298,12 @@ class JointReplyAndroidTest {
         val messages=requests.first().messages
         val current=messages.indexOfLast{it.role=="user"}
         assertFalse(CompanionPrompt.REMEMBERING_EMPTY in messages.first().content)
-        assertEquals("哎",messages[current].content.substring(messages[current].sourcePrefix))
-        assertTrue(messages[current-1].tailSlot)
+        assertEquals("哎",messages[current].content)
+        assertEquals(0,messages[current].sourcePrefix)
+        assertTrue(messages[current-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
+        assertTrue(messages[current-2].tailSlot)
         val lastHistoryAssistant=messages.indexOfLast{it.role=="assistant"&&it.sourceMessageId.isNotBlank()}
-        assertTrue(lastHistoryAssistant in 1 until current-1)
+        assertTrue(lastHistoryAssistant in 1 until current-2)
         assertTrue(messages.subList(lastHistoryAssistant+1,current).all{it.role=="system"&&it.turnContext})
         assertFalse(messages.any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
         assertFalse(messages.any{"[手机保存的经历]" in it.content})

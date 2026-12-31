@@ -124,9 +124,10 @@ class V138VoiceHistoryNoteTest {
         val assistantIndex=rows.indexOfFirst{it.optString("role")=="assistant"&&it.optString("content")=="上一条是语音回复。"}
         val noteIndex=rows.indexOfFirst{it.optString("role")=="system"&&it.optString("content")==expectedNote}
         assertEquals(assistantIndex+1,noteIndex)
-        val userIndex=rows.indexOfFirst{it.optString("role")=="user"&&it.optString("content").endsWith("\n$current")}
-        assertTrue(userIndex>noteIndex)
-        assertTrue(rows[userIndex].optString("content").contains("[当前时间]"))
+        val userIndex=rows.indexOfFirst{it.optString("role")=="user"&&it.optString("content")==current}
+        assertTrue(userIndex>noteIndex+1)
+        assertEquals("system",rows[userIndex-1].optString("role"))
+        assertTrue(rows[userIndex-1].optString("content").startsWith("[当前时间] "))
         val toolCallIndex=rows.indexOfFirst{it.has("tool_calls")}
         val toolIndex=rows.indexOfFirst{it.optString("role")=="tool"}
         assertEquals(toolCallIndex+1,toolIndex)

@@ -29,12 +29,12 @@ class CompanionPromptLayoutTest {
         assertTrue(gap.historyNote)
         assertEquals("第二句", m[m.indexOf(gap) + 1].content)
         val userIdx = m.indexOfLast { it.role == "user" }
-        assertEquals("第二答", m[userIdx - 4].content)
-        assertTrue(m[userIdx - 3].turnContext && m[userIdx - 3].content.contains("有效事实"))
-        assertTrue(m[userIdx - 2].turnContext && m[userIdx - 2].content.contains("待确认"))
-        assertTrue(m[userIdx - 1].tailSlot)
-        assertEquals("当前问", m[userIdx].content.substring(m[userIdx].sourcePrefix))
-        assertTrue(m[userIdx].content.startsWith("[当前时间] 1970年1月1日 星期四 00:00\n"))
+        assertEquals("第二答", m[userIdx - 5].content)
+        assertTrue(m[userIdx - 4].turnContext && m[userIdx - 4].content.contains("有效事实"))
+        assertTrue(m[userIdx - 3].turnContext && m[userIdx - 3].content.contains("待确认"))
+        assertTrue(m[userIdx - 2].tailSlot)
+        assertTrue(m[userIdx - 1].role == "system" && m[userIdx - 1].historyNote && m[userIdx - 1].turnContext && m[userIdx - 1].content == "[当前时间] 1970年1月1日 星期四 00:00")
+        assertEquals("当前问", m[userIdx].content);assertEquals(0, m[userIdx].sourcePrefix)
         assertEquals(1, m.count { it.turnContext && it.tailSlot })
     }
 
@@ -75,16 +75,17 @@ class CompanionPromptLayoutTest {
         val now=Instant.parse("2027-01-02T03:04:00Z");val zone=ZoneId.of("UTC")
         val plain=CompanionPrompt.build(friend,RolePrompts(),emptyList(),"没有编号的原话",now=now,zone=zone,currentMessageId=null) as PromptBuild.Ready
         val user=plain.request.messages.last{it.role=="user"}
-        assertEquals("",user.sourceMessageId);assertEquals("没有编号的原话",user.content.substring(user.sourcePrefix))
-        assertTrue(user.content.startsWith("[当前时间] 2027年1月2日 星期六 03:04\n"))
+        assertEquals("",user.sourceMessageId);assertEquals("没有编号的原话",user.content);assertEquals(0,user.sourcePrefix)
+        assertEquals("[当前时间] 2027年1月2日 星期六 03:04",plain.request.messages[plain.request.messages.indexOf(user)-1].content)
         val proof=MemoryEvidence(SourceRef("a",1,1),"user","没有编号的原话","没有编号的原话",now.toEpochMilli(),"UTC")
         assertTrue(ImmediateMemoryEvidence.visible(proof,plain.request.messages,true))
         assertFalse(ImmediateMemoryEvidence.visible(proof,plain.request.copy(messages=plain.request.messages.dropLast(1)).messages,true))
         val media=ChatImageRef("a",9,"/tmp/synthetic.png","image/png","synthetic-hash",64,64)
         val picture=CompanionPrompt.build(friend,RolePrompts(),emptyList(),"",inputImage=media,now=now,zone=zone,currentMessageId=null) as PromptBuild.Ready
         val visual=picture.request.messages.last{it.role=="user"}
-        assertEquals("",visual.content.substring(visual.sourcePrefix));assertTrue(visual.sourcePrefix>0)
-        assertTrue(visual.content.startsWith("[当前时间] "));assertEquals("",visual.sourceMessageId);assertEquals(listOf(media),visual.imageRefs)
+        assertEquals("",visual.content);assertEquals(0,visual.sourcePrefix)
+        assertTrue(picture.request.messages[picture.request.messages.indexOf(visual)-1].let{it.role=="system"&&it.historyNote&&it.turnContext&&it.content.startsWith("[当前时间] ")})
+        assertEquals("",visual.sourceMessageId);assertEquals(listOf(media),visual.imageRefs)
         assertEquals(1,picture.request.messages.count{it.turnContext&&it.tailSlot})
         assertTrue(picture.request.messages.none{it.thinkingContext})
     }
