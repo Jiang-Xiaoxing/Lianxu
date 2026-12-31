@@ -10,9 +10,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,11 +32,16 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
@@ -375,6 +383,21 @@ internal fun PluginInstallSheet(
     }
 }
 
+internal fun readDedupedPluginSkillFiles(
+    plugin: InstalledPlugin,
+    rootDir: File,
+    reader: (InstalledPlugin, File, String, Int) -> String? = PluginTurnPlan::readSafeFile,
+): Map<String, String> {
+    val docs = linkedMapOf<String, String>()
+    for (skill in plugin.manifest.skills) {
+        val normalized = runCatching { PluginManifest.normalizeRelativePath(skill.file) }.getOrNull() ?: continue
+        if (normalized !in docs) {
+            docs[normalized] = reader(plugin, rootDir, normalized, PluginManifest.MAX_MARKDOWN_BYTES) ?: ""
+        }
+    }
+    return docs
+}
+
 @Composable
 internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
     val context = LocalContext.current
@@ -382,11 +405,15 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
     val scope = rememberCoroutineScope()
     var plugin by remember(pluginId) { mutableStateOf<InstalledPlugin?>(null) }
     var roleEnabled by remember(pluginId) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var skillTexts by remember(pluginId) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var configDraft by remember(pluginId) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var secretDraft by remember(pluginId) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var secretVisible by remember(pluginId) { mutableStateOf<Set<String>>(emptySet()) }
     var keyedFields by remember(pluginId) { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember(pluginId) { mutableStateOf(false) }
+    var menuOpen by remember(pluginId) { mutableStateOf(false) }
+    var rolesDialog by remember(pluginId) { mutableStateOf(false) }
+    var keywordsDialog by remember(pluginId) { mutableStateOf(false) }
     var uninstallConfirm by remember(pluginId) { mutableStateOf(false) }
     var clearConfirm by remember(pluginId) { mutableStateOf(false) }
     var openUi by remember(pluginId) { mutableStateOf(false) }
@@ -397,252 +424,197 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
             val item = env.registry.get(pluginId) ?: return@withContext null
             val bindings = vm.friends.associate { f -> f.id to (pluginId in env.registry.roleBindings(f.id).enabledPluginIds) }
             val secrets = runCatching { env.vault.configuredKeys(item.secretScope()) }.getOrDefault(emptySet())
-            Triple(item, bindings, secrets)
+            val docs = readDedupedPluginSkillFiles(item, env.rootDir)
+            Triple(item, bindings, secrets) to docs
         }
         if (loaded == null) {
             plugin = null
+            skillTexts = emptyMap()
         } else {
-            plugin = loaded.first
-            roleEnabled = loaded.second
-            keyedFields = loaded.third
+            val (core, docs) = loaded
+            plugin = core.first
+            roleEnabled = core.second
+            keyedFields = core.third
+            skillTexts = docs
             if (configDraft.isEmpty()) {
-                configDraft = loaded.first.manifest.configFields.filterNot { it.secret }
-                    .associate { it.key to (loaded.first.nonSecretConfig[it.key] ?: it.defaultValue) }
+                configDraft = core.first.manifest.configFields.filterNot { it.secret }
+                    .associate { it.key to (core.first.nonSecretConfig[it.key] ?: it.defaultValue) }
             }
         }
     }
 
     val current = plugin
+    val allKeywords = remember(current?.id, current?.installGen) {
+        current?.manifest?.skills.orEmpty()
+            .flatMap { it.keywords }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+    val toggleSkillMode: (PluginSkillSpec, SkillActivationMode) -> Unit = { skill, currentMode ->
+        val item = current
+        if (item != null && !busy) {
+            val nextMode = if (currentMode == SkillActivationMode.ON_DEMAND) SkillActivationMode.ALWAYS else SkillActivationMode.ON_DEMAND
+            busy = true
+            scope.launch {
+                withContext(Dispatchers.IO) { env.registry.setSkillMode(item.id, skill.id, nextMode) }
+                vm.bumpPluginRevision()
+                reload++
+                busy = false
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(Chrome).testTag("plugin-detail-page")) {
         AppTopBar(
-            current?.manifest?.name ?: "插件详情",
+            current?.manifest?.name ?: "扩展详情",
             { vm.back() },
             extra = {
                 if (current != null) {
-                    SoftTextButton({ uninstallConfirm = true }, enabled = !busy, modifier = Modifier.testTag("plugin-uninstall-btn")) {
-                        Text("卸载", color = MaterialTheme.colorScheme.error)
-                    }
+                    PluginDetailOverflowMenu(
+                        showClearData = current.manifest.permissions.storage,
+                        expanded = menuOpen,
+                        enabled = !busy,
+                        onExpandedChange = { menuOpen = it },
+                        onClearData = { menuOpen = false; clearConfirm = true },
+                        onUninstall = { menuOpen = false; uninstallConfirm = true },
+                    )
                 }
             },
         )
         if (current == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("未找到插件", color = Muted)
+                Text("未找到扩展", color = Muted)
             }
         } else {
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Top enable + optional UI entry card.
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    val enableAction = remember(current.id) { InkAction() }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("启用插件", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
-                        LianxuInkSwitch(
-                            current.enabled,
-                            { next ->
-                                if (busy) return@LianxuInkSwitch
+                PluginSettingsCard(
+                    plugin = current,
+                    friends = vm.friends,
+                    roleEnabled = roleEnabled,
+                    keywords = allKeywords,
+                    busy = busy,
+                    onToggleGlobal = { next ->
+                        if (!busy) {
+                            busy = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) { env.registry.setEnabled(current.id, next) }
+                                vm.bumpPluginRevision()
+                                busy = false
+                            }
+                        }
+                    },
+                    onOpenRoles = { rolesDialog = true },
+                    onToggleSingleSkillMode = { skill, mode -> toggleSkillMode(skill, mode) },
+                    onOpenKeywords = { keywordsDialog = true },
+                    onOpenUi = { openUi = true },
+                )
+
+                val ink = Ink
+                val muted = Muted
+                val formattedByPath = remember(skillTexts, ink, muted) {
+                    skillTexts.mapValues { (_, raw) ->
+                        if (raw.isEmpty()) null else formatPluginMarkdown(raw, ink, muted)
+                    }
+                }
+                current.manifest.skills.forEach { skill ->
+                    val normalizedPath = remember(skill.file) {
+                        runCatching { PluginManifest.normalizeRelativePath(skill.file) }.getOrNull().orEmpty()
+                    }
+                    PluginSkillDocumentSection(
+                        skill = skill,
+                        singleSkill = current.manifest.skills.size == 1,
+                        mode = current.effectiveSkillMode(skill),
+                        markdown = skillTexts[normalizedPath].orEmpty(),
+                        formatted = formattedByPath[normalizedPath],
+                        busy = busy,
+                        onToggleMode = { toggleSkillMode(skill, current.effectiveSkillMode(skill)) },
+                        onCopy = {
+                            val raw = skillTexts[normalizedPath].orEmpty()
+                            if (raw.isNotEmpty()) {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText(skill.title, raw))
+                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                }
+
+                if (current.manifest.configFields.isNotEmpty()) {
+                    PluginConfigSection(
+                        plugin = current,
+                        configDraft = configDraft,
+                        secretDraft = secretDraft,
+                        secretVisible = secretVisible,
+                        keyedFields = keyedFields,
+                        busy = busy,
+                        onConfigChange = { k, v -> configDraft = configDraft + (k to v) },
+                        onSecretChange = { k, v -> secretDraft = secretDraft + (k to v) },
+                        onToggleSecretVisible = { k ->
+                            secretVisible = if (k in secretVisible) secretVisible - k else secretVisible + k
+                        },
+                        onSave = {
+                            if (!busy) {
                                 busy = true
                                 scope.launch {
-                                    withContext(Dispatchers.IO) { env.registry.setEnabled(current.id, next) }
-                                    vm.bumpPluginRevision()
+                                    val ok = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val nonSecrets = current.manifest.configFields.filterNot { it.secret }
+                                                .associate { it.key to configDraft[it.key].orEmpty() }
+                                            env.registry.updateConfig(current.id, nonSecrets)
+                                            secretDraft.forEach { (k, v) ->
+                                                if (v.isNotBlank()) env.vault.putSecret(current.secretScope(), k, v)
+                                            }
+                                        }.isSuccess
+                                    }
+                                    if (ok) {
+                                        secretDraft = emptyMap()
+                                        vm.bumpPluginRevision()
+                                        Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show()
+                                    }
                                     busy = false
                                 }
-                            },
-                            Modifier.testTag("plugin-global-switch"),
-                            enabled = !busy,
-                            action = enableAction,
-                        )
-                    }
-                    if (current.manifest.ui != null) {
-                        Button(
-                            onClick = { openUi = true },
-                            enabled = current.enabled,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("plugin-open-ui-btn"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = freshButtonColors(),
-                        ) { Text("打开插件界面") }
-                    }
+                            }
+                        },
+                    )
                 }
 
-                // Applicable roles.
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("适用角色", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelLarge, color = Muted)
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)) {
-                        vm.friends.forEachIndexed { idx, friend ->
-                            val on = roleEnabled[friend.id] == true
-                            val roleAction = remember(current.id, friend.id) { InkAction() }
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Avatar(friend, 34)
-                                Text(friend.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
-                                LianxuInkSwitch(
-                                    on,
-                                    { next ->
-                                        if (busy) return@LianxuInkSwitch
-                                        busy = true
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { env.registry.setRolePluginEnabled(friend.id, current.id, next) }
-                                            vm.bumpPluginRevision()
-                                            busy = false
-                                        }
-                                    },
-                                    Modifier.testTag("plugin-role-switch-${friend.id}"),
-                                    enabled = !busy,
-                                    action = roleAction,
-                                )
-                            }
-                            if (idx < vm.friends.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line, thickness = .5.dp)
-                        }
-                    }
+                if (current.manifest.tools.isNotEmpty()) {
+                    PluginToolsSection(current.manifest.tools)
                 }
-
-                // Config & secrets (only when declared).
-                if (current.manifest.configFields.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("配置与密钥", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelLarge, color = Muted)
-                        Column(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            current.manifest.configFields.forEach { field ->
-                                if (field.secret) {
-                                    val visible = field.key in secretVisible
-                                    val configured = field.key in keyedFields
-                                    OutlinedTextField(
-                                        value = secretDraft[field.key].orEmpty(),
-                                        onValueChange = { secretDraft = secretDraft + (field.key to it) },
-                                        modifier = Modifier.fillMaxWidth().testTag("plugin-secret-${field.key}"),
-                                        singleLine = true,
-                                        label = { Text(field.label) },
-                                        placeholder = if (configured) { { Text("已配置") } } else null,
-                                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                                        trailingIcon = {
-                                            SoftTextButton({
-                                                secretVisible = if (visible) secretVisible - field.key else secretVisible + field.key
-                                            }) { Text(if (visible) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall) }
-                                        },
-                                    )
-                                } else {
-                                    OutlinedTextField(
-                                        value = configDraft[field.key].orEmpty(),
-                                        onValueChange = { configDraft = configDraft + (field.key to it) },
-                                        modifier = Modifier.fillMaxWidth().testTag("plugin-config-${field.key}"),
-                                        singleLine = true,
-                                        label = { Text(field.label) },
-                                    )
-                                }
-                            }
-                            Button(
-                                onClick = {
-                                    if (busy) return@Button
-                                    busy = true
-                                    scope.launch {
-                                        val ok = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                val nonSecrets = current.manifest.configFields.filterNot { it.secret }
-                                                    .associate { it.key to configDraft[it.key].orEmpty() }
-                                                env.registry.updateConfig(current.id, nonSecrets)
-                                                secretDraft.forEach { (k, v) ->
-                                                    if (v.isNotBlank()) env.vault.putSecret(current.secretScope(), k, v)
-                                                }
-                                            }.isSuccess
-                                        }
-                                        if (ok) {
-                                            secretDraft = emptyMap()
-                                            vm.bumpPluginRevision()
-                                            Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, "保存失败", Toast.LENGTH_SHORT).show()
-                                        }
-                                        busy = false
-                                    }
-                                },
-                                enabled = !busy,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("plugin-config-save"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                            ) { Text("保存") }
-                        }
-                    }
-                }
-
-                // Contents: skills + tools.
-                if (current.manifest.skills.isNotEmpty() || current.manifest.tools.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("包含内容", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelLarge, color = Muted)
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)) {
-                            current.manifest.skills.forEachIndexed { idx, skill ->
-                                val mode = current.effectiveSkillMode(skill)
-                                val nextMode = if (mode == SkillActivationMode.ON_DEMAND) SkillActivationMode.ALWAYS else SkillActivationMode.ON_DEMAND
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ToolIcon("document")
-                                    Text(skill.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
-                                    Text(
-                                        if (mode == SkillActivationMode.ALWAYS) "始终开启 ▾" else "按需翻阅 ▾",
-                                        Modifier.clip(CircleShape).background(if (mode == SkillActivationMode.ALWAYS) Accent else Chrome)
-                                            .clickable(enabled = !busy, role = Role.Button) {
-                                                busy = true
-                                                scope.launch {
-                                                    withContext(Dispatchers.IO) { env.registry.setSkillMode(current.id, skill.id, nextMode) }
-                                                    vm.bumpPluginRevision()
-                                                    reload++
-                                                    busy = false
-                                                }
-                                            }
-                                            .testTag("plugin-skill-mode-${skill.id}")
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (mode == SkillActivationMode.ALWAYS) GreenText else Muted,
-                                    )
-                                }
-                                if (idx < current.manifest.skills.lastIndex || current.manifest.tools.isNotEmpty()) {
-                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line, thickness = .5.dp)
-                                }
-                            }
-                            current.manifest.tools.forEachIndexed { idx, tool ->
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ToolIcon("plug")
-                                    Text(tool.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
-                                    Text(
-                                        tool.type.uppercase(),
-                                        Modifier.background(Chrome, CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Muted,
-                                    )
-                                }
-                                if (idx < current.manifest.tools.lastIndex) {
-                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Line, thickness = .5.dp)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { clearConfirm = true },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("plugin-clear-data-btn"),
-                    shape = RoundedCornerShape(14.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                ) { Text("清空插件数据", color = Ink) }
             }
         }
+    }
+
+    if (rolesDialog && current != null) {
+        PluginRolesDialog(
+            friends = vm.friends,
+            roleEnabled = roleEnabled,
+            busy = busy,
+            onToggleRole = { friendId, next ->
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) { env.registry.setRolePluginEnabled(friendId, current.id, next) }
+                        vm.bumpPluginRevision()
+                        busy = false
+                    }
+                }
+            },
+            onDismiss = { rolesDialog = false },
+        )
+    }
+
+    if (keywordsDialog && allKeywords.isNotEmpty()) {
+        PluginKeywordsDialog(
+            keywords = allKeywords,
+            onDismiss = { keywordsDialog = false },
+        )
     }
 
     if (openUi && current != null) {
@@ -660,7 +632,7 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
     if (clearConfirm && current != null) {
         AlertDialog(
             onDismissRequest = { clearConfirm = false },
-            title = { Text("清空插件数据？") },
+            title = { Text("清空数据？") },
             confirmButton = {
                 SoftTextButton({
                     clearConfirm = false
@@ -690,5 +662,447 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
             },
             dismissButton = { SoftTextButton({ uninstallConfirm = false }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun PluginDetailOverflowMenu(
+    showClearData: Boolean,
+    expanded: Boolean,
+    enabled: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onClearData: () -> Unit,
+    onUninstall: () -> Unit,
+) {
+    Box {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape)
+                .clickable(enabled = enabled, role = Role.Button) { onExpandedChange(true) }
+                .testTag("plugin-more-btn"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("···", style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.Bold)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+            if (showClearData) {
+                DropdownMenuItem(
+                    text = { Text("清空数据", color = Ink) },
+                    onClick = onClearData,
+                    modifier = Modifier.testTag("plugin-clear-data-btn"),
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("卸载", color = MaterialTheme.colorScheme.error) },
+                onClick = onUninstall,
+                modifier = Modifier.testTag("plugin-uninstall-btn"),
+            )
+        }
+    }
+}
+
+private fun summarizeEnabledRoles(friends: List<Friend>, roleEnabled: Map<String, Boolean>): String {
+    val names = friends.filter { roleEnabled[it.id] == true }.map { it.name }
+    return when {
+        names.isEmpty() -> "未选择"
+        names.size <= 2 -> names.joinToString("、")
+        else -> "${names.first()}等 ${names.size} 位"
+    }
+}
+
+private fun summarizeKeywords(keywords: List<String>): String =
+    if (keywords.size <= 2) keywords.joinToString("、")
+    else "${keywords.take(2).joinToString("、")}等 ${keywords.size} 个"
+
+@Composable
+private fun PluginSettingsRow(
+    label: String,
+    value: String,
+    enabled: Boolean = true,
+    valueColor: Color = Muted,
+    tag: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 50.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .let { if (tag != null) it.testTag(tag) else it }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = if (enabled) Ink else Muted)
+        if (value.isNotEmpty()) {
+            Text(
+                value,
+                color = valueColor,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("›", color = Muted, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun PluginSettingsCard(
+    plugin: InstalledPlugin,
+    friends: List<Friend>,
+    roleEnabled: Map<String, Boolean>,
+    keywords: List<String>,
+    busy: Boolean,
+    onToggleGlobal: (Boolean) -> Unit,
+    onOpenRoles: () -> Unit,
+    onToggleSingleSkillMode: (PluginSkillSpec, SkillActivationMode) -> Unit,
+    onOpenKeywords: () -> Unit,
+    onOpenUi: () -> Unit,
+) {
+    val singleSkill = plugin.manifest.skills.singleOrNull()
+    val enableAction = remember(plugin.id) { InkAction() }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("启用", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
+            LianxuInkSwitch(
+                plugin.enabled,
+                onToggleGlobal,
+                Modifier.testTag("plugin-global-switch"),
+                enabled = !busy,
+                action = enableAction,
+            )
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+        PluginSettingsRow(
+            label = "适用角色",
+            value = summarizeEnabledRoles(friends, roleEnabled),
+            enabled = !busy,
+            tag = "plugin-roles-row",
+            onClick = onOpenRoles,
+        )
+        if (singleSkill != null) {
+            val mode = plugin.effectiveSkillMode(singleSkill)
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+            PluginSettingsRow(
+                label = "生效方式",
+                value = if (mode == SkillActivationMode.ALWAYS) "始终开启" else "按需翻阅",
+                enabled = !busy,
+                valueColor = if (mode == SkillActivationMode.ALWAYS) GreenText else Muted,
+                tag = "plugin-skill-mode-${singleSkill.id}",
+                onClick = { onToggleSingleSkillMode(singleSkill, mode) },
+            )
+        }
+        if (keywords.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+            PluginSettingsRow(
+                label = "触发词",
+                value = summarizeKeywords(keywords),
+                tag = "plugin-keywords-row",
+                onClick = onOpenKeywords,
+            )
+        }
+        if (plugin.manifest.ui != null) {
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+            PluginSettingsRow(
+                label = "打开界面",
+                value = "",
+                enabled = plugin.enabled,
+                tag = "plugin-open-ui-btn",
+                onClick = onOpenUi,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PluginRolesDialog(
+    friends: List<Friend>,
+    roleEnabled: Map<String, Boolean>,
+    busy: Boolean,
+    onToggleRole: (String, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(22.dp)).background(Paper)
+                .padding(horizontal = 18.dp, vertical = 18.dp)
+                .testTag("plugin-roles-dialog"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("适用角色", style = MaterialTheme.typography.titleMedium, color = Ink)
+            Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                friends.forEachIndexed { idx, friend ->
+                    val on = roleEnabled[friend.id] == true
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .toggleable(value = on, enabled = !busy, role = Role.Checkbox) { next -> onToggleRole(friend.id, next) }
+                            .testTag("plugin-role-switch-${friend.id}")
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Avatar(friend, 34)
+                        Text(friend.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Checkbox(
+                            checked = on,
+                            onCheckedChange = null,
+                            enabled = !busy,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MaterialTheme.colorScheme.primary,
+                                checkmarkColor = MaterialTheme.colorScheme.onPrimary,
+                                uncheckedColor = Muted,
+                            ),
+                        )
+                    }
+                    if (idx < friends.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 6.dp), color = Line, thickness = .5.dp)
+                }
+            }
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("plugin-roles-done"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) { Text("完成") }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PluginKeywordsDialog(
+    keywords: List<String>,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(22.dp)).background(Paper)
+                .padding(horizontal = 18.dp, vertical = 18.dp)
+                .testTag("plugin-keywords-dialog"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("触发词", style = MaterialTheme.typography.titleMedium, color = Ink)
+            Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    keywords.forEach { kw ->
+                        Text(
+                            kw,
+                            Modifier.background(Chrome, CircleShape)
+                                .border(.5.dp, Line, CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink,
+                        )
+                    }
+                }
+            }
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("plugin-keywords-close"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) { Text("关闭") }
+        }
+    }
+}
+
+private val HEADING_REGEX = Regex("^(#{1,3})\\s+(.*)$")
+private val BULLET_REGEX = Regex("^[-*]\\s+(.*)$")
+
+internal fun formatPluginMarkdown(raw: String, ink: Color, muted: Color): AnnotatedString {
+    val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+    return buildAnnotatedString {
+        lines.forEachIndexed { idx, line ->
+            val heading = HEADING_REGEX.matchEntire(line)
+            val bullet = if (heading == null) BULLET_REGEX.matchEntire(line) else null
+            when {
+                heading != null -> {
+                    val level = heading.groupValues[1].length
+                    val text = heading.groupValues[2]
+                    val size = when (level) {
+                        1 -> 17.sp
+                        2 -> 15.5.sp
+                        else -> 14.5.sp
+                    }
+                    withStyle(SpanStyle(color = ink, fontWeight = FontWeight.SemiBold, fontSize = size)) {
+                        append(text)
+                    }
+                }
+                bullet != null -> {
+                    withStyle(SpanStyle(color = muted, fontWeight = FontWeight.Bold)) { append("•  ") }
+                    withStyle(SpanStyle(color = ink, fontSize = 14.sp)) { append(bullet.groupValues[1]) }
+                }
+                else -> {
+                    withStyle(SpanStyle(color = ink, fontSize = 14.sp)) { append(line) }
+                }
+            }
+            if (idx < lines.lastIndex) append('\n')
+        }
+    }
+}
+
+@Composable
+private fun PluginSkillDocumentSection(
+    skill: PluginSkillSpec,
+    singleSkill: Boolean,
+    mode: SkillActivationMode,
+    markdown: String,
+    formatted: AnnotatedString?,
+    busy: Boolean,
+    onToggleMode: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                if (singleSkill) "内容" else skill.title,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!singleSkill) {
+                Text(
+                    if (mode == SkillActivationMode.ALWAYS) "始终开启" else "按需翻阅",
+                    Modifier.clip(CircleShape)
+                        .background(if (mode == SkillActivationMode.ALWAYS) Accent else Paper)
+                        .clickable(enabled = !busy, role = Role.Button, onClick = onToggleMode)
+                        .testTag("plugin-skill-mode-${skill.id}")
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (mode == SkillActivationMode.ALWAYS) GreenText else Muted,
+                )
+            }
+            Text(
+                "复制",
+                Modifier.clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = markdown.isNotEmpty(), role = Role.Button, onClick = onCopy)
+                    .testTag("plugin-skill-copy-${skill.id}")
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (markdown.isNotEmpty()) GreenText else Muted,
+            )
+        }
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(16.dp),
+        ) {
+            if (formatted == null) {
+                Text("暂无内容", style = MaterialTheme.typography.bodyMedium, color = Muted)
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = formatted,
+                        modifier = Modifier.fillMaxWidth().testTag("plugin-skill-content-${skill.id}"),
+                        color = Ink,
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginConfigSection(
+    plugin: InstalledPlugin,
+    configDraft: Map<String, String>,
+    secretDraft: Map<String, String>,
+    secretVisible: Set<String>,
+    keyedFields: Set<String>,
+    busy: Boolean,
+    onConfigChange: (String, String) -> Unit,
+    onSecretChange: (String, String) -> Unit,
+    onToggleSecretVisible: (String) -> Unit,
+    onSave: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("配置与密钥", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelLarge, color = Muted)
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            plugin.manifest.configFields.forEach { field ->
+                if (field.secret) {
+                    val visible = field.key in secretVisible
+                    val configured = field.key in keyedFields
+                    OutlinedTextField(
+                        value = secretDraft[field.key].orEmpty(),
+                        onValueChange = { onSecretChange(field.key, it) },
+                        modifier = Modifier.fillMaxWidth().testTag("plugin-secret-${field.key}"),
+                        singleLine = true,
+                        label = { Text(field.label) },
+                        placeholder = if (configured) { { Text("已配置") } } else null,
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            SoftTextButton({ onToggleSecretVisible(field.key) }) {
+                                Text(if (visible) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall)
+                            }
+                        },
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = configDraft[field.key].orEmpty(),
+                        onValueChange = { onConfigChange(field.key, it) },
+                        modifier = Modifier.fillMaxWidth().testTag("plugin-config-${field.key}"),
+                        singleLine = true,
+                        label = { Text(field.label) },
+                    )
+                }
+            }
+            Button(
+                onClick = onSave,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("plugin-config-save"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) { Text("保存") }
+        }
+    }
+}
+
+@Composable
+private fun PluginToolsSection(tools: List<PluginToolSpec>) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("包含工具", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelLarge, color = Muted)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)) {
+            tools.forEachIndexed { idx, tool ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ToolIcon("plug")
+                    Text(tool.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
+                    Text(
+                        tool.type.uppercase(),
+                        Modifier.background(Chrome, CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Muted,
+                    )
+                }
+                if (idx < tools.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+            }
+        }
     }
 }

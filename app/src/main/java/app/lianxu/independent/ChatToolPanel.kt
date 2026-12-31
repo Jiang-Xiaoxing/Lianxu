@@ -383,8 +383,7 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
         val visionReady = vm.modelAccess.credential(ModelPurpose.AUX_VISION) != null
         val imageBinding = vm.imageGenAccount.roleBinding(role)
         val imageService = vm.imageGenAccount.selectedService()
-        val imageGenReady = imageService != null &&
-            vm.imageGenAccount.secret(imageService.id).isNotBlank()
+        val imageGenReady = vm.imageGenAccount.isServiceReady(imageService)
         val pRoot = PluginStore.rootDir(store.applicationContext)
         val pReg = PluginRegistry(ProcessingRepository(store), pRoot)
         val enabledIds = pReg.roleBindings(role).enabledPluginIds

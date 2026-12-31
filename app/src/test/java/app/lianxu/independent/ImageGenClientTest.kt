@@ -1,6 +1,11 @@
 package app.lianxu.independent
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,7 +85,7 @@ class ImageGenClientTest {
 
     private fun testImporter(captured: MutableList<ByteArray>): (ByteArray, String?) -> ImageGenResult = { bytes, poll ->
         captured += bytes
-        ImageGenResult.Success(PendingChatImage("image/png", bytes, 16, 16), poll)
+        ImageGenResult.Success(listOf(PendingChatImage("image/png", bytes, 16, 16)), poll)
     }
 
     @Test fun fetchModelsParsesOpenAiListAndSendsBearerAndUa() {
@@ -99,7 +104,7 @@ class ImageGenClientTest {
         assertFalse(calls.single().recordedFollowRedirects)
     }
 
-    @Test fun generate200Base64SendsAspectSizeAndDecodesBytes() = runBlocking {
+    @Test fun generate200Base64OmitsBlankSizeSingleCountAndResponseFormat() = runBlocking {
         val captured = mutableListOf<ByteArray>()
         val calls = mutableListOf<FakeHttps>()
         val b64 = Base64.getEncoder().encodeToString(tinyPng)
@@ -109,26 +114,29 @@ class ImageGenClientTest {
             },
             imageImporter = testImporter(captured),
         )
-        val res = client.generate(service, secret, "雨夜窗台橘猫", "landscape") as ImageGenResult.Success
+        val res = client.generate(service, secret, "雨夜窗台橘猫", size = "", count = 1) as ImageGenResult.Success
         res.image.use {
             assertArrayEquals(tinyPng, captured.single())
             val req = String(calls.single().written.toByteArray(), Charsets.UTF_8)
             assertEquals("respond-async", calls.single().headers["Prefer"])
-            assertTrue(req.contains("\"size\":\"1536x1024\""))
-            assertTrue(req.contains("\"response_format\":\"b64_json\""))
+            assertFalse(req.contains("\"size\""))
+            assertFalse(req.contains("\"n\""))
+            assertFalse(req.contains("\"response_format\""))
             assertTrue(req.contains("\"model\":\"synth-draw-v1\""))
         }
-        assertEquals("1024x1536", ImageGenClient.sizeForAspect("portrait"))
-        assertEquals("1024x1024", ImageGenClient.sizeForAspect("square"))
-        assertEquals("1536x1024", ImageGenClient.sizeForAspect("landscape"))
+        val sized = client.generate(service, secret, "雨夜窗台", size = "1536x1024", count = 2) as ImageGenResult.Success
+        sized.images.forEach { it.close() }
+        val req2 = String(calls[1].written.toByteArray(), Charsets.UTF_8)
+        assertTrue(req2.contains("\"size\":\"1536x1024\""))
+        assertTrue(req2.contains("\"n\":2"))
     }
 
-    @Test fun generate200UrlUsesUnauthenticatedClientAndBlocksRedirectAndPrivateAndFakeIp() = runBlocking {
+    @Test fun generate200UrlAllowsVpnFakeIpForHostnameWhileBlockingPrivateLiteralAndRedirect() = runBlocking {
         val captured = mutableListOf<ByteArray>()
         val urlCalls = mutableListOf<FakeHttps>()
         val okClient = ImageGenClient(
             factory = HttpsConnectionFactory { url ->
-                FakeHttps(url, 200, """{"data":[{"url":"https://cdn.example.test/pic.png"}]}""".toByteArray())
+                FakeHttps(url, 200, """{"data":[{"url":"https://cdn.example.test/pic.png?sig=signed123&token=ok"}]}""".toByteArray())
             },
             urlFactory = HttpsConnectionFactory { url ->
                 FakeHttps(url, 200, tinyPng) { urlCalls += it }
@@ -136,12 +144,27 @@ class ImageGenClientTest {
             dns = { listOf(InetAddress.getByName("93.184.216.34")) },
             imageImporter = testImporter(captured),
         )
-        val ok = okClient.generate(service, secret, "晴空海边", "square") as ImageGenResult.Success
+        val ok = okClient.generate(service, secret, "晴空海边") as ImageGenResult.Success
         ok.image.use {
             assertArrayEquals(tinyPng, captured.single())
             assertNull(urlCalls.single().headers["Authorization"])
             assertFalse(urlCalls.single().recordedFollowRedirects)
+            assertTrue(urlCalls.single().url.toString().contains("sig=signed123&token=ok"))
         }
+
+        // VPN FakeIP (198.18.0.1) resolved from a hostname is allowed over TLS.
+        val fakeIpCaptured = mutableListOf<ByteArray>()
+        val fakeIpClient = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                FakeHttps(url, 200, """{"data":[{"url":"https://cdn.example.test/pic.png?sig=fakeip"}]}""".toByteArray())
+            },
+            urlFactory = HttpsConnectionFactory { url -> FakeHttps(url, 200, tinyPng) },
+            dns = { listOf(InetAddress.getByName("198.18.0.1"), InetAddress.getByName("fc00::1")) },
+            imageImporter = testImporter(fakeIpCaptured),
+        )
+        val fakeIpOk = fakeIpClient.generate(service, secret, "晴空") as ImageGenResult.Success
+        fakeIpOk.images.forEach { it.close() }
+        assertEquals(1, fakeIpCaptured.size)
 
         // Redirect must be rejected.
         val redirectClient = ImageGenClient(
@@ -152,12 +175,12 @@ class ImageGenClientTest {
             dns = { listOf(InetAddress.getByName("93.184.216.34")) },
             imageImporter = testImporter(mutableListOf()),
         )
-        assertTrue(redirectClient.generate(service, secret, "晴空", "portrait") is ImageGenResult.Failure)
+        assertTrue(redirectClient.generate(service, secret, "晴空") is ImageGenResult.Failure)
 
-        // Private, loopback, link-local, ULA, mapped IPv4, and FakeIP 198.18.0.1 must all be blocked.
+        // Private, loopback, link-local, standalone ULA, mapped IPv4, and mixed FakeIP+private rebind must be blocked.
         val blockedIps = listOf(
             "127.0.0.1", "10.0.0.5", "172.16.2.1", "192.168.1.9", "169.254.1.1",
-            "100.64.0.10", "198.18.0.1", "198.19.255.254", "::1", "fc00::1", "::ffff:127.0.0.1",
+            "100.64.0.10", "::1", "fc00::1", "::ffff:127.0.0.1",
         )
         for (ip in blockedIps) {
             var hitUrlFactory = false
@@ -172,10 +195,127 @@ class ImageGenClientTest {
                 dns = { listOf(InetAddress.getByName(ip)) },
                 imageImporter = testImporter(mutableListOf()),
             )
-            val fail = blockedClient.generate(service, secret, "晴空", "portrait") as ImageGenResult.Failure
+            val fail = blockedClient.generate(service, secret, "晴空") as ImageGenResult.Failure
             assertFalse("Expected $ip to be rejected without connecting", hitUrlFactory)
             assertTrue("Expected public IP rejection for $ip, got: ${fail.message}", fail.message.contains("非公网"))
         }
+
+        // Literal FakeIP URL must still be rejected.
+        var literalHit = false
+        val literalClient = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                FakeHttps(url, 200, """{"data":[{"url":"https://198.18.0.1/pic.png"}]}""".toByteArray())
+            },
+            urlFactory = HttpsConnectionFactory { url -> literalHit = true; FakeHttps(url, 200, tinyPng) },
+            imageImporter = testImporter(mutableListOf()),
+        )
+        assertTrue(literalClient.generate(service, secret, "晴空") is ImageGenResult.Failure)
+        assertFalse(literalHit)
+    }
+
+    @Test fun freeUrlsArkModelScopeKeylessMultipartAndOriginRules() = runBlocking {
+        // URL derivation & validation.
+        assertNull(ImageGenClient.urlError("https://api.example.com/v1?api-version=2025-01-01"))
+        assertNull(ImageGenClient.urlError("http://127.0.0.1:8188/custom/draw"))
+        assertNull(ImageGenClient.urlError("http://localhost:7860/v1"))
+        assertNull(ImageGenClient.urlError("http://[::1]:8000/v1"))
+        assertTrue(ImageGenClient.urlError("http://192.168.1.2:8188/v1") != null)
+        assertTrue(ImageGenClient.urlError("https://198.18.0.1/v1") != null)
+        assertTrue(ImageGenClient.urlError("https://user:pass@api.example.com/v1") != null)
+        assertTrue(ImageGenClient.urlError("https://api.example.com/v1#frag") != null)
+        assertTrue(ImageGenClient.urlError("https://api.example.com/v1?api_key=sk-bad") != null)
+
+        assertEquals("https://api.example.com/v1/images/generations", ImageGenClient.generationEndpoint("https://api.example.com"))
+        assertEquals("https://ark.cn-beijing.volces.com/api/v3/images/generations", ImageGenClient.generationEndpoint("https://ark.cn-beijing.volces.com/api/v3"))
+        assertEquals("https://api.example.com/proxy/draw?api-version=2025", ImageGenClient.generationEndpoint("https://api.example.com/proxy/draw?api-version=2025"))
+        assertEquals("https://api.example.com/v1/images/edits?api-version=2025", ImageGenClient.editsEndpoint("https://api.example.com/v1/images/generations?api-version=2025"))
+        assertFalse(ImageGenClient.sameOrigin("https://a.example.com/v1", "https://b.example.com/v1"))
+        assertFalse(ImageGenClient.sameOrigin("https://a.example.com/v1", "https://a.example.com:8443/v1"))
+        assertTrue(ImageGenClient.sameOrigin("https://A.example.com:443/v1", "https://a.example.com/v2"))
+
+        // Volcengine Ark: JSON image + sequential_image_generation for count > 1.
+        val b64 = Base64.getEncoder().encodeToString(tinyPng)
+        val arkCalls = mutableListOf<FakeHttps>()
+        val arkSvc = service.copy(baseUrl = "https://ark.cn-beijing.volces.com/api/v3")
+        val arkClient = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                FakeHttps(url, 200, """{"data":[{"b64_json":"$b64"},{"b64_json":"$b64"}]}""".toByteArray()) { arkCalls += it }
+            },
+            imageImporter = testImporter(mutableListOf()),
+        )
+        val arkRes = arkClient.generate(
+            arkSvc, secret, "海边灯塔", size = "2K", count = 3,
+            refImages = listOf(ImageGenRefInput("image/jpeg", tinyPng, "ref1.jpg")),
+        ) as ImageGenResult.Success
+        assertEquals(2, arkRes.images.size)
+        val arkBody = org.json.JSONObject(String(arkCalls.single().written.toByteArray(), Charsets.UTF_8))
+        assertEquals("auto", arkBody.getString("sequential_image_generation"))
+        assertEquals(3, arkBody.getJSONObject("sequential_image_generation_options").getInt("max_images"))
+        assertFalse(arkBody.has("n"))
+        assertTrue(arkBody.getString("image").startsWith("data:image/jpeg;base64,"))
+        assertEquals("2K", arkBody.getString("size"))
+
+        // ModelScope: X-ModelScope-Async-Mode, image_url, /v1/tasks/{task_id} poll with X-ModelScope-Task-Type, output_images.
+        val msCalls = mutableListOf<FakeHttps>()
+        var msPoll = 0
+        val msSvc = service.copy(baseUrl = "https://api-inference.modelscope.cn/v1")
+        val msClient = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                when {
+                    url.path == "/v1/images/generations" ->
+                        FakeHttps(url, 200, """{"task_id":"task_abc123"}""".toByteArray()) { msCalls += it }
+                    url.path == "/v1/tasks/task_abc123" && msPoll++ == 0 ->
+                        FakeHttps(url, 200, """{"task_status":"RUNNING"}""".toByteArray()) { msCalls += it }
+                    url.path == "/v1/tasks/task_abc123" ->
+                        FakeHttps(url, 200, """{"task_status":"SUCCEED","output_images":["https://cdn.example.test/ms1.png?sig=1"]}""".toByteArray()) { msCalls += it }
+                    else -> FakeHttps(url, 404, ByteArray(0)) { msCalls += it }
+                }
+            },
+            urlFactory = HttpsConnectionFactory { url -> FakeHttps(url, 200, tinyPng) },
+            dns = { listOf(InetAddress.getByName("93.184.216.34")) },
+            pollIntervalMs = 0L,
+            imageImporter = testImporter(mutableListOf()),
+        )
+        val msRes = msClient.generate(
+            msSvc, secret = "", prompt = "雪夜木屋", count = 2,
+            refImages = listOf(ImageGenRefInput("image/jpeg", tinyPng, "r1.jpg"), ImageGenRefInput("image/png", tinyPng, "r2.png")),
+        ) as ImageGenResult.Success
+        assertEquals(1, msRes.images.size)
+        assertEquals("true", msCalls[0].headers["X-ModelScope-Async-Mode"])
+        assertNull("Keyless request must omit Authorization header", msCalls[0].headers["Authorization"])
+        val msBody = org.json.JSONObject(String(msCalls[0].written.toByteArray(), Charsets.UTF_8))
+        assertEquals(2, msBody.getJSONArray("image_url").length())
+        assertEquals("image_generation", msCalls[1].headers["X-ModelScope-Task-Type"])
+
+        // Generic OpenAI auto with ref image switches /images/generations -> /images/edits multipart.
+        val mpCalls = mutableListOf<FakeHttps>()
+        val mpClient = ImageGenClient(
+            factory = HttpsConnectionFactory { url ->
+                FakeHttps(url, 200, """{"images":[{"b64_json":"$b64"}]}""".toByteArray()) { mpCalls += it }
+            },
+            imageImporter = testImporter(mutableListOf()),
+        )
+        val mpRes = mpClient.generate(
+            service, "", "小橘猫",
+            refImages = listOf(ImageGenRefInput("image/jpeg", tinyPng, "cat.jpg")),
+        ) as ImageGenResult.Success
+        assertEquals(1, mpRes.images.size)
+        assertTrue(mpCalls.single().url.path.endsWith("/images/edits"))
+        assertTrue(mpCalls.single().headers["Content-Type"].orEmpty().startsWith("multipart/form-data"))
+        assertNull(mpCalls.single().headers["Authorization"])
+
+        // Loopback image download allowed ONLY when same origin as loopback service; cross-port rejected.
+        val loopSvc = service.copy(baseUrl = "http://127.0.0.1:8188/v1")
+        val okLoop = ImageGenClient(
+            urlFactory = HttpsConnectionFactory { url -> FakeHttps(url, 200, tinyPng) },
+            dns = { listOf(InetAddress.getByName("127.0.0.1")) },
+        ).downloadPublicImage("http://127.0.0.1:8188/view/out.png", "", loopSvc.baseUrl)
+        assertTrue(okLoop is ByteArray)
+        val crossPort = ImageGenClient(
+            urlFactory = HttpsConnectionFactory { url -> FakeHttps(url, 200, tinyPng) },
+            dns = { listOf(InetAddress.getByName("127.0.0.1")) },
+        ).downloadPublicImage("http://127.0.0.1:9999/view/out.png", "", loopSvc.baseUrl)
+        assertTrue(crossPort is String)
     }
 
     @Test fun generate202PollsSameOriginAndRejectsExternalPollUrl() = runBlocking {
@@ -385,5 +525,77 @@ class ImageGenClientTest {
         val postFail = postTimeoutClient.generate(service, secret, "雾中灯塔", "portrait") as ImageGenResult.Failure
         assertEquals(1, postCount)
         assertTrue(postFail.message.contains("不会自动重试"))
+    }
+
+    @Test fun okHttpPost503WithRetryAfterZeroNeverRetriesJsonOrMultipart() = runBlocking {
+        val jsonHits = AtomicInteger(0)
+        val multipartHits = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/images/generations") { ex ->
+            jsonHits.incrementAndGet()
+            ex.requestBody.use { it.readBytes() }
+            val body = """{"error":{"message":"temporarily unavailable"}}""".toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.responseHeaders.add("Retry-After", "0")
+            ex.sendResponseHeaders(503, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/v1/images/edits") { ex ->
+            multipartHits.incrementAndGet()
+            ex.requestBody.use { it.readBytes() }
+            val body = """{"error":{"message":"temporarily unavailable"}}""".toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.responseHeaders.add("Retry-After", "0")
+            ex.sendResponseHeaders(503, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val ok = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+            val loopbackSvc = service.copy(
+                baseUrl = "http://127.0.0.1:$port/v1",
+                refMode = ImageGenService.REF_MODE_MULTIPART,
+            )
+            val client = ImageGenClient(
+                dns = { listOf(InetAddress.getByName("127.0.0.1")) },
+                pollIntervalMs = 0L,
+                httpClient = ok,
+            )
+            val jsonFail = client.generate(loopbackSvc, secret, "雨夜街灯", "portrait") as ImageGenResult.Failure
+            assertEquals(503, jsonFail.status)
+            assertEquals(1, jsonHits.get())
+
+            val mpFail = client.generate(
+                loopbackSvc,
+                secret,
+                "雨夜街灯",
+                "portrait",
+                refImages = listOf(ImageGenRefInput("image/png", tinyPng, "ref.png")),
+            ) as ImageGenResult.Failure
+            assertEquals(503, mpFail.status)
+            assertEquals(1, multipartHits.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test fun legacyEndpointPreservesV1RootWhileNewConfigKeepsCustomPath() {
+        assertEquals(
+            "https://host.example/proxy/v1/images/generations",
+            ImageGenClient.generationEndpoint("https://host.example/proxy", legacyEndpoint = true),
+        )
+        assertEquals(
+            "https://host.example/proxy/v1/models",
+            ImageGenClient.modelsEndpoint("https://host.example/proxy", legacyEndpoint = true),
+        )
+        assertEquals(
+            "https://host.example/proxy",
+            ImageGenClient.generationEndpoint("https://host.example/proxy", legacyEndpoint = false),
+        )
+        assertEquals(
+            "https://host.example/proxy/models",
+            ImageGenClient.modelsEndpoint("https://host.example/proxy", legacyEndpoint = false),
+        )
     }
 }

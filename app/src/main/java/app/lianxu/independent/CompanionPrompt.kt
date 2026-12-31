@@ -86,7 +86,7 @@ object CompanionPrompt {
         var i=messages.size-1
         while(i>=0){
             val m=messages[i]
-            if(m.role=="user"||m.tailSlot){
+            if(m.role=="user"||m.tailSlot||m.stickerReminder){
                 idx=i;i--
             }else if(isTimeAnchor(m)&&idx<messages.size&&messages[idx].role=="user"){
                 idx=i;i--
@@ -232,6 +232,12 @@ object CompanionPrompt {
         }
         return ready to accepted.map{it.first.id}
     }
+    /** Strips the optional post-history recent-sticker reminder when context capacity gets tight. */
+    internal fun stripStickerReminder(request:TextChatRequest):TextChatRequest {
+        if(request.messages.none{it.stickerReminder})return request
+        return request.copy(messages=request.messages.filterNot{it.stickerReminder})
+    }
+
     /** Inserts one strippable plugin reference block right after notes/inner thoughts and before tailSlot + trailing user burst. */
     internal fun withPluginContext(base:PromptBuild.Ready,pluginContextText:String):PromptBuild.Ready {
         if(pluginContextText.isBlank())return base
@@ -275,7 +281,7 @@ object CompanionPrompt {
         val summaryCanShrink=if(adaptive)maxRetirable>0 else rounds>recentLimit
         var hintStart=0
         val useCardStyle=prompts.cardStyleMode=="card"
-        val imageHint="\n想给对方画图或发场景照时，先发起 generate_image 工具调用，拿到已排队回执后再开口回复文字。"
+        val imageHint="\n想给对方画图或发场景照时，先发起 generate_image 工具调用，拿到待确认回执后再开口回复文字。"
         val recallHintLine="\n$RECALL_HINT"
         var imageHintStart=0
         val livingBody=resolveModuleBody(prompts.livingEnabled,prompts.livingOverride,DEFAULT_LIVING_BODY)
@@ -323,16 +329,36 @@ object CompanionPrompt {
         // Historical messages carry only absolute time anchors derived from their own timestamp:
         // first visible row, day change, gap >= 15 minutes, or gap >= 5 minutes between non-user rows.
         val history=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
+        fun recentStickerLabels(items:List<Message>):List<String> {
+            val offer=stickerOffer?:return emptyList()
+            val validUserIndices=items.indices.filter{i->
+                val m=items[i]
+                m.mine&&(m.text.isNotBlank()||m.image!=null||m.sticker!=null)
+            }
+            val windowStart=if(validUserIndices.size>=6)validUserIndices[validUserIndices.size-6] else 0
+            val seen=linkedSetOf<String>()
+            val labels=mutableListOf<String>()
+            for(i in items.lastIndex downTo windowStart){
+                val m=items[i]
+                if(m.mine||m.sticker==null)continue
+                val norm=StickerCandidates.normalizeLabel(m.sticker.label)
+                if(norm.isEmpty())continue
+                val lookup=StickerCandidates.lookupKey(norm)
+                val winner=offer.byLabel[lookup]?:continue
+                if(winner.hash!=m.sticker.hash||StickerCandidates.normalizeLabel(winner.label)!=norm)continue
+                val display=StickerCandidates.displayLabel(winner.label)
+                if(display.isNotEmpty()&&seen.add(StickerCandidates.lookupKey(display))){
+                    labels+=display
+                    if(labels.size>=3)break
+                }
+            }
+            return labels
+        }
         fun buildHistory(items:List<Message>):Triple<List<WireMessage>,Message?,Map<Int,Int>> {
             var previous:Message?=null
             val userPosByItem=mutableMapOf<Int,Int>()
             val built=buildList {
                 val speaker=friend.name.trim()
-                val validUserIndices=items.indices.filter{i->
-                    val m=items[i]
-                    m.mine&&(m.text.isNotBlank()||m.image!=null||m.sticker!=null)
-                }
-                val stickerWindowStart=if(validUserIndices.size>=6)validUserIndices[validUserIndices.size-6] else 0
                 fun emitAnchor(m:Message){
                     val prior=previous
                     val gap=if(prior==null)0L else m.created-prior.created
@@ -361,29 +387,16 @@ object CompanionPrompt {
                             else -> ""
                         }
                         val hasBody=effectiveText.isNotBlank()
-                        val stickerTag=if(index>=stickerWindowStart&&m.sticker!=null&&stickerOffer!=null){
-                            val norm=StickerCandidates.normalizeLabel(m.sticker.label)
-                            if(norm.isEmpty())null
-                            else {
-                                val winner=stickerOffer.byLabel[StickerCandidates.lookupKey(norm)]
-                                if(winner!=null&&winner.hash==m.sticker.hash&&StickerCandidates.normalizeLabel(winner.label)==norm){
-                                    "[${StickerCandidates.displayLabel(winner.label)}]"
-                                }else null
-                            }
-                        }else null
+                        val pureSticker=!hasBody&&m.sticker!=null
                         val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}?.let{note->
                             if(speaker.isNotEmpty()&&note.startsWith("[历史记录] 上条回复"))"[历史记录] $speaker"+note.removePrefix("[历史记录] ") else note
                         }else null
-                        if(!hasBody&&stickerTag==null&&voiceNote==null)continue
+                        if(!hasBody&&!pureSticker&&voiceNote==null)continue
                         emitAnchor(m)
-                        if(hasBody&&stickerTag!=null){
-                            val suffix="\n\n$stickerTag"
-                            add(WireMessage("assistant",effectiveText+suffix,sourceMessageId=m.id.toString(),
-                                toolInstructions=listOf(ToolInstruction(effectiveText.length,suffix,setOf(SendSticker.NAME)))))
-                        }else if(hasBody){
+                        if(hasBody){
                             add(WireMessage("assistant",effectiveText,sourceMessageId=m.id.toString()))
-                        }else if(stickerTag!=null){
-                            add(WireMessage("assistant",stickerTag,toolInstructions=listOf(ToolInstruction(0,stickerTag,setOf(SendSticker.NAME)))))
+                        }else if(pureSticker){
+                            add(WireMessage("assistant","（发了一张表情）"))
                         }
                         if(voiceNote!=null)add(WireMessage("system",voiceNote,historyNote=true))
                         previous=m
@@ -394,12 +407,14 @@ object CompanionPrompt {
         }
         var currentHistory=history
         var (historyMessages,lastVisibleHistory,userPosByItem)=buildHistory(currentHistory)
+        var currentStickerLabels=recentStickerLabels(currentHistory)
         fun applyHistory(next:List<Message>){
             currentHistory=next
             val builtTriple=buildHistory(next)
             historyMessages=builtTriple.first
             lastVisibleHistory=builtTriple.second
             userPosByItem=builtTriple.third
+            currentStickerLabels=recentStickerLabels(next)
         }
         fun trimEarliestOrphan():Boolean {
             val firstUserIdx=currentHistory.indexOfFirst{it.mine}
@@ -410,7 +425,7 @@ object CompanionPrompt {
             applyHistory(next)
             return true
         }
-        fun compose(refs:List<PromptReference>,candidates:List<String>,candidateIds:List<String> = emptyList()):List<WireMessage> = buildList{
+        fun compose(refs:List<PromptReference>,candidates:List<String>,candidateIds:List<String> = emptyList(),includeStickerReminder:Boolean=false):List<WireMessage> = buildList{
             add(head)
             val stableRefs=refs.filter{it.stableCore}.sortedWith(compareBy({it.memoryId},{it.text}))
             val dynamicRefs=refs.filterNot{it.stableCore}
@@ -459,6 +474,12 @@ object CompanionPrompt {
                     val writeHint="，聊到并确认后，若本次提供记忆写入工具可顺手更新"
                     add(WireMessage("system",candPrefix+writeHint+"]\n"+candidates.joinToString("\n"),
                         toolInstructions=listOf(ToolInstruction(candPrefix.length,writeHint,setOf("agent_memory_update"))),turnContext=true,candidateIds=candidateIds))
+                }
+                if(includeStickerReminder&&currentStickerLabels.isNotEmpty()){
+                    val reminderText="最近几轮发过的表情：${currentStickerLabels.joinToString("、")}"
+                    add(WireMessage("system",reminderText,turnContext=true,
+                        toolInstructions=listOf(ToolInstruction(0,reminderText,setOf(SendSticker.NAME))),
+                        stickerReminder=true))
                 }
                 if(tailText.isNotBlank())add(WireMessage("system",tailText,turnContext=true,tailSlot=true))
             }
@@ -521,7 +542,12 @@ object CompanionPrompt {
         val candidatePairs=pending.take(3).mapIndexedNotNull{idx,text->val n=ConservativeTokens.tokens(text)+24;if(n<=candidateBudget){candidateBudget-=n;text to pendingIds.getOrNull(idx).orEmpty()}else null}
         val candidates=candidatePairs.map{it.first}
         val keptCandidateIds=candidatePairs.map{it.second}.filter{it.isNotBlank()}
-        val wire=compose(selected,candidates,keptCandidateIds)
+        val wireBase=compose(selected,candidates,keptCandidateIds,includeStickerReminder=false)
+        val wireWithReminder=if(currentStickerLabels.isNotEmpty()){
+            compose(selected,candidates,keptCandidateIds,includeStickerReminder=true)
+        }else wireBase
+        val withReminderEstimate=wireWithReminder.sumOf{ConservativeTokens.tokens(it.content)+8}
+        val wire=if(withReminderEstimate<=inputLimit)wireWithReminder else wireBase
         val estimate=wire.sumOf{ConservativeTokens.tokens(it.content)+8}
         if(estimate>inputLimit)return PromptBuild.Blocked(overflow)
         return PromptBuild.Ready(TextChatRequest(wire,outputLimit),estimate,boundary,selected,summaryCanShrink)

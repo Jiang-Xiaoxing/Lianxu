@@ -6,8 +6,10 @@ internal object AppServices {
     @Volatile var releaseFeed: suspend () -> ReleaseManifest = { ReleaseFeed().fetch() }
     @Volatile var researchSource:ResearchSource?=null
     internal var voiceConnections=HttpsConnectionFactory { it.openConnection() as javax.net.ssl.HttpsURLConnection }
-    internal var imageGenConnections=HttpsConnectionFactory { it.openConnection() as javax.net.ssl.HttpsURLConnection }
-    internal var imageGenUrlConnections=HttpsConnectionFactory { it.openConnection() as javax.net.ssl.HttpsURLConnection }
+    internal val defaultImageGenConnections=HttpsConnectionFactory { it.openConnection() as javax.net.ssl.HttpsURLConnection }
+    internal val defaultImageGenUrlConnections=HttpsConnectionFactory { it.openConnection() as javax.net.ssl.HttpsURLConnection }
+    internal var imageGenConnections=defaultImageGenConnections
+    internal var imageGenUrlConnections=defaultImageGenUrlConnections
     internal var imageGenDns:(String)->List<java.net.InetAddress> = { host -> java.net.InetAddress.getAllByName(host).toList() }
     @Volatile var createTextClient:()->TextChatClient={HttpsTextChatClient()}
     @Volatile var databaseName="lianxu.db"

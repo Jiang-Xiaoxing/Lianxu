@@ -84,10 +84,10 @@ class PromptSlimAndRetireRelationTest {
         assertEquals(2, ready.request.messages.count { it.historyNote && !it.turnContext })
         assertEquals(1, ready.request.messages.count { it.historyNote && it.turnContext && it.content.startsWith("[当前时间] ") })
         val withoutSticker = CompanionPrompt.withCapabilities(ready.request, emptyList())
-        assertTrue(withoutSticker.messages.none { it.content == "[比心]" })
-        // Exclusive anchor for message 2 (10:20) must be removed along with the sticker-only bubble.
-        assertEquals(1, withoutSticker.messages.count { it.historyNote && !it.turnContext })
-        assertTrue(withoutSticker.messages.none { "10:20" in it.content })
+        assertTrue(withoutSticker.messages.none { it.stickerReminder })
+        // Pure sticker placeholder stays visible across capability changes along with its anchor.
+        assertEquals(listOf("（发了一张表情）"), withoutSticker.messages.filter { it.role == "assistant" }.map { it.content })
+        assertEquals(2, withoutSticker.messages.count { it.historyNote && !it.turnContext })
 
         // Also when sticker-only is the last history message before [当前时间].
         val recentEnd = listOf(
@@ -99,9 +99,9 @@ class PromptSlimAndRetireRelationTest {
             now = Instant.ofEpochMilli(t2), zone = zone, stickerOffer = offer,
         ) as PromptBuild.Ready
         val endDropped = CompanionPrompt.withCapabilities(readyEnd.request, emptyList())
-        assertEquals(1, endDropped.messages.count { it.historyNote && !it.turnContext })
+        assertEquals(2, endDropped.messages.count { it.historyNote && !it.turnContext })
         assertEquals(1, endDropped.messages.count { it.historyNote && it.turnContext && it.content.startsWith("[当前时间] ") })
-        assertTrue(endDropped.messages.none { "10:20" in it.content })
+        assertTrue(endDropped.messages.none { it.stickerReminder })
     }
 
     @Test fun currentTimeGapUsesLastVisibleHistoryMessageInsteadOfHiddenTail() {
@@ -110,8 +110,8 @@ class PromptSlimAndRetireRelationTest {
         val now = t0 + 4 * 3_600_000L
         val recent = listOf(
             Message(1, "r1", "早上好", true, t0),
-            // Empty/legacy-sticker-only assistant row that yields no visible WireMessage (no stickerOffer).
-            Message(2, "r1", "", false, tHidden, sticker = StickerSnapshot("h0", "旧图", "user")),
+            // Empty assistant row with no sticker yields no visible WireMessage.
+            Message(2, "r1", "", false, tHidden),
         )
         val ready = CompanionPrompt.build(
             f, RolePrompts(), recent, "下午好",

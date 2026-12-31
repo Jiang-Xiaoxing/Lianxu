@@ -154,4 +154,38 @@ class PluginTurnPlanAndPromptTest {
         assertTrue(afterWbStrip.messages.none { it.worldBook })
         assertTrue(afterWbStrip.messages.any { it.memoryIds == listOf("m1") })
     }
+
+    @Test fun readDedupedPluginSkillFilesCachesSharedPathOnce() {
+        val root = tmp.newFolder("dedup-root")
+        val manifest = PluginManifest(
+            id = "demo.shared.doc",
+            name = "共享文档",
+            version = "1.0.0",
+            skills = listOf(
+                PluginSkillSpec("s1", "技能一", "一", "skills/shared.md"),
+                PluginSkillSpec("s2", "技能二", "二", "skills/shared.md"),
+                PluginSkillSpec("s3", "技能三", "三", "skills/other.md"),
+            ),
+        )
+        val installed = InstalledPlugin(
+            id = manifest.id,
+            sourceKind = PluginSourceKind.ZIP,
+            installGen = 1L,
+            enabled = true,
+            digestSha256 = "0".repeat(64),
+            manifest = manifest,
+            approvedPermissions = manifest.permissions,
+            secretSlot = "slot-1",
+        )
+        val reads = mutableListOf<String>()
+        val result = readDedupedPluginSkillFiles(installed, root) { _, _, path, maxChars ->
+            assertEquals(PluginManifest.MAX_MARKDOWN_BYTES, maxChars)
+            reads += path
+            "内容:$path"
+        }
+        assertEquals(listOf("skills/shared.md", "skills/other.md"), reads)
+        assertEquals(2, result.size)
+        assertEquals("内容:skills/shared.md", result["skills/shared.md"])
+        assertEquals("内容:skills/other.md", result["skills/other.md"])
+    }
 }

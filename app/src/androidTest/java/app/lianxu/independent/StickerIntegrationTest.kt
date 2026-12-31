@@ -1130,10 +1130,10 @@ class StickerIntegrationTest {
         val nextReq=requireNotNull(secondRequest)
         val assistantHistory=nextReq.messages.filter { it.role=="assistant" && it.sourceMessageId.isNotEmpty() }
         assertEquals(1, assistantHistory.size)
-        assertEquals("是在说我吗\n\n好啦，下班没呀\n\n[偷瞄]", assistantHistory.single().content)
+        assertEquals("是在说我吗\n\n好啦，下班没呀", assistantHistory.single().content)
         assertFalse(assistantHistory.single().content.contains("[嘿嘿嘿]"))
         assertTrue(nextReq.messages.none { it.content.contains("[嘿嘿嘿]") })
-        assertTrue(nextReq.messages.none { it.role=="assistant" && it.content=="[偷瞄]" && it.sourceMessageId.isEmpty() })
+        assertTrue(nextReq.messages.any { it.stickerReminder && it.content == "最近几轮发过的表情：偷瞄" })
         assertTrue(nextReq.messages.none { "上条回复附发了表情包" in it.content || "此时发送了表情包" in it.content })
         assertTrue(nextReq.messages.filter { it.role=="system" && "[历史记录]" in it.content }.none { SendSticker.NAME in it.content })
     }

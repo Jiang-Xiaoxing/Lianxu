@@ -13,7 +13,7 @@ class ImageGenJobsAndPromptTest {
         val desc = fn["description"] as String
         assertEquals(ImageGenJobs.TOOL_NAME, fn["name"])
         assertTrue(desc.contains("先发起本次工具调用"))
-        assertTrue(desc.contains("收到已排队的工具结果后"))
+        assertTrue(desc.contains("收到待确认的工具结果后"))
         assertTrue(desc.contains("prompt"))
         assertTrue(desc.contains("aspect"))
         for (forbidden in listOf("不要", "禁止", "严禁", "切勿", "不得")) {
@@ -81,7 +81,7 @@ class ImageGenJobsAndPromptTest {
     }
 
     @Test fun companionPromptIncludesImageGenToolHintOnlyWhenToolIsOffered() {
-        val imageHint = "\n想给对方画图或发场景照时，先发起 generate_image 工具调用，拿到已排队回执后再开口回复文字。"
+        val imageHint = "\n想给对方画图或发场景照时，先发起 generate_image 工具调用，拿到待确认回执后再开口回复文字。"
         val recallTool = mapOf("type" to "function", "function" to mapOf("name" to "agent_recall_search"))
         val built = CompanionPrompt.build(
             friend = Friend("r1", "晚星", "温柔陪聊", ""),
@@ -97,13 +97,13 @@ class ImageGenJobsAndPromptTest {
             assertFalse("条件画图提示不应包含负面词：$forbidden", imageHint.contains(forbidden))
         }
         val recallWith = headWith.toolInstructions.single { "agent_recall_search" in it.tools }
-        assertEquals(CompanionPrompt.RECALL_HINT, headWith.content.substring(recallWith.start, recallWith.start + recallWith.text.length))
+        assertEquals("\n" + CompanionPrompt.RECALL_HINT, headWith.content.substring(recallWith.start, recallWith.start + recallWith.text.length))
 
         val withoutImage = CompanionPrompt.forSend(built.request, listOf(recallTool))
         val headWithout = withoutImage.messages.first()
         assertFalse(headWithout.content.contains(imageHint))
         val recallWithout = headWithout.toolInstructions.single { "agent_recall_search" in it.tools }
         assertTrue(recallWithout.shown)
-        assertEquals(CompanionPrompt.RECALL_HINT, headWithout.content.substring(recallWithout.start, recallWithout.start + recallWithout.text.length))
+        assertEquals("\n" + CompanionPrompt.RECALL_HINT, headWithout.content.substring(recallWithout.start, recallWithout.start + recallWithout.text.length))
     }
 }

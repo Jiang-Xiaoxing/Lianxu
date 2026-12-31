@@ -241,12 +241,15 @@ class V250ImageGenAndroidTest {
         ui.runOnIdle { vm.open("chat", "wanxing"); screenMode.value = "app" }
         waitUntil { vm.page == "chat" && vm.activeId == "wanxing" }
 
-        // Round 1: triggers generate_image -> text replies first -> async 202 running
+        // Round 1: triggers generate_image -> text replies first -> lands in STATE_AWAITING_CONFIRM (zero auto POST!)
         ui.runOnIdle { assertTrue(vm.send("帮我画一只雨夜窗台的橘猫吧")) }
         waitUntil(20_000L) {
             vm.messages.any { !it.mine && it.text.contains("先帮你画着") } &&
-                vm.imageGenRuntime.jobsByRole.value["wanxing"].orEmpty().isNotEmpty()
+                vm.imageGenRuntime.jobsByRole.value["wanxing"].orEmpty().any { it.isAwaitingConfirm }
         }
+        assertEquals("Zero network POST before explicit confirmation", 0, httpLog.size)
+        ui.onNodeWithTag("image-gen-confirm-dialog").assertIsDisplayed()
+        ui.onNodeWithTag("image-gen-confirm-start").performClick()
         waitUntil(10_000L) { pollHits.get() >= 1 }
 
         // Round 2 while 202 is STILL blocked: proves non-blocking chat-while-drawing!
@@ -618,6 +621,12 @@ class V250ImageGenAndroidTest {
             ui.runOnIdle { assertTrue(vm.send("帮我画一盏雨夜台灯")) }
 
             waitUntil(20_000L) {
+                vm.imageGenRuntime.jobsByRole.value["wanxing"].orEmpty().any { it.isAwaitingConfirm }
+            }
+            assertEquals("Zero network POST before explicit confirmation", 0, postCount.get())
+            ui.onNodeWithTag("image-gen-confirm-start").performClick()
+
+            waitUntil(20_000L) {
                 vm.imageGenRuntime.jobsByRole.value["wanxing"].orEmpty().any { it.state == ImageGenJob.STATE_FAILED }
             }
             val failedJob = vm.imageGenRuntime.jobsByRole.value["wanxing"].orEmpty().first { it.state == ImageGenJob.STATE_FAILED }
@@ -627,11 +636,16 @@ class V250ImageGenAndroidTest {
             ui.onNodeWithTag("image-gen-dismiss-${failedJob.jobId}").assertIsDisplayed()
             shot("v250p1-image-retry-light")
 
-            // Update service model & API key before retrying -> retry must adopt the latest active config.
+            // Update service model & API key before retrying -> retry returns to confirm dialog using latest active config.
             vm.imageGenAccount.saveService(svc.id, "星绘工坊", "https://img.example.test/v1", "synth-draw-v2", "sk-new-2", verified = true)
             ui.onNodeWithTag("image-gen-retry-${failedJob.jobId}").performClick()
-            // Rapid duplicate retry call while in flight must be ignored (no duplicate paid request).
-            vm.imageGenRuntime.retry(failedJob.jobId)
+            waitUntil(10_000L) {
+                vm.imageGenRuntime.jobsByRole.value["wanxing"].orEmpty().any { it.jobId == failedJob.jobId && it.isAwaitingConfirm }
+            }
+            assertEquals("Retry must reopen confirm dialog before posting", 1, postCount.get())
+            ui.onNodeWithTag("image-gen-confirm-start").performClick()
+            // Rapid duplicate confirm call while in flight must be ignored (no duplicate paid request).
+            vm.imageGenRuntime.confirmAndStart(failedJob.jobId, "雨夜暖黄台灯", "", 1, emptyList())
 
             waitUntil(20_000L) {
                 vm.messages.any { !it.mine && it.image != null } &&
@@ -640,7 +654,7 @@ class V250ImageGenAndroidTest {
             assertEquals(2, postCount.get())
             val retryJson = JSONObject(postBodies[1])
             assertEquals("雨夜暖黄台灯", retryJson.getString("prompt"))
-            assertEquals("1536x1024", retryJson.getString("size"))
+            assertFalse("Blank default size must be omitted", retryJson.has("size"))
             assertEquals("synth-draw-v2", retryJson.getString("model"))
             assertEquals("Bearer sk-new-2", postAuths[1])
 
@@ -1206,9 +1220,13 @@ class V250ImageGenAndroidTest {
                 assertEquals(msgCountBefore, store.messagesFor("wanxing").size)
                 assertEquals(0, store.readableDatabase.rawQuery("SELECT COUNT(*) FROM chat_images", null).use { it.moveToFirst(); it.getInt(0) })
 
-                // Retry while low space persists -> still fails gracefully with rollback
+                // Retry returns to STATE_AWAITING_CONFIRM first (zero auto POST)
                 rt.retry(j0.jobId)
-                SystemClock.sleep(250)
+                waitUntil(10_000L) {
+                    rt.jobsByRole.value["wanxing"].orEmpty().any { it.jobId == j0.jobId && it.state == ImageGenJob.STATE_AWAITING_CONFIRM }
+                }
+                // Confirm while low space persists -> still fails gracefully with rollback
+                rt.confirmAndStart(j0.jobId, "森林小屋", "", 1, emptyList())
                 waitUntil(10_000L) {
                     rt.jobsByRole.value["wanxing"].orEmpty().any { it.jobId == j0.jobId && it.state == ImageGenJob.STATE_FAILED }
                 }
@@ -1216,9 +1234,13 @@ class V250ImageGenAndroidTest {
                 assertEquals(msgCountBefore, store.messagesFor("wanxing").size)
                 assertEquals(0, store.readableDatabase.rawQuery("SELECT COUNT(*) FROM chat_images", null).use { it.moveToFirst(); it.getInt(0) })
 
-                // Free space and retry -> succeeds cleanly
+                // Free space, retry back to confirm dialog, then confirm -> succeeds cleanly
                 failLowSpace.set(false)
                 rt.retry(j0.jobId)
+                waitUntil(10_000L) {
+                    rt.jobsByRole.value["wanxing"].orEmpty().any { it.jobId == j0.jobId && it.state == ImageGenJob.STATE_AWAITING_CONFIRM }
+                }
+                rt.confirmAndStart(j0.jobId, "森林小屋", "", 1, emptyList())
                 waitUntil(10_000L) {
                     rt.jobsByRole.value["wanxing"].orEmpty().isEmpty() &&
                         store.readableDatabase.rawQuery("SELECT COUNT(*) FROM chat_images", null).use { it.moveToFirst(); it.getInt(0) } == 1

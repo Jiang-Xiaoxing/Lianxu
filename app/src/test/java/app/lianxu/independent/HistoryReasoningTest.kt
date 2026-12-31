@@ -406,7 +406,7 @@ class HistoryReasoningTest {
             }
         }
         assertEquals(1, assistants.size)
-        assertEquals("早安呀，睡得好吗？\n\n[捂脸猫]", assistants.single().getString("content"))
+        assertEquals("早安呀，睡得好吗？", assistants.single().getString("content"))
         assertEquals("本轮原生思考", assistants.single().getString("reasoning_content"))
     }
 }
