@@ -7,6 +7,14 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(241,"2.5.0-beta.6","恋叙 2.5.0-beta.6",listOf(
+            "角色资料页瘦身焕新：保留名片卡，将「内心世界 / 记忆星图 / 纪念册」排成三格横排陪伴轻卡，下方收敛为五项无冗余副文的清爽设置，「导出角色卡」移入右上角菜单，一屏直达核心入口。",
+            "扩展与技能回执统一归位：查阅技能或调用扩展时改为在聊天顶栏下方正中悬浮显示，回复完成后自动收进回复底下的小回执胶囊与暖纸抽屉，不再左对齐挤占消息列或把「思考内容」劈成两截。",
+            "重新生成回复或删除聊天记录并勾选撤回相关记忆时，普通 AI 记忆现直接彻底清理（同步移除向量、星图连线与未提交批次悬空引用），并在列表与计数中隐藏历史遗留的已撤回失效记忆，不再出现「来源失效」幽灵条目。"
+        ),listOf(
+            "本版为 2.5.0 系列预发布测试版（Pre-release），数据库维持 SQLite v28，支持从 2.5.0-beta.5 或更早版本直接覆盖安装，不影响正式版更新通道。",
+            "你手动锁定或自己写下的记忆仍受保护，不会在重新生成或删除聊天时被自动删掉；若之前曾取消勾选保留旧记忆，原历史留档保持不变。"
+        )),
         LocalReleaseNote(240,"2.5.0-beta.5","恋叙 2.5.0-beta.5",listOf(
             "优化聊天历史表情展示与防重复机制：去掉历史消息尾部附带的方括号表情标签、纯表情回合改为无标签固定占位，并在历史之后动态区轻提醒近期使用过的表情，大幅减少手打不存在方括号标签的同时稳守前缀缓存。",
             "全面开放自定义画图服务配置：支持自由填写完整接口地址、可选免 API Key 与参考图传输模式（自动 / JSON / Multipart），原生兼容火山方舟（豆包 Seedream 组图与参考图）、魔搭 ModelScope 异步轮询与各类中转站，并打通公网签名图与本地回环安全下载。",
