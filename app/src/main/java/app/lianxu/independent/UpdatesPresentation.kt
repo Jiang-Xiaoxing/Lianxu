@@ -20,6 +20,11 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        244L->listOf(
+            "「我的」与「角色设定」新增可选「出生日期」，填年份即可自动增长周岁，也支持仅填月日。",
+            "修复回复失败后直接发新消息残留多余头像与「没记住」胶囊的问题，历史残影同步消除。",
+            "修准隔数小时未答旧消息的时间分组边界，角色不再把几小时前的话当成刚刚发来。"
+        )
         243L->listOf(
             "修复顺手记记忆或设提醒后、收尾只补定时标记或空文本时偶发「回复格式校验未通过」的问题，自动接回前一步正文并保留定时提醒。",
             "加固静默写草稿失效与严格尾标校验，彻底杜绝误发废草稿或吞掉异常失败。"
@@ -289,6 +294,11 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        244L->listOf(
+            "「我的」与「角色设定」新增可选「出生日期」：支持带年份（按公历自动计算并随年份增长周岁）或仅填月日，聊天时自动带给角色，资料不再永远停在固定年龄。",
+            "修复聊天回复失败后直接发送新消息时，上方残留孤儿头像与失败回执胶囊（如「没记住」）的问题，历史遗留的同款残影也会自动消除，同时保留刚点停止时的思考与扩展回执。",
+            "修正长间隔未回复消息的时间边界：隔满 5 分钟或跨日后发送新消息时，历史未答旧消息不再被划入「刚发来」范围，避免角色误把数小时前的话当成刚刚发出的消息，技能与挂念触发同步对齐该边界。"
+        )
         243L->listOf(
             "修复角色在顺手记长期记忆或设提醒的同时已写好回复、随后为防重复只补定时追问标记或空收尾时被误判为「回复格式校验未通过」导致回复和记忆一并丢失的问题，现会自动接回前一步正文并保留定时提醒。",
             "收紧纯静默写草稿的生命周期校验：仅保留最近一次成功且未超长的静默写正文，后续失败、待确认、查资料/回忆、插件调用或写权限撤销均自动清空旧草稿，且严格拒绝畸形或重复尾标。"
