@@ -89,4 +89,59 @@ class V204FollowupStreamingAndroidTest {
         val requestB=client.requests.drop(beforeB).last()
         assertFalse("disabled followup guide is absent",requestB.messages.any{FollowupTail.INSTRUCTION in it.content})
     }
+
+    @Test fun silentWriteUnshownMultiBubbleRecoveredFromFollowupOnlyHop()=runBlocking{
+        val core=CompanionRepository(store)
+        core.setPolicy("a",true,"test")
+        store.savePreference(ContactSchedule.FOLLOW,"1")
+        repo.saveMemoryTools(true,true)
+        val input="我最近喜欢喝桂花乌龙"
+        val prose="记下啦。\n\n下次聊到茶我肯定记得。"
+        var step=0
+        val start=AppServices.companionClock()
+        val client=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++step){
+                    1->TextChatResult.Success(prose,listOf(ChatToolCall("w1","agent_memory_update",
+                        """{"op":"add","category":"PREFERENCE_BOUNDARY","about":"USER","content":"$input","quote":"$input"}""")))
+                    2->TextChatResult.Success("[[lx-followup:90]]")
+                    else->error("unexpected step $step")
+                }
+            }
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++step){
+                    1->{
+                        // Stream text chunks so previews exist, but do NOT wait for UI confirmation (late-confirm unshown hop).
+                        onEvent(TextStreamEvent.Content("记下啦。\n\n"))
+                        onEvent(TextStreamEvent.Content("下次聊到茶我肯定记得。"))
+                        TextChatResult.Success(prose,listOf(ChatToolCall("w1","agent_memory_update",
+                            """{"op":"add","category":"PREFERENCE_BOUNDARY","about":"USER","content":"$input","quote":"$input"}""")))
+                    }
+                    2->{
+                        onEvent(TextStreamEvent.Content("[[lx-follow"))
+                        onEvent(TextStreamEvent.Content("up:90]]"))
+                        TextChatResult.Success("[[lx-followup:90]]")
+                    }
+                    else->error("unexpected step $step")
+                }
+            }
+        }
+        val r=runner(client)
+        assertTrue(r.send("a",input){})
+        idle(r,"a")
+        val turn=done("a")
+        assertEquals(turn.failure.toString()+turn.failureDetail,TurnState.COMPLETED,turn.state)
+        val saved=store.messages().single{it.friendId=="a"&&!it.mine}
+        assertEquals(prose,saved.text)
+        assertFalse(saved.text.contains("[[lx-followup"))
+        assertEquals(listOf(input),repo.memories("a").map{it.text})
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("success",receipt.state)
+        assertEquals("",receipt.before)
+        val queued=core.queuedForRole("a").single{it.kind=="followup"}
+        assertEquals("queued",queued.state)
+        assertTrue(queued.notBefore-90*60_000L in start..AppServices.companionClock())
+    }
 }

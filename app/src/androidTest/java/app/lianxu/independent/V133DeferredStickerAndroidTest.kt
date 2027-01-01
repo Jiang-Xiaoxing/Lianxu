@@ -648,4 +648,263 @@ class V133DeferredStickerAndroidTest {
         assertEquals("",secondReceipt.before)
         assertEquals(repeatedInput,repo.memories("d").single().text)
     }
+
+    private suspend fun testTools(
+        roleId:String,
+        turn:ChatTurn,
+        input:String,
+        pluginDispatcher:PluginHopDispatcher?=null,
+    )=MemoryTools(
+        repo,turn,input,repo.references(roleId,input,turn.userMessageId),
+        pluginDispatcher=pluginDispatcher,
+    ){true}
+
+    private var caseSeq=0
+    private suspend fun newCaseRole():String {
+        val id="b251-${++caseSeq}"
+        store.add(listOf(Friend(id,"角色$id","合成角色")),false)
+        return id
+    }
+
+    @Test fun silentWriteRecoveredOnTag90ZeroAndEmptyNormalButNeverMalformedOrRealFailure()=runBlocking {
+        val input="我喜欢傍晚散步"
+        val prose="记下啦。\n\n傍晚散步确实很舒服。"
+        repo.saveMemoryTools(true,true)
+
+        // 1) Tag 90, tag 0, and emptyNormalCompletion recover writeLead and clear finalReasoningSpan.
+        for((tag,expectedMinutes) in listOf("[[lx-followup:90]]" to 90,"[[lx-followup:0]]" to 0,null to null)){
+            val rid=newCaseRole()
+            val turn=ledger.begin(rid,input,config.id)
+            var step=0
+            val transport=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                    when(++step){
+                        1->TextChatResult.Success(prose,listOf(writeCall(input)))
+                        2->if(tag==null) TextChatResult.Failure(ChatFailure.FORMAT,emptyNormalCompletion=true)
+                           else TextChatResult.Success(tag)
+                        else->error("unexpected step $step")
+                    }
+            }
+            val tools=testTools(rid,turn,input)
+            val result=tools.run(config,"fixture",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),transport)
+            assertTrue("expected success for tag=$tag got $result",result is TextChatResult.Success)
+            assertEquals(prose,(result as TextChatResult.Success).text)
+            assertEquals(prose to expectedMinutes,tools.recoveredWriteLead)
+            assertNull(tools.finalReasoningSpan)
+        }
+
+        // 2) Real non-empty-normal failures must NEVER be swallowed.
+        for(failure in listOf(
+            TextChatResult.Failure(ChatFailure.FORMAT,emptyNormalCompletion=false),
+            TextChatResult.Failure(ChatFailure.NETWORK),
+        )){
+            val rid=newCaseRole()
+            val turn=ledger.begin(rid,input,config.id)
+            var step=0
+            val transport=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                    when(++step){
+                        1->TextChatResult.Success(prose,listOf(writeCall(input)))
+                        2->failure
+                        else->error("unexpected step $step")
+                    }
+            }
+            val tools=testTools(rid,turn,input)
+            val result=tools.run(config,"fixture",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),transport)
+            assertEquals(failure,result)
+            assertNull(tools.recoveredWriteLead)
+        }
+
+        // 3) Malformed / truncated / out-of-range / duplicate tags never recover.
+        for(badTag in listOf(
+            "[[lx-followup:4]]","[[lx-followup:181]]","[[lx-followup:x]]","[[lx-followup=25]]",
+            "[[lx-","[[lx-followup:25","[[lx-followup:25]]\n[[lx-followup:25]]",
+        )){
+            val rid=newCaseRole()
+            val turn=ledger.begin(rid,input,config.id)
+            var step=0
+            val transport=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                    when(++step){
+                        1->TextChatResult.Success(prose,listOf(writeCall(input)))
+                        2->TextChatResult.Success(badTag)
+                        else->error("unexpected step $step")
+                    }
+            }
+            val tools=testTools(rid,turn,input)
+            val result=tools.run(config,"fixture",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),transport)
+            assertTrue(result is TextChatResult.Success)
+            assertEquals(badTag,(result as TextChatResult.Success).text)
+            assertNull("bad tag $badTag must not recover",tools.recoveredWriteLead)
+        }
+
+        // 4) Single-turn standalone tag without draft never recovers.
+        val singleRole=newCaseRole()
+        val singleTurn=ledger.begin(singleRole,input,config.id)
+        val singleTools=testTools(singleRole,singleTurn,input)
+        val singleRes=singleTools.run(config,"fixture",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),
+            object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=TextChatResult.Success("[[lx-followup:30]]")
+            }) as TextChatResult.Success
+        assertNull(singleTools.recoveredWriteLead)
+        assertEquals("" to null,FollowupTail.read(singleRes.text))
+    }
+
+    @Test fun silentWriteLeadClearedByFailurePendingRecallPluginRevokeAndOversize()=runBlocking {
+        val input="我喜欢喝茉莉花茶"
+        val prose="记下啦。\n\n茉莉花茶很香。"
+
+        suspend fun runInvalidation(label:String,step2:()->ChatToolCall,revokeBeforeStep2:Boolean=false,pluginFor:(String)->PluginHopDispatcher?={null},step1Prose:String=prose,useEmptyFailure:Boolean=false){
+            repo.saveMemoryTools(true,true)
+            val rid=newCaseRole()
+            val turn=ledger.begin(rid,input,config.id)
+            var step=0
+            val transport=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                    when(++step){
+                        1->TextChatResult.Success(step1Prose,listOf(writeCall(input)))
+                        2->{
+                            if(revokeBeforeStep2)repo.saveMemoryTools(true,false)
+                            TextChatResult.Success("",listOf(step2()))
+                        }
+                        3->if(useEmptyFailure) TextChatResult.Failure(ChatFailure.FORMAT,emptyNormalCompletion=true)
+                           else TextChatResult.Success("[[lx-followup:90]]")
+                        else->error("unexpected step $step")
+                    }
+            }
+            val tools=testTools(rid,turn,input,pluginDispatcher=pluginFor(rid))
+            val result=tools.run(config,"fixture",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),transport)
+            assertNull("$label must clear recoveredWriteLead",tools.recoveredWriteLead)
+            if(useEmptyFailure){
+                assertTrue("$label must return empty normal failure",result is TextChatResult.Failure && result.emptyNormalCompletion)
+            }else{
+                assertEquals("$label must keep raw tag instead of old draft","[[lx-followup:90]]",(result as TextChatResult.Success).text)
+            }
+        }
+
+        // Silent write failure
+        runInvalidation("failed write",{ChatToolCall("bad","agent_memory_update","""{"op":"add"}""")})
+        // Pending confirmation (doubt)
+        runInvalidation("pending confirmation",{ChatToolCall("pend","agent_memory_update",JSONObject()
+            .put("op","add").put("category","PREFERENCE_BOUNDARY").put("about","USER")
+            .put("content",input).put("quote",input).put("doubt","需要再确认").toString())})
+        // Recall tool
+        runInvalidation("recall",{ChatToolCall("rec","agent_recall_search","""{"query":"茉莉"}""")})
+        // Plugin call
+        val manifest=PluginManifest(
+            id="demo-skill",name="Demo Skill",version="1.0.0",
+            skills=listOf(PluginSkillSpec("s1","指南","说明","guide.md",SkillActivationMode.ON_DEMAND)),
+        )
+        val installed=InstalledPlugin("demo-skill",PluginSourceKind.MARKDOWN,1L,true,"sha",manifest,PluginPermissions())
+        runInvalidation("plugin call",{ChatToolCall("plg",PluginHopDispatcher.READ_SKILL_TOOL,"""{"skill_ref":"demo-skill/s1"}""")},
+            pluginFor={rid->
+                val plan=PluginTurnPlan(
+                    rid,app.cacheDir,PluginRegistry(repo),null,listOf(installed),
+                    mapOf(installed.id to 1L),0L,
+                    listOf(FrozenPluginSkill("${installed.id}/s1",installed,manifest.skills.first(),SkillActivationMode.ON_DEMAND,false)),
+                    emptyList(),"",
+                )
+                PluginHopDispatcher(plan)
+            })
+        // Mid-turn write revocation (both pure tag and empty normal completion)
+        runInvalidation("revoked mid-turn tag",{ChatToolCall("w2","agent_memory_update",writeCall(input).arguments)},revokeBeforeStep2=true)
+        runInvalidation("revoked mid-turn empty",{ChatToolCall("w2","agent_memory_update",writeCall(input).arguments)},revokeBeforeStep2=true,useEmptyFailure=true)
+
+        // Direct mid-turn revocation right before Step 1 pure tag / empty completion (no Step 2 tool).
+        repo.saveMemoryTools(true,true)
+        val directRole=newCaseRole()
+        val directTurn=ledger.begin(directRole,input,config.id)
+        var directStep=0
+        val directTools=testTools(directRole,directTurn,input)
+        val directRes=directTools.run(config,"fixture",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),
+            object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=
+                    when(++directStep){
+                        1->TextChatResult.Success(prose,listOf(writeCall(input)))
+                        2->{repo.saveMemoryTools(true,false);TextChatResult.Success("[[lx-followup:90]]")}
+                        else->error("unexpected")
+                    }
+            })
+        assertNull(directTools.recoveredWriteLead)
+        assertEquals("[[lx-followup:90]]",(directRes as TextChatResult.Success).text)
+
+        // Oversized > 16,000 char draft must be cleared instead of truncated.
+        repo.saveMemoryTools(true,true)
+        val overRole=newCaseRole()
+        val overTurn=ledger.begin(overRole,input,config.id)
+        var overStep=0
+        val overTools=testTools(overRole,overTurn,input)
+        val overRes=overTools.run(config,"fixture",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),
+            object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=
+                    when(++overStep){
+                        1->TextChatResult.Success("长".repeat(16_001),listOf(writeCall(input)))
+                        2->TextChatResult.Success("[[lx-followup:90]]")
+                        else->error("unexpected")
+                    }
+            })
+        assertNull(overTools.recoveredWriteLead)
+        assertNull(overTools.writeLead)
+        assertEquals("[[lx-followup:90]]",(overRes as TextChatResult.Success).text)
+    }
+
+    @Test fun silentWriteEndToEndEmptyNormalCompletionAndDeferredStickerTag45()=runBlocking {
+        // 1) Step 0 silent write success + Step 1 emptyNormalCompletion -> recovers full prose and commits memory.
+        val input1="我喜欢听雨声看书"
+        val prose1="记下啦。\n\n下雨天看书最惬意了。"
+        repo.saveMemoryTools(true,true)
+        var s1=0
+        val client1=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++s1){
+                    1->TextChatResult.Success(prose1,listOf(writeCall(input1)))
+                    2->TextChatResult.Failure(ChatFailure.FORMAT,emptyNormalCompletion=true)
+                    else->error("unexpected step $s1")
+                }
+            }
+        }
+        val runner1=runner(client1)
+        send(runner1,role.id,input1)
+        idle(runner1)
+        val t1=latestTurn(role.id)
+        assertEquals(t1.failure.toString()+t1.failureDetail,TurnState.COMPLETED,t1.state)
+        assertEquals(prose1,requireNotNull(store.message(requireNotNull(t1.assistantMessageId))).text)
+        assertEquals(listOf(input1),repo.memories(role.id).map{it.text})
+        assertEquals("",t1.toolActivities.single{it.tool=="agent_memory_update"}.before)
+
+        // 2) Delayed sticker: Step 0 silent write + Step 1 pure sticker + Step 2 [[lx-followup:45]].
+        ensureRole("e")
+        enableFollowups("e")
+        val entry=item("开心")
+        val input2="下周五我想去看海"
+        val prose2="记下来啦。\n\n一起期待周五。"
+        val start=AppServices.companionClock()
+        var s2=0
+        val client2=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                return when(++s2){
+                    1->TextChatResult.Success(prose2,listOf(writeCall(input2)))
+                    2->TextChatResult.Success("",listOf(ChatToolCall("defer",SendSticker.NAME,stickerArguments(choice=entry.label))))
+                    3->{
+                        assertDeferredReceipt(request,"defer")
+                        TextChatResult.Success("[[lx-followup:45]]")
+                    }
+                    else->error("unexpected step $s2")
+                }
+            }
+        }
+        val runner2=runner(client2)
+        send(runner2,"e",input2)
+        idle(runner2)
+        val t2=latestTurn("e")
+        assertSavedSticker(t2,entry,prose2,
+            listOf(ReplyPart("记下来啦。",false),ReplyPart("一起期待周五。",false),ReplyPart("",false,true)))
+        assertEquals(listOf(input2),repo.memories("e").map{it.text})
+        assertEquals("",t2.toolActivities.single{it.tool=="agent_memory_update"}.before)
+        val queued=core.queuedForRole("e").single{it.kind=="followup"}
+        assertEquals("queued",queued.state)
+        assertTrue(queued.notBefore-45*60_000L in start..AppServices.companionClock())
+    }
 }

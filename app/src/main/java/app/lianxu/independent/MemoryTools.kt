@@ -157,9 +157,25 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private fun finishEmptyToolHop(result:TextChatResult.Success,offered:List<Map<String,Any>>):TextChatResult {
         stickerFallbackAllowed=deferredSticker==null && offered.any{toolNameOf(it)==SendSticker.NAME} && parallelStickerRetries==0
         val opening=orderedReply
-        if(opening==null && deferredSticker==null)return result.copy(displayReasoning=displayReasoning)
+        if(opening==null && deferredSticker==null){
+            val decoded=ChatDisplayDecoder().append(result.text)
+            val (emptyOrSingleTag,markerMinutes)=FollowupTail.matchEmptyOrSingleValidTag(decoded)
+            if(emptyOrSingleTag){
+                val lead=validRecoveredWriteLead()
+                if(lead!=null){
+                    recoveredWriteLead=lead.text to markerMinutes
+                    spanResolved=true
+                    finalReasoningSpan=null
+                    return result.copy(text=lead.text,toolCalls=emptyList(),displayReasoning=displayReasoning)
+                }
+            }
+            return result.copy(displayReasoning=displayReasoning)
+        }
         val hop=decodeHopText(result.text)
-        val minutes=hop.followMinutes ?: deferredFollowMinutes ?: opening?.followMinutes
+        val fallbackTagMinutes=if(deferredSticker!=null && opening==null && hop.prose.isBlank())
+            FollowupTail.matchEmptyOrSingleValidTag(ChatDisplayDecoder().append(result.text)).second
+        else null
+        val minutes=hop.followMinutes ?: fallbackTagMinutes ?: deferredFollowMinutes ?: opening?.followMinutes
         val merged=deferredStickerLayout(opening?.parts.orEmpty(),hop.prose,minutes)
             ?: return TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)
         val mergedBody=OrderedChatReply.body(merged.parts)
@@ -403,6 +419,36 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     }
     internal var writeLead:MemoryWriteLead?=null
         private set
+    internal var recoveredWriteLead:Pair<String,Int?>?=null
+        private set
+    private var writeLeadNeedsMemoryAuth:Boolean=false
+    private fun clearWriteLead(){
+        writeLead=null
+        writeLeadNeedsMemoryAuth=false
+    }
+    private fun validRecoveredWriteLead():MemoryWriteLead? =
+        writeLead?.takeIf{!writeRevoked && (!writeLeadNeedsMemoryAuth || writeCurrent()) && it.text.isNotBlank() && it.text.length<=16_000}
+    private fun updateWriteLeadAfterHop(pureSilentHop:Boolean,expressionOnly:Boolean,silentOutcome:SilentWriteOutcome?,hopProse:String,proseShown:Boolean,hopLeadActivityId:String?,calls:List<ChatToolCall>){
+        if(pureSilentHop){
+            if(silentOutcome!=SilentWriteOutcome.SUCCESS || writeRevoked || lockedSilentWrite!=null){
+                clearWriteLead()
+                return
+            }
+            val touchesMemory=calls.any{it.name=="agent_memory_update"}
+            if(hopProse.isNotBlank()){
+                if(!proseShown && hopProse.length<=16_000 && hopLeadActivityId!=null){
+                    writeLead=MemoryWriteLead(hopProse,hopLeadActivityId)
+                    writeLeadNeedsMemoryAuth=touchesMemory
+                }else{
+                    clearWriteLead()
+                }
+            }else if(writeLead!=null && touchesMemory){
+                writeLeadNeedsMemoryAuth=true
+            }
+        }else if(!expressionOnly){
+            clearWriteLead()
+        }
+    }
     internal var sameHopLead:MemoryWriteLead?=null
         private set
     /** Every pure silent-write hop activity of this attempt; kept apart from draft prose and never cleared by retries. */
@@ -842,6 +888,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             val pureSilentHop=!hasPluginCalls(result.toolCalls)&&result.toolCalls.isNotEmpty()&&result.toolCalls.all(::isPureSilentWriteCall)
             if(lockedSilentWrite!=null && !pureSilentHop){
                 lockedSilentWrite=null
+                clearWriteLead()
                 onSilentWriteReleased(true,result.toolCalls.isEmpty())
             }
             var hopDeferredCallId:String?=null
@@ -1049,18 +1096,15 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 return result.copy(text=hop.cleanRaw,toolCalls=emptyList(),displayReasoning=displayReasoning)
             }
             val expressionOnly=result.toolCalls.isNotEmpty()&&result.toolCalls.all{isPresentationTool(it.name)}
-            if(pureSilentHop){
-                // Keep the last successful draft across failed/pending attempts; a failed draft never becomes the draft.
-                if(silentOutcome==SilentWriteOutcome.SUCCESS&&hopProse.isNotBlank()&&hopLeadActivityId!=null&&lockedSilentWrite==null)
-                    writeLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
-            }else if(!expressionOnly)writeLead=null
+            updateWriteLeadAfterHop(pureSilentHop,expressionOnly,silentOutcome,hopProse,proseShown,hopLeadActivityId,result.toolCalls)
             if(!hasResearch && stickers.isNotEmpty() && hopDeferredCallId==null && SendSticker.NAME in offeredNames)parallelStickerRetries++
             return null
     }
     private suspend fun runLoop(config:ModelConfig,key:String,request:TextChatRequest,client:TextChatClient,onResponseStart:(suspend()->Unit)?,onEvent:(suspend(TextStreamEvent)->Unit)?,onToolActivity:(suspend(ChatToolActivity)->Unit)?):TextChatResult {
         runConfig=config;runKey=key;runRequest=request;runClient=client
         runOnResponseStart=onResponseStart;runOnEvent=onEvent;runOnToolActivity=onToolActivity
-        writeLead=null
+        clearWriteLead()
+        recoveredWriteLead=null
         sameHopLead=null
         lockedSilentWrite=null
         silentWriteActivityIds.clear()
@@ -1081,7 +1125,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             currentCoroutineContext().ensureActive();if(!active())return TextChatResult.Failure(ChatFailure.SOURCE_CHANGED)
             val actor="${turn.id}:${turn.attempt}:$step"
             // A write revoked mid-turn drops what was staged before this hop; off→on must not revive it.
-            if(!writeCurrent()&&pref(stageKey)!=null){repo.tx{db->discardStaged(db)};writeRevoked=true}
+            if(!writeCurrent()&&pref(stageKey)!=null){repo.tx{db->discardStaged(db)};writeRevoked=true;clearWriteLead()}
             // Aliases registered by this hop's own recall calls stay invisible until the next request.
             val stepTargets=targets.toMap()
             val stepVisibleTargets=visibleTargets.toList()
@@ -1175,6 +1219,15 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 selectedSticker=deferredSticker
                 finalReasoningSpan=null
                 return TextChatResult.Success("",displayReasoning=displayReasoning)
+            }
+            if(result is TextChatResult.Failure && result.emptyNormalCompletion && orderedReply==null && deferredSticker==null){
+                val lead=validRecoveredWriteLead()
+                if(lead!=null){
+                    recoveredWriteLead=lead.text to null
+                    spanResolved=true
+                    finalReasoningSpan=null
+                    return TextChatResult.Success(lead.text,toolCalls=emptyList(),displayReasoning=displayReasoning)
+                }
             }
             if(result !is TextChatResult.Success)return result
             spanResolved=false;finalReasoningSpan=null

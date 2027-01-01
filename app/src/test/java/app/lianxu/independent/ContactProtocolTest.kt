@@ -193,4 +193,23 @@ class ContactProtocolTest {
         assertNull("同一个字段填两次不合组",SendSticker.presentation(listOf(sticker,doubled),stickers=true,voice=true))
         assertEquals("早点睡" to 45,FollowupTail.parse("早点睡\n[[lx-followup:45]]"))
     }
+    @Test fun matchEmptyOrSingleValidTagAcceptsOnlyBlankOrSingleValidFollowup(){
+        assertEquals(true to null,FollowupTail.matchEmptyOrSingleValidTag(""))
+        assertEquals(true to null,FollowupTail.matchEmptyOrSingleValidTag("   \r\n\t  "))
+        assertEquals(true to 90,FollowupTail.matchEmptyOrSingleValidTag("[[lx-followup:90]]"))
+        assertEquals(true to 90,FollowupTail.matchEmptyOrSingleValidTag("  [[lx-followup: 90 ]] \r\n"))
+        assertEquals(true to 0,FollowupTail.matchEmptyOrSingleValidTag("[[lx-followup:0]]"))
+        assertEquals(true to 5,FollowupTail.matchEmptyOrSingleValidTag("[[lx-followup:5]]"))
+        assertEquals(true to 180,FollowupTail.matchEmptyOrSingleValidTag("[[lx-followup:180]]"))
+        for(bad in listOf(
+            "[[lx-followup:4]]","[[lx-followup:181]]","[[lx-followup:x]]","[[lx-followup=25]]",
+            "[[lx-","[[lx-followup:25","[[lx-followup:25]]\n[[lx-followup:25]]",
+            "你好","你好[[lx-followup:25]]","你好\n[[lx-followup:25]]","[[lx-followup:25]]\n还有一句"
+        )){
+            assertEquals("must reject $bad",false to null,FollowupTail.matchEmptyOrSingleValidTag(bad))
+        }
+        // Existing read()/parse() contract remains unchanged for standalone tags.
+        assertEquals("" to null,FollowupTail.read("[[lx-followup:30]]"))
+        assertEquals("" to 0,FollowupTail.parse("[[lx-followup:30]]"))
+    }
 }
