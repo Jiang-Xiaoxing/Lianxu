@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release243Formal251(){
+        val latest=InstalledBuild("app.lianxu.independent","2.5.1",243)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.5.1"))
+        assertEquals(243L,note.code)
+        assertEquals("2.5.1",note.version)
+        assertEquals("恋叙 2.5.1",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(2,summary.size)
+        assertTrue(summary.all{it.isNotBlank()})
+        assertEquals(2,note.changes.size)
+        assertTrue(note.changes.all{it.isNotBlank()})
+        assertEquals(1,note.limits.size)
+        assertTrue(note.limits.all{it.isNotBlank()})
+        assertEquals(note.changes,summary)
+        assertTrue(note.limits.any{"SQLite v28" in it&&"2.5.0" in it})
+        assertEquals(242L,UpdatesPresentation.history(latest,note).first().code)
+    }
+
     @Test fun release242Formal250(){
         val latest=InstalledBuild("app.lianxu.independent","2.5.0",242)
         val note=requireNotNull(UpdatesPresentation.current(latest))

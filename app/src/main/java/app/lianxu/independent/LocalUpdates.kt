@@ -7,6 +7,12 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(243,"2.5.1","恋叙 2.5.1",listOf(
+            "修复角色在顺手记长期记忆或设提醒的同时已写好回复、随后为防重复只补定时追问标记或空收尾时被误判为「回复格式校验未通过」导致回复和记忆一并丢失的问题，现会自动接回前一步正文并保留定时提醒。",
+            "收紧纯静默写草稿的生命周期校验：仅保留最近一次成功且未超长的静默写正文，后续失败、待确认、查资料/回忆、插件调用或写权限撤销均自动清空旧草稿，且严格拒绝畸形或重复尾标。"
+        ),listOf(
+            "沿用既有 SQLite v28 数据库结构，支持从 2.5.0 及更早版本直接覆盖升级，原有聊天记录、长期记忆、世界书与备份 100% 兼容。"
+        )),
         LocalReleaseNote(242,"2.5.0","恋叙 2.5.0",listOf(
             "新增开放沙盒扩展包与 Agent 技能底座：支持导入 .lxplugin.zip 插件包与 .md / SKILL.md 技能文档，提供本地 JS/HTTP/开放鉴权 MCP 工具、独立 Keystore 密钥槽与聊天互动小界面；配套极简技能详情页（直读完整原文、一键复制、弹窗配置适用角色与触发词），查阅技能或调用扩展现统一在聊天顶部正中悬浮并在回复底部收纳进暖纸回执抽屉，不再劈开「思考内容」。",
             "全面开放自定义画图服务与角色画图设置：支持自由填写完整接口地址、可选免 Key 与自动/JSON/Multipart 参考图模式，原生兼容火山方舟（豆包 Seedream 组图与参考图）、魔搭异步轮询、本地 ComfyUI 与各类中转站；各角色独立支持最多 3 张参考图、分辨率与 1/2/4 张数量，聊天触发画图改为先弹出居中确认窗微调后再开始画，绝不未经确认发起请求。",
