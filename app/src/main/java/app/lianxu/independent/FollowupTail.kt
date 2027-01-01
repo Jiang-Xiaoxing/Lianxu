@@ -19,6 +19,15 @@ internal class FollowupTail {
         )
         const val INSTRUCTION="每轮回复结束时，完全按你当下的情绪、性格和两人语境，自己决定待会儿想不想主动再找对方：如果想过会儿惦记一下、接着聊或来哄对方，按你觉得自然的时机填 5 至 180 分钟（若对方提前发消息会自动取消，不必担心打扰）；如果此刻想给彼此空间、正在赌气、该让对方安心睡觉或觉得没必要追问，就填 0。纯文字回复在末行单独写 [[lx-followup:N]]；这一轮调用了带 followup_minutes 字段的工具，就把分钟填在那个字段里，末行不必再写标记。标记会自动剥离，用户不可见。"
         private val INTEGER_TEXT=Regex("^[+-]?[0-9]+$")
+        private val SINGLE_FOLLOWUP_TAG=Regex("^\\[\\[lx-followup:\\s*([0-9]{1,3})\\s*\\]\\]$")
+        /** Matches only blank text or one exact standalone followup marker (0 or 5..180). */
+        internal fun matchEmptyOrSingleValidTag(text:String):Pair<Boolean,Int?> {
+            val trimmed=text.trim()
+            if(trimmed.isEmpty())return true to null
+            val match=SINGLE_FOLLOWUP_TAG.matchEntire(trimmed) ?: return false to null
+            val value=match.groupValues[1].toIntOrNull() ?: return false to null
+            return if(value==0 || value in 5..180) true to value else false to null
+        }
         private fun parseIntegerString(raw:String):Int? {
             val trimmed=raw.trim()
             if(!INTEGER_TEXT.matches(trimmed))return null

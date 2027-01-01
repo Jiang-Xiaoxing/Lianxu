@@ -1386,8 +1386,12 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 onResponseStart={tail=FollowupTail();decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder,offer=stickerOffer) } else null,onToolActivity={showTool(it)})}
             if(raw is TextChatResult.Success){
                 val ordered=tools.orderedReply
-                val (text,minutes)=if(ordered!=null && tools.selectedSticker==null) raw.text to null
-                    else FollowupTail.read(ChatDisplayDecoder().append(raw.text))
+                val recovered=tools.recoveredWriteLead
+                val (text,minutes)=when{
+                    ordered!=null && tools.selectedSticker==null -> raw.text to null
+                    recovered!=null -> recovered
+                    else -> FollowupTail.read(ChatDisplayDecoder().append(raw.text))
+                }
                 if(followEnabled)followMinutes=ordered?.followMinutes ?: minutes ?: 0
                 // 查完资料后角色自己就要开口：没有可以显示的字仍然是空回复。
                 if(tools.selectedSticker==null && (text.isBlank()||text.length>16000))
