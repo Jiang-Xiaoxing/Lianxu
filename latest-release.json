@@ -1,10 +1,11 @@
 {
-  "versionCode": 243,
-  "versionName": "2.5.1",
+  "versionCode": 244,
+  "versionName": "2.5.2",
   "highlights": [
-    "修复顺手记记忆或设提醒后、收尾只补定时标记或空文本时偶发「回复格式校验未通过」的问题，自动接回前一步正文并保留定时提醒。",
-    "加固静默写草稿失效与严格尾标校验，彻底杜绝误发废草稿或吞掉异常失败。"
+    "「我的」与「角色设定」新增可选「出生日期」，填年份即可自动增长周岁，也支持仅填月日。",
+    "修复回复失败后直接发新消息残留多余头像与「没记住」胶囊的问题，历史残影同步消除。",
+    "修准隔数小时未答旧消息的时间分组边界，角色不再把几小时前的话当成刚刚发来。"
   ],
   "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
-  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.5.1.apk"
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.5.2.apk"
 }
