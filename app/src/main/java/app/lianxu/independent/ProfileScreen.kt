@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
     var name by rememberSaveable { mutableStateOf(vm.persona.name) }
     var address by rememberSaveable { mutableStateOf(vm.persona.address) }
     var intro by rememberSaveable { mutableStateOf(vm.persona.introduction) }
+    var birthday by rememberSaveable { mutableStateOf(vm.persona.birthday) }
+    var showBirthdayDialog by rememberSaveable { mutableStateOf(false) }
     var savedPulse by remember { mutableIntStateOf(0) }
     var showSaved by remember { mutableStateOf(false) }
     var initialized by remember { mutableStateOf(false) }
@@ -47,12 +49,12 @@ import androidx.compose.ui.unit.dp
     var lastDispatched by remember { mutableStateOf(vm.persona) }
     LaunchedEffect(vm.persona) {
         if (!dirty && editGen == 0L) {
-            name = vm.persona.name; address = vm.persona.address; intro = vm.persona.introduction
+            name = vm.persona.name; address = vm.persona.address; intro = vm.persona.introduction; birthday = vm.persona.birthday
             lastDispatched = vm.persona
         }
         initialized = true
     }
-    val currentDraft by rememberUpdatedState(UserPersona(name, address, intro))
+    val currentDraft by rememberUpdatedState(UserPersona(name, address, intro, birthday))
     fun markEdited() {
         dirty = true
         editGen = vm.nextPersonaDraftGeneration()
@@ -66,9 +68,9 @@ import androidx.compose.ui.unit.dp
             vm.savePersonaQuiet(candidate, gen)
         }
     }
-    LaunchedEffect(name, address, intro, editGen) {
+    LaunchedEffect(name, address, intro, birthday, editGen) {
         if (!initialized || editGen == 0L) return@LaunchedEffect
-        val candidate = UserPersona(name, address, intro)
+        val candidate = UserPersona(name, address, intro, birthday)
         if (!dirty && candidate == lastDispatched) return@LaunchedEffect
         kotlinx.coroutines.delay(450)
         if (candidate.valid()) {
@@ -77,6 +79,16 @@ import androidx.compose.ui.unit.dp
             dirty = false
             vm.savePersonaQuiet(candidate, gen) { savedPulse++ }
         }
+    }
+    if (showBirthdayDialog) {
+        BirthdayPickerDialog(
+            initial = birthday,
+            onDismiss = { showBirthdayDialog = false },
+            onConfirm = { next ->
+                showBirthdayDialog = false
+                if (next != birthday) { birthday = next; markEdited() }
+            },
+        )
     }
     LaunchedEffect(savedPulse) {
         if (savedPulse > 0) {
@@ -100,17 +112,18 @@ import androidx.compose.ui.unit.dp
             }
         }
         ProfileBody(
-            vm, compact, name, address, intro,
+            vm, compact, name, address, birthday, intro,
             { val next = it.replace(Regex("[\\r\\n]+"), "").take(80); if (next != name) { name = next; markEdited() } },
             { val next = it.replace(Regex("[\\r\\n]+"), "").take(80); if (next != address) { address = next; markEdited() } },
+            { showBirthdayDialog = true },
             { val next = it.take(4000); if (next != intro) { intro = next; markEdited() } },
             pickAvatar,
         )
     }
 }
 
-@Composable private fun ProfileBody(vm:AppState,compact:Boolean,name:String,address:String,intro:String,
-    changeName:(String)->Unit,changeAddress:(String)->Unit,changeIntro:(String)->Unit,pickAvatar:()->Unit) {
+@Composable private fun ProfileBody(vm:AppState,compact:Boolean,name:String,address:String,birthday:String,intro:String,
+    changeName:(String)->Unit,changeAddress:(String)->Unit,openBirthday:()->Unit,changeIntro:(String)->Unit,pickAvatar:()->Unit) {
     Column(Modifier.fillMaxSize().background(Chrome).verticalScroll(rememberScrollState())
         .padding(horizontal=26.dp, vertical=12.dp)) {
         // 批准稿把头像居中、相机标记压在右下角，输入内容和头像分开。
@@ -132,6 +145,7 @@ import androidx.compose.ui.unit.dp
             verticalArrangement=Arrangement.spacedBy(16.dp)) {
             ProfileInput("我的名字","","nickname",name,changeName,compact)
             ProfileInput("希望被怎样称呼","","persona-address",address,changeAddress,compact)
+            BirthdayFieldRow(value = birthday, fieldTag = "persona-birthday", ageTag = "persona-birthday-age", onClick = openBirthday)
             ProfileInput("自我介绍","写一点关于你的事，让角色更了解你。","persona-introduction",intro,
                 changeIntro, compact, multiline=true)
         }

@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.IntOffset
 @Composable private fun RoleEditor(vm:AppState, friend:Friend) {
     var loaded by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf(friend.name) }
+    var birthday by rememberSaveable { mutableStateOf("") }
+    var showBirthdayDialog by rememberSaveable { mutableStateOf(false) }
     var definition by rememberSaveable { mutableStateOf("") }
     var expression by rememberSaveable { mutableStateOf("") }
     var opening by rememberSaveable { mutableStateOf("") }
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.IntOffset
     LaunchedEffect(friend.id) {
         if (!loaded) {
             val p = vm.rolePrompts(friend.id)
+            birthday = p.birthday
             definition = p.definition(friend)
             expression = p.expression
             opening = p.opening
@@ -99,6 +102,8 @@ import androidx.compose.ui.unit.IntOffset
                     tailAnchorOverride = tailAnchorOverride,
                     tailAnchorOverrideSet = true,
                     customTail = customTail,
+                    birthday = birthday,
+                    birthdaySet = true,
                 )
             }
         })
@@ -154,6 +159,7 @@ import androidx.compose.ui.unit.IntOffset
                 when (page) {
                     0 -> {
                         RoleField("名字", "role-name", name, { name=it }, 30, singleLine=true)
+                        BirthdayFieldRow(value = birthday, fieldTag = "role-birthday", ageTag = "role-birthday-age") { showBirthdayDialog = true }
                         RoleField("角色设定", "role-definition", definition, { definition=it }, 8000, minLines=5)
                     }
                     1 -> {
@@ -173,6 +179,16 @@ import androidx.compose.ui.unit.IntOffset
                 }
             }
         }
+    }
+    if (showBirthdayDialog) {
+        BirthdayPickerDialog(
+            initial = birthday,
+            onDismiss = { showBirthdayDialog = false },
+            onConfirm = { next ->
+                showBirthdayDialog = false
+                birthday = next
+            },
+        )
     }
 }
 

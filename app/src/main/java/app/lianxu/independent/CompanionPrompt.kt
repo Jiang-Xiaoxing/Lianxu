@@ -7,7 +7,7 @@ import java.time.Duration
 /** Legacy archive payload only. No examples are selected or sent to a model. */
 data class DialogueExample(val user:String,val assistant:String)
 /** examples* fields are inert archive compatibility, not runtime settings. */
-data class RolePrompts(val expression:String="",val extra:String="",val examples:List<DialogueExample> = emptyList(),val examplesEnabled:Boolean=false,val examplesClosed:Boolean=false,val initialRelationship:String="",val characterDefinition:String="",val opening:String="",val relationTemplate:String="",val relationStart:String="NEW",val thinkingPrompt:String="",val cardStyleMode:String="",val cardSystemPrompt:String="",val cardPostHistory:String="",val cardMesExample:String="",val livingEnabled:Boolean=true,val livingOverride:String?=null,val wechatEnabled:Boolean=true,val wechatOverride:String?=null,val thinkingEnabled:Boolean=true,val thinkingCleared:Boolean=false,val tailAnchorEnabled:Boolean=true,val tailAnchorOverride:String?=null,val customTail:String="")
+data class RolePrompts(val expression:String="",val extra:String="",val examples:List<DialogueExample> = emptyList(),val examplesEnabled:Boolean=false,val examplesClosed:Boolean=false,val initialRelationship:String="",val characterDefinition:String="",val opening:String="",val relationTemplate:String="",val relationStart:String="NEW",val thinkingPrompt:String="",val cardStyleMode:String="",val cardSystemPrompt:String="",val cardPostHistory:String="",val cardMesExample:String="",val livingEnabled:Boolean=true,val livingOverride:String?=null,val wechatEnabled:Boolean=true,val wechatOverride:String?=null,val thinkingEnabled:Boolean=true,val thinkingCleared:Boolean=false,val tailAnchorEnabled:Boolean=true,val tailAnchorOverride:String?=null,val customTail:String="",val birthday:String="")
 internal fun RolePrompts.definition(friend:Friend)=characterDefinition.ifBlank{listOf(friend.bio,friend.prompt).filter{it.isNotBlank()}.joinToString("\n")}
 data class PromptReference(val label:String,val text:String,val mandatory:Boolean=false,val memoryId:String="",val related:Boolean=false,val sources:Set<SourceRef> = emptySet(),val priority:Double=0.0,val remembers:Boolean=memoryId.isNotBlank(),val associated:Boolean=false,val recentWritten:Boolean=false,val stableCore:Boolean=false)
 sealed interface PromptBuild {
@@ -80,13 +80,20 @@ object CompanionPrompt {
         return i
     }
     private fun isTimeAnchor(m:WireMessage)=m.role=="system"&&m.historyNote&&!m.content.startsWith("[历史记录]")
-    /** 历史后的统一动态锚点：始终落在末尾未答用户连发组（含首条紧贴的时间标）与 tailSlot 之前。 */
+    private fun isCurrentClock(m:WireMessage)=m.role=="system"&&m.historyNote&&m.turnContext
+    /** 历史后的统一动态锚点：若已越过 [当前时间] 则仅越过 tailSlot/stickerReminder，绝不回退到更早未答旧消息前。 */
     internal fun postHistoryInsertIndex(messages:List<WireMessage>):Int {
         var idx=messages.size
         var i=messages.size-1
+        var seenClock=false
         while(i>=0){
             val m=messages[i]
-            if(m.role=="user"||m.tailSlot||m.stickerReminder){
+            if(seenClock){
+                if(m.tailSlot||m.stickerReminder){idx=i;i--}
+                else break
+            }else if(isCurrentClock(m)){
+                idx=i;seenClock=true;i--
+            }else if(m.role=="user"||m.tailSlot||m.stickerReminder){
                 idx=i;i--
             }else if(isTimeAnchor(m)&&idx<messages.size&&messages[idx].role=="user"){
                 idx=i;i--
@@ -95,6 +102,28 @@ object CompanionPrompt {
             }else break
         }
         return idx
+    }
+    /** 同日且相邻间隔 < 5 分钟的末尾连续用户消息起始下标（纯图/表情可作桥接，无则 -1）。 */
+    internal fun trailingUserBurstStartIndex(items:List<Message>,currentAt:Long,zone:ZoneId):Int {
+        val currentDate=Instant.ofEpochMilli(currentAt).atZone(zone).toLocalDate()
+        var nextAt=currentAt
+        var start=-1
+        for(i in items.indices.reversed()){
+            val m=items[i]
+            if(!m.mine)break
+            val gap=nextAt-m.created
+            if(Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()==currentDate && gap in 0L until 300_000L){
+                start=i
+                nextAt=m.created
+            }else break
+        }
+        return start
+    }
+    internal fun trailingUserBurstText(recent:List<Message>,currentInput:String,currentAt:Long,zone:ZoneId):String {
+        val items=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
+        val start=trailingUserBurstStartIndex(items,currentAt,zone)
+        val prior=if(start>=0)items.subList(start,items.size).map{it.text}.filter{it.isNotBlank()} else emptyList()
+        return (prior+currentInput).filter{it.isNotBlank()}.joinToString("\n")
     }
     /** 世界书固定落在动态记忆与候选项之后、本轮笔记与段后回味之前。 */
     internal fun postHistoryWorldBookInsertIndex(messages:List<WireMessage>):Int {
@@ -190,13 +219,14 @@ object CompanionPrompt {
     }
     private fun expand(s:String,friend:Friend,persona:UserPersona)=UserPersona.expand(s,friend.name,persona)
     /** Shared, user-authored context. Never a source of observed events or tool permission. */
-    internal fun profile(friend:Friend,prompts:RolePrompts,persona:UserPersona)=buildString{
+    internal fun profile(friend:Friend,prompts:RolePrompts,persona:UserPersona,today:java.time.LocalDate?=null)=buildString{
         append("[角色定义]\n你就是${friend.name}，正在和${persona.addressee()}一对一聊天。以下就是你是谁、你的性格和生活，说话和反应都从这里长出来：\n")
+        ProfileBirthday.promptLine(prompts.birthday,today)?.let{append("$it\n")}
         if(prompts.characterDefinition.isNotBlank())append(expand(prompts.characterDefinition,friend,persona)+"\n")else {
             append(expand(friend.bio,friend,persona)+"\n")
             if(friend.prompt.isNotBlank())append("[角色自写要求]\n${expand(friend.prompt,friend,persona)}\n")
         }
-        append(persona.prompt())
+        append(persona.prompt(today))
         if(prompts.initialRelationship.isNotBlank())append("[初始关系背景]\n（这是你们认识时的关系起点，之后以你们真实聊过和对方最新说的为准）：\n${expand(prompts.initialRelationship,friend,persona)}\n")
         if(prompts.expression.isNotBlank())append("[表达方式]\n${expand(prompts.expression,friend,persona)}\n")
         if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
@@ -287,22 +317,24 @@ object CompanionPrompt {
         val livingBody=resolveModuleBody(prompts.livingEnabled,prompts.livingOverride,DEFAULT_LIVING_BODY)
         val wechatBody=resolveModuleBody(prompts.wechatEnabled,prompts.wechatOverride,DEFAULT_WECHAT_BODY)
         val thinkingBlock=if(thinkingActive)thinkingText(friend,prompts,persona) else ""
+        val today=now.atZone(zone).toLocalDate()
         val fixed=buildString{
             if(useCardStyle){
                 append("[角色定义]\n你就是${friend.name}，正在和${persona.addressee()}一对一聊天。以下就是你是谁、你的性格和生活：\n")
+                ProfileBirthday.promptLine(prompts.birthday,today)?.let{append("$it\n")}
                 if(prompts.characterDefinition.isNotBlank())append(expand(prompts.characterDefinition,friend,persona)+"\n")
                 else {
                     append(expand(friend.bio,friend,persona)+"\n")
                     if(friend.prompt.isNotBlank())append("[角色自写要求]\n${expand(friend.prompt,friend,persona)}\n")
                 }
-                append(persona.prompt())
+                append(persona.prompt(today))
                 if(prompts.initialRelationship.isNotBlank())append("[初始关系背景]\n${expand(prompts.initialRelationship,friend,persona)}\n")
                 if(prompts.cardSystemPrompt.isNotBlank())append("[原卡系统引导]\n${expand(prompts.cardSystemPrompt,friend,persona)}\n")
                 if(prompts.cardMesExample.isNotBlank())append("[原卡对话示例]\n${expand(prompts.cardMesExample,friend,persona)}\n")
                 if(prompts.cardPostHistory.isNotBlank())append("[原卡风格补充]\n${expand(prompts.cardPostHistory,friend,persona)}\n")
                 if(prompts.expression.isNotBlank())append("[表达方式]\n${expand(prompts.expression,friend,persona)}\n")
                 if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
-            } else append(profile(friend,prompts,persona))
+            } else append(profile(friend,prompts,persona,today))
             if(livingBody.isNotBlank())append("[活人感]\n").append(expand(livingBody,friend,persona)).append('\n')
             if(wechatBody.isNotBlank())append("[微信口吻]\n").append(expand(wechatBody,friend,persona)).append('\n')
             if(thinkingBlock.isNotBlank())append(thinkingBlock).append('\n')
@@ -434,23 +466,12 @@ object CompanionPrompt {
             }
             val hist=historyMessages.toMutableList()
             val currentAt=if(inputCreated>0L)inputCreated else now.toEpochMilli()
-            val currentDate=Instant.ofEpochMilli(currentAt).atZone(zone).toLocalDate()
             val nowLabel=ProactiveMaterial.currentTime(now,zone)
             val relativeSuffix=lastVisibleHistory?.let{previous->
                 val elapsed=Duration.between(Instant.ofEpochMilli(previous.created),now).toMillis()
                 if(elapsed>=3_600_000L)"（距上条消息约 ${ProactiveMaterial.ago(elapsed)}）" else ""
             }.orEmpty()
-            var nextAt=currentAt
-            var burstStartItemIdx=-1
-            for(i in currentHistory.indices.reversed()){
-                val m=currentHistory[i]
-                if(!m.mine)break
-                val gap=nextAt-m.created
-                if(Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()==currentDate && gap in 0L until 300_000L){
-                    burstStartItemIdx=i
-                    nextAt=m.created
-                }else break
-            }
+            val burstStartItemIdx=trailingUserBurstStartIndex(currentHistory,currentAt,zone)
             if(burstStartItemIdx>=0){
                 val firstLabel=ProactiveMaterial.currentTime(Instant.ofEpochMilli(currentHistory[burstStartItemIdx].created),zone)
                 val clockText=if(firstLabel==nowLabel)"[当前时间] $nowLabel$relativeSuffix" else "[当前时间] $firstLabel → $nowLabel$relativeSuffix"

@@ -1051,7 +1051,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 if(rl.proactiveRecall)add("agent_recall_search")
                 if(rl.immediateWrite)add("agent_memory_update")
             }
-            val burstText=(ctx.recent.takeLastWhile{it.mine&&it.text.isNotBlank()}.map{it.text}+ctx.input).filter{it.isNotBlank()}.joinToString("\n")
+            val burstText=CompanionPrompt.trailingUserBurstText(ctx.recent,ctx.input,if(ctx.inputCreated>0L)ctx.inputCreated else appraisalTime,promptZone)
             val frozenPlugin=runCatching{
                 withContext(Dispatchers.IO){
                     PluginTurnPlan.freeze(store.applicationContext,store,friendId,burstText,builtInNames)
@@ -1283,8 +1283,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             // Strict post-history order: dynMem -> dynCand -> worldBook -> notes -> inner -> tailSlot -> userBurst.
             // Critical-capacity eviction yields worldBook first, then inner thoughts.
             val worldBooks=processing.read{db->WorldBookStore.linkedBooks(db,friendId)}
-            val trailingBurst=activeRecent.takeLastWhile{it.mine&&it.text.isNotBlank()}.map{it.text}
-            val innerQuery=(trailingBurst+context.input).filter{it.isNotBlank()}.joinToString("\n")
+            val innerQuery=CompanionPrompt.trailingUserBurstText(activeRecent,context.input,if(context.inputCreated>0L)context.inputCreated else promptNow.toEpochMilli(),promptZone)
             val candidates=InnerEvents.chatReferences(companion.innerWorld(friendId,InnerPurpose.CHAT),innerQuery,appraisalTime,thoughtSemantic)
             val withBooks=if(worldBooks.isEmpty()) prepared else {
                 val wbReq=WorldBookEngine.fitIntoRequest(

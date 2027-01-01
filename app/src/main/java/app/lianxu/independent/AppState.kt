@@ -1389,8 +1389,12 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         thinkingEnabled:Boolean?=null,thinkingCleared:Boolean?=null,
         tailAnchorEnabled:Boolean?=null,tailAnchorOverride:String?=null,tailAnchorOverrideSet:Boolean=false,
         customTail:String?=null,
+        birthday:String?=null,birthdaySet:Boolean=false,
     ){
         if(name.isBlank()||definition.isBlank()){error="请填写名字和角色设定。";return}
+        val cleanBirthday=if(birthdaySet){
+            birthday?.trim().orEmpty().also{if(!ProfileBirthday.isValid(it)){error="请检查出生日期格式。";return}}
+        }else ""
         save{store.saveConfigured(id,name){old->old.copy(
             characterDefinition=definition,expression=expression,opening=opening,extra=extra,
             initialRelationship=initialRelationship,thinkingPrompt=thinkingPrompt.ifBlank{""},
@@ -1404,6 +1408,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             tailAnchorEnabled=tailAnchorEnabled?:old.tailAnchorEnabled,
             tailAnchorOverride=if(tailAnchorOverrideSet)tailAnchorOverride else old.tailAnchorOverride,
             customTail=customTail?:old.customTail,
+            birthday=if(birthdaySet)cleanBirthday else old.birthday,
         )};reload();back()}
     }
     fun setRoleAvatar(id:String,mime:String,bytes:ByteArray){
