@@ -248,7 +248,7 @@ internal class MemoryNavigation(
         }
     }
     LaunchedEffect(friend.id,vm.processingRevision){
-        memories=repo.memories(friend.id)
+        memories=repo.memories(friend.id).filter{it.visibleInMemoryUi()}
         loaded=true
         candidates=repo.candidates(friend.id)
         val batches=MemoryBatchRepository(repo)

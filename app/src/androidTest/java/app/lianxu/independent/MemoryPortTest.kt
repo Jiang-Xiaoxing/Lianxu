@@ -194,8 +194,12 @@ class MemoryPortTest {
             val impact=SourceChanges(repo).preview("a",source.source.turnId,"assistant","edited",false)
             assertTrue(impact.memories.any{it.id==m.id})
             SourceChanges(repo).confirm(impact.copy(choice=choice))
-            val saved=repo.memories("a").first{it.id==m.id};assertFalse(saved.valid);assertEquals(m.text,saved.text)
-            assertEquals(if(choice==SourceMemoryChoice.INVALIDATE)MemoryLife.RETRACTED else MemoryLife.ACTIVE,saved.life)
+            if(choice==SourceMemoryChoice.INVALIDATE){
+                assertTrue(repo.memories("a").none{it.id==m.id})
+            }else{
+                val saved=repo.memories("a").first{it.id==m.id};assertFalse(saved.valid);assertEquals(m.text,saved.text)
+                assertEquals(MemoryLife.ACTIVE,saved.life)
+            }
             assertFalse(repo.read{db->repo.usableMemories(db,"a").any{it.id==m.id}})
             val kept=repo.memories("a").first{it.id==protected.id};assertEquals(MemoryLife.ACTIVE,kept.life);assertTrue(kept.locked);assertFalse(kept.valid)
             assertTrue(repo.candidates("a").any{it.targetId==protected.id&&!it.valid})

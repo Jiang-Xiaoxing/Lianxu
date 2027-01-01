@@ -134,8 +134,13 @@ internal fun ResearchOverlayHost(
     val live = current != null && (running || current.turn !in closedTurns)
     val sticky = keptNow != null && !live && keptNow.failed &&
         keptNow.turn in openTurns && keptNow.turn !in closedTurns
-    val shown = if (live) current else keptNow.takeIf { sticky }
     val activeTools = if (toolKey != null) topSlotToolActivities(toolActivities) else emptyList()
+    val researchActive = current != null && running
+    val shown = when {
+        activeTools.isNotEmpty() && !researchActive -> null
+        live -> current
+        else -> keptNow.takeIf { sticky }
+    }
     var keptTools by remember(role) { mutableStateOf(emptyList<ChatToolActivity>()) }
     LaunchedEffect(activeTools) { if (activeTools.isNotEmpty()) keptTools = activeTools }
     var toolOpenKey by remember(role) { mutableStateOf<String?>(null) }
@@ -1005,7 +1010,7 @@ private fun ToolProgressOverlay(items: List<ChatToolActivity>, open: Boolean, on
     onStableCollapsed: (Boolean) -> Unit = {},
 ) {
     val title = toolOverlayTitle(items)
-    val showOchre = items.none { it.state == "running" || it.state == "staged" } && items.any { it.state in setOf("failed", "unknown") }
+    val showOchre = items.none { it.state == "running" || it.state == "staged" } && items.any { it.state == "failed" }
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         MorphOverlay(
             open = open, reduced = reduced, label = "顶部工具进度浮层",
@@ -1066,8 +1071,9 @@ private fun TopToolStepList(items: List<ChatToolActivity>, reduced: Boolean) {
             key(item.id) {
                 val (label, trailing) = toolStepDisplay(item)
                 val running = item.state == "running" || item.state == "staged"
-                val failed = item.state in setOf("failed", "unknown")
-                val done = !running && !failed && item.state == "success"
+                val failed = item.state == "failed"
+                val unknown = item.state == "unknown"
+                val done = !running && !failed && !unknown && item.state == "success"
                 val badgeKind = when {
                     done -> StepBadgeKind.DONE
                     failed -> StepBadgeKind.FAILED
@@ -1127,39 +1133,55 @@ private fun toolOverlayTitle(items: List<ChatToolActivity>): String {
         ?: items.lastOrNull()
         ?: return "正在处理…"
     return when {
-        current.state == "failed" || current.state == "unknown" -> when (current.tool) {
-            "agent_memory_update" -> if (current.isMemoryUpdate) "这次没更新" else "这次没记下"
-            AppointmentTool.NAME -> "这次没安排好"
+        current.state == "failed" -> when {
+            current.tool == PluginHopDispatcher.READ_SKILL_TOOL -> "没读到技能"
+            current.isPluginTool() -> "调用扩展失败"
+            current.tool == "agent_memory_update" -> if (current.isMemoryUpdate) "这次没更新" else "这次没记下"
+            current.tool == AppointmentTool.NAME -> "这次没安排好"
             else -> "这次没找到"
         }
-        current.state == "running" || current.state == "staged" -> when (current.tool) {
-            "agent_memory_update" -> if (current.isMemoryUpdate) "正在更新记忆…" else "正在记下新约定…"
-            AppointmentTool.NAME -> "正在安排联系…"
+        current.state == "unknown" -> when {
+            current.isPluginTool() -> "结果未确认"
+            current.tool == "agent_memory_update" -> if (current.isMemoryUpdate) "这次没更新" else "这次没记下"
+            current.tool == AppointmentTool.NAME -> "这次没安排好"
+            else -> "这次没找到"
+        }
+        current.state == "running" || current.state == "staged" -> when {
+            current.tool == PluginHopDispatcher.READ_SKILL_TOOL -> "正在查阅技能"
+            current.isPluginTool() -> "正在调用扩展"
+            current.tool == "agent_memory_update" -> if (current.isMemoryUpdate) "正在更新记忆…" else "正在记下新约定…"
+            current.tool == AppointmentTool.NAME -> "正在安排联系…"
             else -> "正在翻找回忆…"
         }
+        current.tool == PluginHopDispatcher.READ_SKILL_TOOL -> "已查阅技能"
+        current.isPluginTool() -> "已调用扩展"
         else -> "正在整理回复…"
     }
 }
 
 private fun toolStepDisplay(item: ChatToolActivity): Pair<String, String> {
-    val label = when (item.tool) {
-        "agent_memory_update" -> when {
+    val label = when {
+        item.tool == PluginHopDispatcher.READ_SKILL_TOOL -> "查阅技能"
+        item.isPluginTool() -> item.title.ifBlank { "调用扩展" }
+        item.tool == "agent_memory_update" -> when {
             item.retracts -> "撤回这条记忆"
             item.isMemoryUpdate -> "更新旧记忆"
             else -> "记下新约定"
         }
-        AppointmentTool.NAME -> "安排联系"
-        "agent_history_search", "agent_history_read" -> "翻找聊天记录"
-        RelationshipRecall.NAME -> "翻找关系线索"
+        item.tool == AppointmentTool.NAME -> "安排联系"
+        item.tool in setOf("agent_history_search", "agent_history_read") -> "翻找聊天记录"
+        item.tool == RelationshipRecall.NAME -> "翻找关系线索"
         else -> "翻找回忆"
     }
     val trailing = when (item.state) {
         "running" -> "进行中"
         "staged" -> "待提交"
-        "failed", "unknown" -> "失败"
+        "failed" -> "失败"
+        "unknown" -> "未确认"
         ChatToolActivity.SKIPPED -> "已跳过"
         ChatToolActivity.STOPPED -> "已停止"
         "success" -> when {
+            item.isPluginTool() -> "已完成"
             item.tool == "agent_memory_update" -> if (item.memoryId != null) "1 条" else ""
             item.tool == AppointmentTool.NAME -> "1 条"
             item.tool in ChatToolActivity.RECALL_TOOLS || item.tool == RelationshipRecall.NAME ->

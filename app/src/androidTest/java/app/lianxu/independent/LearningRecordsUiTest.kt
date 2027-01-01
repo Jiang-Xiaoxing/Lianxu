@@ -160,9 +160,10 @@ class LearningRecordsUiTest {
         ui.runOnIdle{vm.open("detail","seed-lin")}
         ui.onAllNodesWithText("内心与记忆").assertCountEquals(0)
         ui.onNodeWithText("内心世界").assertExists()
-        ui.onNodeWithText("心情日记与跨日学习").assertExists()
-        ui.onNodeWithText("记忆与向量").assertExists()
-        ui.onNodeWithText("回忆列表、记忆星图与本地向量库").assertExists()
+        ui.onNodeWithText("记忆星图").assertExists()
+        ui.onNodeWithText("纪念册").assertExists()
+        ui.onAllNodesWithText("心情日记与跨日学习").assertCountEquals(0)
+        ui.onAllNodesWithText("回忆列表、记忆星图与本地向量库").assertCountEquals(0)
         ui.onNodeWithTag("role-memory-open").performScrollTo().assertExists()
         ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick()
         awaitTag("mood-hero")

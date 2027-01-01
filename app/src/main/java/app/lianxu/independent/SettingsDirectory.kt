@@ -226,7 +226,7 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
     LaunchedEffect(friends.map { it.id }, vm.processingRevision) {
         val counts = mutableMapOf<String, Int>()
         friends.forEach { friend ->
-            counts[friend.id] = runCatching { vm.processing.memories(friend.id).size }.getOrDefault(0)
+            counts[friend.id] = runCatching { vm.processing.memories(friend.id).count { it.visibleInMemoryUi() } }.getOrDefault(0)
             vm.refreshVectorStatus(friend.id)
         }
         memoryCounts = counts
