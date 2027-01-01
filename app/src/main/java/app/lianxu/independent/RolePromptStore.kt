@@ -29,6 +29,7 @@ object RolePromptStore {
             tailAnchorEnabled=j.optBoolean("tailAnchorEnabled",true),
             tailAnchorOverride=optOverride(j,"tailAnchorOverride"),
             customTail=j.optString("customTail",""),
+            birthday=j.optString("birthday","").trim().takeIf{ProfileBirthday.isValid(it)}.orEmpty(),
         )
     }
     fun encode(p:RolePrompts):String {
@@ -50,6 +51,7 @@ object RolePromptStore {
             if(!p.tailAnchorEnabled)put("tailAnchorEnabled",false)
             if(p.tailAnchorOverride!=null)put("tailAnchorOverride",p.tailAnchorOverride)
             if(p.customTail.isNotBlank())put("customTail",p.customTail)
+            if(p.birthday.isNotBlank())put("birthday",p.birthday)
         }.toString()
     }
 }

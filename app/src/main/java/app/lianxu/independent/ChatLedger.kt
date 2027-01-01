@@ -191,6 +191,13 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val inheritedStart=prior?:previousBatchStart
         db.execSQL("DELETE FROM preferences WHERE key IN (SELECT ?||id FROM chat_turns WHERE friend_id=?)",arrayOf(ReplyDelay.BATCH_PREFIX,friendId))
         db.execSQL("DELETE FROM preferences WHERE key=(SELECT ?||id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1)",arrayOf(PARTIAL_REASONING_PREFIX,friendId))
+        val priorTail=db.rawQuery("SELECT id,state,assistant_message_id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1",arrayOf(friendId)).use{c->
+            if(c.moveToFirst())Triple(c.getString(0),c.getString(1),if(c.isNull(2))null else c.getLong(2)) else null
+        }
+        if(priorTail!=null && priorTail.third==null && priorTail.second in setOf("FAILED","CANCELLED","INTERRUPTED")){
+            db.delete("preferences","key=?",arrayOf(ChatToolJournal.key(priorTail.first)))
+            ChatToolJournal.dropRetractedSourceLinksForTurns(db,friendId,setOf(priorTail.first))
+        }
         db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE friend_id=? AND user_message_id=(SELECT MAX(user_message_id) FROM chat_turns WHERE friend_id=?) AND state IN ('FAILED','CANCELLED','INTERRUPTED')",arrayOf(friendId,friendId))
         val created=createBatch(db,friendId,input,configId,id,images,quote,sticker,sendOriginal,inheritedStart)
         if(waiting)db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,id+":"+created.second))

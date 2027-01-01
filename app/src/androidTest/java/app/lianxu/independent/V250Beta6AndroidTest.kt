@@ -549,6 +549,7 @@ class V250Beta6AndroidTest {
         )
         vm.refreshChat()
         waitTag("top-slot-capsule", 10_000L)
+        ui.onAllNodesWithTag("turn-receipt-${tSup.id}").assertCountEquals(0)
         ui.onNodeWithText("正在查阅技能").assertIsDisplayed()
         shot("03-skill-top-slot-light.png")
         setNightMode(true)

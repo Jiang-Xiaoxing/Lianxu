@@ -94,17 +94,18 @@ class CompanionClockLineTest {
         assertTrue(merged.indexOfFirst { "喜欢热可可" in it.content } < merged.indexOf(mergedClock))
         assertTrue(merged.indexOfFirst { it.tailSlot } < merged.indexOf(mergedClock))
 
-        // Exactly 300_000 ms (5 minutes) MUST split and preserve the historical anchor.
+        // Exactly 300_000 ms (5 minutes) MUST split and place dynamic blocks/tailSlot AFTER unanswered u1 and BEFORE [当前时间].
         val t2Split = t1.plusMillis(300_000L) // 15:05:00.000
         val split = (CompanionPrompt.build(friend, RolePrompts(), history, "第二句", refs, now = t2Split, zone = zone, inputCreated = t2Split.toEpochMilli()) as PromptBuild.Ready).request.messages
         assertEquals(2, split.count { it.historyNote })
         val oldAnchorIdx = split.indexOfFirst { it.content == "[2026年12月31日 星期四 15:00]" }
+        val u1Idx = split.indexOfFirst { it.content == "第一句" }
+        val memSplitIdx = split.indexOfFirst { "喜欢热可可" in it.content }
+        val tailSplitIdx = split.indexOfFirst { it.tailSlot }
         val newClockIdx = split.indexOfFirst { it.content == "[当前时间] 2026年12月31日 星期四 15:05" }
-        assertTrue(oldAnchorIdx in 0 until newClockIdx)
-        assertEquals("第一句", split[oldAnchorIdx + 1].content)
+        assertTrue(oldAnchorIdx in 0 until u1Idx)
+        assertTrue(u1Idx < memSplitIdx && memSplitIdx < tailSplitIdx && tailSplitIdx < newClockIdx)
         assertEquals("第二句", split[newClockIdx + 1].content)
-        assertTrue(split.indexOfFirst { "喜欢热可可" in it.content } < oldAnchorIdx)
-        assertTrue(split.indexOfFirst { it.tailSlot } < oldAnchorIdx)
 
         // Cross-day gap < 5 min MUST still split.
         val night = at(2026, 12, 31, 23, 58, 0)
@@ -128,7 +129,7 @@ class CompanionClockLineTest {
         val u1Idx = msgs.indexOfFirst { it.content == "早先未答" }
         val clockIdx = msgs.indexOfFirst { it.content == "[当前时间] 2026年12月31日 星期四 15:33" }
         val u2Idx = msgs.indexOfFirst { it.content == "补发的话" }
-        assertTrue("Expected mem < tail < old < u1 < clock < u2", memIdx < tailIdx && tailIdx < oldIdx && oldIdx < u1Idx && u1Idx < clockIdx && clockIdx < u2Idx)
+        assertTrue("Expected old < u1 < mem < tail < clock < u2", oldIdx < u1Idx && u1Idx < memIdx && memIdx < tailIdx && tailIdx < clockIdx && clockIdx < u2Idx)
 
         // When u2 was sent 2 min after u1 and retried at 15:04, inputCreated groups u1+u2 into one range clock.
         val u2BurstAt = at(2026, 12, 31, 15, 2)
@@ -152,5 +153,97 @@ class CompanionClockLineTest {
         assertTrue(user.content.substring(0, user.sourcePrefix).contains("你好呀"))
         val proof = MemoryEvidence(SourceRef("r", 9, 1), "user", "晚安", "晚安", now.toEpochMilli(), "UTC")
         assertTrue(ImmediateMemoryEvidence.visible(proof, ready.request.messages, true))
+    }
+
+    @Test fun fiveHourUnansweredMessageStaysAheadOfAllPostHistoryBlocksAcrossThreeWires() {
+        val replyAt = at(2026, 12, 31, 10, 0)
+        val u1At = at(2026, 12, 31, 10, 2) // < 15 min after assistant -> NO historical time anchor!
+        val u2At = at(2026, 12, 31, 15, 2) // 5 hours later
+        val history = listOf(
+            Message(1, "r", "早上好", true, replyAt.minusSeconds(60).toEpochMilli()),
+            Message(2, "r", "早呀", false, replyAt.toEpochMilli()),
+            Message(3, "r", "五小时前的旧消息A", true, u1At.toEpochMilli()),
+        )
+        val refs = listOf(PromptReference("动态记忆", "喜欢海风", memoryId = "M1", related = true, priority = 0.9))
+        val stickerEntry = StickerEntry("s1", "h1", StickerInfo("image/png", 64, 64, 1), "挥手", "user", 1L)
+        val stickerOffer = requireNotNull(StickerCandidates.select(listOf(stickerEntry)))
+        val base = CompanionPrompt.build(
+            friend, RolePrompts(), history, "刚发来的消息B", refs,
+            now = u2At, zone = zone, inputCreated = u2At.toEpochMilli(), stickerOffer = stickerOffer,
+        ) as PromptBuild.Ready
+        val withWb = base.copy(
+            request = base.request.copy(
+                messages = base.request.messages.toMutableList().apply {
+                    add(CompanionPrompt.postHistoryWorldBookInsertIndex(this), WireMessage("system", "[世界书]\n海岸灯塔", turnContext = true, worldBook = true))
+                }
+            )
+        )
+        val withPlugin = CompanionPrompt.withPluginContext(withWb, "[扩展参考]\n潮汐时间")
+        val innerEvent = InnerEvent("ev1", "seg1", 0, "CARE", "海边", "SET", null, null, "assistant", "MISSING", "还惦记着去看海", u1At.toEpochMilli(), u1At.toEpochMilli())
+        val withInner = kotlinx.coroutines.runBlocking {
+            CompanionPrompt.withInnerReferences(withPlugin, listOf(innerEvent to "惦记去看海"), { true }, now = u2At.toEpochMilli()).first
+        }
+        val sent = CompanionPrompt.forSend(withInner.request.copy(
+            messages = withInner.request.messages.toMutableList().apply {
+                add(CompanionPrompt.postHistoryInsertIndex(this), WireMessage("system", "最近几轮发过的表情：挥手", turnContext = true, stickerReminder = true))
+            }
+        ), emptyList())
+        val msgs = sent.messages
+        val u1Idx = msgs.indexOfFirst { it.content == "五小时前的旧消息A" }
+        val memIdx = msgs.indexOfFirst { "喜欢海风" in it.content }
+        val wbIdx = msgs.indexOfFirst { "海岸灯塔" in it.content }
+        val innerIdx = msgs.indexOfFirst { "惦记着去看海" in it.content }
+        val pluginIdx = msgs.indexOfFirst { "潮汐时间" in it.content }
+        val stickerIdx = msgs.indexOfFirst { it.stickerReminder }
+        val tailIdx = msgs.indexOfFirst { it.tailSlot }
+        val clockIdx = msgs.indexOfFirst { it.content.startsWith("[当前时间]") }
+        val u2Idx = msgs.indexOfFirst { it.content == "刚发来的消息B" }
+        assertTrue(u1Idx >= 0)
+        assertTrue(u1Idx < memIdx && memIdx < clockIdx)
+        assertTrue(u1Idx < wbIdx && wbIdx < clockIdx)
+        assertTrue(u1Idx < innerIdx && innerIdx < clockIdx)
+        assertTrue(u1Idx < pluginIdx && pluginIdx < clockIdx)
+        assertTrue(u1Idx < stickerIdx && stickerIdx < tailIdx && tailIdx < clockIdx && clockIdx < u2Idx)
+
+        // OpenAI / Anthropic / Responses all place A before dynamic/clock/B.
+        fun assertOrder(label: String, items: List<String>) {
+            val idxA = items.indexOfFirst { "五小时前的旧消息A" in it }
+            val idxMem = items.indexOfFirst { "喜欢海风" in it }
+            val idxClock = items.indexOfFirst { it.contains("[当前时间]") }
+            val idxB = items.indexOfFirst { "刚发来的消息B" in it }
+            assertTrue("$label order invalid: A=$idxA mem=$idxMem clock=$idxClock B=$idxB", idxA >= 0 && idxA < idxMem && idxMem < idxClock && idxClock < idxB)
+        }
+        fun flattenContent(item: org.json.JSONObject): List<String> {
+            val arr = item.optJSONArray("content") ?: return listOf(item.optString("content"))
+            return (0 until arr.length()).map { j -> arr.optJSONObject(j)?.optString("text") ?: arr.optString(j) }
+        }
+        val oaiMsgs = ImageWire.body(ModelConfig("o", "O", "custom", "https://example.invalid/v1", "m", 64000, 2048), sent, false).getJSONArray("messages")
+        assertOrder("OpenAI", (0 until oaiMsgs.length()).flatMap { flattenContent(oaiMsgs.getJSONObject(it)) })
+
+        val anthBody = AnthropicWire.body(ModelConfig("a", "A", "custom-anthropic", "https://example.invalid", "m", 64000, 2048), sent, false)
+        assertOrder("Anthropic", anthBody.getJSONArray("messages").let { arr -> (0 until arr.length()).flatMap { flattenContent(arr.getJSONObject(it)) } })
+
+        val respBody = ResponsesWire.body(ModelConfig("r", "R", "custom-responses", "https://example.invalid", "m", 64000, 2048), sent, false)
+        assertOrder("Responses", respBody.getJSONArray("input").let { arr -> (0 until arr.length()).flatMap { flattenContent(arr.getJSONObject(it)) } })
+    }
+
+    @Test fun trailingUserBurstTextHonorsFiveHourSplitMediaBridgeAndCrossDay() {
+        val tBase = at(2026, 12, 31, 15, 0)
+        // 5-hour span keeps only B.
+        val fiveHours = listOf(Message(1, "r", "五小时前的A", true, tBase.minusSeconds(5 * 3600).toEpochMilli()))
+        assertEquals("刚发来的B", CompanionPrompt.trailingUserBurstText(fiveHours, "刚发来的B", tBase.toEpochMilli(), zone))
+
+        // < 5 min with pure sticker/image bridge merges text across bridge without adding blank lines.
+        val sticker = StickerSnapshot("h1", "比心", "比心")
+        val bridged = listOf(
+            Message(1, "r", "第一句", true, tBase.minusSeconds(180).toEpochMilli()),
+            Message(2, "r", "", true, tBase.minusSeconds(90).toEpochMilli(), sticker = sticker),
+        )
+        assertEquals("第一句\n第二句", CompanionPrompt.trailingUserBurstText(bridged, "第二句", tBase.toEpochMilli(), zone))
+
+        // Cross-day < 5 min does NOT merge.
+        val night = at(2026, 12, 31, 23, 58)
+        val nextDay = at(2027, 1, 1, 0, 1)
+        assertEquals("跨年新句", CompanionPrompt.trailingUserBurstText(listOf(Message(1, "r", "睡前一句", true, night.toEpochMilli())), "跨年新句", nextDay.toEpochMilli(), zone))
     }
 }

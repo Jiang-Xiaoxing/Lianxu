@@ -1283,7 +1283,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         }
                         if(system!=null) Box(receiptBounds(system.message)){ResearchNotice(system,retry)}
                         group.messages.mapNotNull{message->cd.aByUser[message.id]?.takeIf{turn->
-                            turnShowsFallback(turn,typing,cd.aPendingBody,cd.aDeletedIds)
+                            turnShowsFallback(turn,typing,cd.aPendingBody,cd.aDeletedIds,cd.aByUser.maxByOrNull{it.key}?.value?.id)
                         }?.let{it to message.sticker}}.forEach{(turn,sticker)->
                             CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
                             if(turn.state==TurnState.PENDING && typing)ChatReplyDraft(cd.aPreview,turn,friend,Modifier.fillMaxWidth(),bubbleWidth=width,visible=if(cd.aPacedTurn==turn.id)cd.aPacedShownNow else 0,viewport=cd.aViewportNow,loadRecall=recallReader,entrance=cd.aEntrance,store=vm.processing.store,onShown={count,ordered->vm.replyShown(friend.id,turn.id,turn.attempt,count,ordered,cd.aPreview?.responseGen?:0)},reasoningProvider=remember(turn.id,turn.attempt,friend.id,vm){ { vm.chatPreview?.takeIf{it.turnId==turn.id&&it.attempt==turn.attempt}?.reasoning.orEmpty() } })
@@ -1761,13 +1761,13 @@ private fun ChatReceiptHost(
     }
 }
 
-private fun turnShowsFallback(turn:ChatTurn,typing:Boolean,pendingBody:Long?,deletedIds:Set<Long>):Boolean = when(turn.state){
+private fun turnShowsFallback(turn:ChatTurn,typing:Boolean,pendingBody:Long?,deletedIds:Set<Long>,latestTurnId:String?):Boolean = when(turn.state){
     TurnState.PENDING -> if(typing)
         (turn.assistantMessageId==pendingBody && turn.assistantMessageId !in deletedIds)
     else
         (turn.assistantMessageId==null && (turn.partialReasoning.isNotEmpty() || turn.toolActivities.isNotEmpty()))
     TurnState.COMPLETED -> false
-    TurnState.SUPERSEDED -> turn.assistantMessageId==null && (turn.partialReasoning.isNotEmpty() || turn.toolActivities.any{it.belowReply()})
+    TurnState.SUPERSEDED -> turn.id==latestTurnId && turn.assistantMessageId==null && (turn.partialReasoning.isNotEmpty() || turn.toolActivities.any{it.belowReply()})
     TurnState.CANCELLED -> turn.assistantMessageId==null && (turn.partialReasoning.isNotEmpty() || turn.toolActivities.isNotEmpty())
     TurnState.FAILED,TurnState.INTERRUPTED -> turn.assistantMessageId==null
 }
