@@ -1,10 +1,12 @@
 {
-  "versionCode": 234,
-  "versionName": "2.4.4",
+  "versionCode": 242,
+  "versionName": "2.5.0",
   "highlights": [
-    "修正 2.4.3 内置默认提示词中诱导编造现实作息与肉身日常的表述，身份完全忠于角色设定，只保留真实灵魂、情绪拉扯与自然口语。",
-    "未改写过默认提示词的角色升级即生效；曾手动改过的角色可在「提示词」页点「恢复全部默认」切至新版。"
+    "新增开放沙盒扩展包与 Agent 技能底座，支持导入 .lxplugin.zip 与 .md 技能，查阅技能与调用扩展统一顶部居中悬浮并收进底部回执。",
+    "全面开放自定义画图服务（含本地 ComfyUI、火山方舟、魔搭与中转站）与角色「画图设置」，聊天触发画图先弹居中确认窗再开始。",
+    "打通记忆 × 学习 × 挂念闭环并融合纪念册「她的心事」手账，撤回普通 AI 记忆改为彻底真删并隐藏老「来源失效」幽灵条。",
+    "角色资料页一屏瘦身，同步完成默认内心独白去报时、5 分钟独立时间行归组、表情历史去括号防重复与三协议前缀缓存稳守。"
   ],
   "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
-  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.4.4.apk"
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.5.0.apk"
 }
