@@ -597,10 +597,98 @@ class MainActivity:ComponentActivity(){
         }
     };HorizontalDivider(Modifier.padding(start=86.dp,end=UiSpace.page),color=Line,thickness=.5.dp)
 }
+@Composable private fun RoleDetailOverflowMenu(friendId:String,onExport:()->Unit){
+    var menuOpen by remember(friendId){mutableStateOf(false)}
+    Box{
+        Box(
+            Modifier.size(44.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                .clickable(role=Role.Button){menuOpen=true}
+                .testTag("role-detail-more"),
+            contentAlignment=Alignment.Center,
+        ){
+            Text("···",style=MaterialTheme.typography.titleMedium,color=Ink,fontWeight=androidx.compose.ui.text.font.FontWeight.Bold)
+        }
+        DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
+            DropdownMenuItem(
+                text={Text("导出角色卡",color=Ink)},
+                onClick={menuOpen=false;onExport()},
+                modifier=Modifier.testTag("role-card-export-open"),
+            )
+        }
+    }
+}
+
+@Composable private fun RoleCompanionTiles(friend:Friend,vm:AppState){
+    val dark=Paper.luminance()<.5f
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+        RoleCompanionTile(
+            icon="heart",
+            label="内心世界",
+            bg=if(dark)Color(0xFF3A2926) else Color(0xFFF6E9E6),
+            fg=if(dark)Color(0xFFE6A297) else Color(0xFFA9584C),
+            tag="role-inner-world-open",
+            modifier=Modifier.weight(1f),
+        ){vm.open("role-relationship",friend.id)}
+        RoleCompanionTile(
+            icon="nodes",
+            label="记忆星图",
+            bg=if(dark)Color(0xFF383024) else Color(0xFFF6EFE1),
+            fg=if(dark)Color(0xFFE0B982) else Color(0xFF946932),
+            tag="role-memory-open",
+            modifier=Modifier.weight(1f),
+        ){vm.open("processing-role",friend.id)}
+        RoleCompanionTile(
+            icon="memory",
+            label="纪念册",
+            bg=if(dark)Color(0xFF322B37) else Color(0xFFF0EBF5),
+            fg=if(dark)Color(0xFFCBB4DA) else Color(0xFF705882),
+            tag="role-keepsake-open",
+            modifier=Modifier.weight(1f),
+        ){vm.open("role-keepsake",friend.id)}
+    }
+}
+
+@Composable private fun RoleCompanionTile(
+    icon:String,
+    label:String,
+    bg:Color,
+    fg:Color,
+    tag:String,
+    modifier:Modifier=Modifier,
+    onClick:()->Unit,
+){
+    val shape=RoundedCornerShape(18.dp)
+    Column(
+        modifier.clip(shape).background(Paper).border(.5.dp,Line,shape)
+            .clickable(role=Role.Button,onClick=onClick)
+            .testTag(tag)
+            .padding(vertical=14.dp,horizontal=8.dp),
+        horizontalAlignment=Alignment.CenterHorizontally,
+        verticalArrangement=Arrangement.spacedBy(8.dp),
+    ){
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(bg),
+            contentAlignment=Alignment.Center,
+        ){
+            ControlIcon(icon,fg,20.dp)
+        }
+        Text(
+            label,
+            style=MaterialTheme.typography.titleSmall,
+            color=Ink,
+            maxLines=1,
+            overflow=TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable private fun Detail(vm:AppState){
     val friend=vm.friends.find{it.id==vm.activeId}?:return
+    val breezeAccount=rememberBreezeAccount()
     Column(Modifier.fillMaxSize().background(Chrome)){
-        Header("角色资料",{vm.back()})
+        Header("角色资料",{vm.back()},extra={
+            RoleDetailOverflowMenu(friend.id){vm.open("card-export",friend.id)}
+        })
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(20.dp)){
             var showAvatarPicker by rememberSaveable(friend.id) { mutableStateOf(false) }
             val hasAvatar=vm.roleAvatars[friend.id]!=null
@@ -742,13 +830,15 @@ class MainActivity:ComponentActivity(){
             }
             var contactSummary by remember(friend.id) { mutableStateOf(NextContactSummary.disabled()) }
             var worldBookBoundCount by remember(friend.id) { mutableIntStateOf(0) }
+            var voiceEnabled by remember(friend.id) { mutableStateOf(false) }
             var imageGenSummary by remember(friend.id) { mutableStateOf("") }
-            LaunchedEffect(vm, friend.id, vm.processingRevision, vm.worldBookRevision) {
+            LaunchedEffect(vm, friend.id, vm.page, vm.processingRevision, vm.worldBookRevision) {
                 val enabled = (vm.companion.contactPolicies()[friend.id] ?: "disabled") == "enabled"
                 val queued = if (enabled) vm.queuedContacts(friend.id) else emptyList()
                 val wake = if (enabled) vm.wakeDue(friend.id) else 0L
                 contactSummary = NextContactSummary.from(enabled, queued, wake, AppServices.companionClock(), ZoneId.systemDefault())
                 worldBookBoundCount = vm.worldBooks.linkIds(friend.id).size
+                voiceEnabled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { breezeAccount.enabled(friend.id) }
                 imageGenSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val b = vm.imageGenAccount.roleBinding(friend.id)
                     val parts = buildList {
@@ -758,28 +848,21 @@ class MainActivity:ComponentActivity(){
                     parts.joinToString(" · ")
                 }
             }
+            RoleCompanionTiles(friend, vm)
             DirectoryGroup {
-                DirectoryRow("edit","编辑角色设定","名字、角色设定与自定义提示词","role-prompts-open",chevron=true){vm.open("role-prompts",friend.id)}
+                DirectoryRow("edit","角色设定",tag="role-prompts-open",chevron=true){vm.open("role-prompts",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("book","世界书",tag="role-worldbooks-open",value=if(worldBookBoundCount>0)"$worldBookBoundCount 本" else "",chevron=true){vm.open("role-worldbooks",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("voice","语音设置","允许发语音、音色与语气导演","role-voice-open",chevron=true){vm.open("role-voice",friend.id)}
+                DirectoryRow("voice","语音",tag="role-voice-open",value=if(voiceEnabled)"已开启" else "",chevron=true){vm.open("role-voice",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("design","画图设置",tag="role-image-gen-open",value=imageGenSummary,chevron=true){vm.open("role-image-gen",friend.id)}
+                DirectoryRow("design","画图",tag="role-image-gen-open",value=imageGenSummary,chevron=true){vm.open("role-image-gen",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("bell","主动联系",contactSummary.detailDescription,"role-companion-open",
+                DirectoryRow("bell","主动联系",tag="role-companion-open",
                     value=contactSummary.detailValue,
                     valueColor=if(contactSummary.enabled)ContactAccent else Muted,
                     valueTabular=contactSummary.hasSchedule,
                     chevron=true){vm.open("role-companion",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("heart","内心世界","心情日记与跨日学习","role-inner-world-open",chevron=true){vm.open("role-relationship",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("nodes","记忆与向量","回忆列表、记忆星图与本地向量库","role-memory-open",chevron=true){vm.open("processing-role",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("memory","纪念册","你和${friend.name}的陪伴点滴","role-keepsake-open",chevron=true){vm.open("role-keepsake",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("export","导出角色卡",tag="role-card-export-open",chevron=true){vm.open("card-export",friend.id)}
             }
             PrimaryAction("发消息",modifier=Modifier.fillMaxWidth()){vm.open("chat",friend.id)}
         }

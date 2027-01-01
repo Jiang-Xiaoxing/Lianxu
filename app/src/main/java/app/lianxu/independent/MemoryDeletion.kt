@@ -45,7 +45,9 @@ suspend fun ProcessingRepository.deleteMemory(friend:String,id:String)=tx{db->
     deleteMemory(db,old)
 }
 
-internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemory,excludeCandidateId:String?=null){
+internal fun StoredMemory.visibleInMemoryUi(): Boolean = !(!valid && life == MemoryLife.RETRACTED)
+
+internal fun ProcessingRepository.deleteMemoryStorage(db:SQLiteDatabase,old:StoredMemory,excludeCandidateId:String?=null){
     ContactSchedule.cancelMemory(db,old.friendId,old.id)
     val friend=old.friendId
     val id=old.id
@@ -53,15 +55,28 @@ internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemor
     db.delete("memory_current","friend_id=? AND id=?",arrayOf(friend,id))
     val roleBatches="batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
     db.delete("memory_batch_reviews","memory_id=? AND $roleBatches",arrayOf(id,friend))
-    // Keep distinct historical writes countable without a live memory reference.
+    // Committed batches keep countable tombstones; non-committed batches (including ARCHIVED/INVALIDATED) drop dangling ops.
+    val nonCommittedToClean=linkedMapOf<String,String>()
     fun detach(result:String){
-        val receipt="deleted:"+java.util.UUID.randomUUID()
-        val ops=db.rawQuery("SELECT batch_id,op_key,json FROM memory_operations WHERE result_id=? AND $roleBatches",arrayOf(result,friend)).use{c->
-            buildList{while(c.moveToNext())add(Triple(c.getString(0),c.getString(1),deletedOperationJson(c.getString(2))))}
+        val ops=db.rawQuery(
+            """SELECT o.batch_id,o.op_key,o.json,b.state FROM memory_operations o
+               JOIN memory_batches b ON b.id=o.batch_id
+               WHERE o.result_id=? AND b.friend_id=?""",
+            arrayOf(result,friend),
+        ).use{c->
+            buildList{while(c.moveToNext())add(listOf(c.getString(0),c.getString(1),c.getString(2),c.getString(3)))}
         }
-        for((batch,key,summary) in ops){
-            db.execSQL("UPDATE memory_operations SET result_id=?,json=? WHERE batch_id=? AND op_key=?",
-                arrayOf(receipt,summary,batch,key))
+        val receipt="deleted:"+java.util.UUID.randomUUID()
+        for(row in ops){
+            val batch=row[0];val key=row[1];val rawJson=row[2];val state=row[3]
+            if(state=="COMMITTED"){
+                db.execSQL(
+                    "UPDATE memory_operations SET result_id=?,json=? WHERE batch_id=? AND op_key=?",
+                    arrayOf(receipt,deletedOperationJson(rawJson),batch,key),
+                )
+            }else{
+                nonCommittedToClean[batch]=state
+            }
         }
     }
     detach(id)
@@ -80,6 +95,22 @@ internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemor
         if(memory(db,friend,candidate.proposed.id)==null)detach(candidate.proposed.id)
     }
     db.execSQL("UPDATE memory_candidates SET target_id=NULL WHERE friend_id=? AND target_id=?",arrayOf(friend,id))
+    nonCommittedToClean.forEach{(batchId,state)->
+        db.delete("memory_operations","batch_id=?",arrayOf(batchId))
+        db.delete("memory_batch_reviews","batch_id=?",arrayOf(batchId))
+        val nextState=if(state=="ARCHIVED")"ARCHIVED" else "INVALIDATED"
+        db.update(
+            "memory_batches",
+            ContentValues().apply{put("state",nextState);putNull("error");put("next_retry",0)},
+            "id=? AND friend_id=?",
+            arrayOf(batchId,friend),
+        )
+    }
+}
+
+internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemory,excludeCandidateId:String?=null){
+    deleteMemoryStorage(db,old,excludeCandidateId)
+    val friend=old.friendId
     var cleared=0
     old.evidence.map{it.source}.filter{it.characterId==friend}.distinct().forEach{ref->
         val args=arrayOf(friend,ref.turnId.toString(),ref.version.toString())

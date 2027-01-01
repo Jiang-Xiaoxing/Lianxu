@@ -97,9 +97,14 @@ internal fun mergeRecordPills(activities:List<ChatToolActivity>):List<ChatToolAc
     if(landed.isEmpty())return activities
     return activities.map{if(it.tool==CompanionRecord.NAME&&it.state=="failed"&&it.attempt in landed)it.copy(state=ChatToolActivity.SUPERSEDED) else it}
 }
-/** Active-turn recall/write/appointment steps hosted in the single top slot while the turn is still PENDING. */
+private val PLUGIN_WIRE_TOOL_REGEX = Regex("^lx_p_[0-9a-f]{8}_[a-z][a-z0-9_]{1,39}$")
+
+internal fun ChatToolActivity.isPluginTool(): Boolean =
+    tool == PluginHopDispatcher.READ_SKILL_TOOL || (tool != null && PLUGIN_WIRE_TOOL_REGEX.matches(tool))
+
+/** Active-turn recall/write/appointment/plugin steps hosted in the single top slot while the turn is still PENDING. */
 internal fun ChatToolActivity.topSlotEligible():Boolean=state!=ChatToolActivity.SUPERSEDED&&(
-    tool in ChatToolActivity.RECALL_TOOLS||tool=="agent_memory_update"||tool==AppointmentTool.NAME||tool==RelationshipRecall.NAME)
+    tool in ChatToolActivity.RECALL_TOOLS||tool=="agent_memory_update"||tool==AppointmentTool.NAME||tool==RelationshipRecall.NAME||isPluginTool())
 /** Merge by activity id in first-seen order; later snapshots update the same step instead of duplicating it. */
 internal fun topSlotToolActivities(items:Iterable<ChatToolActivity>):List<ChatToolActivity>{
     val merged=linkedMapOf<String,ChatToolActivity>()

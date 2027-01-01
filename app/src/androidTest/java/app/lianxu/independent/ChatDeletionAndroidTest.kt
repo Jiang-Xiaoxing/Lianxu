@@ -229,9 +229,10 @@ class ChatDeletionAndroidTest {
         val second = changes.previewChatDeletion("a", setOf(requireNotNull(remove.assistantMessageId)))
         assertEquals(setOf(memory[1].id, locked.id, manual.id), second.memories.mapTo(hashSetOf()) { it.id })
         changes.confirmChatDeletion(second, true)
-        assertEquals(listOf(memory[0].copy(version = 2, valid = false), memory[1].copy(version = 2, valid = false, life = MemoryLife.RETRACTED),
+        assertEquals(listOf(memory[0].copy(version = 2, valid = false),
             locked.copy(version = 2, valid = false), manual.copy(version = 2, valid = false)).associateBy { it.id },
             repo.memories("a").associateBy { it.id })
+        assertTrue(repo.memories("a").none { it.id == memory[1].id })
         assertEquals(setOf(locked.id, manual.id), repo.candidates("a").mapTo(hashSetOf()) { it.targetId })
 
         val namespace = "chat-delete-backup-${System.nanoTime()}"
@@ -327,8 +328,7 @@ class ChatDeletionAndroidTest {
         val mems = repo.memories("a").associateBy { it.id }
         assertTrue(mems.getValue("m1-user").valid)
         assertFalse(mems.getValue("m1-role").valid)
-        assertFalse(mems.getValue("m2-user").valid)
-        assertEquals(MemoryLife.RETRACTED, mems.getValue("m2-user").life)
+        assertNull(mems["m2-user"])
 
         // Same-turn mix: whole-delete t1 user message + partial-delete t1 reply bubble 0 in one transaction
         val sameTurnPlan = changes.previewChatSelectionDeletion(
@@ -345,9 +345,7 @@ class ChatDeletionAndroidTest {
         assertTrue(afterSameTurn.getValue(t1.userMessageId).deleted)
         assertFalse(afterSameTurn.getValue(t1ReplyId).deleted)
         assertEquals("第三条保留。", afterSameTurn.getValue(t1ReplyId).text)
-        val m1After = repo.memories("a").single { it.id == "m1-user" }
-        assertFalse(m1After.valid)
-        assertEquals(MemoryLife.RETRACTED, m1After.life)
+        assertTrue(repo.memories("a").none { it.id == "m1-user" })
     }
 
     @Test fun bubbleDeletionPreservesManualReviewForProtectedMemories() = runBlocking {

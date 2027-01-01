@@ -62,6 +62,10 @@ class SourceChanges(private val repo:ProcessingRepository){
     }
 
     private fun invalidate(db:SQLiteDatabase,m:StoredMemory,choice:SourceMemoryChoice,reviewId:String){
+        if(choice==SourceMemoryChoice.INVALIDATE&&!m.manual&&!m.locked){
+            repo.deleteMemoryStorage(db,m)
+            return
+        }
         val life=if(choice==SourceMemoryChoice.INVALIDATE&&!m.manual&&!m.locked)MemoryLife.RETRACTED else m.life
         // Evidence may already be invalid after KEEP; lifecycle changes still need a version.
         if(m.valid||life!=m.life)repo.saveMemory(db,m.copy(version=m.version+1,valid=false,life=life))
@@ -502,8 +506,8 @@ class SourceChanges(private val repo:ProcessingRepository){
         ImageGenJobs.clearDescAndSourceByUserMessages(db,old.source.characterId,setOf(old.source.turnId))
         CompanionRepository.bump(db,old.source.characterId)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))
-        impact.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}
-        impact.memories.forEach{m->invalidate(db,m,impact.choice,"source-${message.id}-$revision-${m.id}")}
+        check.candidates.forEach{repo.invalidateCandidate(db,old.source.characterId,it.id)}
+        check.memories.forEach{m->invalidate(db,m,impact.choice,"source-${message.id}-$revision-${m.id}")}
         CompanionRepository(repo.store).relationship(db,old.source.characterId);Unit
     }
 }

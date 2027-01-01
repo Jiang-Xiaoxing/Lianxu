@@ -172,9 +172,8 @@ class ChatRegenerationAndroidTest {
                 assertEquals(0,db.rawQuery("SELECT COUNT(*) FROM companion_receipts WHERE message_id=?",arrayOf(data.deliveredFollowupId.toString())).use{it.moveToFirst();it.getInt(0)})
             }
             assertTrue(ReplyAccountingQueue.reads(store.readableDatabase,data.completed.id).isEmpty())
-            val memory=repo.memories("r").single{it.id=="mem-linked"}
-            assertFalse(memory.valid);assertEquals(MemoryLife.RETRACTED,memory.life)
-            assertFalse(repo.candidates("r").single{it.id=="cand1"}.valid)
+            assertTrue(repo.memories("r").none { it.id == "mem-linked" })
+            assertTrue(repo.candidates("r").none { it.id == "cand1" })
             assertTrue(store.readableDatabase.rawQuery("SELECT epoch FROM companion_state WHERE role=?",arrayOf("r")).use{it.moveToFirst();it.getLong(0)}>0)
             assertEquals(data.created.userMessageId.toString(),store.preference(ReplyDelay.BATCH_PREFIX+data.completed.id,""))
         })

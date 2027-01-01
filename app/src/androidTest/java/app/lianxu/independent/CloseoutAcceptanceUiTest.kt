@@ -159,9 +159,14 @@ class CloseoutAcceptanceUiTest {
         ui.waitUntil(30_000) { runBlocking { repo.memories("source-ui").all { !it.valid } } }
         runBlocking {
             val memories = repo.memories("source-ui")
-            assertEquals(2, memories.size)
-            val normal = memories.first { it.id == "source-normal" }
-            assertEquals(if (choice == SourceMemoryChoice.KEEP) MemoryLife.ACTIVE else MemoryLife.RETRACTED, normal.life)
+            if (choice == SourceMemoryChoice.KEEP) {
+                assertEquals(2, memories.size)
+                val normal = memories.first { it.id == "source-normal" }
+                assertEquals(MemoryLife.ACTIVE, normal.life)
+            } else {
+                assertEquals(1, memories.size)
+                assertTrue(memories.none { it.id == "source-normal" })
+            }
             val protected = memories.first { it.id == "source-protected" }
             assertEquals("受保护来源记忆", protected.text)
             assertTrue(protected.manual && protected.locked)

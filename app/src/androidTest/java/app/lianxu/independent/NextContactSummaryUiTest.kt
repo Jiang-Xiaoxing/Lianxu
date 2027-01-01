@@ -161,7 +161,7 @@ class NextContactSummaryUiTest {
         waitTag("role-companion-open")
         ui.onNodeWithTag("role-companion-open").performScrollTo()
         ui.onNodeWithText("主动联系").assertIsDisplayed()
-        ui.onNodeWithText("她想你时会自己找你").assertIsDisplayed()
+        ui.onAllNodesWithText("她想你时会自己找你").assertCountEquals(0)
         ui.onNodeWithText("未开启").assertIsDisplayed()
         ui.onNodeWithTag("role-companion-open").performClick()
         ui.waitUntil(8_000) { vm.page == "role-companion" && vm.activeId == role }
@@ -195,7 +195,8 @@ class NextContactSummaryUiTest {
         ui.waitUntil(8_000) { vm.page == "detail" && vm.activeId == role }
         waitTag("role-companion-open")
         ui.onNodeWithTag("role-companion-open").performScrollTo()
-        ui.waitUntil(8_000) { ui.onAllNodesWithText("必发预约，共 2 条待发").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("今天 21:30").fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodesWithText("必发预约，共 2 条待发").assertCountEquals(0)
         ui.onNodeWithText("今天 21:30").assertIsDisplayed()
         shot("role-detail-contact-row")
 

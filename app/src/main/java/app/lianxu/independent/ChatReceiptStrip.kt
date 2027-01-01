@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.net.URI
 
-private enum class ReceiptIcon { Recall, Write, Appointment, Source, Chevron }
+private enum class ReceiptIcon { Recall, Write, Appointment, Plugin, Source, Chevron }
 
 @Composable private fun ReceiptGlyph(kind:ReceiptIcon,ink:Color,modifier:Modifier=Modifier) {
     Canvas(modifier.size(if(kind==ReceiptIcon.Chevron)12.dp else 15.dp)) {
@@ -51,6 +51,11 @@ private enum class ReceiptIcon { Recall, Write, Appointment, Source, Chevron }
                     drawCircle(ink,8.6f,Offset(12f,12f),style=Stroke(1.75f))
                     stroke(12 to 7,12 to 12,16 to 14)
                 }
+                ReceiptIcon.Plugin -> {
+                    stroke(5 to 4,19 to 4,19 to 20,5 to 20,5 to 4)
+                    stroke(9 to 9,15 to 9)
+                    stroke(9 to 13,15 to 13)
+                }
                 ReceiptIcon.Source -> stroke(6 to 3,18 to 3,18 to 21,12 to 17,6 to 21,6 to 3)
                 ReceiptIcon.Chevron -> stroke(9 to 5,16 to 12,9 to 19)
             }
@@ -60,7 +65,7 @@ private enum class ReceiptIcon { Recall, Write, Appointment, Source, Chevron }
 
 internal fun ChatToolActivity.belowReply() = state !in setOf("running","staged",ChatToolActivity.SUPERSEDED) &&
     (tool in ChatToolActivity.RECALL_TOOLS || tool=="agent_memory_update" ||
-        tool==AppointmentTool.NAME || tool==RelationshipRecall.NAME ||
+        tool==AppointmentTool.NAME || tool==RelationshipRecall.NAME || isPluginTool() ||
         (tool==ResearchRuntime.TOOL && state=="success"))
 
 internal fun visibleReceiptBatches(batches:List<MemoryPill>,hasOtherActivity:Boolean):List<MemoryPill> {
@@ -86,6 +91,7 @@ internal class ReplyReceipt(
     val sources: List<ResearchEvidence>,
     val appointments: List<ChatToolActivity> = emptyList(),
     val relations: List<ChatToolActivity> = emptyList(),
+    val plugins: List<ChatToolActivity> = emptyList(),
 ) {
     val recalled = recalls.flatMap { it.recallRefs.orEmpty().filterNotNull() }.distinctBy { it.kind to it.id }.size
     val updatedWrites = writes.count { it.canOpenMemory && it.isMemoryUpdate }
@@ -94,26 +100,33 @@ internal class ReplyReceipt(
     val saved = updatedWrites + addedWrites + batchSaved
     val hasMemory = recalls.isNotEmpty() || writes.isNotEmpty() || batches.isNotEmpty()
     val hasAppointment = appointments.isNotEmpty()
+    val hasPlugins = plugins.isNotEmpty()
     val hasDetails = recalls.isNotEmpty() || writes.any { it.canOpenMemory || it.detail.isNotBlank() || it.state == ChatToolActivity.RETRACTED } ||
-        batches.any { it.savedCount > 0 } || hasAppointment || relations.isNotEmpty() || sources.isNotEmpty()
-    val isEmpty = !hasMemory && !hasAppointment && relations.isEmpty() && sources.isEmpty()
+        batches.any { it.savedCount > 0 } || hasAppointment || hasPlugins || relations.isNotEmpty() || sources.isNotEmpty()
+    val isEmpty = !hasMemory && !hasAppointment && !hasPlugins && relations.isEmpty() && sources.isEmpty()
     /** 真正执行过的回想：跳过和已停止的记录不算命中，也不算没命中。 */
     private val activeRecalls = recalls.filter { it.state != ChatToolActivity.SKIPPED && it.state != ChatToolActivity.STOPPED }
     internal val recallsFound = activeRecalls.isNotEmpty() &&
         activeRecalls.all { it.state=="success" && !it.recallRefs.isNullOrEmpty() && null !in it.recallRefs }
     private val appointmentsOk = appointments.all { it.state=="success" }
+    private val pluginsOk = plugins.all { it.state=="success" }
     private val relationsOk = relations.isNotEmpty() && relations.all { it.state=="success" }
     private val counted = (recalls.isEmpty() || recallsFound) &&
-        writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 } && appointmentsOk &&
+        writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 } && appointmentsOk && pluginsOk &&
         (relations.isEmpty() || relationsOk)
 
     val summary: String get() {
-        if (!hasMemory && !hasAppointment) {
+        if (!hasMemory && !hasAppointment && !hasPlugins) {
             if (sources.isEmpty()) return RecallReceiptGroup(relations).label()
             if (relations.isNotEmpty()) return RecallReceiptGroup(relations).label()+" · 来源"
             return sources.first().title
         }
-        if (!hasMemory && sources.isEmpty()) {
+        if (!hasMemory && !hasAppointment && relations.isEmpty() && sources.isEmpty()) {
+            return if (plugins.size == 1) plugins.single().label()
+            else if (pluginsOk) "已使用 ${plugins.size} 项扩展"
+            else "扩展记录"
+        }
+        if (!hasMemory && !hasPlugins && sources.isEmpty()) {
             if (appointments.size == 1) {
                 val one = appointments.single()
                 if (one.state != "success") return one.label()
@@ -123,9 +136,9 @@ internal class ReplyReceipt(
             }
             return if (appointmentsOk) "安排了 ${appointments.size} 次联系" else "联系安排记录"
         }
-        if (sources.isEmpty() && !hasAppointment && writes.isEmpty() && batches.isEmpty()) return if (counted)
+        if (sources.isEmpty() && !hasAppointment && !hasPlugins && writes.isEmpty() && batches.isEmpty()) return if (counted)
             "想起了 $recalled 段回忆" else RecallReceiptGroup(recalls).label()
-        if (sources.isEmpty() && !hasAppointment && recalls.isEmpty() && relations.isEmpty()) {
+        if (sources.isEmpty() && !hasAppointment && !hasPlugins && recalls.isEmpty() && relations.isEmpty()) {
             if (batches.size==1 && writes.isEmpty()) return batches.single().text
             if (batches.isEmpty() && writes.size==1 && !writes.single().canOpenMemory) return writes.single().label()
             if (counted) return when {
@@ -138,9 +151,10 @@ internal class ReplyReceipt(
             if (recalls.isNotEmpty() || relations.isNotEmpty()) add("回忆")
             if (writes.isNotEmpty() || batches.isNotEmpty()) add(if (saved>0 && counted) "记下" else "记忆记录")
             if (hasAppointment) add(if (appointmentsOk) "预约" else "联系安排")
+            if (hasPlugins) add("扩展")
             if (sources.isNotEmpty()) add("来源")
         }
-        return kinds.joinToString(" · ")+(if(counted) "（"+(recalled+saved+appointments.size+relations.size+sources.size)+"）" else "")
+        return kinds.joinToString(" · ")+(if(counted) "（"+(recalled+saved+appointments.size+plugins.size+relations.size+sources.size)+"）" else "")
     }
 }
 
@@ -196,9 +210,10 @@ internal fun replyReceiptAppointments(finished:List<ChatToolActivity>):List<Chat
         val relations=finished.filter { it.tool==RelationshipRecall.NAME && it.state!="unknown" }
         val writes=replyReceiptWrites(finished)
         val appointments=replyReceiptAppointments(finished)
+        val plugins=finished.filter { it.isPluginTool() }
         val sources=if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList()
         ReplyReceipt(recalls,writes,
-            visibleReceiptBatches(batches,recalls.isNotEmpty()||relations.isNotEmpty()||writes.isNotEmpty()||appointments.isNotEmpty()||sources.isNotEmpty()),sources,appointments,relations)
+            visibleReceiptBatches(batches,recalls.isNotEmpty()||relations.isNotEmpty()||writes.isNotEmpty()||appointments.isNotEmpty()||plugins.isNotEmpty()||sources.isNotEmpty()),sources,appointments,relations,plugins)
     }
 
 @Composable internal fun ReceiptChip(receipt:ReplyReceipt,tag:String,modifier:Modifier=Modifier,onClick:(()->Unit)?) {
@@ -214,6 +229,7 @@ internal fun replyReceiptAppointments(finished:List<ChatToolActivity>):List<Chat
         receipt.recalls.isNotEmpty()||receipt.relations.isNotEmpty()->ReceiptIcon.Recall
         receipt.hasMemory->ReceiptIcon.Write
         receipt.hasAppointment->ReceiptIcon.Appointment
+        receipt.hasPlugins->ReceiptIcon.Plugin
         else->ReceiptIcon.Source
     }
     val action=onClick?.takeIf { receipt.hasDetails }
@@ -231,7 +247,7 @@ internal fun replyReceiptAppointments(finished:List<ChatToolActivity>):List<Chat
     }
 }
 
-internal enum class ReceiptTab(val key:String) { WRITE("write"), RECALL("recall"), RECORD("record"), APPOINTMENT("appointment"), SOURCE("source") }
+internal enum class ReceiptTab(val key:String) { WRITE("write"), RECALL("recall"), RECORD("record"), APPOINTMENT("appointment"), PLUGIN("plugin"), SOURCE("source") }
 private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val count:Int?=null)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -240,11 +256,12 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
     loadBatch:suspend(String)->MemoryPillDetails,ownerId:Any?=null,onDismiss:()->Unit) {
     val windowHeight=with(LocalDensity.current){LocalWindowInfo.current.containerSize.height.toDp()}
     val title=when {
-        receipt.recalls.isEmpty() && receipt.relations.isNotEmpty() && !receipt.hasMemory && !receipt.hasAppointment && receipt.sources.isEmpty() -> "这条回复的回想记录"
-        !receipt.hasMemory && !receipt.hasAppointment && receipt.relations.isEmpty() -> "参考来源（"+receipt.sources.size+"）"
-        !receipt.hasMemory && receipt.sources.isEmpty() && receipt.relations.isEmpty() -> "这条回复的联系安排"
-        receipt.sources.isEmpty() && !receipt.hasAppointment && receipt.relations.isEmpty() -> "这条回复的记忆记录"
-        receipt.sources.isEmpty() && receipt.relations.isEmpty() -> "这条回复的记忆与安排"
+        receipt.recalls.isEmpty() && receipt.relations.isNotEmpty() && !receipt.hasMemory && !receipt.hasAppointment && !receipt.hasPlugins && receipt.sources.isEmpty() -> "这条回复的回想记录"
+        !receipt.hasMemory && !receipt.hasAppointment && !receipt.hasPlugins && receipt.relations.isEmpty() -> "参考来源（"+receipt.sources.size+"）"
+        !receipt.hasMemory && !receipt.hasAppointment && receipt.relations.isEmpty() && receipt.sources.isEmpty() -> "这条回复的扩展记录"
+        !receipt.hasMemory && !receipt.hasPlugins && receipt.sources.isEmpty() && receipt.relations.isEmpty() -> "这条回复的联系安排"
+        receipt.sources.isEmpty() && !receipt.hasAppointment && !receipt.hasPlugins && receipt.relations.isEmpty() -> "这条回复的记忆记录"
+        receipt.sources.isEmpty() && !receipt.hasPlugins && receipt.relations.isEmpty() -> "这条回复的记忆与安排"
         else -> "这条回复的记录与来源"
     }
     val hasMemoryGroup=receipt.writes.isNotEmpty()||receipt.batches.isNotEmpty()
@@ -269,6 +286,7 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
             ReceiptSection(ReceiptTab.RECALL,if(recallsAllOk)"想起的回忆" else "回想记录",receipt.recalled.takeIf{recallsAllOk})
         )
         if(receipt.hasAppointment)add(ReceiptSection(ReceiptTab.APPOINTMENT,"联系安排",receipt.appointments.size))
+        if(receipt.hasPlugins)add(ReceiptSection(ReceiptTab.PLUGIN,"扩展",receipt.plugins.size))
         if(receipt.sources.isNotEmpty())add(ReceiptSection(ReceiptTab.SOURCE,"参考来源",receipt.sources.size))
     }
     val defaultTab=when {
@@ -276,6 +294,7 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
         sections.any{it.tab==ReceiptTab.RECALL}->ReceiptTab.RECALL
         sections.any{it.tab==ReceiptTab.RECORD}->ReceiptTab.RECORD
         sections.any{it.tab==ReceiptTab.APPOINTMENT}->ReceiptTab.APPOINTMENT
+        sections.any{it.tab==ReceiptTab.PLUGIN}->ReceiptTab.PLUGIN
         else->ReceiptTab.SOURCE
     }
     var selectedTab by remember(ownerId,sections.map{it.tab}) { mutableStateOf(defaultTab) }
@@ -330,6 +349,12 @@ private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String,val cou
                         receipt.appointments.forEach { item -> DetailCard {
                             Text(item.label(),style=MaterialTheme.typography.titleSmall,color=Ink)
                             DetailText(item.detail.ifBlank { "已记录本次联系安排" })
+                        } }
+                    }
+                    if(activeTab==ReceiptTab.PLUGIN&&receipt.hasPlugins) {
+                        receipt.plugins.forEach { item -> DetailCard {
+                            Text(item.label(),style=MaterialTheme.typography.titleSmall,color=Ink)
+                            if(item.detail.isNotBlank()) DetailText(item.detail)
                         } }
                     }
                     if(activeTab==ReceiptTab.SOURCE&&receipt.sources.isNotEmpty()) {

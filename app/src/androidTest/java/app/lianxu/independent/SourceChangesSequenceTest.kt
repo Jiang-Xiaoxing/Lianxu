@@ -32,23 +32,23 @@ class SourceChangesSequenceTest {
     private suspend fun saved(memory:StoredMemory)=repo.memories("a").single{it.id==memory.id}
     private suspend fun assertExcluded(memory:StoredMemory){assertFalse(repo.read{db->repo.usableMemories(db,"a").any{it.id==memory.id}})}
     private suspend fun assertStaleRetryDoesNotWrite(impact:SourceImpact,memory:StoredMemory){
-        val history=saved(memory);val sources=store.messages().single{it.id==impact.dialogue.user.id};val candidates=repo.candidates("a")
+        val history=repo.memories("a").find{it.id==memory.id};val sources=store.messages().single{it.id==impact.dialogue.user.id};val candidates=repo.candidates("a")
         val error=runCatching{changes.confirm(impact)}.exceptionOrNull()
         assertTrue(error is ProcessingRejected);assertEquals("SOURCE_CHANGED",(error as ProcessingRejected).code)
-        assertEquals(history,saved(memory));assertEquals(sources,store.messages().single{it.id==impact.dialogue.user.id});assertEquals(candidates,repo.candidates("a"))
+        assertEquals(history,repo.memories("a").find{it.id==memory.id});assertEquals(sources,store.messages().single{it.id==impact.dialogue.user.id});assertEquals(candidates,repo.candidates("a"))
     }
     private suspend fun keepThenInvalidate(retract:Boolean){
         val (source,memory)=seed()
         change(source,"Synthetic first edit",SourceMemoryChoice.KEEP)
         assertEquals(memory.copy(version=2,valid=false),saved(memory));assertExcluded(memory)
         val second=change(source,"Synthetic second edit",SourceMemoryChoice.INVALIDATE,retract)
-        assertEquals(memory.copy(version=3,valid=false,life=MemoryLife.RETRACTED),saved(memory))
+        assertTrue(repo.memories("a").none{it.id==memory.id})
         assertExcluded(memory);assertStaleRetryDoesNotWrite(second,memory)
         if(!retract){
             change(source,"Synthetic third edit",SourceMemoryChoice.INVALIDATE)
-            assertEquals(3,saved(memory).version)
+            assertTrue(repo.memories("a").none{it.id==memory.id})
             change(source,"Synthetic fourth edit",SourceMemoryChoice.KEEP)
-            assertEquals(memory.copy(version=3,valid=false,life=MemoryLife.RETRACTED),saved(memory));assertExcluded(memory)
+            assertTrue(repo.memories("a").none{it.id==memory.id});assertExcluded(memory)
         }
     }
     @Test fun keepThenEditInvalidateRecordsRetractionOnce()=runBlocking{keepThenInvalidate(false)}
