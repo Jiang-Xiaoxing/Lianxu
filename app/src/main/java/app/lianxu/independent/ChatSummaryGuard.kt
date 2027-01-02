@@ -7,6 +7,7 @@ internal data class ChatSummaryGuard(
     val label: String? = null,
     val description: String = "",
     val primary: String = "",
+    val reviewOnly: Boolean = false,
 ) {
     enum class State { Hidden, Running, Warning, Blocked }
 
@@ -27,41 +28,53 @@ internal data class ChatSummaryGuard(
                 else if (relevantFailure != null && !hasUnacknowledgedReview) append(MemoryRepairFeedback.reason(relevantFailure.code)).append("；")
             }
             val primary = when {
-                hasUnacknowledgedReview -> "去核对"
-                relevantPaused -> "继续总结"
-                relevantFailure != null -> "重试总结"
-                else -> "立即总结"
+                hasUnacknowledgedReview -> "核对"
+                relevantPaused -> "继续"
+                relevantFailure != null -> "重试"
+                else -> "整理"
             }
             val rounds = relevantFailure?.takeIf { it.firstRound > 0 }?.let { "第 ${it.firstRound}—${it.lastRound} 轮" }
             if (summarizing) {
                 if (!showRunning && !blocked && reason.isEmpty()) return ChatSummaryGuard()
                 val remaining = ((unsummarizedRounds.toLong() - rules.recentRounds).coerceAtLeast(1) +
                     rules.summaryRounds - 1) / rules.summaryRounds
-                return ChatSummaryGuard(State.Running, blocked, "正在补跑记忆总结…",
-                    if (adaptive) "整理中" else "还剩 $remaining 批",
-                    "正在整理聊天记录，每完成一批就会保存进度…")
+                val title = if (adaptive) "正在整理记忆" else "整理记忆 · 剩 $remaining 批"
+                return ChatSummaryGuard(
+                    state = State.Running,
+                    sendBlocked = blocked,
+                    title = title,
+                    label = if (adaptive) "整理中" else "还剩 $remaining 批",
+                    description = "正在整理聊天记录",
+                )
             }
             if (blocked) {
                 val action = if (hasUnacknowledgedReview) "核对" else "整理"
-                return ChatSummaryGuard(State.Blocked, true, "积压 $unsummarizedRounds 轮未总结，先${action}再聊",
-                    rounds?.let { "卡在$it" } ?: "上限 $cap 轮",
-                    "已超过你设的上限（${rules.recentRounds} + ${rules.summaryRounds} = $cap 轮）。${reason}先跑通总结就能接着发。", primary)
+                return ChatSummaryGuard(
+                    state = State.Blocked,
+                    sendBlocked = true,
+                    title = "积压 $unsummarizedRounds 轮 · 先$action",
+                    label = rounds?.let { "卡在$it" } ?: "上限 $cap 轮",
+                    description = "${reason}上限 $cap 轮",
+                    primary = primary,
+                    reviewOnly = hasUnacknowledgedReview,
+                )
             }
             if (reason.isEmpty()) return ChatSummaryGuard()
-            val limit = if (adaptive) "" else "（上限 $cap 轮）"
-            val action = when {
-                hasUnacknowledgedReview -> "核对后可继续总结"
-                relevantPaused -> "点「继续总结」"
-                else -> "点一下重试"
-            }
             val title = when {
                 hasUnacknowledgedReview -> "记忆总结待核对"
-                relevantPaused -> "记忆总结已暂停"
-                else -> "记忆总结卡住…"
+                relevantPaused -> "记忆整理已暂停"
+                else -> "记忆整理未完成"
             }
             val label = if (relevantPaused) "已攒 $unsummarizedRounds 轮" else rounds
-            return ChatSummaryGuard(State.Warning, false, title, label,
-                "${reason}当前已攒 $unsummarizedRounds 轮${limit}${action}，不会丢聊天记录。", primary)
+            return ChatSummaryGuard(
+                state = State.Warning,
+                sendBlocked = false,
+                title = title,
+                label = label,
+                description = "${reason}已攒 $unsummarizedRounds 轮",
+                primary = primary,
+                reviewOnly = hasUnacknowledgedReview,
+            )
         }
     }
 }

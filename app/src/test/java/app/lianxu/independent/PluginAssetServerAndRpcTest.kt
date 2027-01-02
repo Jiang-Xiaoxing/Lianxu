@@ -65,7 +65,9 @@ class PluginAssetServerAndRpcTest {
         val p = samplePlugin(root = root)
         val server = PluginAssetServer(p, root)
 
-        assertTrue(server.virtualOrigin.matches(Regex("^https://plugin-[a-z0-9]{12}\\.lianxu\\.invalid$")))
+        assertTrue(server.virtualOrigin.matches(Regex("^https://s-[a-f0-9]{16}\\.plugin\\.lianxu\\.invalid$")))
+        val server2 = PluginAssetServer(p, root)
+        assertNotEquals("each session must receive a fresh random virtual origin", server.virtualOrigin, server2.virtualOrigin)
 
         val html = server.intercept("GET", "${server.virtualOrigin}/ui/index.html")
         assertEquals(200, html.status)

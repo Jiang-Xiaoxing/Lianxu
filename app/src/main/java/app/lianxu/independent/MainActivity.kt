@@ -864,6 +864,7 @@ class MainActivity:ComponentActivity(){
                     valueTabular=contactSummary.hasSchedule,
                     chevron=true){vm.open("role-companion",friend.id)}
             }
+            RolePluginSlotsSection(vm,friend)
             PrimaryAction("发消息",modifier=Modifier.fillMaxWidth()){vm.open("chat",friend.id)}
         }
     }

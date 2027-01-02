@@ -290,6 +290,38 @@ private val toolboxCards=mapOf(
                 }
                 ExternalToolCard(plugin,modifier){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-plugin",plugin.id)}
             }
+            item("open-plugin-official-diary"){
+                Box(Modifier.padding(bottom=8.dp)){
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)
+                            .clickable(enabled=!busy,role=Role.Button){
+                                scope.launch{
+                                    val outcome=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                                        runCatching{
+                                            context.assets.open(OfficialPlugins.DAILY_DIARY_ASSET).use{ input ->
+                                                pluginEnv.installer.stageVerifiedAsset(
+                                                    input,
+                                                    OfficialPlugins.DAILY_DIARY_DISPLAY_NAME,
+                                                    OfficialPlugins.DAILY_DIARY_SHA256,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    outcome.onSuccess{ installPreview=it }
+                                        .onFailure{ Toast.makeText(context,it.message?.takeIf{m->m.isNotBlank()}?:"读取样板失败",Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                            .testTag("install-official-daily-diary")
+                            .padding(horizontal=14.dp,vertical=12.dp),
+                        verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(12.dp),
+                    ){
+                        ToolIcon("document")
+                        Text("官方样板：每日日记",Modifier.weight(1f),color=Ink,style=MaterialTheme.typography.titleSmall)
+                        Text("安装",color=GreenText,style=MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
             item("open-plugin-import"){
                 Box(Modifier.padding(bottom=10.dp)){
                     ImportPluginEntry(enabled=!busy){importer.launch(arrayOf("*/*"))}
@@ -314,6 +346,7 @@ private val toolboxCards=mapOf(
             onDismiss={installPreview=null},
             onInstalled={installed->
                 installPreview=null
+                scope.launch{ kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){ runCatching{ PluginScheduler.enqueue(context,vm.processing.store) } } }
                 vm.bumpPluginRevision()
                 Toast.makeText(context,"已安装「${installed.manifest.name}」",Toast.LENGTH_SHORT).show()
             },

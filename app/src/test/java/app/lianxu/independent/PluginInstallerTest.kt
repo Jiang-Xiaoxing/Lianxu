@@ -159,7 +159,7 @@ class PluginInstallerTest {
         assertEquals(listOf("api.example.com"), preview2.permissionDiff.addedDomains)
         assertTrue(preview2.permissionDiff.addedStorage)
 
-        val v2 = installer.commitInstall(preview2.stagingId, preview2.digestSha256)
+        val v2 = installer.commitInstall(preview2.stagingId, preview2.digestSha256, riskAccepted = true)
         assertEquals(2L, v2.installGen)
         assertEquals(listOf("api.example.com"), v2.approvedPermissions.network.domains)
         assertNotEquals(v1.secretScope(), v2.secretScope())

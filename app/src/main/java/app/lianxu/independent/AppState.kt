@@ -860,7 +860,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val replyAccounting=ReplyAccounting(store,modelAccess,diagnosticClient)
     internal suspend fun reviewStatus(role:String)=replyAccounting.status(role)
     internal suspend fun reviewNow(role:String)=replyAccounting.reviewNow(role)
-    private suspend fun recoverProcessing(){memory.recover();ReplyAccountingScheduler.recover(store)}
+    private suspend fun recoverProcessing(){memory.recover();ReplyAccountingScheduler.recover(store);runCatching{PluginScheduler.recover(getApplication(),store)}}
     fun foreground(){if(ready)viewModelScope.launch{runCatching{companion.checkContinuity(CompanionRuntime.owner);settleCompanion();reload();recoverProcessing()}}}
     /** One-shot permission/return token for the missing-vision-model setup flow. */
     internal class VisionAutoToken(val role: String) {

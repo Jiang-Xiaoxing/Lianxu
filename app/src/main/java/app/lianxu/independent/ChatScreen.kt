@@ -1367,7 +1367,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     }
     }
     val menuResendAction=menu?.let{item->item.message.resendAction(latestTurn)}
-    MessageMenuOverlay(menu,viewport,speech.key,menuResendAction,{ menu=null }) { action,item ->
+    MessageMenuOverlay(menu,viewport,speech.key,menuResendAction,{ menu=null },pluginVm=vm,pluginRoleId=friend.id,pluginRoleName=friend.name) { action,item ->
         when(action) {
             "select"->{
                 if(item.message.id in pendingIds)notice=System.nanoTime() to "正在回复中，稍后再删。"
@@ -1550,6 +1550,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
             vault=chatPluginEnv.vault,
             registry=chatPluginEnv.registry,
             roleId=friend.id,
+            store=vm.processing.store,
+            roleName=friend.name,
             onDismiss={activeChatPlugin=null},
             onProposeDraft={text->
                 val safe=text.take(2000)
@@ -1581,7 +1583,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
 ){
     if(selecting)ChatSelectionActions(selection.orEmpty().size,deleting){previewDelete(selection.orEmpty())}
     else{
-    if (guard.sendBlocked) ChatSummarySendHint(guard)
+    if (guard.sendBlocked) ChatSummarySendHint(guard) { vm.openMemoryModel(friend.id) }
     androidx.compose.animation.AnimatedVisibility(draftState.quote.value!=null) {
             draftState.quote.value?.let { QuoteStrip(it,friend.name,Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 2.dp).testTag("chat-composer-quote"),true) {
                 draftState.quote.value=null; draftState.version.longValue++

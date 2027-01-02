@@ -387,7 +387,7 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
         val pRoot = PluginStore.rootDir(store.applicationContext)
         val pReg = PluginRegistry(ProcessingRepository(store), pRoot)
         val enabledIds = pReg.roleBindings(role).enabledPluginIds
-        val chatPlugins = pReg.list().filter { it.enabled && it.id in enabledIds && it.manifest.ui?.chatEntry == true }
+        val chatPlugins = pReg.list().filter { it.enabled && it.id in enabledIds && it.manifest.ui?.let { ui -> ui.chatEntry || "chatTools" in ui.slots } == true }
         ChatToolsState(
             voice = account.enabled(role),
             voiceSetup = when(account.manualSpeechStatus(role)) {

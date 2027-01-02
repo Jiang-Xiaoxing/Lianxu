@@ -16,8 +16,9 @@ class ChatSummaryGuardTest {
             assertEquals(ChatSummaryGuard.State.Hidden, guard(recent + batch, recent, batch).state)
             val over = guard(recent + batch + 1, recent, batch)
             assertTrue(over.sendBlocked)
-            assertEquals("立即总结", over.primary)
-            assertTrue(over.description.contains("$recent + $batch = ${recent + batch}"))
+            assertEquals("整理", over.primary)
+            assertEquals("积压 ${recent + batch + 1} 轮 · 先整理", over.title)
+            assertTrue(over.description.contains("上限 ${recent + batch} 轮"))
         }
         assertFalse(guard(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE).sendBlocked)
     }
@@ -28,30 +29,34 @@ class ChatSummaryGuardTest {
             assertEquals(ChatSummaryGuard.State.Warning, warning.state)
             assertFalse(warning.sendBlocked)
             assertEquals("第 1—10 轮", warning.label)
-            assertEquals(if(review) "去核对" else "重试总结", warning.primary)
+            assertEquals(if(review) "核对" else "重试", warning.primary)
+            assertEquals(review, warning.reviewOnly)
             if(!review) assertTrue(warning.description.contains(MemoryRepairFeedback.reason(failed.code)))
             val block = guard(31, failure=true, review=review)
             assertTrue(block.sendBlocked)
             assertEquals("卡在第 1—10 轮", block.label)
             assertEquals(warning.primary, block.primary)
+            assertEquals(review, block.reviewOnly)
         }
         assertEquals("记忆总结待核对", guard(5, review=true).title)
+        assertEquals("记忆整理未完成", guard(30, failure=true).title)
     }
 
     @Test fun runningUnlocksWithinLimitAndOrdinaryBackgroundStaysQuiet() {
+        assertEquals("整理记忆 · 剩 3 批",guard(41,running=true).title)
         assertEquals("还剩 3 批",guard(41,running=true).label)
         assertTrue(guard(31,running=true).sendBlocked)
         assertFalse(guard(30,running=true,show=true).sendBlocked)
         assertEquals(ChatSummaryGuard.State.Running, guard(30,running=true,show=true).state)
         assertEquals(ChatSummaryGuard.State.Hidden, guard(30,running=true).state)
-        assertEquals("还剩 1 批",guard(2,running=true,show=true).label)
+        assertEquals("整理记忆 · 剩 1 批",guard(2,running=true,show=true).title)
     }
 
     @Test fun adaptiveModeShowsOnlyActionableNotices() {
         assertEquals(ChatSummaryGuard.State.Hidden,guard(90,adaptive=true,running=true).state)
         assertFalse(guard(90,adaptive=true,review=true).sendBlocked)
         assertEquals(ChatSummaryGuard.State.Warning,guard(90,adaptive=true,failure=true).state)
-        assertEquals("整理中",guard(90,adaptive=true,failure=true,running=true).label)
+        assertEquals("正在整理记忆",guard(90,adaptive=true,failure=true,running=true).title)
     }
 
     @Test fun adaptivePausedAndFailedWarningsWaitForAdaptiveThreshold() {
@@ -60,14 +65,14 @@ class ChatSummaryGuardTest {
         val paused=ChatSummaryGuard.evaluate(MemoryRules(20,10,adaptiveContext=true),70,null,false,false,false,paused=true,needsSummary=true)
         assertEquals(ChatSummaryGuard.State.Warning,paused.state)
         assertFalse(paused.sendBlocked)
-        assertEquals("记忆总结已暂停",paused.title)
-        assertEquals("继续总结",paused.primary)
+        assertEquals("记忆整理已暂停",paused.title)
+        assertEquals("继续",paused.primary)
         assertEquals("已攒 70 轮",paused.label)
         assertTrue(paused.description.contains("70 轮"))
         val failed=ChatSummaryGuard.evaluate(MemoryRules(20,10,adaptiveContext=true),70,
             MemoryBatchRepository.Failure("b","MODEL_PAYMENT","",3,1,16,1),false,false,false,needsSummary=true)
         assertEquals(ChatSummaryGuard.State.Warning,failed.state)
-        assertEquals("重试总结",failed.primary)
+        assertEquals("重试",failed.primary)
         assertTrue(failed.description.contains(MemoryRepairFeedback.reason("MODEL_PAYMENT")))
         assertTrue(failed.description.contains("70 轮"))
         val hidden=ChatSummaryGuard.evaluate(MemoryRules(20,10,adaptiveContext=true),12,
@@ -79,11 +84,11 @@ class ChatSummaryGuardTest {
         val grace=ChatSummaryGuard.evaluate(MemoryRules(20,10),25,null,false,false,false,paused=true)
         assertEquals(ChatSummaryGuard.State.Warning,grace.state)
         assertFalse(grace.sendBlocked)
-        assertEquals("继续总结",grace.primary)
+        assertEquals("继续",grace.primary)
         val over=ChatSummaryGuard.evaluate(MemoryRules(20,10),31,null,false,false,false,paused=true)
         assertEquals(ChatSummaryGuard.State.Blocked,over.state)
         assertTrue(over.sendBlocked)
-        assertEquals("继续总结",over.primary)
+        assertEquals("继续",over.primary)
     }
 
     @Test fun retryRunsThreeSeparateBatchesAndOnlyForcesFirst() = runBlocking {

@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>每日日记</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--lx-bg, #F6F2EE);
+    color: var(--lx-ink, #28231F);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+    font-size: 14px; line-height: 1.6;
+  }
+  .wrap { padding: 14px 16px 32px; max-width: 720px; margin: 0 auto; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .btn {
+    border: 1px solid var(--lx-line, #E5DED7);
+    background: var(--lx-surface, #FFFCFA);
+    color: var(--lx-ink, #28231F);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .btn.primary {
+    background: var(--lx-primary, #6B5847);
+    border-color: var(--lx-primary, #6B5847);
+    color: var(--lx-bg, #FFFFFF);
+  }
+  .btn.danger { color: #9E3B34; }
+  .btn:disabled { opacity: 0.5; }
+  .summary { margin-left: auto; font-size: 12px; color: var(--lx-muted, #756B62); }
+  .month-title { font-size: 13px; font-weight: 600; color: var(--lx-muted, #756B62); margin: 16px 4px 8px; }
+  .card {
+    background: var(--lx-surface, #FFFCFA);
+    border: 1px solid var(--lx-line, #E5DED7);
+    border-radius: 16px;
+    padding: 14px 16px;
+    margin-bottom: 10px;
+    cursor: pointer;
+  }
+  .card-top { display: flex; align-items: center; gap: 8px; }
+  .card-date { font-size: 12px; color: var(--lx-muted, #756B62); font-variant-numeric: tabular-nums; }
+  .pill {
+    font-size: 11px;
+    background: var(--lx-accent, #ECE3D8);
+    color: var(--lx-ink, #28231F);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .card-title { font-size: 15px; font-weight: 600; margin-top: 4px; }
+  .empty {
+    text-align: center;
+    padding: 48px 16px;
+    color: var(--lx-muted, #756B62);
+    background: var(--lx-surface, #FFFCFA);
+    border: 1px solid var(--lx-line, #E5DED7);
+    border-radius: 18px;
+  }
+  .reader {
+    background: var(--lx-surface, #FFFCFA);
+    border: 1px solid var(--lx-line, #E5DED7);
+    border-radius: 18px;
+    padding: 18px 16px;
+  }
+  .reader-body { white-space: pre-wrap; margin: 14px 0 18px; font-size: 15px; line-height: 1.75; }
+  .field { width: 100%; border: 1px solid var(--lx-line, #E5DED7); border-radius: 12px; padding: 10px 12px; background: var(--lx-bg, #F6F2EE); color: var(--lx-ink, #28231F); font-size: 14px; margin-bottom: 10px; font-family: inherit; }
+  textarea.field { min-height: 180px; resize: vertical; }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .status { font-size: 12px; color: var(--lx-muted, #756B62); margin: 8px 4px; min-height: 18px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="listView">
+    <div class="bar">
+      <button class="btn primary" id="btnYesterday">补写昨日</button>
+      <button class="btn" id="btnToday">写今天</button>
+      <button class="btn" id="btnExportJson">导出JSON</button>
+      <button class="btn" id="btnExportMd">导出MD</button>
+      <button class="btn" id="btnImport">导入</button>
+      <span class="summary" id="summaryLabel"></span>
+    </div>
+    <div class="status" id="statusMsg"></div>
+    <div id="listContainer"></div>
+  </div>
+
+  <div id="detailView" class="hidden">
+    <div class="bar">
+      <button class="btn" id="btnBackList">‹ 返回列表</button>
+      <button class="btn" id="btnEdit">编辑</button>
+      <button class="btn danger" id="btnDelete">删除</button>
+    </div>
+    <div class="reader" id="readPanel">
+      <div class="card-top">
+        <span class="card-date" id="detailDate"></span>
+        <span class="pill" id="detailMood"></span>
+      </div>
+      <div class="card-title" id="detailTitle" style="font-size:18px;margin-top:8px;"></div>
+      <div class="reader-body" id="detailContent"></div>
+    </div>
+    <div class="reader hidden" id="editPanel">
+      <input class="field" id="editTitle" placeholder="标题" maxlength="40">
+      <input class="field" id="editMood" placeholder="心情（如：开心、平静）" maxlength="12">
+      <textarea class="field" id="editContent" placeholder="正文" maxlength="2000"></textarea>
+      <div class="row-actions">
+        <button class="btn primary" id="btnSaveEdit">保存</button>
+        <button class="btn" id="btnCancelEdit">取消</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="../scripts/diary.js"></script>
+<script>
+(function(){
+  var L = window.Lianxu;
+  var H = window.__DiaryHelpers;
+  var state = { index: [], current: null, busy: false };
+
+  function el(id){ return document.getElementById(id); }
+  function setStatus(msg){ el("statusMsg").textContent = msg || ""; }
+  function setBusy(b){
+    state.busy = b;
+    ["btnYesterday","btnToday","btnExportJson","btnExportMd","btnImport"].forEach(function(id){ el(id).disabled = b; });
+  }
+
+  function renderList(){
+    el("listView").classList.remove("hidden");
+    el("detailView").classList.add("hidden");
+    el("summaryLabel").textContent = H.buildSummary(state.index);
+    var box = el("listContainer");
+    box.innerHTML = "";
+    if (!state.index.length) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "还没有日记";
+      box.appendChild(empty);
+      return;
+    }
+    var lastMonth = "";
+    state.index.forEach(function(item){
+      var month = item.date.slice(0, 7);
+      if (month !== lastMonth) {
+        lastMonth = month;
+        var mh = document.createElement("div");
+        mh.className = "month-title";
+        mh.textContent = month;
+        box.appendChild(mh);
+      }
+      var card = document.createElement("div");
+      card.className = "card";
+      var top = document.createElement("div");
+      top.className = "card-top";
+      var d = document.createElement("span");
+      d.className = "card-date";
+      d.textContent = item.date;
+      top.appendChild(d);
+      if (item.mood) {
+        var mood = document.createElement("span");
+        mood.className = "pill";
+        mood.textContent = item.mood;
+        top.appendChild(mood);
+      }
+      var t = document.createElement("div");
+      t.className = "card-title";
+      t.textContent = item.title || item.date;
+      card.appendChild(top);
+      card.appendChild(t);
+      card.onclick = function(){ openEntry(item.date); };
+      box.appendChild(card);
+    });
+  }
+
+  async function refresh(){
+    await L.ready();
+    state.index = H.normalizeIndex(await L.storage.get(H.INDEX_KEY));
+    renderList();
+  }
+
+  async function openEntry(date){
+    var res = await window.readDiaryEntry({ date: date }, L);
+    if (!res.ok) { setStatus(res.error || "读取失败"); return; }
+    state.current = res.entry;
+    el("listView").classList.add("hidden");
+    el("detailView").classList.remove("hidden");
+    el("readPanel").classList.remove("hidden");
+    el("editPanel").classList.add("hidden");
+    el("detailDate").textContent = res.entry.date;
+    el("detailMood").textContent = res.entry.mood || "随笔";
+    el("detailTitle").textContent = res.entry.title || res.entry.date;
+    el("detailContent").textContent = res.entry.content || "";
+  }
+
+  async function generateForDate(dateStr){
+    if (state.busy) return;
+    setBusy(true);
+    setStatus("正在整理 " + dateStr + "…");
+    try {
+      var res = await window.runDailyDiary({ targetDate: dateStr, force: true }, L);
+      if (res.status === "skipped_empty") setStatus(dateStr + " 没有聊天记录");
+      else if (res.status === "unknown_outcome") setStatus("请求结果未确认，请稍后查看");
+      else if (res.status === "done") {
+        setStatus(res.skipped === "exists" ? ("已有 " + dateStr + " 的日记") : ("已写好 " + dateStr));
+        await refresh();
+        await openEntry(dateStr);
+      } else {
+        setStatus(res.error || "整理未完成");
+      }
+    } catch (e) {
+      var msg = (e && e.code === "daily_quota_exceeded") ? "今日调用次数已达上限" : ((e && e.message) || "生成失败");
+      setStatus(msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function collectAllEntries(){
+    return await H.collectAllEntries(L);
+  }
+
+  el("btnYesterday").onclick = function(){ generateForDate(H.formatDateLocal(new Date(Date.now() - 86400000))); };
+  el("btnToday").onclick = function(){ generateForDate(H.formatDateLocal(new Date())); };
+  el("btnBackList").onclick = renderList;
+  el("btnEdit").onclick = function(){
+    if (!state.current) return;
+    el("editTitle").value = state.current.title || "";
+    el("editMood").value = state.current.mood || "";
+    el("editContent").value = state.current.content || "";
+    el("readPanel").classList.add("hidden");
+    el("editPanel").classList.remove("hidden");
+  };
+  el("btnCancelEdit").onclick = function(){
+    el("editPanel").classList.add("hidden");
+    el("readPanel").classList.remove("hidden");
+  };
+  el("btnSaveEdit").onclick = async function(){
+    if (!state.current) return;
+    var res = await window.writeDiaryEntry({
+      date: state.current.date,
+      title: el("editTitle").value,
+      mood: el("editMood").value,
+      content: el("editContent").value
+    }, L);
+    if (!res.ok) { L.ui.toast(res.error || "保存失败"); return; }
+    await refresh();
+    await openEntry(state.current.date);
+  };
+  el("btnDelete").onclick = async function(){
+    if (!state.current) return;
+    await H.deleteEntryAtomic(L, state.current.date);
+    state.current = null;
+    await refresh();
+  };
+  el("btnExportJson").onclick = async function(){
+    var entries = await collectAllEntries();
+    var payload = JSON.stringify({ format: "lianxu-daily-diary", version: 1, entries: entries }, null, 2);
+    await L.ui.exportTextFile("daily-diary.json", payload);
+  };
+  el("btnExportMd").onclick = async function(){
+    var entries = await collectAllEntries();
+    var md = entries.map(function(e){
+      return "## " + e.date + " · " + (e.title || e.date) + (e.mood ? "（" + e.mood + "）" : "") + "\n\n" + e.content;
+    }).join("\n\n---\n\n");
+    await L.ui.exportTextFile("daily-diary.md", md || "# 每日日记\n\n暂无记录\n");
+  };
+  el("btnImport").onclick = async function(){
+    var res = await L.ui.importTextFile();
+    if (!res || !res.content) return;
+    var parsed;
+    try { parsed = JSON.parse(res.content); } catch (e) { setStatus("导入文件不是有效 JSON"); return; }
+    if (!parsed || parsed.format !== "lianxu-daily-diary" || !Array.isArray(parsed.entries)) {
+      setStatus("文件格式不匹配");
+      return;
+    }
+    var valid = parsed.entries.filter(function(e){ return e && H.validDate(e.date) && typeof e.content === "string" && e.content.trim(); });
+    if (!valid.length) { setStatus("没有可导入的有效日记"); return; }
+    try {
+      var imported = false;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        var idxWrap = await L.storage.getWithVersion(H.INDEX_KEY);
+        var version = (idxWrap && typeof idxWrap.version === "number") ? idxWrap.version : 0;
+        var grouped = {};
+        for (var i = 0; i < valid.length; i++) {
+          var e = valid[i];
+          var mk = H.monthKey(e.date);
+          if (!grouped[mk]) {
+            var existing = await L.storage.get(mk);
+            grouped[mk] = (existing && typeof existing === "object" && !Array.isArray(existing)) ? Object.assign({}, existing) : {};
+          }
+          grouped[mk][e.date] = {
+            date: e.date,
+            title: String(e.title || e.date).trim().slice(0, 40) || e.date,
+            mood: String(e.mood || "随笔").trim().slice(0, 12) || "随笔",
+            content: String(e.content).trim().slice(0, 2000),
+            source: "import",
+            updatedAt: Number(e.updatedAt || Date.now())
+          };
+        }
+        var merged = H.normalizeIndex((Array.isArray(idxWrap && idxWrap.value) ? idxWrap.value : []).concat(valid));
+        grouped[H.INDEX_KEY] = merged;
+        grouped[H.SUMMARY_KEY] = H.buildSummary(merged);
+        try {
+          await L.storage.writeBatch(grouped, version, H.SUMMARY_KEY);
+          imported = true;
+          break;
+        } catch (err) {
+          if (err && err.code === "conflict" && attempt < 2) continue;
+          throw err;
+        }
+      }
+      if (!imported) throw new Error("导入冲突，请重试");
+      setStatus("已导入 " + valid.length + " 篇日记");
+      await refresh();
+    } catch (err) {
+      setStatus((err && err.message) || "导入失败");
+    }
+  };
+
+  refresh().catch(function(e){ setStatus((e && e.message) || "加载失败"); });
+})();
+</script>
+</body>
+</html>

@@ -207,19 +207,19 @@ class PluginRegistryAndStoreTest {
 
         // Install v1 bound to https://a.example and store secret.
         val p1 = installer.stageZip(pkg("1.0.0", listOf("a.example"), "https://a.example").inputStream(), "v1.zip")
-        val v1 = installer.commitInstall(p1.stagingId, p1.digestSha256)
+        val v1 = installer.commitInstall(p1.stagingId, p1.digestSha256, riskAccepted = true)
         vault.putSecret(v1.secretScope(), "apiKey", "sk-for-a-only")
 
         // Upgrade to v2 with keepExistingSecrets=true and SAME allowedOrigin -> secret inherited into new secretScope.
         val p2 = installer.stageZip(pkg("1.1.0", listOf("a.example"), "https://a.example").inputStream(), "v2.zip")
-        val v2 = installer.commitInstall(p2.stagingId, p2.digestSha256, keepExistingSecrets = true)
+        val v2 = installer.commitInstall(p2.stagingId, p2.digestSha256, keepExistingSecrets = true, riskAccepted = true)
         assertTrue(v2.secretGen > v1.secretGen)
         assertEquals("sk-for-a-only", vault.getSecret(v2.secretScope(), "apiKey"))
         assertNull("Old secret scope must be removed after upgrade", vault.getSecret(v1.secretScope(), "apiKey"))
 
         // Upgrade to v3 with keepExistingSecrets=true BUT changed allowedOrigin (a -> b) -> secret MUST NOT inherit!
         val p3 = installer.stageZip(pkg("2.0.0", listOf("b.example"), "https://b.example").inputStream(), "v3.zip")
-        val v3 = installer.commitInstall(p3.stagingId, p3.digestSha256, keepExistingSecrets = true)
+        val v3 = installer.commitInstall(p3.stagingId, p3.digestSha256, keepExistingSecrets = true, riskAccepted = true)
         assertTrue(v3.secretGen > v2.secretGen)
         assertNull("Changed allowedOrigin must NOT inherit secret", vault.getSecret(v3.secretScope(), "apiKey"))
 
@@ -228,7 +228,7 @@ class PluginRegistryAndStoreTest {
         val staleEnc = File(secrets, "${PluginFileIO.safeDirName(v3.secretScope())}.enc")
         val staleBytes = staleEnc.readBytes()
         val p4 = installer.stageZip(pkg("2.1.0", listOf("b.example"), "https://b.example").inputStream(), "v4.zip")
-        val v4 = installer.commitInstall(p4.stagingId, p4.digestSha256, keepExistingSecrets = false)
+        val v4 = installer.commitInstall(p4.stagingId, p4.digestSha256, keepExistingSecrets = false, riskAccepted = true)
         // Re-plant old v3 ciphertext to mimic crash before post-commit deletion.
         staleEnc.writeBytes(staleBytes)
         assertNull("New secretGen must never read stale old secret", vault.getSecret(v4.secretScope(), "apiKey"))
@@ -239,9 +239,9 @@ class PluginRegistryAndStoreTest {
         vault.putSecret(v4.secretScope(), "apiKey", "sk-v4-live")
         val crashInstaller = PluginInstaller(root, reg, vault, beforePointerCommit = { error("simulated crash before commit") })
         val pFail = crashInstaller.stageZip(pkg("2.2.0", listOf("b.example"), "https://b.example").inputStream(), "fail.zip")
-        assertTrue(runCatching { crashInstaller.commitInstall(pFail.stagingId, pFail.digestSha256, keepExistingSecrets = true) }.isFailure)
+        assertTrue(runCatching { crashInstaller.commitInstall(pFail.stagingId, pFail.digestSha256, keepExistingSecrets = true, riskAccepted = true) }.isFailure)
         val p5 = installer.stageZip(pkg("2.3.0", listOf("c.example"), "https://c.example").inputStream(), "v5.zip")
-        val v5 = installer.commitInstall(p5.stagingId, p5.digestSha256, keepExistingSecrets = false)
+        val v5 = installer.commitInstall(p5.stagingId, p5.digestSha256, keepExistingSecrets = false, riskAccepted = true)
         assertTrue(v5.secretSlot.isNotBlank() && v5.secretSlot != v4.secretSlot)
         assertNull("Must never reuse secret from aborted upgrade", vault.getSecret(v5.secretScope(), "apiKey"))
 
@@ -252,7 +252,7 @@ class PluginRegistryAndStoreTest {
         assertTrue(reg.uninstall(v5.id))
         v5Enc.writeBytes(v5Bytes) // mimic crash before uninstall deleted ciphertext
         val pRe = installer.stageZip(pkg("2.3.0", listOf("c.example"), "https://c.example").inputStream(), "re.zip")
-        val reinstalled = installer.commitInstall(pRe.stagingId, pRe.digestSha256, keepExistingSecrets = false)
+        val reinstalled = installer.commitInstall(pRe.stagingId, pRe.digestSha256, keepExistingSecrets = false, riskAccepted = true)
         assertTrue(reinstalled.secretSlot.isNotBlank() && reinstalled.secretSlot != v5.secretSlot)
         assertNull("Reinstalled plugin must have fresh empty secret slot", vault.getSecret(reinstalled.secretScope(), "apiKey"))
         PluginInstaller.gcOrphanDirs(root, reg.list(), vault)

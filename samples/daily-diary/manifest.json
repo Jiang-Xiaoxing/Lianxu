@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 2,
+  "id": "official-daily-diary",
+  "name": "每日日记",
+  "version": "1.0.0",
+  "description": "按月整理聊天回忆为第一人称手账日记",
+  "author": "恋叙",
+  "permissions": {
+    "network": {
+      "domains": [],
+      "allowLan": false,
+      "allowedLocalEndpoints": []
+    },
+    "storage": true,
+    "chatSend": false,
+    "ui": true,
+    "data.chat": true,
+    "data.profile": true,
+    "llm": true,
+    "schedules": true
+  },
+  "configFields": [],
+  "skills": [],
+  "schedules": [
+    {
+      "id": "daily-settle",
+      "kind": "daily",
+      "script": "scripts/diary.js",
+      "export": "runDailyDiary",
+      "description": "每天自动整理前一日聊天为角色第一人称日记",
+      "requireChatActivity": true
+    }
+  ],
+  "tools": [
+    {
+      "type": "js",
+      "name": "list_diary_index",
+      "title": "翻日记目录",
+      "description": "查看当前角色已写日记的日期、标题与心情目录",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+        }
+      },
+      "mutating": false,
+      "script": "scripts/diary.js",
+      "exportName": "listDiaryIndex"
+    },
+    {
+      "type": "js",
+      "name": "read_diary_entry",
+      "title": "读某篇日记",
+      "description": "按日期（YYYY-MM-DD）读取某天的完整日记正文",
+      "parameters": {
+        "type": "object",
+        "required": ["date"],
+        "properties": {
+          "date": { "type": "string" }
+        }
+      },
+      "mutating": false,
+      "script": "scripts/diary.js",
+      "exportName": "readDiaryEntry"
+    },
+    {
+      "type": "js",
+      "name": "write_diary_entry",
+      "title": "补记一篇日记",
+      "description": "按日期（YYYY-MM-DD）保存或更新一篇日记手账",
+      "parameters": {
+        "type": "object",
+        "required": ["date", "content"],
+        "properties": {
+          "date": { "type": "string" },
+          "title": { "type": "string" },
+          "mood": { "type": "string" },
+          "content": { "type": "string" }
+        }
+      },
+      "mutating": true,
+      "script": "scripts/diary.js",
+      "exportName": "writeDiaryEntry"
+    }
+  ],
+  "context": null,
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "每日日记",
+    "mode": "page",
+    "chatEntry": false,
+    "slots": ["roleDetail", "settings", "chatTools"],
+    "openMode": "fullscreen",
+    "slotLabel": "日记本",
+    "roleSummaryKey": "diary_summary"
+  }
+}

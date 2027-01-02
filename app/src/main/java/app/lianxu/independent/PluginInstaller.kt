@@ -20,6 +20,7 @@ internal data class StagedPluginPreview(
     val manifest: PluginManifest,
     val existingVersion: String?,
     val permissionDiff: PluginPermissionDiff,
+    val expectedPrevGen: Long? = null,
 )
 
 /** Two-step bounded ZIP / standalone Markdown plugin installer with immutable version dirs. */
@@ -153,25 +154,26 @@ internal class PluginInstaller(
             return entryBytes
         }
 
-        fun gcOrphanDirs(rootDir: File, active: List<InstalledPlugin>, vault: PluginVault? = null) {
-            val stagingRoot = File(rootDir, "_staging")
-            if (stagingRoot.exists()) stagingRoot.deleteRecursively()
-            val activeByDir = active.associate { PluginFileIO.safeDirName(it.id) to it.packageDirName }
-            rootDir.listFiles()?.forEach { dir ->
-                if (!dir.isDirectory || dir.name == "_staging") return@forEach
-                val keepVersion = activeByDir[dir.name]
-                if (keepVersion == null) {
-                    dir.deleteRecursively()
-                } else {
-                    dir.listFiles()?.forEach { child ->
-                        if (child.isDirectory && child.name.startsWith("v_") && child.name != keepVersion) {
-                            child.deleteRecursively()
+        fun gcOrphanDirs(rootDir: File, active: List<InstalledPlugin>, vault: PluginVault? = null) =
+            PluginInstallLocks.withGlobalGcLock {
+                val stagingRoot = File(rootDir, "_staging")
+                if (stagingRoot.exists()) stagingRoot.deleteRecursively()
+                val activeByDir = active.associate { PluginFileIO.safeDirName(it.id) to it.packageDirName }
+                rootDir.listFiles()?.forEach { dir ->
+                    if (!dir.isDirectory || dir.name == "_staging") return@forEach
+                    val keepVersion = activeByDir[dir.name]
+                    if (keepVersion == null) {
+                        dir.deleteRecursively()
+                    } else {
+                        dir.listFiles()?.forEach { child ->
+                            if (child.isDirectory && child.name.startsWith("v_") && child.name != keepVersion) {
+                                child.deleteRecursively()
+                            }
                         }
                     }
                 }
+                vault?.gcOrphanSecrets(active.map { it.secretScope() }.toSet())
             }
-            vault?.gcOrphanSecrets(active.map { it.secretScope() }.toSet())
-        }
 
         fun gcOrphanDirs(context: Context, store: Store) {
             val root = PluginStore.rootDir(context)
@@ -187,6 +189,7 @@ internal class PluginInstaller(
         val displayName: String,
         val digestSha256: String,
         val manifestJson: String,
+        val expectedPrevGen: Long? = null,
     )
 
     private fun stagingDir(stagingId: String): File {
@@ -260,6 +263,7 @@ internal class PluginInstaller(
             manifest = manifest,
             existingVersion = existing?.version,
             permissionDiff = diff,
+            expectedPrevGen = existing?.installGen,
         )
     }
 
@@ -272,13 +276,26 @@ internal class PluginInstaller(
             val zipFile = File(dir, "package.zip")
             val digest = copyBoundedWithSha(input, zipFile, MAX_ZIP_BYTES)
             val (manifest, _) = validateAndReadManifestFromZip(zipFile)
-            val meta = StagedMeta(id, PluginSourceKind.ZIP, displayName, digest, gson.toJson(manifest))
+            val preview = buildPreview(id, PluginSourceKind.ZIP, displayName, digest, manifest)
+            val meta = StagedMeta(id, PluginSourceKind.ZIP, displayName, digest, gson.toJson(manifest), preview.expectedPrevGen)
             PluginFileIO.writeAtomic(File(dir, "meta.json"), gson.toJson(meta).toByteArray(Charsets.UTF_8))
-            return buildPreview(id, PluginSourceKind.ZIP, displayName, digest, manifest)
+            return preview
         } catch (e: Exception) {
             dir.deleteRecursively()
             throw e
         }
+    }
+
+    /** Stage a bundled official package after strict SHA-256 verification; uses the exact same preview/commit path. */
+    fun stageVerifiedAsset(input: InputStream, displayName: String, expectedSha256: String): StagedPluginPreview {
+        val expected = expectedSha256.trim().lowercase(Locale.ROOT)
+        require(expected.matches(Regex("^[a-f0-9]{64}$"))) { "内置扩展包摘要格式无效" }
+        val preview = stageZip(input, displayName)
+        if (!preview.digestSha256.equals(expected, ignoreCase = true)) {
+            stagingDir(preview.stagingId).deleteRecursively()
+            error("内置扩展包校验失败，摘要不匹配")
+        }
+        return preview
     }
 
     fun stageMarkdown(input: InputStream, displayName: String): StagedPluginPreview {
@@ -289,12 +306,42 @@ internal class PluginInstaller(
             val digest = copyBoundedWithSha(input, mdFile, PluginManifest.MAX_MARKDOWN_BYTES.toLong())
             val raw = mdFile.readText(Charsets.UTF_8)
             val (manifest, _) = PluginManifest.parseStandaloneSkillMarkdown(displayName, raw)
-            val meta = StagedMeta(id, PluginSourceKind.MARKDOWN, displayName, digest, gson.toJson(manifest))
+            val preview = buildPreview(id, PluginSourceKind.MARKDOWN, displayName, digest, manifest)
+            val meta = StagedMeta(id, PluginSourceKind.MARKDOWN, displayName, digest, gson.toJson(manifest), preview.expectedPrevGen)
             PluginFileIO.writeAtomic(File(dir, "meta.json"), gson.toJson(meta).toByteArray(Charsets.UTF_8))
-            return buildPreview(id, PluginSourceKind.MARKDOWN, displayName, digest, manifest)
+            return preview
         } catch (e: Exception) {
             dir.deleteRecursively()
             throw e
+        }
+    }
+
+    fun inspectStaged(stagingId: String, expectedDigest: String): PluginCodeInspection {
+        val dir = stagingDir(stagingId)
+        val metaFile = File(dir, "meta.json")
+        require(metaFile.exists()) { "暂存安装信息不存在或已过期" }
+        val meta = gson.fromJson(metaFile.readText(Charsets.UTF_8), StagedMeta::class.java)
+        require(meta.digestSha256 == expectedDigest) { "暂存包摘要不一致，已拒绝读取" }
+        return when (meta.sourceKind) {
+            PluginSourceKind.ZIP -> {
+                val zipFile = File(dir, "package.zip")
+                require(zipFile.exists()) { "暂存 ZIP 不存在" }
+                PluginCodeInspector.inspectZip(zipFile)
+            }
+            PluginSourceKind.MARKDOWN -> {
+                val mdFile = File(dir, "SKILL.md")
+                require(mdFile.exists()) { "暂存 Markdown 不存在" }
+                val raw = mdFile.readBytes()
+                val truncated = raw.size > PluginCodeInspector.MAX_FILE_BYTES
+                val shown = if (truncated) raw.copyOf(PluginCodeInspector.MAX_FILE_BYTES) else raw
+                PluginCodeInspection(
+                    files = listOf(InspectedPluginFile("skills/SKILL.md", shown.size, String(shown, Charsets.UTF_8), truncated)),
+                    skippedPaths = emptyList(),
+                    totalBytes = shown.size,
+                    truncated = truncated,
+                    oversizeForClipboard = truncated || shown.size > PluginCodeInspector.CLIPBOARD_SAFE_BYTES,
+                )
+            }
         }
     }
 
@@ -323,6 +370,8 @@ internal class PluginInstaller(
         expectedDigest: String,
         keepExistingSecrets: Boolean = false,
         keepExistingData: Boolean = true,
+        expectedPrevGen: Long? = null,
+        riskAccepted: Boolean = false,
     ): InstalledPlugin {
         val dir = stagingDir(stagingId)
         var tmpDir: File? = null
@@ -370,92 +419,113 @@ internal class PluginInstaller(
                 }
             }
 
-            val existing = registry.get(manifest.id)
-            val newGen = (existing?.installGen ?: 0L) + 1L
-            val nextSecretGen = (existing?.secretGen ?: 0L) + 1L
-            val nextSecretSlot = UUID.randomUUID().toString()
-            val nextSecretScope = "${manifest.id}#$nextSecretSlot"
-            val oldSecretScope = existing?.secretScope()
-            val pluginRoot = File(rootDir, PluginFileIO.safeDirName(manifest.id))
-            tmpDir = File(pluginRoot, "v_${newGen}_tmp")
-            finalDir = File(pluginRoot, "v_$newGen")
-            tmpDir.deleteRecursively()
-            finalDir.deleteRecursively()
-
-            when (meta.sourceKind) {
-                PluginSourceKind.ZIP -> extractZipTo(File(dir, "package.zip"), cdEntries, tmpDir)
-                PluginSourceKind.MARKDOWN -> {
-                    val (_, normalized) = PluginManifest.parseStandaloneSkillMarkdown(
-                        meta.displayName,
-                        File(dir, "SKILL.md").readText(Charsets.UTF_8),
-                    )
-                    PluginFileIO.writeAtomic(File(tmpDir, "manifest.json"), gson.toJson(manifest).toByteArray(Charsets.UTF_8))
-                    PluginFileIO.writeAtomic(File(tmpDir, "skills/SKILL.md"), normalized.toByteArray(Charsets.UTF_8))
+            return PluginInstallLocks.withPluginLock(manifest.id) {
+                val existing = registry.get(manifest.id)
+                val targetPrevGen = expectedPrevGen ?: meta.expectedPrevGen
+                if (expectedPrevGen != null || meta.expectedPrevGen != null) {
+                    check(existing?.installGen == targetPrevGen) { "插件安装代次已变化，请重新预览确认" }
                 }
-            }
-            check(tmpDir.renameTo(finalDir)) { "无法原子切换插件版本目录" }
-            tmpDir = null
+                val diff = PluginPermissionDiff.between(
+                    old = existing?.approvedPermissions,
+                    new = manifest.permissions,
+                    oldTools = existing?.manifest?.tools?.map { it.name }.orEmpty(),
+                    newTools = manifest.tools.map { it.name },
+                )
+                if (diff.requiresRiskConsent) {
+                    require(riskAccepted) { "该插件包含高风险权限，请先勾选风险确认后再安装" }
+                }
+                val newGen = (existing?.installGen ?: 0L) + 1L
+                val nextSecretGen = (existing?.secretGen ?: 0L) + 1L
+                val nextSecretSlot = UUID.randomUUID().toString()
+                val nextSecretScope = "${manifest.id}#$nextSecretSlot"
+                val oldSecretScope = existing?.secretScope()
+                val pluginRoot = File(rootDir, PluginFileIO.safeDirName(manifest.id))
+                val versionDirName = "v_${newGen}_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+                tmpDir = File(pluginRoot, "${versionDirName}_tmp")
+                finalDir = File(pluginRoot, versionDirName)
+                tmpDir!!.deleteRecursively()
+                finalDir!!.deleteRecursively()
 
-            // When keeping secrets on upgrade, copy ONLY fields whose origin binding did not expand/change.
-            if (existing != null && keepExistingSecrets && vault != null && oldSecretScope != null) {
-                val oldDomains = existing.approvedPermissions.network.domains.map { it.lowercase(Locale.ROOT) }.toSet()
-                val newDomains = manifest.permissions.network.domains.map { it.lowercase(Locale.ROOT) }.toSet()
-                val oldLocal = existing.approvedPermissions.network.allowedLocalEndpoints.map { it.lowercase(Locale.ROOT) }.toSet()
-                val newLocal = manifest.permissions.network.allowedLocalEndpoints.map { it.lowercase(Locale.ROOT) }.toSet()
-                val lanExpanded = manifest.permissions.network.allowLan && !existing.approvedPermissions.network.allowLan
-                val oldSecrets = existing.manifest.configFields.filter { it.secret }.associateBy { it.key }
-                val inheritableKeys = manifest.configFields.filter { newField ->
-                    if (!newField.secret) return@filter false
-                    val oldField = oldSecrets[newField.key] ?: return@filter false
-                    when {
-                        oldField.allowedOrigin.isNotEmpty() ->
-                            newField.allowedOrigin.isNotEmpty() && oldField.allowedOrigin.equals(newField.allowedOrigin, ignoreCase = true)
-                        newField.allowedOrigin.isEmpty() ->
-                            !lanExpanded && oldDomains.containsAll(newDomains) && oldLocal.containsAll(newLocal)
-                        else -> false
+                when (meta.sourceKind) {
+                    PluginSourceKind.ZIP -> extractZipTo(File(dir, "package.zip"), cdEntries, tmpDir!!)
+                    PluginSourceKind.MARKDOWN -> {
+                        val (_, normalized) = PluginManifest.parseStandaloneSkillMarkdown(
+                            meta.displayName,
+                            File(dir, "SKILL.md").readText(Charsets.UTF_8),
+                        )
+                        PluginFileIO.writeAtomic(File(tmpDir, "manifest.json"), gson.toJson(manifest).toByteArray(Charsets.UTF_8))
+                        PluginFileIO.writeAtomic(File(tmpDir, "skills/SKILL.md"), normalized.toByteArray(Charsets.UTF_8))
                     }
-                }.map { it.key }.toSet()
-                if (inheritableKeys.isNotEmpty()) {
-                    vault.copyAllowedSecrets(oldSecretScope, nextSecretScope, inheritableKeys)
-                    createdSecretScope = nextSecretScope
                 }
-            }
+                check(tmpDir!!.renameTo(finalDir!!)) { "无法原子切换插件版本目录" }
+                tmpDir = null
 
-            val installed = InstalledPlugin(
-                id = manifest.id,
-                sourceKind = meta.sourceKind,
-                installGen = newGen,
-                enabled = existing?.enabled ?: true,
-                digestSha256 = expectedDigest,
-                manifest = manifest,
-                approvedPermissions = manifest.permissions,
-                nonSecretConfig = existing?.nonSecretConfig.orEmpty()
-                    .filterKeys { k -> manifest.configFields.any { !it.secret && it.key == k } },
-                skillModeOverrides = existing?.skillModeOverrides.orEmpty()
-                    .filterKeys { sid -> manifest.skills.any { it.id == sid } },
-                installedAt = clock(),
-                packageDirName = "v_$newGen",
-                secretGen = nextSecretGen,
-                secretSlot = nextSecretSlot,
-            )
-            registry.upsertInstalled(installed, expectedPrevGen = existing?.installGen, beforeCommit = beforePointerCommit)
-            committed = true
-
-            if (existing != null && oldSecretScope != null) {
-                vault?.let { runCatching { it.deletePluginSecrets(oldSecretScope) } }
-            }
-            if (existing != null && !keepExistingData) {
-                runCatching { PluginStore.clearPluginData(rootDir, manifest.id) }
-            }
-            // Clean up older immutable version directories and staging area after commit.
-            pluginRoot.listFiles()?.forEach { child ->
-                if (child.isDirectory && child.name.startsWith("v_") && child.name != "v_$newGen") {
-                    child.deleteRecursively()
+                // When keeping secrets on upgrade, copy ONLY fields whose origin binding did not expand/change.
+                if (existing != null && keepExistingSecrets && vault != null && oldSecretScope != null) {
+                    val oldDomains = existing.approvedPermissions.network.domains.map { it.lowercase(Locale.ROOT) }.toSet()
+                    val newDomains = manifest.permissions.network.domains.map { it.lowercase(Locale.ROOT) }.toSet()
+                    val oldLocal = existing.approvedPermissions.network.allowedLocalEndpoints.map { it.lowercase(Locale.ROOT) }.toSet()
+                    val newLocal = manifest.permissions.network.allowedLocalEndpoints.map { it.lowercase(Locale.ROOT) }.toSet()
+                    val lanExpanded = manifest.permissions.network.allowLan && !existing.approvedPermissions.network.allowLan
+                    val oldSecrets = existing.manifest.configFields.filter { it.secret }.associateBy { it.key }
+                    val inheritableKeys = manifest.configFields.filter { newField ->
+                        if (!newField.secret) return@filter false
+                        val oldField = oldSecrets[newField.key] ?: return@filter false
+                        when {
+                            oldField.allowedOrigin.isNotEmpty() ->
+                                newField.allowedOrigin.isNotEmpty() && oldField.allowedOrigin.equals(newField.allowedOrigin, ignoreCase = true)
+                            newField.allowedOrigin.isEmpty() ->
+                                !lanExpanded && oldDomains.containsAll(newDomains) && oldLocal.containsAll(newLocal)
+                            else -> false
+                        }
+                    }.map { it.key }.toSet()
+                    if (inheritableKeys.isNotEmpty()) {
+                        vault.copyAllowedSecrets(oldSecretScope, nextSecretScope, inheritableKeys)
+                        createdSecretScope = nextSecretScope
+                    }
                 }
+
+                val installed = InstalledPlugin(
+                    id = manifest.id,
+                    sourceKind = meta.sourceKind,
+                    installGen = newGen,
+                    enabled = existing?.enabled ?: true,
+                    digestSha256 = expectedDigest,
+                    manifest = manifest,
+                    approvedPermissions = manifest.permissions,
+                    nonSecretConfig = existing?.nonSecretConfig.orEmpty()
+                        .filterKeys { k -> manifest.configFields.any { !it.secret && it.key == k } },
+                    skillModeOverrides = existing?.skillModeOverrides.orEmpty()
+                        .filterKeys { sid -> manifest.skills.any { it.id == sid } },
+                    installedAt = clock(),
+                    packageDirName = versionDirName,
+                    secretGen = nextSecretGen,
+                    secretSlot = nextSecretSlot,
+                )
+                registry.upsertInstalled(
+                    installed,
+                    expectedPrevGen = existing?.installGen,
+                    revokeBindingsOnExpand = existing != null && diff.expandedPermissions,
+                    beforeCommit = beforePointerCommit,
+                )
+                committed = true
+
+                if (existing != null && oldSecretScope != null) {
+                    vault?.let { runCatching { it.deletePluginSecrets(oldSecretScope) } }
+                }
+                if (existing != null && !keepExistingData) {
+                    runCatching { PluginStore.clearPluginData(rootDir, manifest.id) }
+                }
+                // Clean up older immutable version directories and staging area after commit.
+                pluginRoot.listFiles()?.forEach { child ->
+                    if (child.isDirectory && child.name.startsWith("v_") && child.name != versionDirName) {
+                        child.deleteRecursively()
+                    }
+                }
+                dir.deleteRecursively()
+                PluginLifecycleBus.onPluginRevoked(manifest.id)
+                installed
             }
-            dir.deleteRecursively()
-            PluginLifecycleBus.onPluginRevoked(manifest.id)
-            return installed
         } catch (e: Exception) {
             if (!committed) {
                 tmpDir?.deleteRecursively()
