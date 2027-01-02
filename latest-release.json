@@ -1,11 +1,12 @@
 {
-  "versionCode": 244,
-  "versionName": "2.5.2",
+  "versionCode": 245,
+  "versionName": "2.5.3",
   "highlights": [
-    "「我的」与「角色设定」新增可选「出生日期」，填年份即可自动增长周岁，也支持仅填月日。",
-    "修复回复失败后直接发新消息残留多余头像与「没记住」胶囊的问题，历史残影同步消除。",
-    "修准隔数小时未答旧消息的时间分组边界，角色不再把几小时前的话当成刚刚发来。"
+    "修复无语音、零引用工具回复误跳过逐条节奏导致多条气泡瞬间一起弹出的问题，恢复自然逐条冒气泡。",
+    "修复部分气泡已展示后切后台重启恢复可能卡住不续发尾段的隐患，并加固中途停止排版对齐。",
+    "将聊天装包、画图状态同步与告警读写迁离主线程，并收窄打字与流式回复重绘范围，显著缓解聊着聊着偶发卡顿。",
+    "优化纯表情包回合的回忆瘦身与正向接茬锚点，减少发完表情包后角色重答上一轮内容的情况。"
   ],
   "releaseUrl": "https://github.com/Jiang-Xiaoxing/Lianxu/releases/latest",
-  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.5.2.apk"
+  "downloadUrl": "https://lianxu.jiangxiaoxing.win/Lianxu-2.5.3.apk"
 }
