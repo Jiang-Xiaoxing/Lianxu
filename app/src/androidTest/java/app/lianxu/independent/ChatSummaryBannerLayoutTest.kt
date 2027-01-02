@@ -18,38 +18,41 @@ import org.junit.Test
 class ChatSummaryBannerLayoutTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun longTitleAndActionsFitNarrowScreenInBothThemes() {
+    @Test fun floatingCapsulesAndSendHintFitNarrowScreenInBothThemes() {
         var dark by mutableStateOf(false)
-        val guard = ChatSummaryGuard.evaluate(MemoryRules(20,10),105,
-            MemoryBatchRepository.Failure("id","MODEL_PAYMENT","",3,11,20,1),false,true,false)
+        val blocked = ChatSummaryGuard.evaluate(MemoryRules(20, 10), 105,
+            MemoryBatchRepository.Failure("id", "MODEL_PAYMENT", "", 3, 11, 20, 1), false, true, false)
         ui.setContent {
             LianxuTheme(dark) {
-                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density,1.3f)) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.3f)) {
                     Column(Modifier.width(320.dp)) {
-                        ChatSummaryBanner(guard,{},{},{})
-                        ChatSummarySendHint(guard)
+                        ChatSummaryBanner(blocked, {}, {}, {})
+                        ChatSummarySendHint(blocked) {}
                     }
                 }
             }
         }
-        for (theme in listOf(false,true)) {
+        for (theme in listOf(false, true)) {
             ui.runOnIdle { dark = theme }
-            val first = ui.onNodeWithTag("chat-summary-retry").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-            val second = ui.onNodeWithTag("chat-summary-model").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-            assertTrue(first.right <= second.left && second.right <= 320.dp)
-            for (text in listOfNotNull(guard.title,guard.label,guard.description,guard.primary,"检查总结模型")) {
+            val detail = ui.onNodeWithTag("chat-summary-detail").getUnclippedBoundsInRoot()
+            val retry = ui.onNodeWithTag("chat-summary-retry").getUnclippedBoundsInRoot()
+            assertTrue("detail must sit left of retry", detail.right <= retry.left)
+            assertTrue("capsule must fit 320dp", retry.right <= 320.dp)
+            assertTrue("capsule stays compact", (detail.bottom - detail.top) <= 44.dp)
+            for (text in listOf("${blocked.title} ›", blocked.primary, "已达轮数上限，整理后可发送", "检查模型 ›")) {
                 val layouts = mutableListOf<TextLayoutResult>()
-                ui.onNodeWithText(text,useUnmergedTree=true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                ui.onNodeWithText(text, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
                 val layout = layouts.single()
                 for (line in 0 until layout.lineCount) {
-                    assertFalse("$text is ellipsized",layout.isLineEllipsized(line))
+                    assertFalse("$text is ellipsized", layout.isLineEllipsized(line))
                     assertTrue("$text exceeds width: ${layout.getLineRight(line)} / ${layout.size.width}",
                         layout.getLineRight(line) <= layout.size.width + 1f)
                 }
-                assertTrue("$text exceeds height",layout.getLineBottom(layout.lineCount - 1) <= layout.size.height + 1f)
-                assertEquals(text.length,layout.getLineEnd(layout.lineCount - 1))
+                assertTrue("$text exceeds height", layout.getLineBottom(layout.lineCount - 1) <= layout.size.height + 1f)
+                assertEquals(text.length, layout.getLineEnd(layout.lineCount - 1))
             }
             ui.onNodeWithTag("chat-summary-send-guard").assertIsDisplayed()
+            ui.onNodeWithTag("chat-summary-model").assertIsDisplayed()
         }
     }
 }

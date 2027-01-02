@@ -54,11 +54,12 @@ class ChatSummaryGuardUiTest {
 
     @Test fun warningAllowsDraftAndOpensMaintenanceWithDirectReturn() {
         val vm = prepare(3)
-        ui.onNodeWithTag("chat-summary-banner-title").assertTextEquals("记忆总结卡住…")
+        ui.onNodeWithTag("chat-summary-banner-title", useUnmergedTree = true).assertTextEquals("记忆整理未完成 ›")
         ui.onNodeWithTag("message-input").performTextInput("草稿")
         ui.onNodeWithTag("send-message").assertIsEnabled()
         ui.onNodeWithTag("chat-summary-detail").performClick()
-        ui.onNodeWithText("记忆管理").assertIsDisplayed()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("待重试").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("memory-task-status").assertTextEquals("待重试")
         ui.onNodeWithTag("memory-rules-open").assertDoesNotExist()
@@ -154,7 +155,7 @@ class ChatSummaryGuardUiTest {
         try {
             ui.onNodeWithTag("chat-summary-retry").performClick()
             ui.waitUntil(15000) { calls.get() == 1 }
-            ui.onNodeWithTag("chat-summary-banner-title").assertTextEquals("正在补跑记忆总结…")
+            ui.onNodeWithTag("chat-summary-banner-title", useUnmergedTree = true).assertTextEquals("整理记忆 · 剩 2 批 ›")
             ui.onNodeWithTag("chat-summary-progress").assertIsDisplayed()
             ui.onNodeWithTag("send-message").assertIsNotEnabled()
             gates[0].complete(Unit)

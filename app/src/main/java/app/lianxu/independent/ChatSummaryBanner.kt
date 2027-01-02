@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,81 +13,180 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-private data class BannerColors(val surface: Color, val border: Color, val title: Color, val body: Color,
-                                val accent: Color, val onAccent: Color, val secondary: Color)
-private val warningLight = BannerColors(Color(0xFFFBF3E4), Color(0xFFE5C896), Color(0xFF472D0D), Color(0xFF6E5232), Color(0xFF9A5B13), Color(0xFFFFFFFF), Color(0xFF6E3E08))
-private val warningDark = BannerColors(Color(0xFF352B1E), Color(0xFF665031), Color(0xFFF7E5C8), Color(0xFFCEBA9D), Color(0xFFE0A85B), Color(0xFF241809), Color(0xFFF2CB90))
-private val blockedLight = BannerColors(Color(0xFFFAF0EE), Color(0xFFE2B6B0), Color(0xFF4A1E1B), Color(0xFF734844), Color(0xFF9E3B34), Color(0xFFFFFFFF), Color(0xFF7A2923))
-private val blockedDark = BannerColors(Color(0xFF382423), Color(0xFF6E413E), Color(0xFFF9E3E1), Color(0xFFD4B2AF), Color(0xFFDF7B73), Color(0xFF22100F), Color(0xFFF4B9B3))
-private val runningLight = BannerColors(Color(0xFFEEF4EF), Color(0xFFC3D8C7), Color(0xFF223B29), Color(0xFF4C6954), Color(0xFF426A4E), Color(0xFFFFFFFF), Color(0xFF426A4E))
-private val runningDark = BannerColors(Color(0xFF233027), Color(0xFF3E5745), Color(0xFFDFEFE3), Color(0xFFAFC4B4), Color(0xFF95C4A2), Color(0xFF233027), Color(0xFF95C4A2))
+private data class PillColors(val surface: Color, val border: Color, val text: Color, val muted: Color, val accent: Color)
+private val pillRunningLight = PillColors(Color(0xFFFFFCFA), Color(0xFFE2DBD3), Color(0xFF2B241E), Color(0xFF756B62), Color(0xFF4F7A5D))
+private val pillRunningDark = PillColors(Color(0xFF2A2622), Color(0xFF4B423A), Color(0xFFECE4DE), Color(0xFFC1B5AA), Color(0xFF90C19E))
+private val pillWarningLight = PillColors(Color(0xFFFBF3E4), Color(0xFFE5C896), Color(0xFF472D0D), Color(0xFF8A6536), Color(0xFFB57224))
+private val pillWarningDark = PillColors(Color(0xFF352B1E), Color(0xFF665031), Color(0xFFF7E5C8), Color(0xFFD1B38A), Color(0xFFE0A85B))
+private val pillBlockedLight = PillColors(Color(0xFFFAF0EE), Color(0xFFE2B6B0), Color(0xFF4A1E1B), Color(0xFF7A4440), Color(0xFFA7473F))
+private val pillBlockedDark = PillColors(Color(0xFF382423), Color(0xFF6E413E), Color(0xFFF9E3E1), Color(0xFFD9B2AE), Color(0xFFDF7B73))
 
+/** Unified centered floating capsule for all 4 summary guard states (Plan B). */
 @Composable internal fun ChatSummaryBanner(guard: ChatSummaryGuard, retry: () -> Unit, details: () -> Unit, models: () -> Unit) {
     val dark = Paper.luminance() < .5f
     val colors = when (guard.state) {
         ChatSummaryGuard.State.Hidden -> return
-        ChatSummaryGuard.State.Warning -> if (dark) warningDark else warningLight
-        ChatSummaryGuard.State.Blocked -> if (dark) blockedDark else blockedLight
-        ChatSummaryGuard.State.Running -> if (dark) runningDark else runningLight
+        ChatSummaryGuard.State.Running -> if (dark) pillRunningDark else pillRunningLight
+        ChatSummaryGuard.State.Warning -> if (dark) pillWarningDark else pillWarningLight
+        ChatSummaryGuard.State.Blocked -> if (dark) pillBlockedDark else pillBlockedLight
     }
-    val running = guard.state == ChatSummaryGuard.State.Running
-    val highlight = when {
-        !dark || running -> colors.accent
-        guard.sendBlocked -> Color(0xFFEE9B94)
-        else -> Color(0xFFEAB66E)
-    }
-    val tint = when {
-        running && dark -> .18f
-        running -> .16f
-        dark -> .14f
-        else -> .10f
-    }
-    val track = highlight.copy(alpha = tint)
-    val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-        .background(colors.surface, shape).border(1.dp, colors.border, shape).padding(12.dp)
-        .testTag("chat-summary-banner"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Spacer(Modifier.size(8.dp).background(highlight, CircleShape))
-            Text(guard.title, Modifier.weight(1f).testTag("chat-summary-banner-title"),
-                color = colors.title, style = MaterialTheme.typography.titleSmall)
-            guard.label?.let { Text(it, Modifier.background(track, CircleShape)
-                .padding(horizontal = 7.dp, vertical = 3.dp), color = if (running) colors.title else colors.secondary, style = MaterialTheme.typography.labelSmall) }
-        }
-        Text(guard.description, color = colors.body, style = MaterialTheme.typography.bodySmall)
-        if (running) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(5.dp).testTag("chat-summary-progress"),
-                color = colors.accent, trackColor = track)
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SoftButton(if (guard.primary == "去核对") details else retry, Modifier.heightIn(min = 48.dp).testTag("chat-summary-retry"),
-                    contentPadding = PaddingValues(horizontal = 12.dp), colors = ButtonDefaults.buttonColors(colors.accent, colors.onAccent)) {
-                    Text(guard.primary)
+    val shape = CircleShape
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .widthIn(max = 296.dp)
+                .shadow(if (dark) 4.dp else 6.dp, shape, ambientColor = Color.Black.copy(alpha = .08f), spotColor = Color.Black.copy(alpha = .10f))
+                .clip(shape)
+                .background(colors.surface, shape)
+                .border(.7.dp, colors.border, shape)
+                .testTag("chat-summary-banner"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                guard.state == ChatSummaryGuard.State.Running -> {
+                    Row(
+                        Modifier.clickable(role = Role.Button, onClick = details)
+                            .heightIn(min = 34.dp)
+                            .testTag("chat-summary-detail")
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp).testTag("chat-summary-progress"),
+                            strokeWidth = 1.6.dp,
+                            color = colors.accent,
+                            trackColor = colors.accent.copy(alpha = .22f),
+                        )
+                        Text(
+                            "${guard.title} ›",
+                            Modifier.testTag("chat-summary-banner-title"),
+                            color = colors.text,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
-                SoftButton(if (guard.sendBlocked) models else details,
-                    Modifier.heightIn(min = 48.dp).testTag(if (guard.sendBlocked) "chat-summary-model" else "chat-summary-detail"),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    colors = ButtonDefaults.buttonColors(track, colors.secondary)) {
-                    Text(if (guard.sendBlocked) "检查总结模型" else "查看原因")
+                guard.state == ChatSummaryGuard.State.Warning && guard.reviewOnly -> {
+                    Row(
+                        Modifier.clickable(role = Role.Button, onClick = details)
+                            .heightIn(min = 32.dp)
+                            .testTag("chat-summary-detail")
+                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Spacer(Modifier.size(6.dp).background(colors.accent, CircleShape))
+                        Text(
+                            "${guard.title} ›",
+                            Modifier.testTag("chat-summary-banner-title"),
+                            color = colors.text,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        Modifier.clickable(role = Role.Button, onClick = details)
+                            .heightIn(min = 32.dp)
+                            .testTag("chat-summary-detail")
+                            .padding(start = 13.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Spacer(Modifier.size(6.dp).background(colors.accent, CircleShape))
+                        Text(
+                            "${guard.title} ›",
+                            Modifier.testTag("chat-summary-banner-title"),
+                            color = colors.text,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Box(Modifier.width(.7.dp).height(14.dp).background(colors.border))
+                    Box(
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClick = if (guard.reviewOnly) details else retry,
+                        )
+                            .heightIn(min = 32.dp)
+                            .testTag("chat-summary-retry")
+                            .padding(start = 10.dp, end = 13.dp, top = 5.dp, bottom = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            guard.primary,
+                            color = colors.accent,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-@Composable internal fun ChatSummarySendHint(guard: ChatSummaryGuard) {
-    val colors = if (Paper.luminance() < .5f) blockedDark else blockedLight
-    Text(if (guard.state == ChatSummaryGuard.State.Running) "暂不能发送：整理完自动恢复；你打的字不会丢。"
-        else "暂不能发送：点上方「${guard.primary}」，整理完自动恢复；你打的字不会丢。",
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(colors.surface, RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp).testTag("chat-summary-send-guard"),
-        color = colors.body, style = MaterialTheme.typography.labelSmall)
+/** Single-line composer top hint shown only when fixed-round cap blocks sending. */
+@Composable internal fun ChatSummarySendHint(guard: ChatSummaryGuard, models: () -> Unit = {}) {
+    val dark = Paper.luminance() < .5f
+    val colors = if (dark) pillBlockedDark else pillBlockedLight
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 2.dp)
+            .testTag("chat-summary-send-guard"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            if (guard.state == ChatSummaryGuard.State.Running) "整理完自动恢复发送" else "已达轮数上限，整理后可发送",
+            Modifier.weight(1f),
+            color = colors.muted,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            "检查模型 ›",
+            Modifier.clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = models)
+                .testTag("chat-summary-model")
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            color = colors.accent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 /** Pure state gate: only celebrates when this chat screen actually observed the same runId in Running. */
@@ -130,19 +230,26 @@ internal class SummaryCompletionTracker {
         summary.clearCompleted(friendId, current.runId)
     }
     val dark = Paper.luminance() < .5f
-    val colors = if (dark) runningDark else runningLight
+    val colors = if (dark) pillRunningDark else pillRunningLight
     AnimatedVisibility(visible = shownNotice != null, enter = fadeIn(), exit = fadeOut()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-                .background(colors.surface, RoundedCornerShape(12.dp))
-                .border(0.7.dp, colors.border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag("chat-summary-completed"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Spacer(Modifier.size(7.dp).background(colors.accent, CircleShape))
-            Text("记忆总结已完成", color = colors.title, style = MaterialTheme.typography.labelLarge)
+            Row(
+                Modifier
+                    .shadow(if (dark) 4.dp else 6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = .08f), spotColor = Color.Black.copy(alpha = .10f))
+                    .background(colors.surface, CircleShape)
+                    .border(.7.dp, colors.border, CircleShape)
+                    .heightIn(min = 32.dp)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("chat-summary-completed"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Spacer(Modifier.size(6.dp).background(colors.accent, CircleShape))
+                Text("记忆已整理好", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
 }
