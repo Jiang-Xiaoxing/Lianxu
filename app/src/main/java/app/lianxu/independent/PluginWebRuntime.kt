@@ -27,17 +27,119 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal data class PluginSessionSnapshot(
+    val mode: PluginRunMode,
+    val pluginId: String,
+    val packageDigest: String,
+    val installGen: Long,
+    val roleId: String?,
+    val roleBindingGen: Long,
+    val dataEpoch: Long,
+    val cancelled: AtomicBoolean = AtomicBoolean(false),
+    val scheduleContext: Pair<String, String>? = null,
+)
+
+/** Process-wide priority single-flight queue: foreground (UI/TOOL/CONTEXT) always runs ahead of SCHEDULE. */
+internal object PluginHeadlessQueue {
+    private data class Waiter(
+        val foreground: Boolean,
+        val ticket: CompletableDeferred<Unit>,
+        var granted: Boolean = false,
+        var cancelled: Boolean = false,
+        var released: Boolean = false,
+    )
+
+    private val lock = Any()
+    private var busy = false
+    private val foregroundQueue = ArrayDeque<Waiter>()
+    private val backgroundQueue = ArrayDeque<Waiter>()
+
+    private suspend fun acquire(foreground: Boolean) {
+        val waiter = Waiter(foreground, CompletableDeferred())
+        val grantedNow = synchronized(lock) {
+            if (!busy) {
+                busy = true
+                waiter.granted = true
+                true
+            } else {
+                if (foreground) foregroundQueue.addLast(waiter) else backgroundQueue.addLast(waiter)
+                false
+            }
+        }
+        if (grantedNow) return
+        try {
+            waiter.ticket.await()
+        } catch (e: Throwable) {
+            val releaseNeeded = synchronized(lock) {
+                waiter.cancelled = true
+                if (waiter.granted && !waiter.released) {
+                    waiter.released = true
+                    true
+                } else {
+                    if (!waiter.granted) {
+                        if (foreground) foregroundQueue.remove(waiter) else backgroundQueue.remove(waiter)
+                    }
+                    false
+                }
+            }
+            if (releaseNeeded) release()
+            throw e
+        }
+    }
+
+    private fun release() {
+        while (true) {
+            val next = synchronized(lock) {
+                var chosen: Waiter? = null
+                while (true) {
+                    val polled = foregroundQueue.pollFirst() ?: backgroundQueue.pollFirst() ?: break
+                    if (!polled.cancelled) {
+                        polled.granted = true
+                        chosen = polled
+                        break
+                    }
+                }
+                if (chosen == null) busy = false
+                chosen
+            } ?: return
+            if (next.ticket.complete(Unit)) return
+            val retryNext = synchronized(lock) {
+                next.cancelled = true
+                if (!next.released) {
+                    next.released = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!retryNext) return
+        }
+    }
+
+    suspend fun <T> withSlot(foreground: Boolean, block: suspend () -> T): T {
+        acquire(foreground)
+        try {
+            return block()
+        } finally {
+            release()
+        }
+    }
+}
 
 /** Shared process-wide WebView deny policy so OnDemandBrowser and plugins never overwrite each other. */
 internal object WebViewSandboxPolicy {
@@ -105,10 +207,14 @@ internal data class PluginAssetResponse(
 internal class PluginAssetServer(
     private val plugin: InstalledPlugin,
     private val rootDir: File,
+    val virtualOrigin: String = randomVirtualOrigin(),
 ) {
     companion object {
         const val HTML_CSP = "default-src 'self' 'unsafe-inline' data:; connect-src 'none'; img-src 'self' data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
         const val RUNNER_PATH = "/__runner.html"
+
+        fun randomVirtualOrigin(): String =
+            "https://s-${UUID.randomUUID().toString().replace("-", "").take(16)}.plugin.lianxu.invalid"
 
         fun virtualOriginFor(pluginId: String): String =
             "https://plugin-${PluginFileIO.safeDirName(pluginId).take(12)}.lianxu.invalid"
@@ -138,8 +244,6 @@ internal class PluginAssetServer(
             }
         }
     }
-
-    val virtualOrigin: String = virtualOriginFor(plugin.id)
 
     private fun htmlResponse(body: String): PluginAssetResponse = PluginAssetResponse(
         status = 200,
@@ -202,9 +306,25 @@ internal class PluginRpcRouter(
     private val onProposeDraft: ((String) -> Unit)? = null,
     private val onClose: (() -> Unit)? = null,
     private val onToast: ((String) -> Unit)? = null,
+    private val dataBridge: PluginDataBridge? = null,
+    private val llmProxy: PluginLlmProxy? = null,
+    private val sessionMode: PluginRunMode = if (headless) PluginRunMode.TOOL else PluginRunMode.UI,
+    private val snapshot: PluginSessionSnapshot? = null,
+    private val onCopyText: ((String) -> Boolean)? = null,
+    private val onExportTextFile: ((String, String) -> Boolean)? = null,
+    private val onImportTextFile: (() -> String?)? = null,
 ) {
     private val gson = Gson()
     private val secretKeys = plugin.manifest.configFields.filter { it.secret }.map { it.key }.toSet()
+
+    private fun liveGuard(): Boolean {
+        val snap = snapshot
+        if (snap != null) {
+            if (snap.cancelled.get()) return false
+            if (AppMutationGate.dataEpoch() != snap.dataEpoch) return false
+        }
+        return guard()
+    }
 
     private fun ok(id: String, result: JsonElement?): String = gson.toJson(
         JsonObject().apply {
@@ -239,7 +359,7 @@ internal class PluginRpcRouter(
         val id = req["id"]?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         val token = req["sessionToken"]?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         if (token != sessionToken) return err(id, "会话令牌无效")
-        if (!guard()) return err(id, "插件状态或角色授权已变化")
+        if (!liveGuard()) return err(id, "插件状态或角色授权已变化")
         val method = req["method"]?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         val params = req["params"]?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
 
@@ -249,12 +369,14 @@ internal class PluginRpcRouter(
                     require(plugin.approvedPermissions.storage) { "未授权存储权限" }
                     val key = params["key"]?.asString.orEmpty()
                     val snap = PluginStore.read(rootDir, plugin.id, roleId)
+                    if (snap.corrupt) return err(id, "插件存储文件已损坏", code = "storage_corrupt")
                     ok(id, snap.entries[key])
                 }
                 "storage.getWithVersion" -> {
                     require(plugin.approvedPermissions.storage) { "未授权存储权限" }
                     val key = params["key"]?.asString.orEmpty()
                     val snap = PluginStore.read(rootDir, plugin.id, roleId)
+                    if (snap.corrupt) return err(id, "插件存储文件已损坏", code = "storage_corrupt")
                     ok(id, JsonObject().apply {
                         add("value", snap.entries[key] ?: com.google.gson.JsonNull.INSTANCE)
                         addProperty("version", snap.version)
@@ -263,6 +385,7 @@ internal class PluginRpcRouter(
                 "storage.list" -> {
                     require(plugin.approvedPermissions.storage) { "未授权存储权限" }
                     val snap = PluginStore.read(rootDir, plugin.id, roleId)
+                    if (snap.corrupt) return err(id, "插件存储文件已损坏", code = "storage_corrupt")
                     ok(id, gson.toJsonTree(snap.entries.keys.toList()))
                 }
                 "storage.set" -> {
@@ -277,7 +400,7 @@ internal class PluginRpcRouter(
                         rootDir, plugin.id, roleId, key,
                         valueEl?.let { gson.toJson(it) },
                         targetVer,
-                        guard,
+                        ::liveGuard,
                     )
                     when (writeRes) {
                         is PluginStore.WriteResult.Ok -> ok(id, gson.toJsonTree(writeRes.version))
@@ -293,12 +416,90 @@ internal class PluginRpcRouter(
                     if (!verValid) return err(id, "expectedVersion 须为非负整数", code = "invalid_arguments")
                     val snap = if (expected == null) PluginStore.read(rootDir, plugin.id, roleId) else null
                     val targetVer = expected ?: snap!!.version
-                    when (val writeRes = PluginStore.write(rootDir, plugin.id, roleId, key, null, targetVer, guard)) {
+                    when (val writeRes = PluginStore.write(rootDir, plugin.id, roleId, key, null, targetVer, ::liveGuard)) {
                         is PluginStore.WriteResult.Ok -> ok(id, gson.toJsonTree(writeRes.version))
                         is PluginStore.WriteResult.Conflict -> err(id, "存储并发冲突", code = "conflict", currentVersion = writeRes.currentVersion)
                         is PluginStore.WriteResult.Denied -> err(id, writeRes.reason)
                         is PluginStore.WriteResult.QuotaExceeded -> err(id, writeRes.reason)
                     }
+                }
+                "storage.writeBatch" -> {
+                    require(plugin.approvedPermissions.storage) { "未授权存储权限" }
+                    val updatesObj = params["updates"]?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?: return err(id, "updates 须为对象", code = "invalid_arguments")
+                    val (verValid, expected) = parseExpectedVersion(params)
+                    if (!verValid) return err(id, "expectedVersion 须为非负整数", code = "invalid_arguments")
+                    val snap = if (expected == null) PluginStore.read(rootDir, plugin.id, roleId) else null
+                    val targetVer = expected ?: snap!!.version
+                    val updates = updatesObj.entrySet().associate { (k, v) ->
+                        k to if (v.isJsonNull) null else gson.toJson(v)
+                    }
+                    val summaryKey = params["summaryKey"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                        ?: plugin.manifest.ui?.roleSummaryKey
+                    when (val writeRes = PluginStore.writeBatch(rootDir, plugin.id, roleId, updates, targetVer, ::liveGuard, summaryKey)) {
+                        is PluginStore.WriteResult.Ok -> ok(id, gson.toJsonTree(writeRes.version))
+                        is PluginStore.WriteResult.Conflict -> err(id, "存储并发冲突", code = "conflict", currentVersion = writeRes.currentVersion)
+                        is PluginStore.WriteResult.Denied -> err(id, writeRes.reason)
+                        is PluginStore.WriteResult.QuotaExceeded -> err(id, writeRes.reason)
+                    }
+                }
+                "data.chat" -> {
+                    val bridge = dataBridge ?: return err(id, "数据桥不可用", code = "unavailable")
+                    val startMs = params["startMs"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                    val endMs = params["endMs"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                    val cursor = params["cursor"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                    val limit = params["limit"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt ?: 50
+                    val res = runBlocking { bridge.readChat(plugin, roleId, startMs, endMs, cursor, limit, ::liveGuard) }
+                    res.fold({ ok(id, it) }, { err(id, it.message ?: "读取失败", code = it.message) })
+                }
+                "data.chatMessage" -> {
+                    val bridge = dataBridge ?: return err(id, "数据桥不可用", code = "unavailable")
+                    val msgId = params["messageId"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                        ?: return err(id, "缺少 messageId", code = "invalid_arguments")
+                    val res = runBlocking { bridge.getChatMessage(plugin, roleId, msgId, ::liveGuard) }
+                    res.fold({ ok(id, it) }, { err(id, it.message ?: "读取失败", code = it.message) })
+                }
+                "data.memory" -> {
+                    val bridge = dataBridge ?: return err(id, "数据桥不可用", code = "unavailable")
+                    val cursor = params["cursor"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt
+                    val limit = params["limit"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt ?: 30
+                    val res = runBlocking { bridge.readMemory(plugin, roleId, cursor, limit, ::liveGuard) }
+                    res.fold({ ok(id, it) }, { err(id, it.message ?: "读取失败", code = it.message) })
+                }
+                "data.profile" -> {
+                    val bridge = dataBridge ?: return err(id, "数据桥不可用", code = "unavailable")
+                    val res = runBlocking { bridge.readProfile(plugin, roleId, ::liveGuard) }
+                    res.fold({ ok(id, it) }, { err(id, it.message ?: "读取失败", code = it.message) })
+                }
+                "data.inner" -> {
+                    val bridge = dataBridge ?: return err(id, "数据桥不可用", code = "unavailable")
+                    val res = runBlocking { bridge.readInner(plugin, roleId, ::liveGuard) }
+                    res.fold({ ok(id, it) }, { err(id, it.message ?: "读取失败", code = it.message) })
+                }
+                "data.worldBook" -> {
+                    val bridge = dataBridge ?: return err(id, "数据桥不可用", code = "unavailable")
+                    val res = runBlocking { bridge.readWorldBook(plugin, roleId, ::liveGuard) }
+                    res.fold({ ok(id, it) }, { err(id, it.message ?: "读取失败", code = it.message) })
+                }
+                "llm.complete" -> {
+                    val proxy = llmProxy ?: return err(id, "模型调用未开放", code = "unavailable")
+                    val sys = params["system"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
+                    val prompt = params["prompt"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
+                    val maxTokens = params["maxTokens"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt ?: 512
+                    val res = runBlocking {
+                        proxy.complete(
+                            plugin = plugin,
+                            roleId = roleId,
+                            mode = sessionMode,
+                            systemPrompt = sys,
+                            userPrompt = prompt,
+                            maxTokens = maxTokens,
+                            scheduleContext = if (sessionMode == PluginRunMode.SCHEDULE) snapshot?.scheduleContext else null,
+                            guard = ::liveGuard,
+                        )
+                    }
+                    if (res.ok) ok(id, JsonObject().apply { addProperty("text", res.text) })
+                    else err(id, res.error, code = res.error)
                 }
                 "config.get" -> {
                     val key = params["key"]?.asString.orEmpty()
@@ -314,7 +515,7 @@ internal class PluginRpcRouter(
                     val headers = params["headers"]?.takeIf { it.isJsonObject }?.asJsonObject
                         ?.entrySet()?.associate { (k, v) -> k to v.asString }.orEmpty()
                     val body = params["body"]?.takeUnless { it.isJsonNull }?.asString
-                    val resp = httpGate.request(plugin, reqMethod, url, headers, body, vault = vault, guard = guard)
+                    val resp = httpGate.request(plugin, reqMethod, url, headers, body, vault = vault, guard = ::liveGuard)
                     ok(id, JsonObject().apply {
                         addProperty("status", resp.status)
                         addProperty("body", resp.body)
@@ -338,6 +539,24 @@ internal class PluginRpcRouter(
                     val msg = params["message"]?.asString.orEmpty().take(80)
                     onToast?.invoke(msg)
                     ok(id, null)
+                }
+                "ui.copyText" -> {
+                    if (headless) return err(id, "无头模式不支持 UI 操作")
+                    val text = params["text"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
+                    val copied = onCopyText?.invoke(text) ?: false
+                    ok(id, JsonObject().apply { addProperty("ok", copied) })
+                }
+                "ui.exportTextFile" -> {
+                    if (headless) return err(id, "无头模式不支持 UI 操作")
+                    val fileName = params["fileName"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
+                    val content = params["content"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
+                    val exported = onExportTextFile?.invoke(fileName, content) ?: false
+                    ok(id, JsonObject().apply { addProperty("ok", exported) })
+                }
+                "ui.importTextFile" -> {
+                    if (headless) return err(id, "无头模式不支持 UI 操作")
+                    val content = onImportTextFile?.invoke()
+                    ok(id, if (content != null) JsonObject().apply { addProperty("content", content) } else com.google.gson.JsonNull.INSTANCE)
                 }
                 else -> err(id, "未知的 RPC 方法：$method")
             }
@@ -416,6 +635,7 @@ internal object PluginSdkScript {
         (function(){
           var port = null;
           var token = "";
+          var initParams = {};
           var pending = {};
           var seq = 0;
           var readyResolve = null;
@@ -435,6 +655,8 @@ internal object PluginSdkScript {
               try { init = JSON.parse(ev.data || "{}"); } catch(e) {}
               if (init.type !== "lx_init") return;
               token = init.sessionToken || "";
+              initParams = (init.initialParams && typeof init.initialParams === "object") ? init.initialParams : {};
+              if (window.Lianxu) window.Lianxu.initialParams = initParams;
               port = ev.ports[0];
               port.onmessage = function(m){
                 var msg = {};
@@ -454,6 +676,7 @@ internal object PluginSdkScript {
             }
           });
           window.Lianxu = {
+            initialParams: initParams,
             ready: function(){ return readyPromise; },
             storage: {
               get: function(k){ return call("storage.get", {key: k}); },
@@ -468,7 +691,24 @@ internal object PluginSdkScript {
                 if (expectedVersion !== undefined && expectedVersion !== null) p.expectedVersion = expectedVersion;
                 return call("storage.remove", p);
               },
+              writeBatch: function(updates, expectedVersion, summaryKey){
+                var p = {updates: updates || {}};
+                if (expectedVersion !== undefined && expectedVersion !== null) p.expectedVersion = expectedVersion;
+                if (summaryKey !== undefined && summaryKey !== null) p.summaryKey = summaryKey;
+                return call("storage.writeBatch", p);
+              },
               list: function(){ return call("storage.list", {}); }
+            },
+            data: {
+              chat: function(opts){ return call("data.chat", opts || {}); },
+              chatMessage: function(messageId){ return call("data.chatMessage", {messageId: messageId}); },
+              memory: function(opts){ return call("data.memory", opts || {}); },
+              profile: function(){ return call("data.profile", {}); },
+              inner: function(){ return call("data.inner", {}); },
+              worldBook: function(){ return call("data.worldBook", {}); }
+            },
+            llm: {
+              complete: function(opts){ return call("llm.complete", opts || {}); }
             },
             config: {
               get: function(k){ return call("config.get", {key: k}); }
@@ -481,7 +721,10 @@ internal object PluginSdkScript {
             },
             ui: {
               close: function(){ return call("ui.close", {}); },
-              toast: function(msg){ return call("ui.toast", {message: msg}); }
+              toast: function(msg){ return call("ui.toast", {message: msg}); },
+              copyText: function(text){ return call("ui.copyText", {text: text}); },
+              exportTextFile: function(fileName, content){ return call("ui.exportTextFile", {fileName: fileName, content: content}); },
+              importTextFile: function(){ return call("ui.importTextFile", {}); }
             }
           };
         })();
@@ -527,15 +770,17 @@ private fun localNetworkPermissionChecker(context: Context): () -> Boolean = {
     } else true
 }
 
-/** Single-flight headless WebView runner for plugin JS tools; strictly torn down on timeout/cancel/crash/revoke. */
+/** Process-wide prioritized single-flight headless WebView runner; no main-thread SQLite polling. */
 internal class PluginHeadlessRunner(
     private val context: Context,
     private val rootDir: File,
     private val vault: PluginVault?,
     private val httpGate: PluginHttpGate = PluginHttpGate(hasLocalNetworkPermission = localNetworkPermissionChecker(context)),
     private val timeoutMs: Long = 12_000L,
+    private val dataBridge: PluginDataBridge? = null,
+    private val llmProxy: PluginLlmProxy? = null,
+    private val mode: PluginRunMode = PluginRunMode.TOOL,
 ) : PluginJsExecutor {
-    private val mutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gson = Gson()
 
@@ -546,10 +791,28 @@ internal class PluginHeadlessRunner(
         argsJson: String,
         roleId: String?,
         guard: () -> Boolean,
-    ): Result<String> = mutex.withLock {
-        if (!guard()) return@withLock Result.failure(IllegalStateException("插件状态或角色授权已变化"))
+    ): Result<String> = PluginHeadlessQueue.withSlot(foreground = mode != PluginRunMode.SCHEDULE) {
+        if (!guard()) return@withSlot Result.failure(IllegalStateException("插件状态或角色授权已变化"))
         val sessionToken = UUID.randomUUID().toString()
         val runId = UUID.randomUUID().toString()
+        val schedCtx = if (mode == PluginRunMode.SCHEDULE) {
+            runCatching {
+                val obj = JsonParser.parseString(argsJson).asJsonObject
+                val sid = obj["scheduleId"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                val td = obj["targetDate"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                if (!sid.isNullOrBlank() && !td.isNullOrBlank()) sid to td else null
+            }.getOrNull()
+        } else null
+        val snapshot = PluginSessionSnapshot(
+            mode = mode,
+            pluginId = plugin.id,
+            packageDigest = plugin.digestSha256,
+            installGen = plugin.installGen,
+            roleId = roleId,
+            roleBindingGen = 0L,
+            dataEpoch = AppMutationGate.dataEpoch(),
+            scheduleContext = schedCtx,
+        )
         val assetServer = PluginAssetServer(plugin, rootDir)
         val completion = CompletableDeferred<Result<String>>()
         val router = PluginRpcRouter(
@@ -561,28 +824,46 @@ internal class PluginHeadlessRunner(
             vault = vault,
             httpGate = httpGate,
             guard = guard,
+            dataBridge = dataBridge,
+            llmProxy = llmProxy,
+            sessionMode = mode,
+            snapshot = snapshot,
         )
         val html = PluginSdkScript.runnerHtml(scriptPath, exportName, argsJson, runId)
         var webView: WebView? = null
         var hostPort: WebMessagePort? = null
         val closed = AtomicBoolean(false)
         val pageInitialized = AtomicBoolean(false)
+        val rpcScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         val revokeListener = object : PluginLifecycleBus.Listener {
             override fun onPluginRevoked(pluginId: String) {
-                if (pluginId == plugin.id) completion.complete(Result.failure(IllegalStateException("插件已停用或更新")))
+                if (pluginId == plugin.id) {
+                    snapshot.cancelled.set(true)
+                    rpcScope.cancel()
+                    completion.complete(Result.failure(IllegalStateException("插件已停用或更新")))
+                }
             }
             override fun onRoleRevoked(friendId: String) {
-                if (roleId != null && friendId == roleId) completion.complete(Result.failure(IllegalStateException("角色插件授权已撤销")))
+                if (roleId != null && friendId == roleId) {
+                    snapshot.cancelled.set(true)
+                    rpcScope.cancel()
+                    completion.complete(Result.failure(IllegalStateException("角色插件授权已撤销")))
+                }
             }
             override fun onAllRolesRevoked() {
-                if (roleId != null) completion.complete(Result.failure(IllegalStateException("角色插件授权已重置")))
+                if (roleId != null) {
+                    snapshot.cancelled.set(true)
+                    rpcScope.cancel()
+                    completion.complete(Result.failure(IllegalStateException("角色插件授权已重置")))
+                }
             }
         }
         PluginLifecycleBus.register(revokeListener)
 
         fun teardownOnMain() {
             if (!closed.compareAndSet(false, true)) return
+            snapshot.cancelled.set(true)
             runCatching { hostPort?.close() }
             hostPort = null
             val wv = webView ?: return
@@ -617,7 +898,7 @@ internal class PluginHeadlessRunner(
                             override fun onMessage(port: WebMessagePort, message: WebMessage) {
                                 val raw = message.data.orEmpty()
                                 workerBg.execute {
-                                    if (completion.isCompleted) return@execute
+                                    if (completion.isCompleted || snapshot.cancelled.get()) return@execute
                                     val reply = router.handle(raw)
                                     mainHandler.post {
                                         if (!closed.get() && !completion.isCompleted) {
@@ -630,14 +911,10 @@ internal class PluginHeadlessRunner(
                         val init = gson.toJson(mapOf("type" to "lx_init", "sessionToken" to sessionToken))
                         view.postWebMessage(WebMessage(init, arrayOf(remote)), Uri.parse(assetServer.virtualOrigin))
 
-                        // Poll completion sentinel without blocking the main thread.
+                        // Main thread polls only window.__lxDone; SQLite/auth checkpoints stay strictly on IO inside router.
                         val poll = object : Runnable {
                             override fun run() {
-                                if (closed.get() || completion.isCompleted) return
-                                if (!guard()) {
-                                    completion.complete(Result.failure(IllegalStateException("插件状态或角色授权已变化")))
-                                    return
-                                }
+                                if (closed.get() || completion.isCompleted || snapshot.cancelled.get()) return
                                 view.evaluateJavascript("window.__lxDone ? JSON.stringify(window.__lxDone) : ''") { raw ->
                                     if (closed.get() || completion.isCompleted) return@evaluateJavascript
                                     when (val parsed = PluginSdkScript.parseDoneSentinel(raw, runId)) {
@@ -655,6 +932,8 @@ internal class PluginHeadlessRunner(
                     }
 
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        snapshot.cancelled.set(true)
+                        rpcScope.cancel()
                         completion.complete(Result.failure(IllegalStateException("插件脚本进程异常退出")))
                         return true
                     }
@@ -665,8 +944,12 @@ internal class PluginHeadlessRunner(
             withTimeoutOrNull(timeoutMs) { completion.await() }
                 ?: Result.failure(IllegalStateException("插件脚本执行超时"))
         } finally {
+            snapshot.cancelled.set(true)
+            rpcScope.cancel()
             PluginLifecycleBus.unregister(revokeListener)
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) { teardownOnMain() }
+            withContext(kotlinx.coroutines.NonCancellable) {
+                withContext(Dispatchers.Main.immediate) { teardownOnMain() }
+            }
             workerBg.shutdownNow()
         }
     }
@@ -685,6 +968,12 @@ internal class PluginWebSurface(
     private val onClose: () -> Unit = {},
     private val onToast: (String) -> Unit = {},
     private val onRenderGone: () -> Unit = {},
+    private val dataBridge: PluginDataBridge? = null,
+    private val llmProxy: PluginLlmProxy? = null,
+    private val initialParams: Map<String, Any?> = emptyMap(),
+    private val onCopyText: ((String) -> Boolean)? = null,
+    private val onExportTextFile: ((String, String) -> Boolean)? = null,
+    private val onImportTextFile: (() -> String?)? = null,
 ) {
     private val assetServer = PluginAssetServer(plugin, rootDir)
     private val sessionToken = UUID.randomUUID().toString()
@@ -693,6 +982,15 @@ internal class PluginWebSurface(
         Thread(r, "lx-plugin-ui-rpc").apply { isDaemon = true }
     }
     private val httpGate = PluginHttpGate(hasLocalNetworkPermission = localNetworkPermissionChecker(context))
+    private val snapshot = PluginSessionSnapshot(
+        mode = PluginRunMode.UI,
+        pluginId = plugin.id,
+        packageDigest = plugin.digestSha256,
+        installGen = plugin.installGen,
+        roleId = roleId,
+        roleBindingGen = 0L,
+        dataEpoch = AppMutationGate.dataEpoch(),
+    )
     private val router = PluginRpcRouter(
         plugin = plugin,
         rootDir = rootDir,
@@ -705,6 +1003,13 @@ internal class PluginWebSurface(
         onProposeDraft = { text -> mainHandler.post { onProposeDraft(text) } },
         onClose = { mainHandler.post { onClose() } },
         onToast = { msg -> mainHandler.post { onToast(msg) } },
+        dataBridge = dataBridge,
+        llmProxy = llmProxy,
+        sessionMode = PluginRunMode.UI,
+        snapshot = snapshot,
+        onCopyText = onCopyText,
+        onExportTextFile = onExportTextFile,
+        onImportTextFile = onImportTextFile,
     )
     private var hostPort: WebMessagePort? = null
     private val pageInitialized = AtomicBoolean(false)
@@ -712,13 +1017,22 @@ internal class PluginWebSurface(
     val view: WebView = WebView(context)
     private val revokeListener = object : PluginLifecycleBus.Listener {
         override fun onPluginRevoked(pluginId: String) {
-            if (pluginId == plugin.id) mainHandler.post { if (!destroyed) { onClose(); destroy() } }
+            if (pluginId == plugin.id) {
+                snapshot.cancelled.set(true)
+                mainHandler.post { if (!destroyed) { onClose(); destroy() } }
+            }
         }
         override fun onRoleRevoked(friendId: String) {
-            if (roleId != null && friendId == roleId) mainHandler.post { if (!destroyed) { onClose(); destroy() } }
+            if (roleId != null && friendId == roleId) {
+                snapshot.cancelled.set(true)
+                mainHandler.post { if (!destroyed) { onClose(); destroy() } }
+            }
         }
         override fun onAllRolesRevoked() {
-            if (roleId != null) mainHandler.post { if (!destroyed) { onClose(); destroy() } }
+            if (roleId != null) {
+                snapshot.cancelled.set(true)
+                mainHandler.post { if (!destroyed) { onClose(); destroy() } }
+            }
         }
     }
 
@@ -726,9 +1040,9 @@ internal class PluginWebSurface(
         val entry = (plugin.manifest.ui?.entry ?: error("插件未声明 UI 入口")).removePrefix("/")
         val entryUrl = "${assetServer.virtualOrigin}/$entry"
         val themeCss = if (darkMode) {
-            ":root{--lx-bg:#1F1D1B;--lx-surface:#24211E;--lx-ink:#ECE4DE;--lx-muted:#C1B5AA;--lx-primary:#D0B9A3;--lx-accent:#453C34;--lx-line:#4C433B;--lx-dark:1;}"
+            ":root{--lx-bg:#1F1D1B;--lx-surface:#24211E;--lx-ink:#ECE4DE;--lx-muted:#C1B5AA;--lx-primary:#D0B9A3;--lx-accent:#453C34;--lx-line:#4C433B;--lx-dark:1;--lx-scheme:dark;color-scheme:dark;}"
         } else {
-            ":root{--lx-bg:#F6F2EE;--lx-surface:#FFFCFA;--lx-ink:#28231F;--lx-muted:#756B62;--lx-primary:#6B5847;--lx-accent:#ECE3D8;--lx-line:#E5DED7;--lx-dark:0;}"
+            ":root{--lx-bg:#F6F2EE;--lx-surface:#FFFCFA;--lx-ink:#28231F;--lx-muted:#756B62;--lx-primary:#6B5847;--lx-accent:#ECE3D8;--lx-line:#E5DED7;--lx-dark:0;--lx-scheme:light;color-scheme:light;}"
         }
         val headInjection = "<style>$themeCss</style><script>${PluginSdkScript.bootstrapJs()}</script>"
         PluginLifecycleBus.register(revokeListener)
@@ -760,7 +1074,12 @@ internal class PluginWebSurface(
                         }
                     }
                 }, mainHandler)
-                val init = Gson().toJson(mapOf("type" to "lx_init", "sessionToken" to sessionToken))
+                val initPayload = linkedMapOf<String, Any>(
+                    "type" to "lx_init",
+                    "sessionToken" to sessionToken,
+                )
+                if (initialParams.isNotEmpty()) initPayload["initialParams"] = initialParams
+                val init = Gson().toJson(initPayload)
                 view.postWebMessage(WebMessage(init, arrayOf(remote)), Uri.parse(assetServer.virtualOrigin))
             }
 
@@ -775,6 +1094,7 @@ internal class PluginWebSurface(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        snapshot.cancelled.set(true)
         PluginLifecycleBus.unregister(revokeListener)
         runCatching { hostPort?.close() }
         hostPort = null

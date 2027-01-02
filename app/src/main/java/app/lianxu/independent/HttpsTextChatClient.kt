@@ -30,6 +30,7 @@ import kotlin.coroutines.resume
 class HttpsTextChatClient(
     private val factory:HttpsConnectionFactory=HttpsConnectionFactory{it.openConnection() as HttpsURLConnection},
     private val timeoutMillis:Int?=null,
+    private val executor:java.util.concurrent.ExecutorService=workers,
 ):TextChatClient {
     companion object {
         internal const val DETAIL_LIMIT=16384
@@ -102,7 +103,7 @@ class HttpsTextChatClient(
         ThinkingFields.runtimeConflict(config)?.let{continuation.resume(TextChatResult.Failure(ChatFailure.INVALID_CONFIG,detail=it));return@suspendCancellableCoroutine}
         val connection=AtomicReference<HttpsURLConnection?>(null)
         val deadline=System.nanoTime()+budget*1_000_000L
-        val task=workers.submit {
+        val task=executor.submit {
           Diagnostics.onThread(capturedTrace){
             var c:HttpsURLConnection?=null
             val guard=SseStreamGuard()

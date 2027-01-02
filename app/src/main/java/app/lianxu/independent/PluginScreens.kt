@@ -228,15 +228,20 @@ internal fun PluginInstallSheet(
 ) {
     val scope = rememberCoroutineScope()
     var keepSecrets by remember(preview.stagingId) { mutableStateOf(false) }
+    var riskAccepted by remember(preview.stagingId) { mutableStateOf(false) }
+    var viewingCode by remember(preview.stagingId) { mutableStateOf(false) }
     var busy by remember(preview.stagingId) { mutableStateOf(false) }
     var err by remember(preview.stagingId) { mutableStateOf("") }
     val m = preview.manifest
     val perms = m.permissions
     val diff = preview.permissionDiff
+    val dark = Paper.luminance() < .5f
+    val warnTint = if (dark) Color(0xFFDF7B73) else Color(0xFF9E3B34)
     val caps = buildList {
         if (m.tools.isNotEmpty()) add("${m.tools.size} 项 AI 工具")
-        if (m.ui != null) add("1 个聊天界面")
-        if (m.skills.isNotEmpty()) add("${m.skills.size} 份技能指南")
+        if (m.ui != null) add("1 个界面")
+        if (m.skills.isNotEmpty()) add("${m.skills.size} 份技能")
+        if (m.schedules.isNotEmpty()) add("${m.schedules.size} 项定时")
     }
     val requestedPerms = buildList {
         if (perms.storage) add("独立数据存储" to diff.addedStorage)
@@ -244,6 +249,13 @@ internal fun PluginInstallSheet(
         if (perms.network.allowLan) add("局域网访问" to diff.allowLanEnabled)
         if (perms.network.allowedLocalEndpoints.isNotEmpty()) add("本机接口 · ${perms.network.allowedLocalEndpoints.joinToString("、")}" to diff.addedLocalEndpoints.isNotEmpty())
         if (perms.chatSend) add("填入聊天草稿" to diff.addedChatSend)
+        if (perms.dataChat) add("读取聊天记录" to diff.addedDataChat)
+        if (perms.dataMemory) add("读取长期记忆" to diff.addedDataMemory)
+        if (perms.dataProfile) add("读取角色与资料" to diff.addedDataProfile)
+        if (perms.dataInner) add("读取内心世界" to diff.addedDataInner)
+        if (perms.dataWorldBook) add("读取世界书" to diff.addedDataWorldBook)
+        if (perms.llm) add("调用模型" to diff.addedLlm)
+        if (perms.schedules) add("后台定时整理" to diff.addedSchedules)
     }
 
     Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -331,6 +343,37 @@ internal fun PluginInstallSheet(
                     }
                 }
 
+                if (diff.highRiskWarnings.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(warnTint.copy(alpha = if (dark) .16f else .09f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("plugin-install-warnings"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        diff.highRiskWarnings.forEach { w ->
+                            Text(w, style = MaterialTheme.typography.bodySmall, color = warnTint)
+                        }
+                    }
+                }
+
+                if (preview.existingVersion != null && diff.expandedPermissions) {
+                    Text(
+                        "新增权限后需重新在角色中启用",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warnTint,
+                        modifier = Modifier.testTag("plugin-install-rebind-hint"),
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { viewingCode = true },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("plugin-install-inspect-code"),
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                ) { Text("查看代码", color = Ink) }
+
                 if (preview.existingVersion != null && m.configFields.any { it.secret }) {
                     val action = remember { InkAction() }
                     Row(
@@ -341,6 +384,29 @@ internal fun PluginInstallSheet(
                     ) {
                         Text("保留已有密钥", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
                         LianxuInkSwitch(keepSecrets, { keepSecrets = it }, enabled = !busy, action = action)
+                    }
+                }
+
+                if (diff.requiresRiskConsent) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Paper)
+                            .toggleable(value = riskAccepted, enabled = !busy, role = Role.Checkbox) { riskAccepted = it }
+                            .testTag("plugin-install-risk-consent")
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = riskAccepted,
+                            onCheckedChange = null,
+                            enabled = !busy,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MaterialTheme.colorScheme.primary,
+                                checkmarkColor = MaterialTheme.colorScheme.onPrimary,
+                                uncheckedColor = Muted,
+                            ),
+                        )
+                        Text("高权限扩展：我已自查，风险自担", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = Ink)
                     }
                 }
 
@@ -356,12 +422,18 @@ internal fun PluginInstallSheet(
                     ) { Text("取消", color = Ink) }
                     Button(
                         onClick = {
-                            if (busy) return@Button
+                            if (busy || (diff.requiresRiskConsent && !riskAccepted)) return@Button
                             busy = true; err = ""
                             scope.launch {
                                 try {
                                     val installed = withContext(Dispatchers.IO) {
-                                        installer.commitInstall(preview.stagingId, preview.digestSha256, keepExistingSecrets = keepSecrets)
+                                        installer.commitInstall(
+                                            preview.stagingId,
+                                            preview.digestSha256,
+                                            keepExistingSecrets = keepSecrets,
+                                            expectedPrevGen = preview.expectedPrevGen,
+                                            riskAccepted = riskAccepted,
+                                        )
                                     }
                                     onInstalled(installed)
                                 } catch (e: CancellationException) {
@@ -372,7 +444,7 @@ internal fun PluginInstallSheet(
                                 }
                             }
                         },
-                        enabled = !busy,
+                        enabled = !busy && (!diff.requiresRiskConsent || riskAccepted),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("plugin-install-confirm"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
@@ -380,6 +452,13 @@ internal fun PluginInstallSheet(
                 }
             }
         }
+    }
+    if (viewingCode) {
+        PluginCodeViewerDialog(
+            title = "${m.name} · 源码",
+            loader = { installer.inspectStaged(preview.stagingId, preview.digestSha256) },
+            onDismiss = { viewingCode = false },
+        )
     }
 }
 
@@ -416,8 +495,17 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
     var keywordsDialog by remember(pluginId) { mutableStateOf(false) }
     var uninstallConfirm by remember(pluginId) { mutableStateOf(false) }
     var clearConfirm by remember(pluginId) { mutableStateOf(false) }
-    var openUi by remember(pluginId) { mutableStateOf(false) }
+    var openUiFor by remember(pluginId) { mutableStateOf<Friend?>(null) }
+    var pickRoleForUi by remember(pluginId) { mutableStateOf(false) }
+    var viewingCode by remember(pluginId) { mutableStateOf(false) }
+    var modelPickerOpen by remember(pluginId) { mutableStateOf(false) }
+    var availableModels by remember(pluginId) { mutableStateOf<List<ModelConfig>>(emptyList()) }
+    var llmOverride by remember(pluginId) { mutableStateOf<PluginLlmModelOverride?>(null) }
+    var llmOverrideLabel by remember(pluginId) { mutableStateOf("跟随回顾 / 总结链") }
+    var llmOverrideBroken by remember(pluginId) { mutableStateOf(false) }
+    var scheduleEnabled by remember(pluginId) { mutableStateOf(true) }
     var reload by remember(pluginId) { mutableIntStateOf(0) }
+    val modelVault = remember(vm.processing.store) { ModelVault(context, AppServices.vaultNamespace, vm.processing.store) }
 
     LaunchedEffect(pluginId, vm.pluginRevision, reload, vm.friends) {
         val loaded = withContext(Dispatchers.IO) {
@@ -425,20 +513,45 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
             val bindings = vm.friends.associate { f -> f.id to (pluginId in env.registry.roleBindings(f.id).enabledPluginIds) }
             val secrets = runCatching { env.vault.configuredKeys(item.secretScope()) }.getOrDefault(emptySet())
             val docs = readDedupedPluginSkillFiles(item, env.rootDir)
-            Triple(item, bindings, secrets) to docs
+            val models = if (item.approvedPermissions.llm) runCatching { modelVault.list() }.getOrDefault(emptyList()) else emptyList()
+            val ov = if (item.approvedPermissions.llm) runCatching { env.registry.llmModelOverride(pluginId) }.getOrNull() else null
+            val ovBroken = ov != null && runCatching {
+                val liveCfg = models.firstOrNull { it.id == ov.modelId }
+                liveCfg == null || modelVault.recordStamp(liveCfg.id).let { it.isEmpty() || it != ov.recordStamp }
+            }.getOrDefault(true)
+            val ovLabel = when {
+                ov == null -> "跟随回顾 / 总结链"
+                ovBroken -> "原模型已变动，请重选"
+                else -> models.firstOrNull { it.id == ov.modelId }?.let { it.name.ifBlank { it.modelId } } ?: "原模型已变动，请重选"
+            }
+            val schedOn = if (item.approvedPermissions.schedules) runCatching { env.registry.isScheduleEnabled(pluginId) }.getOrDefault(true) else true
+            listOf(item, bindings, secrets, docs, models, ov ?: "", ovLabel, ovBroken, schedOn)
         }
         if (loaded == null) {
             plugin = null
             skillTexts = emptyMap()
         } else {
-            val (core, docs) = loaded
-            plugin = core.first
-            roleEnabled = core.second
-            keyedFields = core.third
+            @Suppress("UNCHECKED_CAST")
+            val item = loaded[0] as InstalledPlugin
+            @Suppress("UNCHECKED_CAST")
+            val bindings = loaded[1] as Map<String, Boolean>
+            @Suppress("UNCHECKED_CAST")
+            val secrets = loaded[2] as Set<String>
+            @Suppress("UNCHECKED_CAST")
+            val docs = loaded[3] as Map<String, String>
+            @Suppress("UNCHECKED_CAST")
+            availableModels = loaded[4] as List<ModelConfig>
+            llmOverride = loaded[5] as? PluginLlmModelOverride
+            llmOverrideLabel = loaded[6] as String
+            llmOverrideBroken = loaded[7] as Boolean
+            scheduleEnabled = loaded[8] as Boolean
+            plugin = item
+            roleEnabled = bindings
+            keyedFields = secrets
             skillTexts = docs
             if (configDraft.isEmpty()) {
-                configDraft = core.first.manifest.configFields.filterNot { it.secret }
-                    .associate { it.key to (core.first.nonSecretConfig[it.key] ?: it.defaultValue) }
+                configDraft = item.manifest.configFields.filterNot { it.secret }
+                    .associate { it.key to (item.nonSecretConfig[it.key] ?: it.defaultValue) }
             }
         }
     }
@@ -496,12 +609,18 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
                     friends = vm.friends,
                     roleEnabled = roleEnabled,
                     keywords = allKeywords,
+                    llmValue = llmOverrideLabel,
+                    llmBroken = llmOverrideBroken,
+                    scheduleEnabled = scheduleEnabled,
                     busy = busy,
                     onToggleGlobal = { next ->
                         if (!busy) {
                             busy = true
                             scope.launch {
-                                withContext(Dispatchers.IO) { env.registry.setEnabled(current.id, next) }
+                                withContext(Dispatchers.IO) {
+                                    env.registry.setEnabled(current.id, next)
+                                    runCatching { PluginScheduler.enqueue(context, vm.processing.store) }
+                                }
                                 vm.bumpPluginRevision()
                                 busy = false
                             }
@@ -510,7 +629,30 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
                     onOpenRoles = { rolesDialog = true },
                     onToggleSingleSkillMode = { skill, mode -> toggleSkillMode(skill, mode) },
                     onOpenKeywords = { keywordsDialog = true },
-                    onOpenUi = { openUi = true },
+                    onOpenModel = { modelPickerOpen = true },
+                    onToggleSchedule = { next ->
+                        if (!busy) {
+                            busy = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    env.registry.setScheduleEnabled(current.id, next)
+                                    runCatching { PluginScheduler.enqueue(context, vm.processing.store) }
+                                }
+                                scheduleEnabled = next
+                                vm.bumpPluginRevision()
+                                busy = false
+                            }
+                        }
+                    },
+                    onInspectCode = { viewingCode = true },
+                    onOpenUi = {
+                        val bound = vm.friends.filter { roleEnabled[it.id] == true }
+                        when {
+                            bound.isEmpty() -> Toast.makeText(context, "请先为角色开启此扩展", Toast.LENGTH_SHORT).show()
+                            bound.size == 1 -> openUiFor = bound.first()
+                            else -> pickRoleForUi = true
+                        }
+                    },
                 )
 
                 val ink = Ink
@@ -600,7 +742,10 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
                 if (!busy) {
                     busy = true
                     scope.launch {
-                        withContext(Dispatchers.IO) { env.registry.setRolePluginEnabled(friendId, current.id, next) }
+                        withContext(Dispatchers.IO) {
+                            env.registry.setRolePluginEnabled(friendId, current.id, next)
+                            runCatching { PluginScheduler.enqueue(context, vm.processing.store) }
+                        }
                         vm.bumpPluginRevision()
                         busy = false
                     }
@@ -617,15 +762,61 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
         )
     }
 
-    if (openUi && current != null) {
-        PluginChatSheet(
-            plugin = current,
-            rootDir = env.rootDir,
-            vault = env.vault,
-            registry = env.registry,
-            roleId = null,
-            onDismiss = { openUi = false },
-            onProposeDraft = { text -> Toast.makeText(context, "草稿：${text.take(40)}", Toast.LENGTH_SHORT).show() },
+    if (pickRoleForUi && current != null) {
+        val bound = vm.friends.filter { roleEnabled[it.id] == true }
+        PluginPickRoleDialog(
+            friends = bound,
+            onPick = { f -> pickRoleForUi = false; openUiFor = f },
+            onDismiss = { pickRoleForUi = false },
+        )
+    }
+
+    openUiFor?.let { friend ->
+        if (current != null) {
+            PluginUiContainer(
+                plugin = current,
+                store = vm.processing.store,
+                rootDir = env.rootDir,
+                vault = env.vault,
+                registry = env.registry,
+                roleId = friend.id,
+                roleName = friend.name,
+                onDismiss = { openUiFor = null; vm.bumpPluginRevision() },
+                onProposeDraft = { text -> Toast.makeText(context, "草稿：${text.take(40)}", Toast.LENGTH_SHORT).show() },
+            )
+        }
+    }
+
+    if (viewingCode && current != null) {
+        PluginCodeViewerDialog(
+            title = "${current.manifest.name} · 源码",
+            loader = { PluginCodeInspector.inspectDirectory(current.versionDir(env.rootDir)) },
+            onDismiss = { viewingCode = false },
+        )
+    }
+
+    if (modelPickerOpen && current != null) {
+        PluginModelPickerDialog(
+            models = availableModels,
+            currentModelId = llmOverride?.modelId,
+            onSelect = { picked ->
+                modelPickerOpen = false
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val ov = picked?.let { cfg ->
+                                val stamp = modelVault.recordStamp(cfg.id)
+                                if (stamp.isNotBlank()) PluginLlmModelOverride(cfg.id, stamp) else null
+                            }
+                            env.registry.setLlmModelOverride(current.id, ov)
+                        }
+                        reload++
+                        busy = false
+                    }
+                }
+            },
+            onDismiss = { modelPickerOpen = false },
         )
     }
 
@@ -654,7 +845,10 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
                 SoftTextButton({
                     uninstallConfirm = false
                     scope.launch {
-                        withContext(Dispatchers.IO) { env.registry.uninstall(current.id) }
+                        withContext(Dispatchers.IO) {
+                            env.registry.uninstall(current.id)
+                            runCatching { PluginScheduler.enqueue(context, vm.processing.store) }
+                        }
                         vm.bumpPluginRevision()
                         vm.back()
                     }
@@ -750,15 +944,22 @@ private fun PluginSettingsCard(
     friends: List<Friend>,
     roleEnabled: Map<String, Boolean>,
     keywords: List<String>,
+    llmValue: String,
+    llmBroken: Boolean,
+    scheduleEnabled: Boolean,
     busy: Boolean,
     onToggleGlobal: (Boolean) -> Unit,
     onOpenRoles: () -> Unit,
     onToggleSingleSkillMode: (PluginSkillSpec, SkillActivationMode) -> Unit,
     onOpenKeywords: () -> Unit,
+    onOpenModel: () -> Unit,
+    onToggleSchedule: (Boolean) -> Unit,
+    onInspectCode: () -> Unit,
     onOpenUi: () -> Unit,
 ) {
     val singleSkill = plugin.manifest.skills.singleOrNull()
     val enableAction = remember(plugin.id) { InkAction() }
+    val scheduleAction = remember(plugin.id) { InkAction() }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -802,6 +1003,41 @@ private fun PluginSettingsCard(
                 onClick = onOpenKeywords,
             )
         }
+        if (plugin.approvedPermissions.llm) {
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+            PluginSettingsRow(
+                label = "专属模型",
+                value = llmValue,
+                enabled = !busy,
+                valueColor = if (llmBroken) MaterialTheme.colorScheme.error else Muted,
+                tag = "plugin-llm-model-row",
+                onClick = onOpenModel,
+            )
+        }
+        if (plugin.approvedPermissions.schedules) {
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("后台自动整理", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
+                LianxuInkSwitch(
+                    scheduleEnabled,
+                    onToggleSchedule,
+                    Modifier.testTag("plugin-schedule-switch"),
+                    enabled = !busy,
+                    action = scheduleAction,
+                )
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
+        PluginSettingsRow(
+            label = "查看代码",
+            value = "",
+            enabled = !busy,
+            tag = "plugin-detail-inspect-code",
+            onClick = onInspectCode,
+        )
         if (plugin.manifest.ui != null) {
             HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Line, thickness = .5.dp)
             PluginSettingsRow(

@@ -56,7 +56,48 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
         .combinedClickable(role=Role.Button,onClick=click,onLongClick=longPress,hapticFeedbackEnabled=false)
 }
 
-@Composable internal fun MessageMenuOverlay(target:BubbleAction?, viewport:Rect, speakingKey:String?, resendAction:MessageResend?, dismiss:()->Unit, act:(String,BubbleAction)->Unit) {
+@Composable internal fun MessageMenuOverlay(
+    target:BubbleAction?, viewport:Rect, speakingKey:String?, resendAction:MessageResend?,
+    dismiss:()->Unit,
+    pluginVm:AppState?=null, pluginRoleId:String?=null, pluginRoleName:String="",
+    act:(String,BubbleAction)->Unit,
+) {
+    val env = pluginVm?.let { rememberPluginEnv(it.processing.store) }
+    var menuPlugins by remember(pluginRoleId, pluginVm?.pluginRevision) { mutableStateOf<List<Pair<InstalledPlugin, String>>>(emptyList()) }
+    var activePlugin by remember(pluginRoleId) { mutableStateOf<Pair<InstalledPlugin, Long>?>(null) }
+    LaunchedEffect(pluginRoleId, pluginVm?.pluginRevision, env) {
+        if (env == null || pluginRoleId.isNullOrBlank()) {
+            menuPlugins = emptyList()
+            return@LaunchedEffect
+        }
+        menuPlugins = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val enabledIds = runCatching { env.registry.roleBindings(pluginRoleId).enabledPluginIds }.getOrDefault(emptySet())
+            runCatching { env.registry.list() }.getOrDefault(emptyList())
+                .filter { p ->
+                    p.enabled && p.id in enabledIds && p.approvedPermissions.dataChat &&
+                        p.manifest.ui != null && "messageMenu" in p.manifest.ui.slots
+                }
+                .take(3)
+                .map { p -> p to (p.manifest.ui?.slotLabel?.takeIf { it.isNotBlank() } ?: p.manifest.name) }
+        }
+    }
+    val ctx = LocalContext.current
+    activePlugin?.let { (plugin, msgId) ->
+        if (pluginVm != null && env != null && !pluginRoleId.isNullOrBlank()) {
+            PluginUiContainer(
+                plugin = plugin,
+                store = pluginVm.processing.store,
+                rootDir = env.rootDir,
+                vault = env.vault,
+                registry = env.registry,
+                roleId = pluginRoleId,
+                roleName = pluginRoleName,
+                initialParams = mapOf("messageId" to msgId),
+                onDismiss = { activePlugin = null; pluginVm.bumpPluginRevision() },
+                onProposeDraft = { text -> android.widget.Toast.makeText(ctx, text.take(40), android.widget.Toast.LENGTH_SHORT).show() },
+            )
+        }
+    }
     var shown by remember { mutableStateOf<BubbleAction?>(null) }
     val progress=remember { Animatable(0f) }
     LaunchedEffect(target) {
@@ -138,6 +179,23 @@ internal fun Modifier.bubbleActions(text:String,kind:String="text",expanded:Bool
                     val color=if(id=="delete")ChatDeleteInk else Ink
                     MenuIcon(id,if(id=="delete")color else GreenText)
                     Spacer(Modifier.width(5.dp));Text(label,maxLines=1,style=MaterialTheme.typography.labelLarge,color=color)
+                }
+            }
+            menuPlugins.forEach { (plugin, label) ->
+                val interaction=remember(plugin.id) { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                Row(Modifier.heightIn(min=40.dp).scale(if(pressed).95f else 1f).clip(shape)
+                    .background(if(pressed) Accent else Color.Transparent)
+                    .clickable(interactionSource=interaction,indication=null,role=Role.Button) {
+                        if(target!=null) {
+                            val msgId = item.message.id
+                            dismiss()
+                            activePlugin = plugin to msgId
+                        }
+                    }
+                    .testTag("chat-menu-plugin-${plugin.id}").padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    MenuIcon("plug",GreenText)
+                    Spacer(Modifier.width(5.dp));Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelLarge,color=Ink)
                 }
             }
         }

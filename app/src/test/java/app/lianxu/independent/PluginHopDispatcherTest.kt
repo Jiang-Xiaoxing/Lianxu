@@ -53,7 +53,7 @@ class PluginHopDispatcherTest {
             }.toByteArray()
 
             val preview = installer.stageZip(zipBytes.inputStream(), "hop.zip")
-            val installed = installer.commitInstall(preview.stagingId, preview.digestSha256)
+            val installed = installer.commitInstall(preview.stagingId, preview.digestSha256, riskAccepted = true)
             reg.setRolePluginEnabled("r1", installed.id, true)
 
             val fakeJs = object : PluginJsExecutor {
@@ -125,7 +125,7 @@ class PluginHopDispatcherTest {
     @Test fun memoryToolsHooksKeepPluginHopsOutOfPresentationEarlyReturnAndRecallFallback() {
         val src = File("src/main/java/app/lianxu/independent/MemoryTools.kt").readText(Charsets.UTF_8)
         assertTrue(src.contains("private fun hasPluginCalls(calls:List<ChatToolCall>)"))
-        assertTrue(src.contains("findWithWrite(result.toolCalls,hasResearch||hasPluginCalls(result.toolCalls),offeredNames)"))
+        assertTrue(src.contains("findWithWrite(result.toolCalls,hasResearch||hasPluginCalls(result.toolCalls),offeredNames,"))
         assertTrue(src.contains("if(pluginDispatcher?.handles(call.name)==true)"))
         assertTrue(src.contains("runPluginCall(call,beforeTool)"))
         assertTrue(src.indexOf("messages.removeAll{it.pluginContext}") < src.indexOf("messages.removeAll{it.worldBook}"))

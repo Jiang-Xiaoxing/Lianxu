@@ -60,7 +60,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     // Research journals are keyed by a regenerated task id and the done receipt already carries
     // its sources and layout, so they are rebuilt/omitted rather than exported as loose prefs.
     private val derivedPrefixes=listOf(ReplyAccountingQueue.LOCAL_PREFIX,Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:",CompanionSemanticVectors.PREFIX,ResearchJournal.PREFIX,ResearchDelivery.PREFIX,BackgroundModelAlerts.PREFIX,ImageGenPrefs.JOB_PREFIX)
-    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX,HistoryReasoningIndex.PREFIX,ModelVault.ORIGIN_GEN_PREFIX,ImageGenPrefs.SERVICES_KEY,ImageGenPrefs.PURPOSE_SERVICE_KEY,ImageGenPrefs.ROLE_PREFIX,PluginRegistry.ROLE_PREFIX)
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ChatLedger.PARTIAL_REASONING_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,MemoryBatchRepository.FAILURE_PREFIX,"model-vault-generation:",WorldBookStore.BOOK_PREFIX,WorldBookStore.LINKS_PREFIX,ChatToolJournal.RETRACTED_SOURCE_PREFIX,HistoryReasoningIndex.PREFIX,ModelVault.ORIGIN_GEN_PREFIX,ImageGenPrefs.SERVICES_KEY,ImageGenPrefs.PURPOSE_SERVICE_KEY,ImageGenPrefs.ROLE_PREFIX,PluginRegistry.ROLE_PREFIX,PluginRegistry.LLM_MODEL_PREFIX,PluginRegistry.SCHEDULE_ENABLED_PREFIX,PluginRegistry.LLM_QUOTA_PREFIX,PluginRegistry.SCHEDULE_RUN_PREFIX)
     private fun ignored(key:String)=key==ToolRegistry.PREF || key==PluginRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX,AssistantReplyQuotes.PREFIX,ImageGenPrefs.DESC_PREFIX,ImageGenPrefs.SOURCE_PREFIX).any{key.startsWith(it)}
     private fun parseCanonicalImageSource(raw:String):Pair<Long,Long>? {
         val parts=raw.split(':')
@@ -521,6 +521,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ImageGenPrefs.clearRole(db,id)
         CompanionSemanticVectors.clearRole(db,id)
         PluginRegistry.clearRoleBindingsInTx(db,id)
+        PluginRegistry.clearRoleScheduleRunsInTx(db,id)
         companionTables.reversed().forEach{db.delete(it,ownerFilter(it),arrayOf(id))}
         for(table in (extra+base).reversed().distinct()){
             db.delete(table,ownerFilter(table),arrayOf(id))
@@ -534,7 +535,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         MemoryVectorRamCache.clear()
         // Foreign key order also removes in-flight rows; none are imported or restarted.
         (companionTables.reversed()+listOf("memory_vectors","image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends")).forEach{db.delete(it,null,null)}
-        db.delete("preferences","key NOT IN (?,?)",arrayOf(ToolRegistry.PREF,PluginRegistry.PREF))
+        db.delete("preferences","key NOT IN (?,?) AND key NOT GLOB ?",arrayOf(ToolRegistry.PREF,PluginRegistry.PREF,"${PluginRegistry.LLM_QUOTA_PREFIX}*"))
     }
     private fun restore(db:SQLiteDatabase,role:JsonObject,id:String,files:Map<String,ByteArray>,checkpoint:()->Unit,hashes:Map<String,String>){
         val oldId=role["character"].asJsonObject["id"].asString;val tables=role["tables"].asJsonObject

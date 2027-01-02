@@ -86,6 +86,7 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
             DirectoryDivider()
             DirectoryRow("tools","扩展包",tag="settings-toolbox"){vm.open("toolbox")}
         }
+        SettingsPluginSlotsSection(vm)
         SectionLabel("帮助与数据")
         DirectoryGroup {
             DirectoryRow("qizhi","栖枝",description="有问必答",tag="settings-qizhi-steward",

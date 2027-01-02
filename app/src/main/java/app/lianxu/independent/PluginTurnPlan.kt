@@ -100,7 +100,16 @@ internal class PluginTurnPlan(
             val root = PluginStore.rootDir(context)
             val vault = PluginVault(context, store.databaseName)
             val registry = PluginRegistry(ProcessingRepository(store), root, vault)
-            val executor = jsExecutor ?: PluginHeadlessRunner(context, root, vault, timeoutMs = MAX_CONTEXT_SCRIPT_TIMEOUT_MS)
+            val dataBridge = PluginDataBridge(SqlitePluginDataSource(store))
+            val executor = jsExecutor ?: PluginHeadlessRunner(
+                context = context,
+                rootDir = root,
+                vault = vault,
+                dataBridge = dataBridge,
+                llmProxy = null, // CONTEXT mode strictly forbids llm.complete.
+                mode = PluginRunMode.CONTEXT,
+                timeoutMs = MAX_CONTEXT_SCRIPT_TIMEOUT_MS,
+            )
             return freeze(root, registry, vault, friendId, userBurstText, offeredBuiltInTools, executor)
         }
 
@@ -139,7 +148,7 @@ internal class PluginTurnPlan(
                     val mode = bindings.skillModeOverrides[key] ?: plugin.effectiveSkillMode(skill)
                     val byMode = mode == SkillActivationMode.ALWAYS
                     val byTool = skill.bindTools.any { it in offeredBuiltInTools }
-                    val byKeyword = skill.keywords.any { kw -> kw.isNotBlank() && userBurstText.contains(kw, ignoreCase = true) }
+                    val byKeyword = skill.allowKeywordExpand() && skill.keywords.any { kw -> kw.isNotBlank() && userBurstText.contains(kw, ignoreCase = true) }
                     val expanded = byMode || byTool || byKeyword
                     val ref = "${plugin.id}/${skill.id}"
                     skills += FrozenPluginSkill(ref, plugin, skill, mode, expanded)
@@ -147,7 +156,7 @@ internal class PluginTurnPlan(
                         readSafeFile(plugin, rootDir, skill.file, MAX_EXPANDED_SKILL_CHARS)?.takeIf { it.isNotBlank() }?.let { body ->
                             expandedBlocks += "【${skill.title}】\n$body"
                         }
-                    } else {
+                    } else if (skill.showInCatalog()) {
                         catalogLines += "- $ref（${skill.title}）：${skill.summary}"
                     }
                 }

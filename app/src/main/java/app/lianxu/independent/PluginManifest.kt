@@ -21,7 +21,23 @@ internal data class PluginPermissions(
     val storage: Boolean = false,
     val chatSend: Boolean = false,
     val ui: Boolean = false,
-)
+    val dataChat: Boolean = false,
+    val dataMemory: Boolean = false,
+    val dataProfile: Boolean = false,
+    val dataInner: Boolean = false,
+    val dataWorldBook: Boolean = false,
+    val llm: Boolean = false,
+    val schedules: Boolean = false,
+) {
+    val hasNetwork: Boolean
+        get() = network.domains.isNotEmpty() || network.allowLan || network.allowedLocalEndpoints.isNotEmpty()
+
+    val hasAnyDataRead: Boolean
+        get() = dataChat || dataMemory || dataProfile || dataInner || dataWorldBook
+
+    val requiresRiskConsent: Boolean
+        get() = hasNetwork || hasAnyDataRead || llm || schedules
+}
 
 internal data class PluginConfigField(
     val key: String,
@@ -58,6 +74,20 @@ internal data class PluginSkillSpec(
     val defaultMode: SkillActivationMode = SkillActivationMode.ON_DEMAND,
     val bindTools: List<String> = emptyList(),
     val keywords: List<String> = emptyList(),
+    val catalog: Boolean? = null,
+    val keywordExpand: Boolean? = null,
+) {
+    fun showInCatalog(): Boolean = catalog != false
+    fun allowKeywordExpand(): Boolean = keywordExpand != false
+}
+
+internal data class PluginScheduleSpec(
+    val id: String,
+    val kind: String = "daily",
+    val script: String,
+    val exportName: String = "runSchedule",
+    val description: String = "",
+    val requireChatActivity: Boolean = false,
 )
 
 internal data class PluginContextSpec(
@@ -71,6 +101,10 @@ internal data class PluginUiSpec(
     val title: String,
     val mode: String = "sheet",
     val chatEntry: Boolean = false,
+    val slots: List<String> = listOf("chatTools"),
+    val openMode: String = "sheet",
+    val slotLabel: String? = null,
+    val roleSummaryKey: String? = null,
 )
 
 internal data class PluginPermissionDiff(
@@ -81,12 +115,38 @@ internal data class PluginPermissionDiff(
     val addedChatSend: Boolean = false,
     val addedUi: Boolean = false,
     val addedTools: List<String> = emptyList(),
+    val addedDataChat: Boolean = false,
+    val addedDataMemory: Boolean = false,
+    val addedDataProfile: Boolean = false,
+    val addedDataInner: Boolean = false,
+    val addedDataWorldBook: Boolean = false,
+    val addedLlm: Boolean = false,
+    val addedSchedules: Boolean = false,
+    val requiresRiskConsent: Boolean = false,
+    val highRiskWarnings: List<String> = emptyList(),
 ) {
-    val hasAdditions: Boolean
+    val expandedPermissions: Boolean
         get() = addedDomains.isNotEmpty() || allowLanEnabled || addedLocalEndpoints.isNotEmpty() ||
-            addedStorage || addedChatSend || addedUi || addedTools.isNotEmpty()
+            addedStorage || addedChatSend || addedUi ||
+            addedDataChat || addedDataMemory || addedDataProfile || addedDataInner ||
+            addedDataWorldBook || addedLlm || addedSchedules
+
+    val hasAdditions: Boolean
+        get() = expandedPermissions || addedTools.isNotEmpty()
 
     companion object {
+        fun warningsFor(perms: PluginPermissions): List<String> = buildList {
+            if (perms.hasAnyDataRead && perms.hasNetwork) {
+                add("同时具备读取角色数据与联网能力，存在数据外发风险")
+            }
+            if (perms.llm && perms.hasNetwork) {
+                add("同时具备模型调用与联网能力，请注意费用与数据流向")
+            }
+            if (perms.schedules && perms.llm) {
+                add("含后台定时任务与模型调用，启用后可能每日自动消耗额度")
+            }
+        }
+
         fun between(
             old: PluginPermissions?,
             new: PluginPermissions,
@@ -104,6 +164,15 @@ internal data class PluginPermissionDiff(
                 addedChatSend = new.chatSend && old?.chatSend != true,
                 addedUi = new.ui && old?.ui != true,
                 addedTools = newTools.filter { it !in prevTools },
+                addedDataChat = new.dataChat && old?.dataChat != true,
+                addedDataMemory = new.dataMemory && old?.dataMemory != true,
+                addedDataProfile = new.dataProfile && old?.dataProfile != true,
+                addedDataInner = new.dataInner && old?.dataInner != true,
+                addedDataWorldBook = new.dataWorldBook && old?.dataWorldBook != true,
+                addedLlm = new.llm && old?.llm != true,
+                addedSchedules = new.schedules && old?.schedules != true,
+                requiresRiskConsent = new.requiresRiskConsent,
+                highRiskWarnings = warningsFor(new),
             )
         }
     }
@@ -122,6 +191,7 @@ internal data class PluginManifest(
     val tools: List<PluginToolSpec> = emptyList(),
     val context: PluginContextSpec? = null,
     val ui: PluginUiSpec? = null,
+    val schedules: List<PluginScheduleSpec> = emptyList(),
 ) {
     fun declaredFiles(): List<String> = buildList {
         skills.forEach { add(it.file) }
@@ -129,14 +199,24 @@ internal data class PluginManifest(
         context?.file?.let(::add)
         context?.script?.let(::add)
         ui?.entry?.let(::add)
+        schedules.forEach { add(it.script) }
     }.distinct()
 
     companion object {
         const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION_V2 = 2
         const val MAX_MANIFEST_BYTES = 128 * 1024
         const val MAX_SCHEMA_BYTES = 16 * 1024
         const val MAX_SCHEMA_DEPTH = 6
         const val MAX_MARKDOWN_BYTES = 256 * 1024
+        const val MAX_SCHEDULES = 4
+        val ALLOWED_UI_SLOTS = setOf("chatTools", "roleDetail", "settings", "messageMenu")
+        val ALLOWED_UI_OPEN_MODES = setOf("sheet", "fullscreen", "dialog")
+        private val V1_PERMISSION_KEYS = setOf("network", "storage", "chatSend", "ui")
+        private val V2_PERMISSION_KEYS = V1_PERMISSION_KEYS + setOf(
+            "data.chat", "data.memory", "data.profile", "data.inner", "data.worldBook",
+            "llm", "schedules",
+        )
 
         private val ID_REGEX = Regex("^[a-z0-9][a-z0-9._-]{2,63}$")
         private val RESERVED_ID_PREFIXES = listOf("lianxu.", "builtin.", "system.", "agent_", "lx_")
@@ -314,8 +394,12 @@ internal data class PluginManifest(
                 .getOrElse { error("manifest.json 不是有效的 JSON 对象") }
             val schemaEl = root["schemaVersion"] ?: error("manifest.json 缺少 schemaVersion")
             require(schemaEl.isJsonPrimitive && schemaEl.asJsonPrimitive.isNumber) { "schemaVersion 须为整数" }
-            val schemaVersion = schemaEl.asInt
-            require(schemaVersion == SCHEMA_VERSION) { "不支持的清单版本：$schemaVersion" }
+            val schemaNum = schemaEl.asString.trim()
+            val schemaVersion = when (schemaNum) {
+                "1" -> SCHEMA_VERSION
+                "2" -> SCHEMA_VERSION_V2
+                else -> error("不支持的清单版本：$schemaNum")
+            }
 
             val id = str(root, "id").trim()
             require(ID_REGEX.matches(id)) { "插件 id 格式无效：$id" }
@@ -330,13 +414,14 @@ internal data class PluginManifest(
             val author = str(root, "author", "").trim()
             require(author.length <= 64) { "插件作者名超过 64 字" }
 
-            val permissions = parsePermissions(root["permissions"])
+            val permissions = parsePermissions(root["permissions"], schemaVersion)
             val configFields = parseConfigFields(root["configFields"], permissions.network)
             val secretsByKey = configFields.filter { it.secret }.associateBy { it.key }
-            val skills = parseSkills(root["skills"])
+            val skills = parseSkills(root["skills"], schemaVersion)
             val tools = parseTools(root["tools"], permissions.network, secretsByKey)
             val context = parseContext(root["context"])
-            val ui = parseUi(root["ui"], permissions.ui)
+            val ui = parseUi(root["ui"], permissions, schemaVersion)
+            val schedules = parseSchedules(root["schedules"], permissions.schedules, permissions.dataChat, schemaVersion)
 
             val manifest = PluginManifest(
                 schemaVersion = schemaVersion,
@@ -351,6 +436,7 @@ internal data class PluginManifest(
                 tools = tools,
                 context = context,
                 ui = ui,
+                schedules = schedules,
             )
             // Ensure no case-insensitive path collision among declared files.
             val seenPaths = mutableSetOf<String>()
@@ -361,10 +447,14 @@ internal data class PluginManifest(
             return manifest
         }
 
-        private fun parsePermissions(el: JsonElement?): PluginPermissions {
+        private fun parsePermissions(el: JsonElement?, schemaVersion: Int): PluginPermissions {
             if (el == null || el.isJsonNull) return PluginPermissions()
             require(el.isJsonObject) { "permissions 须为对象" }
             val obj = el.asJsonObject
+            val allowedKeys = if (schemaVersion >= SCHEMA_VERSION_V2) V2_PERMISSION_KEYS else V1_PERMISSION_KEYS
+            for (k in obj.keySet()) {
+                require(k in allowedKeys) { "不支持的权限能力：$k" }
+            }
             val netEl = obj["network"]
             val net = if (netEl == null || netEl.isJsonNull) PluginNetworkPermissions() else {
                 require(netEl.isJsonObject) { "permissions.network 须为对象" }
@@ -387,6 +477,13 @@ internal data class PluginManifest(
                 storage = bool(obj, "storage", false),
                 chatSend = bool(obj, "chatSend", false),
                 ui = bool(obj, "ui", false),
+                dataChat = schemaVersion >= SCHEMA_VERSION_V2 && bool(obj, "data.chat", false),
+                dataMemory = schemaVersion >= SCHEMA_VERSION_V2 && bool(obj, "data.memory", false),
+                dataProfile = schemaVersion >= SCHEMA_VERSION_V2 && bool(obj, "data.profile", false),
+                dataInner = schemaVersion >= SCHEMA_VERSION_V2 && bool(obj, "data.inner", false),
+                dataWorldBook = schemaVersion >= SCHEMA_VERSION_V2 && bool(obj, "data.worldBook", false),
+                llm = schemaVersion >= SCHEMA_VERSION_V2 && bool(obj, "llm", false),
+                schedules = schemaVersion >= SCHEMA_VERSION_V2 && bool(obj, "schedules", false),
             )
         }
 
@@ -420,7 +517,7 @@ internal data class PluginManifest(
             }
         }
 
-        private fun parseSkills(el: JsonElement?): List<PluginSkillSpec> {
+        private fun parseSkills(el: JsonElement?, schemaVersion: Int): List<PluginSkillSpec> {
             if (el == null || el.isJsonNull) return emptyList()
             require(el.isJsonArray) { "skills 须为数组" }
             val ids = mutableSetOf<String>()
@@ -443,8 +540,50 @@ internal data class PluginManifest(
                 val bindTools = strList(obj, "bindTools").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 val keywords = strList(obj, "keywords").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 require(keywords.size <= 12) { "技能 keywords 最多 12 个：$id" }
-                PluginSkillSpec(id, title, summary, file, mode, bindTools, keywords)
+                val catalog = if (schemaVersion >= SCHEMA_VERSION_V2) bool(obj, "catalog", true) else true
+                val keywordExpand = if (schemaVersion >= SCHEMA_VERSION_V2) bool(obj, "keywordExpand", true) else true
+                PluginSkillSpec(id, title, summary, file, mode, bindTools, keywords, catalog, keywordExpand)
             }
+        }
+
+        private fun parseSchedules(
+            el: JsonElement?,
+            schedulesPermitted: Boolean,
+            dataChatPermitted: Boolean,
+            schemaVersion: Int,
+        ): List<PluginScheduleSpec> {
+            if (el == null || el.isJsonNull) return emptyList()
+            require(el.isJsonArray) { "schedules 须为数组" }
+            if (el.asJsonArray.size() == 0) return emptyList()
+            require(schemaVersion >= SCHEMA_VERSION_V2) { "schedules 仅支持 schemaVersion 2" }
+            require(schedulesPermitted) { "声明 schedules 定时任务须开启 permissions.schedules" }
+            val ids = mutableSetOf<String>()
+            val items = el.asJsonArray.map { raw ->
+                require(raw.isJsonObject) { "schedules 元素须为对象" }
+                val obj = raw.asJsonObject
+                val id = str(obj, "id").trim()
+                require(SKILL_ID_REGEX.matches(id) && ids.add(id)) { "定时任务 id 非法或重复：$id" }
+                val kind = str(obj, "kind", "daily").trim().lowercase(Locale.ROOT)
+                require(kind == "daily") { "暂仅支持 daily 定时任务：$kind" }
+                val script = normalizeRelativePath(str(obj, "script").trim())
+                require(script.lowercase(Locale.ROOT).endsWith(".js")) { "定时任务 script 须为 .js：$script" }
+                val exportName = str(obj, "export", "runSchedule").trim()
+                require(JS_IDENT_REGEX.matches(exportName)) { "非法定时任务 export：$exportName" }
+                val description = str(obj, "description", "").trim()
+                require(description.length <= 160) { "定时任务 description 超过 160 字：$id" }
+                val requireChatActivity = bool(obj, "requireChatActivity", false)
+                require(!requireChatActivity || dataChatPermitted) { "requireChatActivity 须同时开启 permissions.data.chat：$id" }
+                PluginScheduleSpec(
+                    id = id,
+                    kind = kind,
+                    script = script,
+                    exportName = exportName,
+                    description = description,
+                    requireChatActivity = requireChatActivity,
+                )
+            }
+            require(items.size <= MAX_SCHEDULES) { "定时任务最多声明 $MAX_SCHEDULES 项" }
+            return items
         }
 
         private fun validateHeaders(
@@ -559,9 +698,9 @@ internal data class PluginManifest(
             return PluginContextSpec(file = file, script = script, maxChars = maxChars)
         }
 
-        private fun parseUi(el: JsonElement?, uiPermitted: Boolean): PluginUiSpec? {
+        private fun parseUi(el: JsonElement?, perms: PluginPermissions, schemaVersion: Int): PluginUiSpec? {
             if (el == null || el.isJsonNull) return null
-            require(uiPermitted) { "声明 ui 界面入口须开启 permissions.ui" }
+            require(perms.ui) { "声明 ui 界面入口须开启 permissions.ui" }
             require(el.isJsonObject) { "ui 须为对象" }
             val obj = el.asJsonObject
             val entry = normalizeRelativePath(str(obj, "entry").trim())
@@ -570,7 +709,44 @@ internal data class PluginManifest(
             require(title.length in 1..48) { "ui.title 长度须在 1..48 字之间" }
             val mode = str(obj, "mode", "sheet").trim().lowercase(Locale.ROOT)
             require(mode in setOf("sheet", "page")) { "ui.mode 仅支持 sheet 或 page" }
-            return PluginUiSpec(entry = entry, title = title, mode = mode, chatEntry = bool(obj, "chatEntry", false))
+            val chatEntry = bool(obj, "chatEntry", false)
+            if (schemaVersion < SCHEMA_VERSION_V2) {
+                return PluginUiSpec(entry = entry, title = title, mode = mode, chatEntry = chatEntry)
+            }
+            val rawSlots = if (obj.has("slots") && !obj["slots"].isJsonNull) {
+                strList(obj, "slots").map { it.trim() }.distinct()
+            } else listOf("chatTools")
+            require(rawSlots.isNotEmpty()) { "ui.slots 不能为空" }
+            for (slot in rawSlots) {
+                require(slot in ALLOWED_UI_SLOTS) { "不支持的 ui.slots 位置：$slot" }
+            }
+            if ("messageMenu" in rawSlots) {
+                require(perms.dataChat) { "声明 ui.slots 包含 messageMenu 时须开启 permissions.data.chat" }
+            }
+            val openMode = str(obj, "openMode", "sheet").trim().lowercase(Locale.ROOT)
+            require(openMode in ALLOWED_UI_OPEN_MODES) { "ui.openMode 仅支持 sheet、fullscreen 或 dialog" }
+            val slotLabel = obj["slotLabel"]?.takeUnless { it.isJsonNull }?.let {
+                val s = str(obj, "slotLabel").trim()
+                require(s.length in 1..24) { "ui.slotLabel 长度须在 1..24 字之间" }
+                s
+            }
+            val roleSummaryKey = obj["roleSummaryKey"]?.takeUnless { it.isJsonNull }?.let {
+                val s = str(obj, "roleSummaryKey").trim()
+                require(s.isNotEmpty() && s.length <= PluginStore.MAX_KEY_LEN && '\u0000' !in s) {
+                    "ui.roleSummaryKey 无效或超过 ${PluginStore.MAX_KEY_LEN} 字符"
+                }
+                s
+            }
+            return PluginUiSpec(
+                entry = entry,
+                title = title,
+                mode = mode,
+                chatEntry = chatEntry,
+                slots = rawSlots,
+                openMode = openMode,
+                slotLabel = slotLabel,
+                roleSummaryKey = roleSummaryKey,
+            )
         }
 
         fun parseStandaloneSkillMarkdown(fileName: String, raw: String): Pair<PluginManifest, String> {

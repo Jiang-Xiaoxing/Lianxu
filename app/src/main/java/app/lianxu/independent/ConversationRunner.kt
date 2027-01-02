@@ -1092,7 +1092,9 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             }.getOrNull()
             pluginPlan=frozenPlugin
             pluginDispatcher=frozenPlugin?.let{plan->
-                val exec=PluginHeadlessRunner(store.applicationContext,plan.rootDir,plan.vault)
+                val dataBridge=PluginDataBridge(SqlitePluginDataSource(store))
+                val llmProxy=PluginLlmProxy(plan.registry,VaultPluginLlmCredentialProvider(vault,plan.registry))
+                val exec=PluginHeadlessRunner(store.applicationContext,plan.rootDir,plan.vault,dataBridge=dataBridge,llmProxy=llmProxy,mode=PluginRunMode.TOOL)
                 val gate=PluginHttpGate(hasLocalNetworkPermission={
                     if(android.os.Build.VERSION.SDK_INT>=37)
                         androidx.core.content.ContextCompat.checkSelfPermission(store.applicationContext,"android.permission.ACCESS_LOCAL_NETWORK")==android.content.pm.PackageManager.PERMISSION_GRANTED
