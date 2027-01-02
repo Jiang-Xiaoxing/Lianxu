@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdatesPresentationTest {
+    @Test fun release248Beta3(){
+        val latest=InstalledBuild("app.lianxu.independent","2.6.0-beta.3",248)
+        val note=requireNotNull(UpdatesPresentation.current(latest))
+        assertEquals(note,LocalReleaseNotes.forRelease("2.6.0-beta.3"))
+        assertEquals(248L,note.code)
+        assertEquals("2.6.0-beta.3",note.version)
+        assertEquals("恋叙 2.6.0-beta.3",note.title)
+        val highlights=UpdatesPresentation.noticeSummary(note)
+        assertEquals(2,highlights.size)
+        assertTrue(highlights.all{it.isNotBlank()})
+        val summary=UpdatesPresentation.summary(note)
+        assertEquals(3,summary.size)
+        assertEquals(note.changes,summary)
+        assertEquals(1,note.limits.size)
+        assertTrue(note.limits.single().contains("Pre-release") && note.limits.single().contains("SQLite v28"))
+        assertEquals(245L,UpdatesPresentation.history(latest,note).first().code)
+    }
+
     @Test fun release247Beta2(){
         val latest=InstalledBuild("app.lianxu.independent","2.6.0-beta.2",247)
         val note=requireNotNull(UpdatesPresentation.current(latest))

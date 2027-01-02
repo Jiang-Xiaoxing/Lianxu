@@ -7,6 +7,13 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(248,"2.6.0-beta.3","恋叙 2.6.0-beta.3",listOf(
+            "「扩展包」重构为 Bento 轻瓷砖工坊：顶栏右上角统一收敛为一颗暖棕「+」按钮，「已装扩展」与含「联网」在内的「内置能力」均为两列方正轻瓷砖，亮暗分层直观区分开启状态，移除旧大虚线框与多余灰字。",
+            "点击右上角「+」呼出统一「添加扩展」暖纸底栏：顶部双列直达「导入文件（.zip / .md）」与「B 站 / MCP」，下方内置「开发规范 ›」及三大官方案例——已安装自动切换为「已安装」直达详情。",
+            "新增两大官方标杆案例：「心动金句本」（长按消息收藏暖心句子、支持搜索与导出）与「纪念日倒数」（零高危纯本地权限、居中弹窗与角色资料页实时摘要，正确处理闰年周年），与「每日日记」一同严格走完整核验安装流程。"
+        ),listOf(
+            "本版为 2.6.0 预发布测试版（Pre-release），沿用 SQLite v28 数据库结构，支持从 2.6.0-beta.2 或更早版本无缝覆盖升级，不影响正式版更新通道。"
+        )),
         LocalReleaseNote(247,"2.6.0-beta.2","恋叙 2.6.0-beta.2",listOf(
             "扩展与技能详情页右上角新增「导出扩展包 / 导出技能」：支持将已安装的 .lxplugin.zip 扩展包与 .md 技能纯净导出，一键调用系统分享发给好友或群聊，或保存到手机。",
             "导出严格只打包原始扩展文件，绝不包含本机数据、API 密钥、角色绑定或个人配置。"
