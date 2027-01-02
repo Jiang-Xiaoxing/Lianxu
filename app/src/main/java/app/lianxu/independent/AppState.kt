@@ -826,19 +826,10 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (id != reloadSerial) return
         val settled = ChatUnread.settled(m, t.filter { it.state == TurnState.PENDING }.mapNotNull { it.assistantMessageId }.toSet()).groupBy { it.friendId }
         val unreadReceipts = receipts.filter { it.readAt == null }.map { it.messageId }.toSet()
-        val saved = processing.tx { db ->
-            f.associate { friend ->
-                val key = ChatUnread.KEY_PREFIX + friend.id
-                val stored = db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key)).use {
-                    if (it.moveToFirst()) it.getString(0).toLongOrNull() else null
-                }
-                friend.id to (stored ?: ChatUnread.initial(settled[friend.id].orEmpty(), unreadReceipts).also {
-                    db.execSQL("INSERT OR IGNORE INTO preferences(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM friends WHERE id=?)", arrayOf(key,it.toString(),friend.id))
-                })
-            }
-        }
+        val saved = loadUnreadWatermarks(processing, f, settled, unreadReceipts)
+        if (id != reloadSerial) return
+        withContext(Dispatchers.IO) { imageGenRuntime.syncCancelled() }
         if(id==reloadSerial){
-            imageGenRuntime.syncCancelled()
             settledByRole = settled
             readingAdvances.entries.removeAll { (role, value) ->
                 value <= (saved[role] ?: 0L) || settled[role].orEmpty().none { it.id == value }
@@ -1454,5 +1445,43 @@ internal fun companionBackPage(returnTarget: String, activeId: String): String =
     returnTarget == "chat" && activeId.isNotBlank() -> "chat"
     returnTarget == "detail" && activeId.isNotBlank() -> "detail"
     else -> "toolbox-contact"
+}
+
+/** Batch-read existing unread watermarks first; acquire a write transaction only for missing roles. */
+internal suspend fun loadUnreadWatermarks(
+    processing: ProcessingRepository,
+    friends: List<Friend>,
+    settled: Map<String, List<Message>>,
+    unreadReceipts: Set<Long>,
+): Map<String, Long> {
+    val savedRead = processing.read { db ->
+        val keys = friends.map { ChatUnread.KEY_PREFIX + it.id }
+        val found = HashMap<String, Long>(keys.size)
+        for (chunk in keys.chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery("SELECT key,value FROM preferences WHERE key IN ($placeholders)", chunk.toTypedArray()).use { c ->
+                while (c.moveToNext()) {
+                    c.getString(1)?.toLongOrNull()?.let { found[c.getString(0)] = it }
+                }
+            }
+        }
+        friends.associate { friend -> friend.id to found[ChatUnread.KEY_PREFIX + friend.id] }
+    }
+    val missingFriends = friends.filter { savedRead[it.id] == null }
+    if (missingFriends.isEmpty()) {
+        return friends.associate { friend -> friend.id to (savedRead[friend.id] ?: 0L) }
+    }
+    val filled = processing.tx { db ->
+        missingFriends.associate { friend ->
+            val key = ChatUnread.KEY_PREFIX + friend.id
+            val stored = db.rawQuery("SELECT value FROM preferences WHERE key=?", arrayOf(key)).use {
+                if (it.moveToFirst()) it.getString(0).toLongOrNull() else null
+            }
+            friend.id to (stored ?: ChatUnread.initial(settled[friend.id].orEmpty(), unreadReceipts).also {
+                db.execSQL("INSERT OR IGNORE INTO preferences(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM friends WHERE id=?)", arrayOf(key, it.toString(), friend.id))
+            })
+        }
+    }
+    return friends.associate { friend -> friend.id to (savedRead[friend.id] ?: filled.getValue(friend.id)) }
 }
 

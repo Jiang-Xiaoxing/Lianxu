@@ -55,7 +55,10 @@ class AssistantReplyQuotesTest {
         assertFalse(desc.contains("严禁"))
         assertFalse(desc.contains("最多"))
         assertFalse(desc.contains("平时别"))
+        assertFalse(desc.contains("禁止"))
         assertFalse(desc.contains("对应 segment 里填 quote"))
+        assertTrue(desc.contains("普通纯文字回复"))
+        assertTrue(desc.contains("确实需要引用对方消息"))
 
         val mixed = AssistantReplyQuotes.definition(withStickers = true, withVoice = true)
         val mixedDesc = ((mixed["function"] as Map<*, *>)["description"] as String)
@@ -220,5 +223,27 @@ class AssistantReplyQuotesTest {
         )
         assertEquals(listOf(20L, 21L), res2.map { it.quoteMessageId })
         assertEquals(listOf(false, true), res2.map { it.sticker })
+    }
+
+    @Test fun fourSegmentZeroQuoteReplyParsesAndKeepsTextOnlyPacingEligibility() {
+        val raw = JSONObject()
+            .put(
+                "segments",
+                JSONArray()
+                    .put(JSONObject().put("text", "第一句"))
+                    .put(JSONObject().put("text", "第二句"))
+                    .put(JSONObject().put("text", "第三句"))
+                    .put(JSONObject().put("text", "第四句")),
+            )
+            .toString()
+        val parsed = requireNotNull(AssistantReplyQuotes.parse(raw))
+        assertEquals(4, parsed.parts.size)
+        assertTrue(parsed.parts.none { it.voice || it.sticker || it.quoteText != null || it.quoteMessageId != null })
+        val delivery = ReplyDelivery()
+        val finalParts = requireNotNull(delivery.finishOrdered(parsed.parts))
+        assertEquals(4, finalParts.size)
+        assertTrue(finalParts.none { it.voice })
+        assertEquals(listOf("第一句", "第二句", "第三句", "第四句"), delivery.bubbles)
+        assertNull(delivery.orderedParts)
     }
 }

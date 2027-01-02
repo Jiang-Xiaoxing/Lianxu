@@ -184,7 +184,7 @@ internal class ReplyDelivery {
         if(OrderedChatReply.body(finalParts).length>16000)return null
         // The streamed prefix is already visible. Stickers join the same sequence at their final position.
         current=finalTail.filterNot { it.sticker }.map { it.text }
-        if(sticker!=null || finalParts.any { it.quoteMessageId != null }) {
+        if(sticker!=null || finalParts.any { it.quoteMessageId != null || (!it.sticker && "\n\n" in it.text) }) {
             orderedShown = earlier.size + shown
             orderedParts = finalParts
         }

@@ -396,4 +396,35 @@ class ReplyDeliveryTest {
         assertEquals(1,d.responseShown)
         assertEquals(2,d.visible)
     }
+
+    @Test fun internalBlankLineTextSegmentsStayOrderedAndRestoreWithoutResplitting() {
+        val parts=listOf(ReplyPart("第一段\n\n第二段",false),ReplyPart("第三段",false))
+        val delivery=ReplyDelivery()
+        val final=requireNotNull(delivery.finishOrdered(parts))
+        assertEquals(parts,final)
+        assertEquals(parts,delivery.orderedParts)
+        assertEquals(0,delivery.visible)
+        delivery.acknowledge(1,ordered=true)
+        assertEquals(1,delivery.visible)
+        assertEquals(listOf(parts[0]),delivery.shownParts)
+        assertEquals("第一段\n\n第二段",delivery.spoken)
+
+        val restored=ReplyDelivery()
+        restored.restore("第一段\n\n第二段")
+        restored.restoreSticker(parts,"第一段\n\n第二段",stickerShown=false)
+        assertEquals(parts,restored.orderedParts)
+        assertEquals(1,restored.visible)
+        assertEquals(listOf("第一段\n\n第二段","第三段"),restored.pacingSegments)
+        assertFalse(restored.completed.isCompleted)
+        restored.acknowledge(2,ordered=true)
+        assertTrue(restored.completed.isCompleted)
+        assertEquals("第一段\n\n第二段\n\n第三段",restored.spoken)
+    }
+
+    @Test fun voicePartsStillDetectedForPacingExclusion() {
+        val voiceParts=listOf(ReplyPart("文字",false),ReplyPart("语音台词",true))
+        assertFalse(voiceParts.none{it.voice})
+        val textOnlyParts=listOf(ReplyPart("第一句",false),ReplyPart("第二句",false))
+        assertTrue(textOnlyParts.none{it.voice})
+    }
 }

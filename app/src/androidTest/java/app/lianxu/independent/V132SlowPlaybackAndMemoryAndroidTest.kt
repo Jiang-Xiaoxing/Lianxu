@@ -205,6 +205,8 @@ class V132SlowPlaybackAndMemoryAndroidTest {
             assertEquals(ChatFailure.SOURCE_CHANGED,failed.failure)
             assertEquals("",ledger.spoken(turn.id))
             withTimeout(5_000){while(roleId in r.sending)delay(20)}
+            assertFalse("role mutex must be released",CompanionRuntime.mutex(roleId).isLocked)
+            assertFalse("replyGate must be released",ReplyGate.replying(roleId))
             assertTrue("source invalidation check should stop immediately, checks=${checks.get()}",checks.get()<=6)
         }finally{ChatPlaybackProbe.onCheck=null}
     }
@@ -440,5 +442,185 @@ class V132SlowPlaybackAndMemoryAndroidTest {
         until(20_000){roleId !in r.sending&&ledger.all().size==3}
         val prompt3=turn3Prompt.joinToString("\n")
         assertFalse("Retired written memory must not renew itself",prompt3.contains("喜欢喝乌龙茶"))
+    }
+
+    @Test fun liveSendPrepUnderWriteLockKeepsMainThreadResponsiveAndCompletes()=runBlocking {
+        store.savePreference(ReplyDelay.KEY,"0")
+        val main=Looper.getMainLooper().thread
+        val mainThreadChecks=AtomicInteger();val totalChecks=AtomicInteger()
+        ChatPlaybackProbe.onCheck={thread->totalChecks.incrementAndGet();if(thread===main)mainThreadChecks.incrementAndGet()}
+        val locked=java.util.concurrent.CountDownLatch(1)
+        val released=AtomicBoolean(false)
+        val t0=SystemClock.uptimeMillis()
+        val lockedAt=java.util.concurrent.atomic.AtomicLong(-1L)
+        val releasedAt=java.util.concurrent.atomic.AtomicLong(-1L)
+        val sendAt=java.util.concurrent.atomic.AtomicLong(-1L)
+        val sendDoneAt=java.util.concurrent.atomic.AtomicLong(-1L)
+        val completedAt=java.util.concurrent.atomic.AtomicLong(-1L)
+        val ticksDuringLock=AtomicInteger(0)
+        val latencies=Collections.synchronizedList(mutableListOf<Long>())
+        val tickTimes=Collections.synchronizedList(mutableListOf<Long>())
+        val ticking=AtomicBoolean(true)
+        val handler=Handler(Looper.getMainLooper())
+        fun scheduleHeartbeat(){
+            if(!ticking.get())return
+            val scheduled=SystemClock.uptimeMillis()
+            handler.postDelayed({
+                val now=SystemClock.uptimeMillis()
+                latencies+=(now-scheduled-20L).coerceAtLeast(0L)
+                tickTimes+=(now-t0)
+                if(locked.count==0L && !released.get())ticksDuringLock.incrementAndGet()
+                if(ticking.get())scheduleHeartbeat()
+            },20)
+        }
+        val mainStack=java.util.concurrent.atomic.AtomicReference("")
+        val lockJob=launch(Dispatchers.IO){
+            val db=store.writableDatabase
+            db.beginTransaction()
+            try{
+                lockedAt.set(SystemClock.uptimeMillis()-t0)
+                locked.countDown()
+                Thread.sleep(300)
+                mainStack.set(main.stackTrace.take(14).joinToString(" <- "){"${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"})
+                Thread.sleep(600)
+                db.setTransactionSuccessful()
+            }finally{
+                db.endTransaction()
+                releasedAt.set(SystemClock.uptimeMillis()-t0)
+                released.set(true)
+            }
+        }
+        withContext(Dispatchers.Main){scheduleHeartbeat()}
+        val client=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                syntheticCompanionStage(request)?.let{return it}
+                return TextChatResult.Success("锁释放后回复")
+            }
+        }
+        try{
+            assertTrue(locked.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            val r=runner(client,displays=true,reading={false})
+            sendAt.set(SystemClock.uptimeMillis()-t0)
+            send(r,"写锁期间发送")
+            sendDoneAt.set(SystemClock.uptimeMillis()-t0)
+            val ledger=ChatLedger(store)
+            until(20_000){released.get() && ledger.all().any{it.friendId==roleId && it.state==TurnState.COMPLETED}}
+            completedAt.set(SystemClock.uptimeMillis()-t0)
+            lockJob.join()
+            until(5_000){withContext(Dispatchers.Main){roleId !in r.sending}}
+            val done=ledger.all().single{it.friendId==roleId}
+            assertEquals("锁释放后回复",store.message(requireNotNull(done.assistantMessageId))?.text)
+            val maxLag=latencies.maxOrNull()?:0L
+            val diag="ticks=${ticksDuringLock.get()} samples=${latencies.size} maxLag=$maxLag lockedAt=${lockedAt.get()} releasedAt=${releasedAt.get()} sendAt=${sendAt.get()} sendDoneAt=${sendDoneAt.get()} completedAt=${completedAt.get()} mutex=${CompanionRuntime.mutex(roleId).isLocked} replyGate=${ReplyGate.replying(roleId)} mainStack=[${mainStack.get()}]"
+            assertTrue("main heartbeat must keep ticking while write lock is held ($diag)",ticksDuringLock.get()>=5)
+            assertTrue("main thread stalled ${maxLag}ms during write lock ($diag)",maxLag<650L)
+            assertTrue("source validation must run during live send ($diag)",totalChecks.get()>0)
+            assertEquals("modelCurrent must never run on the UI thread ($diag)",0,mainThreadChecks.get())
+            assertFalse("role mutex must be released ($diag)",CompanionRuntime.mutex(roleId).isLocked)
+            assertFalse("replyGate must be released ($diag)",ReplyGate.replying(roleId))
+        }finally{
+            ticking.set(false)
+            ChatPlaybackProbe.onCheck=null
+            lockJob.cancel()
+            ChatReplyNotifications.cancelForRole(context,roleId)
+        }
+    }
+
+    @Test fun unreadWatermarkReadFirstBackfillsOnlyMissingRolesWithoutBlockingOnPresentKeys()=runBlocking {
+        store.setPreference(ChatUnread.KEY_PREFIX+roleId,"42")
+        val existingFriend=Friend(roleId,roleName,"合成角色")
+        val locked=java.util.concurrent.CountDownLatch(1)
+        val released=java.util.concurrent.CountDownLatch(1)
+        val lockJob=launch(Dispatchers.IO){
+            val db=store.writableDatabase
+            db.beginTransaction()
+            try{
+                locked.countDown()
+                Thread.sleep(700)
+                db.setTransactionSuccessful()
+            }finally{
+                db.endTransaction()
+                released.countDown()
+            }
+        }
+        try{
+            assertTrue(locked.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            val startMs=SystemClock.uptimeMillis()
+            val present=loadUnreadWatermarks(repo,listOf(existingFriend),emptyMap(),emptySet())
+            val elapsedMs=SystemClock.uptimeMillis()-startMs
+            assertEquals(mapOf(roleId to 42L),present)
+            if(store.writableDatabase.isWriteAheadLoggingEnabled){
+                assertTrue("present watermarks must use read-only query without waiting for write lock (${elapsedMs}ms)",elapsedMs<450L)
+            }
+            lockJob.join()
+            assertTrue(released.await(5,java.util.concurrent.TimeUnit.SECONDS))
+
+            val newFriend=Friend("wm-new","新角色","合成角色")
+            store.add(listOf(newFriend),false)
+            val newMsgId=store.writableDatabase.insertOrThrow("messages",null,ContentValues().apply{
+                put("friend_id","wm-new");put("body","新角色首条消息");put("mine",0);put("created",100L)
+            })
+            val settled=mapOf("wm-new" to listOf(Message(newMsgId,"wm-new","新角色首条消息",false,100L)))
+            val after=loadUnreadWatermarks(repo,listOf(existingFriend,newFriend),settled,emptySet())
+            assertEquals(42L,after[roleId])
+            assertEquals(newMsgId,after["wm-new"])
+            assertEquals("42",store.preference(ChatUnread.KEY_PREFIX+roleId,""))
+            assertEquals(newMsgId.toString(),store.preference(ChatUnread.KEY_PREFIX+"wm-new",""))
+        }finally{
+            lockJob.cancel()
+        }
+    }
+
+    @Test fun composerDraftPauseKeepsDelayedSendPausedUntilCleared()=runBlocking {
+        store.setPreference(ReplyDelay.KEY,"1")
+        val modelCalls=AtomicInteger(0)
+        val client=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                syntheticCompanionStage(request)?.let{return it}
+                modelCalls.incrementAndGet()
+                return TextChatResult.Success("草稿清空后才发出")
+            }
+        }
+        val r=runner(client,displays=true,reading={false})
+        try{
+            withContext(Dispatchers.Main){r.composerChanged(roleId,true)}
+            send(r,"草稿暂停延迟发送")
+            val ledger=ChatLedger(store)
+            until(5_000){ledger.all().any{it.friendId==roleId && it.state==TurnState.PENDING}}
+            delay(1800)
+            assertEquals("delayed turn must stay paused while draft/tray is active",0,modelCalls.get())
+            assertEquals(TurnState.PENDING,ledger.all().single{it.friendId==roleId}.state)
+            withContext(Dispatchers.Main){r.composerChanged(roleId,false)}
+            until(15_000){ledger.all().single{it.friendId==roleId}.state==TurnState.COMPLETED}
+            assertEquals(1,modelCalls.get())
+            val done=ledger.all().single{it.friendId==roleId}
+            assertEquals("草稿清空后才发出",store.message(requireNotNull(done.assistantMessageId))?.text)
+        }finally{
+            ChatReplyNotifications.cancelForRole(context,roleId)
+        }
+    }
+
+    @Test fun blankInputLimitsFreshWrittenToTwoAndDropsOldRecalledWhileTextKeepsAll()=runBlocking {
+        repo.saveMemoryRules(MemoryRules(relatedCount=15,adaptiveContext=false,proactiveRecall=true,immediateWrite=true))
+        val ledger=ChatLedger(store)
+        val turn=ledger.begin(roleId,"合成来源","unused");assertTrue(ledger.finish(turn.id,turn.attempt,"合成回复"))
+        repo.tx{db->
+            for(i in 1..4)repo.saveMemory(db,StoredMemory("w-$i",roleId,MemoryCategory.STATE_FACT,"新记事实 $i",manual=true,about=MemoryAbout.BOTH))
+            for(i in 1..4)repo.saveMemory(db,StoredMemory("r-$i",roleId,MemoryCategory.STATE_FACT,"旧召回事实 $i",manual=true,about=MemoryAbout.BOTH))
+        }
+        seedRecallOnlyMemories(repo,roleId)
+        MemoryReferenceHistory.snapshot(store.writableDatabase,roleId,turn.userMessageId,listOf("r-1","r-2","r-3","r-4"))
+        MemoryReferenceHistory.appendWritten(store.writableDatabase,roleId,turn.userMessageId,listOf("w-1","w-2","w-3","w-4"))
+
+        val blankRefs=repo.references(roleId,"",999L)
+        val blankRelated=blankRefs.valid.filter{it.related}
+        assertEquals(listOf("w-1","w-2"),blankRelated.map{it.memoryId})
+        assertTrue(blankRelated.all{it.recentWritten})
+        assertTrue("blank input must drop old recalledIds",blankRelated.none{it.memoryId.startsWith("r-")})
+
+        val textRefs=repo.references(roleId,"闲聊一下",999L)
+        val textRelated=textRefs.valid.filter{it.related}.map{it.memoryId}.toSet()
+        assertTrue("non-blank input must keep all writtenIds",listOf("w-1","w-2","w-3","w-4").all{it in textRelated})
+        assertTrue("non-blank input must keep recalledIds",listOf("r-1","r-2","r-3","r-4").all{it in textRelated})
     }
 }

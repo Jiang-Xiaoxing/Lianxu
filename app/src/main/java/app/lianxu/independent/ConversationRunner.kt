@@ -304,24 +304,24 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
     internal val hasActiveAttempts get()=attempts.isNotEmpty()||regenerating.isNotEmpty()
     fun cancelAll(){leases.keys.toList().forEach{cancel(it)}}
     /** A failure while settling must never strand the per-role lock, or the role stops answering. */
-    private suspend fun releaseRole(friendId:String,turn:ChatTurn?,settled:Settlement,lease:ChatAttemptLease,locked:Boolean,lock:kotlinx.coroutines.sync.Mutex){
+    private suspend fun releaseRole(friendId:String,turn:ChatTurn?,settled:Settlement,lease:ChatAttemptLease,locked:Boolean,lock:kotlinx.coroutines.sync.Mutex)=withContext(NonCancellable){
         try{
-            if (turn != null && !settled.committed) withContext(NonCancellable) {
+            if (turn != null && !settled.committed) withContext(Dispatchers.IO) {
                 ledger.settleActivities(turn.id, turn.attempt, lease.wasCommitted(), settled.recordAccepted, memorySaved = false)
             }
         }catch(e:Exception){
             Diagnostics.failure("chat.settle.failed",e,mapOf("character" to friendId,"turn" to turn?.id))
         }finally{
-            if(turn!=null&&!settled.committed)withContext(NonCancellable){
-                runCatching{
+            if(turn!=null)withContext(Dispatchers.IO){
+                if(!settled.committed)runCatching{
                     val hasReceipt=store.readableDatabase.rawQuery("SELECT 1 FROM received_chat_replies WHERE turn_id=? AND attempt=?",
                         arrayOf(turn.id,turn.attempt.toString())).use{it.moveToFirst()}
                     if(!hasReceipt)store.writableDatabase.delete("preferences","key=?",arrayOf(Stickers.pinKey(turn)))
                 }
+                // Also refresh failure and cancellation receipts settled during cleanup.
+                runCatching{clearModelStamp(turn.id)}
             }
-            // Also refresh failure and cancellation receipts settled during cleanup.
-            turn?.let{runCatching{clearModelStamp(it.id)}}
-            withContext(NonCancellable){runCatching{changed()}}
+            withContext(Dispatchers.Main.immediate){runCatching{changed()}}
             if(locked&&lock.holdsLock(lease))runCatching{lock.unlock(lease)}
             runCatching{CompanionRuntime.leave(friendId)}
         }
@@ -423,26 +423,32 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 withContext(NonCancellable){st.turn?.let{ledger.fail(it.id,it.attempt,reason,Diagnostics.redact("${e.javaClass.simpleName}: ${e.message.orEmpty()}").take(HttpsTextChatClient.DETAIL_LIMIT),partialReasoning=st.partialReasoning)};changed()}
                 if(leases[friendId]===lease)notice("本次会话未完成，原消息已保留；可检查配置后手动重试。")
             }finally{
-                if (foregroundRequests[friendId] == st.owner?.id) foregroundRequests.remove(friendId)
-                ChatRequestOwner.release(st.owner)
+                // Keep NonCancellable as the outer Job across IO/Main hops: withContext(NonCancellable+IO)
+                // resumes onto the cancelled outer Job and throws CancellationException on return, skipping cleanup.
                 withContext(NonCancellable){
-                    st.displaySave?.join()
-                    // Also cover failure/cancellation just after a bubble's layout acknowledgement.
-                    st.turn?.let{t->runCatching{ledger.recordSpoken(t.id,t.attempt,st.delivery.spoken,st.epoch,st.current,lease)}}
+                    if (foregroundRequests[friendId] == st.owner?.id) foregroundRequests.remove(friendId)
+                    ChatRequestOwner.release(st.owner)
+                    withContext(Dispatchers.IO){
+                        st.displaySave?.join()
+                        // Also cover failure/cancellation just after a bubble's layout acknowledgement.
+                        st.turn?.let{t->runCatching{ledger.recordSpoken(t.id,t.attempt,st.delivery.spoken,st.epoch,st.current,lease)}}
+                    }
+                    if(st.gated){ReplyGate.leave(friendId);st.gated=false}
+                    releaseRole(friendId,st.turn,st.settled,lease,st.locked,roleLock)
+                    withContext(Dispatchers.Main.immediate){
+                        st.turn?.let{owned->if(previews[friendId]?.let{it.turnId==owned.id&&it.attempt==owned.attempt}==true)previews=previews-friendId;shownSnapshots.remove("${owned.id}:${owned.attempt}")}
+                        if(attempts[friendId]===st)attempts.remove(friendId)
+                        if(leases[friendId]===lease){leases.remove(friendId);jobs.remove(friendId);activeTurns.remove(friendId);sending=sending-friendId;replying=replying-friendId}
+                    }
+                    withContext(Dispatchers.IO){
+                        runCatching { ResearchRuntime.publishWaiting(store,vault,friendId) }
+                        runCatching{ReplyAccountingScheduler.enqueue(store,friendId)}
+                    }
+                    withContext(Dispatchers.Main.immediate){
+                        runCatching{settled()}
+                        if(attempts.isEmpty())onIdle()
+                    }
                 }
-                if(st.gated){ReplyGate.leave(friendId);st.gated=false}
-                releaseRole(friendId,st.turn,st.settled,lease,st.locked,roleLock)
-                withContext(NonCancellable+Dispatchers.Main.immediate){
-                    st.turn?.let{owned->if(previews[friendId]?.let{it.turnId==owned.id&&it.attempt==owned.attempt}==true)previews=previews-friendId;shownSnapshots.remove("${owned.id}:${owned.attempt}")}
-                    if(attempts[friendId]===st)attempts.remove(friendId)
-                    if(leases[friendId]===lease){leases.remove(friendId);jobs.remove(friendId);activeTurns.remove(friendId);sending=sending-friendId;replying=replying-friendId}
-                }
-                withContext(NonCancellable){
-                    runCatching { ResearchRuntime.publishWaiting(store,vault,friendId) }
-                    runCatching{settled()}
-                    runCatching{ReplyAccountingScheduler.enqueue(store,friendId)}
-                }
-                if(attempts.isEmpty())onIdle()
             }
         }
         return true
@@ -747,11 +753,33 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         }
         val body=reply.bubbles.joinToString("\n\n")
         st.sticker=reply.sticker
-        if(reply.sticker==null && reply.assistantQuotes.isNullOrEmpty())st.delivery.restoreFinal(reply.bubbles)
-        else st.delivery.restoreSticker(requireNotNull(OrderedChatReply.decode(body,reply.replyLayout)),st.initialSpoken,reply.stickerShown)
-        val pace=displayReplies && config.streamReplies && (reply.replyLayout==null || (st.delivery.orderedParts?.none { it.voice } == true && (reply.sticker!=null || !reply.assistantQuotes.isNullOrEmpty())))
+        val rawDecodedParts=reply.replyLayout?.let{OrderedChatReply.decode(body,it)}
+        if(rawDecodedParts==null && (reply.sticker!=null || !reply.assistantQuotes.isNullOrEmpty()))
+            error("stored_reply_layout_invalid")
+        val hadPriorSticker=reply.sticker==null && rawDecodedParts?.any{it.sticker}==true
+        val boundDecodedParts=rawDecodedParts?.mapIndexed{index,part->
+            val quoteId=reply.assistantQuotes?.get(index)
+            if(quoteId!=null)part.copy(quoteMessageId=quoteId) else part
+        }
+        val decodedParts=boundDecodedParts?.let{parts->
+            if(hadPriorSticker)parts.filterNot{it.sticker} else parts
+        }
+        val useOrderedRestore=decodedParts!=null && (
+            reply.sticker!=null ||
+                !reply.assistantQuotes.isNullOrEmpty() ||
+                hadPriorSticker ||
+                decodedParts.any{!it.sticker && "\n\n" in it.text}
+            )
+        if(useOrderedRestore)
+            st.delivery.restoreSticker(decodedParts,st.initialSpoken,if(hadPriorSticker)false else reply.stickerShown)
+        else
+            st.delivery.restoreFinal(reply.bubbles)
+        val pace=displayReplies && config.streamReplies && (decodedParts==null || decodedParts.none{it.voice})
+        if(pace && st.lastShownAt==null && st.delivery.visible>0 && st.delivery.visible<st.delivery.pacingSegments.size)
+            st.lastShownAt=pacingClock()
         if(pace)previews=previews+(turn.friendId to ChatReplyPreview(turn.id,turn.attempt,text=body,reasoning=reply.reasoning,
             phase=ChatReplyPhase.REPLYING,tools=activities,bubbles=st.delivery.pacingSegments,visible=st.delivery.visible,
+            lastShownAt=st.lastShownAt,
             sticker=st.sticker,stickerIndex=st.delivery.orderedParts?.indexOfFirst{it.sticker} ?: -1,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
         val transcript=finalTranscript(turn,st,pace,::current){ReferenceStamp.until(referencesStamp)}
         var committedReply:CommittedReply?=null
@@ -764,7 +792,10 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.settled.committed=true
         val committed=requireNotNull(committedReply)
-        if(reply.imageGenIntent!=null){if(onImageGenChanged!=null)onImageGenChanged.invoke() else imageGenRuntime?.refresh()}
+        if(reply.imageGenIntent!=null){
+            if(onImageGenChanged!=null)onImageGenChanged.invoke()
+            else withContext(Dispatchers.IO){imageGenRuntime?.refresh()}
+        }
         dispatchSavedReply(turn,reply,transcript,pace,st.notifications,st.owner,committed.messageId,context.input,committed.sourceRevision)
         changed()
     }
@@ -921,13 +952,15 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
 
         suspend fun run() {
             val ready=try{
-                coroutineScope {
-                    if(!setup(this)){
-                        scoresJob?.cancel()
-                        return@coroutineScope null
+                withContext(Dispatchers.IO){
+                    coroutineScope {
+                        if(!setup(this)){
+                            scoresJob?.cancel()
+                            return@coroutineScope null
+                        }
+                        loadContext()
+                        preparePromptOrFail()
                     }
-                    loadContext()
-                    preparePromptOrFail()
                 }
             }finally{
                 scoresJob?.cancel()
@@ -938,7 +971,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 is TextChatResult.Success->deliverSuccess(result)
                 is TextChatResult.Failure->deliverFailure(result)
             }
-            changed()
+            withContext(Dispatchers.Main.immediate){changed()}
         }
 
         private fun modelSourceValid()=imageRoute.sourceCurrent()&&AppMutationGate.dataEpoch()==st.epoch&&vault.configVersion(credentials.config.id)==credentials.configVersion
@@ -986,7 +1019,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         roleLock.lock(lease);st.locked=true
         ReplyGate.enter(friendId);st.gated=true
         currentCoroutineContext().ensureActive()
-        val turn=st.turn?:run{notice("这一轮已有后续消息或正在处理，未重复发送。");return false}
+        val turn=st.turn?:run{withContext(Dispatchers.Main.immediate){notice("这一轮已有后续消息或正在处理，未重复发送。")};return false}
         current=turn
         val previousTools=ledger.activities(current.id)
         withContext(Dispatchers.Main.immediate){
@@ -994,7 +1027,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         }
         credentials=when(val outcome=auth(current.configId,st.boundRecordStamp)){
             is AuthOutcome.Ready->outcome.auth
-            is AuthOutcome.Failed->{ledger.fail(current.id,current.attempt,outcome.failure);changed();return false}
+            is AuthOutcome.Failed->{ledger.fail(current.id,current.attempt,outcome.failure);withContext(Dispatchers.Main.immediate){changed()};return false}
         }
         researchBinding=ResearchRuntime.bindInline(vault,credentials.config,credentials.key,
             st.boundRecordStamp ?: AppMutationGate.read { vault.recordStamp(credentials.config.id) })
@@ -1027,12 +1060,12 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             if(needsPlan)interpretation=interpretation.copy(understanding=null)
             planner=RolePlanner(imageRoute)
             appraisalTime=AppServices.companionClock()
-            if(executedControl==null&&!interpretation.interpretationUnknown&&!companion.accept(current,interpretation,companionState,::modelCurrent)){ledger.fail(current.id,current.attempt,ChatFailure.SOURCE_CHANGED);changed();return false}
+            if(executedControl==null&&!interpretation.interpretationUnknown&&!companion.accept(current,interpretation,companionState,::modelCurrent)){ledger.fail(current.id,current.attempt,ChatFailure.SOURCE_CHANGED);withContext(Dispatchers.Main.immediate){changed()};return false}
             return true
         }
 
         private suspend fun loadContext() {
-            settled()
+            withContext(Dispatchers.Main.immediate){settled()}
             processing.maintainCore(friendId)
             var ctx=ledger.context(current.id)
             var pr=RolePromptStore.decode(ctx.rawPrompts)
@@ -1085,61 +1118,71 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             followEnabled=contactScheduling && processing.read{ContactSchedule.setting(it,ContactSchedule.FOLLOW,1)!=0}
         }
 
-    private suspend fun resetPreview()=withContext(Dispatchers.Main.immediate){
-            if(leases[friendId]===lease&&modelCurrent()){
-                st.displaySave?.join()
-                // Thinking is truncated by a tool call, never wiped: keep what she already thought
-                // (and the receipts inserted into it) so the next round continues the same thought.
-                val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
-                if(st.silentRetryGate&&st.lockedSilent!=null){
-                    val locked=st.lockedSilent
-                    // Wait for an in-flight acknowledgement and freeze the counts only on the
-                    // first transition away from the response that produced the lock. Retry hops
-                    // never overwrite the already shown prefix with their own empty state.
-                    if(locked!=null&&locked.sourceGen==st.delivery.responseGen){
-                        val confirmed=st.delivery.responseShown
-                        val prior=(st.delivery.visible-confirmed).coerceAtLeast(0)
-                        st.lockedSilent=locked.copy(priorConfirmed=prior,confirmed=confirmed)
+    private suspend fun resetPreview(){
+            if(!withContext(Dispatchers.IO){modelCurrent()})return
+            withContext(Dispatchers.Main.immediate){
+                if(leases[friendId]===lease&&lease.isActive()&&AppMutationGate.dataEpoch()==st.epoch){
+                    st.displaySave?.join()
+                    if(leases[friendId]!==lease||!lease.isActive()||AppMutationGate.dataEpoch()!=st.epoch)return@withContext
+                    // Thinking is truncated by a tool call, never wiped: keep what she already thought
+                    // (and the receipts inserted into it) so the next round continues the same thought.
+                    val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
+                    if(st.silentRetryGate&&st.lockedSilent!=null){
+                        val locked=st.lockedSilent
+                        // Wait for an in-flight acknowledgement and freeze the counts only on the
+                        // first transition away from the response that produced the lock. Retry hops
+                        // never overwrite the already shown prefix with their own empty state.
+                        if(locked!=null&&locked.sourceGen==st.delivery.responseGen){
+                            val confirmed=st.delivery.responseShown
+                            val prior=(st.delivery.visible-confirmed).coerceAtLeast(0)
+                            st.lockedSilent=locked.copy(priorConfirmed=prior,confirmed=confirmed)
+                        }
+                        st.silentBuffer.setLength(0)
                     }
-                    st.silentBuffer.setLength(0)
+                    st.delivery.nextResponse()
+                    st.hopShown=false
+                    st.inflightVisible=st.delivery.visible
+                    previews=previews+(friendId to ChatReplyPreview(current.id,current.attempt,tools=old?.tools.orEmpty(),reasoning=old?.reasoning.orEmpty(),thinkingBreaks=old?.thinkingBreaks.orEmpty(),bubbles=st.delivery.bubbles,visible=old?.visible?:0,lastShownAt=old?.lastShownAt,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
                 }
-                st.delivery.nextResponse()
-                st.hopShown=false
-                st.inflightVisible=st.delivery.visible
-                previews=previews+(friendId to ChatReplyPreview(current.id,current.attempt,tools=old?.tools.orEmpty(),reasoning=old?.reasoning.orEmpty(),thinkingBreaks=old?.thinkingBreaks.orEmpty(),bubbles=st.delivery.bubbles,visible=old?.visible?:0,lastShownAt=old?.lastShownAt,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
             }
         }
-    private suspend fun receive(event:TextStreamEvent,decoder:ChatDisplayDecoder?=null,plainText:Boolean=false,offer:StickerCandidates?=null)=withContext(Dispatchers.Main.immediate){
-            if(leases[friendId]!==lease||!modelCurrent())return@withContext
-            val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?:return@withContext
-            val next=when(event){
-                is TextStreamEvent.Reasoning->old.copy(reasoning=old.reasoning+event.text,phase=ChatReplyPhase.THINKING)
-                is TextStreamEvent.Content->{
-                    val part=if(plainText)event.text else tail.append(decoder?.append(event.text).orEmpty())
-                    if(st.silentRetryGate){
-                        if(part.isNotEmpty())st.silentBuffer.append(part)
-                        return@withContext
+    private suspend fun receive(event:TextStreamEvent,decoder:ChatDisplayDecoder?=null,plainText:Boolean=false,offer:StickerCandidates?=null){
+            if(!withContext(Dispatchers.IO){modelCurrent()})return
+            val reasoningCheckpoint=withContext(Dispatchers.Main.immediate){
+                if(leases[friendId]!==lease||!lease.isActive()||AppMutationGate.dataEpoch()!=st.epoch)return@withContext null
+                val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?:return@withContext null
+                val next=when(event){
+                    is TextStreamEvent.Reasoning->old.copy(reasoning=old.reasoning+event.text,phase=ChatReplyPhase.THINKING)
+                    is TextStreamEvent.Content->{
+                        val part=if(plainText)event.text else tail.append(decoder?.append(event.text).orEmpty())
+                        if(st.silentRetryGate){
+                            if(part.isNotEmpty())st.silentBuffer.append(part)
+                            return@withContext null
+                        }
+                        if(part.isEmpty())old else old.copy(text=old.text+part,phase=ChatReplyPhase.REPLYING)
                     }
-                    if(part.isEmpty())old else old.copy(text=old.text+part,phase=ChatReplyPhase.REPLYING)
                 }
-            }
-            st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,offer,context.friend.name))
-            previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
-            if(event is TextStreamEvent.Reasoning && event.text.isNotEmpty()){
-                st.partialReasoning=next.reasoning
-                val now=android.os.SystemClock.elapsedRealtime()
-                val due=nextReasoningCheckpoint
-                if(due==null || now>=due){
-                    nextReasoningCheckpoint=now+1500
-                    if(due!=null)ledger.checkpointReasoning(current,next.reasoning)
+                st.delivery.update(StickerBracketFallback.streamingPrefix(next.text,offer,context.friend.name))
+                previews=previews+(friendId to next.copy(bubbles=st.delivery.bubbles,visible=old.visible,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
+                if(event is TextStreamEvent.Reasoning && event.text.isNotEmpty()){
+                    st.partialReasoning=next.reasoning
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    val due=nextReasoningCheckpoint
+                    if(due==null || now>=due){
+                        nextReasoningCheckpoint=now+1500
+                        if(due!=null)return@withContext next.reasoning
+                    }
                 }
+                null
             }
+            if(reasoningCheckpoint!=null)ledger.checkpointReasoning(current,reasoningCheckpoint)
         }
     private suspend fun showTool(item:ChatToolActivity){
+            if(!withContext(Dispatchers.IO){modelCurrent()})return
             // Remember the thinking offset this receipt first appeared at. The stored reply keeps
             // the same accumulated thinking, so a reopened message can put the receipt back in place.
             val placed=withContext(Dispatchers.Main.immediate){
-                if(leases[friendId]!==lease||!modelCurrent())item else{
+                if(leases[friendId]!==lease||!lease.isActive()||AppMutationGate.dataEpoch()!=st.epoch)item else{
                     val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
                     val at=old?.thinkingBreaks?.firstOrNull{it.toolId==item.id}?.at
                         ?:old?.tools?.firstOrNull{it.id==item.id}?.reasoningAt
@@ -1148,8 +1191,9 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 }
             }
             if(!ledger.recordActivity(current.id,current.attempt,placed))return
-            withContext(Dispatchers.Main.immediate){
-                if(leases[friendId]===lease&&modelCurrent()){
+            if(!withContext(Dispatchers.IO){modelCurrent()})return
+            val updated=withContext(Dispatchers.Main.immediate){
+                if(leases[friendId]===lease&&lease.isActive()&&AppMutationGate.dataEpoch()==st.epoch){
                     val old=previews[friendId]?:ChatReplyPreview(current.id,current.attempt)
                     val items=old.tools.toMutableList();val index=items.indexOfFirst{it.id==placed.id}
                     val inserted=index<0
@@ -1158,14 +1202,16 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     // later reasoning keeps appending after it.
                     val breaks=if(inserted)old.thinkingBreaks+ChatThinkingBreak(placed.reasoningAt,placed.id)else old.thinkingBreaks
                     previews=previews+(friendId to old.copy(text="",tools=items,thinkingBreaks=breaks,phase=ChatReplyPhase.REQUESTING,responseGen=st.delivery.responseGen,ordered=st.delivery.orderedParts!=null))
-                }
+                    true
+                }else false
             }
-            changed()
+            if(updated)withContext(Dispatchers.Main.immediate){changed()}
         }
     private suspend fun lockSilentWriteRetry(cleanedText:String,rawText:String){
             st.displaySave?.join()
+            val valid=withContext(Dispatchers.IO){modelCurrent()&&st.sourceValid()}
             withContext(Dispatchers.Main.immediate){
-                if(st.invalidated||st.validationFailed.isCompleted||!lease.isActive()||!modelCurrent()||!st.sourceValid())
+                if(st.invalidated||st.validationFailed.isCompleted||!lease.isActive()||!valid||AppMutationGate.dataEpoch()!=st.epoch)
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 val confirmed=st.delivery.responseShown
                 val prior=(st.delivery.visible-confirmed).coerceAtLeast(0)
@@ -1176,8 +1222,9 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             }
         }
     private suspend fun finalizeSilentWriteRetry(){
+            val valid=withContext(Dispatchers.IO){modelCurrent()}
             withContext(Dispatchers.Main.immediate){
-                if(st.invalidated||st.validationFailed.isCompleted||!lease.isActive()||!modelCurrent())
+                if(st.invalidated||st.validationFailed.isCompleted||!lease.isActive()||!valid||AppMutationGate.dataEpoch()!=st.epoch)
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 st.silentRetryGate=false
                 st.silentBuffer.setLength(0)
@@ -1185,6 +1232,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             }
         }
     private suspend fun releaseSilentWriteRetry(flush:Boolean,plainFinal:Boolean=false){
+            val valid=if(flush&&!plainFinal)withContext(Dispatchers.IO){modelCurrent()} else false
             withContext(Dispatchers.Main.immediate){
                 st.silentRetryGate=false
                 val locked=st.lockedSilent
@@ -1199,7 +1247,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 }
                 val buffered=if(flush)st.silentBuffer.toString() else ""
                 st.silentBuffer.setLength(0)
-                if(buffered.isNotEmpty()&&leases[friendId]===lease&&modelCurrent()){
+                if(buffered.isNotEmpty()&&leases[friendId]===lease&&lease.isActive()&&valid&&AppMutationGate.dataEpoch()==st.epoch){
                     val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
                     if(old!=null){
                         val next=old.copy(text=old.text+buffered,phase=ChatReplyPhase.REPLYING)
@@ -1331,7 +1379,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         Diagnostics.event("prompt.assembled",mapOf("character" to friendId,"turn" to current.id,"recent_rounds" to context.recent.size,"reference_count" to refs.valid.size,"pending_count" to refs.pending.size,"result" to built.javaClass.simpleName))
         if(built is PromptBuild.Blocked){
             val fixedOnly=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,refs.valid.filter{it.mandatory},now=promptNow,zone=promptZone,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,thinkingActive=ThinkingFields.isThinkingActive(credentials.config),inputCreated=context.inputCreated)
-            if(fixedOnly is PromptBuild.Blocked&&processing.coreBudget(friendId).overGoal){ledger.fail(current.id,current.attempt,ChatFailure.CORE_CAPACITY);changed();return null}
+            if(fixedOnly is PromptBuild.Blocked&&processing.coreBudget(friendId).overGoal){ledger.fail(current.id,current.attempt,ChatFailure.CORE_CAPACITY);withContext(Dispatchers.Main.immediate){changed()};return null}
         }
         // 本次等待共享一个 300 秒单调截止，避免等后台与再总结两层各等 300 秒叠成 600 秒。
         val waitDeadlineNs=System.nanoTime()+300_000L*1_000_000L
@@ -1348,11 +1396,11 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             }
             // 与后台总结共享同一个 300 秒单调截止：等锁、重算、再总结都在同一预算内，超时直接按 SUMMARY_TIMEOUT 失败。
             val waitRemainingMs=((waitDeadlineNs-System.nanoTime())/1_000_000L).coerceAtLeast(0L)
-            if(waitRemainingMs<=0L){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_FAILED);changed();return null}
+            if(waitRemainingMs<=0L){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_FAILED);withContext(Dispatchers.Main.immediate){changed()};return null}
             val waitedBackground=friendId in store.memorySummary.roles.value
             if(waitedBackground){
                 val idle=withTimeoutOrNull(waitRemainingMs){store.memorySummary.roles.first{friendId !in it};true}
-                if(idle!=true){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_FAILED);changed();return null}
+                if(idle!=true){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_FAILED);withContext(Dispatchers.Main.immediate){changed()};return null}
             }
             refresh()
             if(waitedBackground&&!built.waitsForSummary()){
@@ -1361,28 +1409,28 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
             }
             val beforeEnsure=context.recent.map{it.id}
             val ensureRemainingMs=((waitDeadlineNs-System.nanoTime())/1_000_000L).coerceAtLeast(0L)
-            if(ensureRemainingMs<=0L){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_FAILED);changed();return null}
+            if(ensureRemainingMs<=0L){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_FAILED);withContext(Dispatchers.Main.immediate){changed()};return null}
             val manuallyStoppedSummary = retryId != null && MemoryBatchRepository(processing).summaryStatus(friendId).paused
             val run=awaitMemoryCapacity(friendId,store.memorySummary,timeoutMillis=ensureRemainingMs){
                 withTimeoutOrNull(ensureRemainingMs){memory.ensureRoom(friendId,context.input,forceOne=rules.adaptiveContext,manualRetry=retryId!=null&&!manuallyStoppedSummary,historyBudget=if(rules.adaptiveContext)available else null)}?:ProcessingRun(false,"SUMMARY_TIMEOUT")
             }
-            if(!run.success){ledger.fail(current.id,current.attempt,memoryFailureFor(run.code));changed();return null}
+            if(!run.success){ledger.fail(current.id,current.attempt,memoryFailureFor(run.code));withContext(Dispatchers.Main.immediate){changed()};return null}
             ReplyGate.enter(friendId);st.gated=true
             refresh()
-            if(context.recent.map{it.id}==beforeEnsure){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_CAPACITY);changed();return null}
+            if(context.recent.map{it.id}==beforeEnsure){ledger.fail(current.id,current.attempt,ChatFailure.MEMORY_CAPACITY);withContext(Dispatchers.Main.immediate){changed()};return null}
         }
-        (built as? PromptBuild.Blocked)?.let{ledger.fail(current.id,current.attempt,it.reason);changed();return null}
+        (built as? PromptBuild.Blocked)?.let{ledger.fail(current.id,current.attempt,it.reason);withContext(Dispatchers.Main.immediate){changed()};return null}
         return built as? PromptBuild.Ready
     }
-    private suspend fun callModel(built:PromptBuild.Ready):TextChatResult {
+    private suspend fun callModel(built:PromptBuild.Ready):TextChatResult=withContext(Dispatchers.IO) {
         tools=toolRunner()
         followMinutes=0
         val result=run {
             // Plain reply branch: the preview and the stored body go through the same decoder,
             // so an old JSON envelope can never be shown as its reply and saved as the whole shell.
             var decoder=ChatDisplayDecoder()
-            val raw=withContext(Dispatchers.IO){tools.run(credentials.config,credentials.key,built.request.let{req->withFollowGuide(req).copy(conversationId=ProviderRequestMetadata.conversation(friendId))},imageRoute,
-                onResponseStart={tail=FollowupTail();decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder,offer=stickerOffer) } else null,onToolActivity={showTool(it)})}
+            val raw=tools.run(credentials.config,credentials.key,built.request.let{req->withFollowGuide(req).copy(conversationId=ProviderRequestMetadata.conversation(friendId))},imageRoute,
+                onResponseStart={tail=FollowupTail();decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder,offer=stickerOffer) } else null,onToolActivity={showTool(it)})
             if(raw is TextChatResult.Success){
                 val ordered=tools.orderedReply
                 val recovered=tools.recoveredWriteLead
@@ -1401,7 +1449,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
         interpretation=executedControl?:interpretation
         currentCoroutineContext().ensureActive()
         modelStatus.recordCall(credentials.config.id,"聊天",result is TextChatResult.Success,(result as? TextChatResult.Failure)?.reason?.display.orEmpty())
-        return result
+        result
     }
     private suspend fun deliverSuccess(result:TextChatResult.Success) {
                 val speaker=context.friend.name
@@ -1529,7 +1577,7 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     sameHopAbsorbId(tools.sameHopLead,finalTextBubbles)?.let(::absorbBefore)
                 }
                 st.sticker=selectedSticker
-                val pace=displayReplies && credentials.config.streamReplies && (parts==null || (parts.none { it.voice } && (st.sticker!=null || parts.any { it.quoteMessageId != null })))
+                val pace=displayReplies && credentials.config.streamReplies && (parts==null || parts.none { it.voice })
                 val savedPriorSticker=priorSticker
                 val savedParts = if (savedPriorSticker == null) parts else {
                     val continued = parts ?: st.delivery.bubbles.map { ReplyPart(it, false) }
@@ -1570,7 +1618,10 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                 st.current=::receivedCurrent
                 withContext(Dispatchers.Main.immediate){
                     if(!displayReplies && parts==null)st.delivery.acknowledge(st.delivery.bubbles.size)
-                    if(pace){val previewHit=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
+                    if(pace){
+                        if(st.lastShownAt==null && st.delivery.visible>0 && st.delivery.visible<st.delivery.pacingSegments.size)
+                            st.lastShownAt=pacingClock()
+                        val previewHit=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
                         previewHit?.let{hit->
                         val absorbed=absorbedBeforeIds.toSet()
                         val maskedTools=hit.tools.map{activity->
@@ -1606,7 +1657,11 @@ class ConversationRunner internal constructor(private val scope:CoroutineScope,p
                     }
                     ChatReplyTestProbe.afterCommitBeforeVoiceDispatch?.invoke()
                     val committed=requireNotNull(committedReply)
-                    pendingImageGenJob?.let{pendingImageGenJob=null;if(onImageGenChanged!=null)onImageGenChanged.invoke() else imageGenRuntime?.refresh()}
+                    pendingImageGenJob?.let{
+                        pendingImageGenJob=null
+                        if(onImageGenChanged!=null)onImageGenChanged.invoke()
+                        else withContext(Dispatchers.IO){imageGenRuntime?.refresh()}
+                    }
                     dispatchSavedReply(current,receipt,transcript,pace,st.notifications,st.owner,committed.messageId,context.input,committed.sourceRevision)
                     memory.afterChat(friendId)
                     settled()

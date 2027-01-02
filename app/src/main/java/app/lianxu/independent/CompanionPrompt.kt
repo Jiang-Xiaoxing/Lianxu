@@ -39,6 +39,8 @@ object CompanionPrompt {
     const val DEFAULT_WECHAT_BODY = "回复就是你此刻直接发给{{user}}看的聊天原话，像平时熟人发消息一样自然随口。\n每次起手直接从自己的第一反应接进去，用你自己的新措辞接茬、追问、吐槽或护短，句式长短错落、松弛自然。平时闲聊一两句带过，有时候一个短反问或语气词就够；有话想连着说时用空行拆成两三条短气泡，每条装一个念头，把情绪和态度藏在用词、停顿和语气里直接说出来。"
     const val DEFAULT_THINKING_BODY = "心里想事情全程用简体中文，用「我」的第一人称，像心里自然闪过的念头那样真实、零散、带点私心：\n顺着{{user}}刚发来的话，读出他字里行间真正的情绪或潜台词（是随口分享、求安慰、试探、还是有点小敷衍）；\n诚实冒出我第一秒最真实的反应——暗爽、心疼、小介意、想逗他，或者心里想关心嘴上却有点别扭的拉扯，都如实想出来；\n心里过完这几秒的念头，挑最贴合当下心境、最像自己会随口发出去的那句，直接发给{{user}}。"
     const val DEFAULT_TAIL_ANCHOR_BODY = "此刻你正看着{{user}}刚发来的这条消息：顺着眼前的语境与此刻真实的心情，用你自己的声音直接回应。"
+    internal const val PURE_STICKER_REACTION_GUIDE =
+        "{{user}}看完你上一句后顺手回了这张表情包，顺着此刻的氛围和表情的意思轻快接下去就行。"
     internal const val FOREGROUND_GUIDELINE = "手头浮现的往事自然融进聊天里，聊到过往时顺着真实经历回应；需要调用工具时先发起工具调用，收到结果后再回复正文，行动以本轮授权为准。"
     internal fun resolveModuleBody(enabled:Boolean,override:String?,defaultBody:String):String =
         if(!enabled)"" else (override?:defaultBody).trim()
@@ -502,7 +504,18 @@ object CompanionPrompt {
                         toolInstructions=listOf(ToolInstruction(0,reminderText,setOf(SendSticker.NAME))),
                         stickerReminder=true))
                 }
-                if(tailText.isNotBlank())add(WireMessage("system",tailText,turnContext=true,tailSlot=true))
+                val reactionLine=if(
+                    input.isBlank() &&
+                    inputSticker!=null &&
+                    inputImage==null &&
+                    quote==null &&
+                    burstStartItemIdx<0 &&
+                    lastVisibleHistory?.let{previous->
+                        !previous.mine && (currentAt-previous.created) in 0L until 3_600_000L
+                    }==true
+                )expand(PURE_STICKER_REACTION_GUIDE,friend,persona) else ""
+                val effectiveTailText=listOf(tailText,reactionLine).filter{it.isNotBlank()}.joinToString("\n\n")
+                if(effectiveTailText.isNotBlank())add(WireMessage("system",effectiveTailText,turnContext=true,tailSlot=true))
             }
             if(postBlocks.isNotEmpty())addAll(insertAt,postBlocks)
         }

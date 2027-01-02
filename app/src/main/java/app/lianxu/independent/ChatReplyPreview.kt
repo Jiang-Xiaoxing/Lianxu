@@ -11,7 +11,7 @@ internal data class ChatReplyPreview(val turnId:String,val attempt:Int,val text:
 internal data class ChatReplyPreviewMeta(val turnId:String,val attempt:Int,val phase:ChatReplyPhase=ChatReplyPhase.REQUESTING,
     val tools:List<ChatToolActivity> = emptyList(),val thinkingBreaks:List<ChatThinkingBreak> = emptyList(),
     val bubbles:List<String> = emptyList(),val visible:Int=0,val lastShownAt:Long?=null,
-    val sticker:StickerSnapshot?=null,val stickerIndex:Int=-1,val textLength:Int=0,val hasReasoning:Boolean=false,val responseGen:Int=1,val ordered:Boolean=false)
+    val sticker:StickerSnapshot?=null,val stickerIndex:Int=-1,val hasReasoning:Boolean=false,val responseGen:Int=1,val ordered:Boolean=false)
 
 internal fun ChatReplyPreview.meta()=ChatReplyPreviewMeta(turnId,attempt,phase,tools,thinkingBreaks,bubbles,visible,lastShownAt,
-    sticker,stickerIndex,text.length,reasoning.isNotBlank(),responseGen,ordered)
+    sticker,stickerIndex,reasoning.isNotBlank(),responseGen,ordered)

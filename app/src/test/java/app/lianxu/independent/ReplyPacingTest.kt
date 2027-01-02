@@ -29,4 +29,16 @@ class ReplyPacingTest {
         assertEquals(250L,ReplyPacing.remaining(1,withSticker,1000L,1250L))
         assertEquals(0L,ReplyPacing.remaining(1,withSticker,1000L,1600L))
     }
+
+    @Test fun initializingLastShownAtPreventsNullClockStallOnResumedPrefix(){
+        val segments=listOf("已显示","第二句")
+        // With null lastShownAt, remaining() keeps returning the full gap on every poll.
+        assertEquals(500L,ReplyPacing.remaining(1,segments,null,1000L))
+        assertEquals(500L,ReplyPacing.remaining(1,segments,null,9000L))
+        // Once initialized at resume time, the countdown proceeds cleanly to zero.
+        val startedAt=1000L
+        assertEquals(500L,ReplyPacing.remaining(1,segments,startedAt,1000L))
+        assertEquals(200L,ReplyPacing.remaining(1,segments,startedAt,1300L))
+        assertEquals(0L,ReplyPacing.remaining(1,segments,startedAt,1500L))
+    }
 }

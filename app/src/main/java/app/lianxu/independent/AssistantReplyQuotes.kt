@@ -34,10 +34,10 @@ internal object AssistantReplyQuotes {
             "type" to "function",
             "function" to mapOf(
                 "name" to TOOL_NAME,
-                "description" to ("想引用对方发过的某条消息再回复时使用，按发送顺序列出每条气泡；不需要引用时直接正常回复即可。" +
+                "description" to ("想引用对方发过的某条消息再回复时使用，按发送顺序列出每条气泡；普通纯文字回复（含设短时追问）直接按正文发出即可。" +
                     "某条气泡要引用对方某句话时，在 quote 里填对方那条原话里的连续原文片段，不引用留空。" +
                     mixedGuide +
-                    "开启短时追问时可一并填 followup_minutes。"),
+                    "本轮确实需要引用对方消息且开启短时追问时，可一并填 followup_minutes。"),
                 "parameters" to mapOf(
                     "type" to "object",
                     "additionalProperties" to false,
