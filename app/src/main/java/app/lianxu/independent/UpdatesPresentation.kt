@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        247L->listOf(
+            "扩展与技能详情页右上角新增「导出扩展包 / 导出技能」，支持一键分享给好友/群聊或保存到手机。",
+            "仅导出纯净扩展原文件，绝不含本机数据、密钥、角色绑定或个人配置。"
+        )
         246L->listOf(
             "插件底座升级至 Schema v2：新增只读数据桥、隔离零重试模型代理、每日定时结算、四插槽三容器与安装预览查源码/风险自查勾选。",
             "内置官方样板「每日日记」（扩展包中一键走标准审核流程安装），支持按月手账、手动补写、角色按需翻阅与 SAF 导入导出。",
@@ -306,6 +310,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        247L->note.changes
         246L->note.changes
         245L->listOf(
             "修复角色调用引用回复或语音工具却未实际附带引用/语音时，误跳过逐条气泡节奏导致多条文字一次性全部弹出的问题；现只要回复不含语音，实时与重启恢复均按正常节奏逐条冒出，并优化工具说明引导纯文字直接流式回复。",

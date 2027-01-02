@@ -7,6 +7,12 @@ internal data class LocalReleaseNote(val code:Long,val version:String,val title:
 /** Bundled facts about this build and earlier versions. Never polls or pushes. */
 internal object LocalReleaseNotes {
     private val entries=listOf(
+        LocalReleaseNote(247,"2.6.0-beta.2","恋叙 2.6.0-beta.2",listOf(
+            "扩展与技能详情页右上角新增「导出扩展包 / 导出技能」：支持将已安装的 .lxplugin.zip 扩展包与 .md 技能纯净导出，一键调用系统分享发给好友或群聊，或保存到手机。",
+            "导出严格只打包原始扩展文件，绝不包含本机数据、API 密钥、角色绑定或个人配置。"
+        ),listOf(
+            "本版为 2.6.0 预发布测试版（Pre-release），沿用 SQLite v28 数据库结构，支持从 2.6.0-beta.1 或更早版本无缝覆盖升级，不影响正式版更新通道。"
+        )),
         LocalReleaseNote(246,"2.6.0-beta.1","恋叙 2.6.0-beta.1",listOf(
             "开放沙盒插件底座升级至 Schema v2：新增按角色隔离的聊天/记忆/资料/内心/世界书只读桥、独立单线程零重试模型调用代理与每日定时结算引擎，扩展安装预览支持高危权限组合提示、必勾风险自查与只读「查看代码」弹窗，详情页按需提供专属模型与后台自动整理开关。",
             "插件界面升级为三容器（抽屉 / 全屏 / 居中弹窗）与四插槽（聊天工具 / 角色资料 / 设置 / 长按消息菜单），角色资料页采用轻摘要侧车零 WebView 开销展示，并打通原生剪贴板与 SAF 导出/导入桥接。",
