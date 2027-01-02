@@ -498,6 +498,7 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
     var openUiFor by remember(pluginId) { mutableStateOf<Friend?>(null) }
     var pickRoleForUi by remember(pluginId) { mutableStateOf(false) }
     var viewingCode by remember(pluginId) { mutableStateOf(false) }
+    var exporting by remember(pluginId) { mutableStateOf(false) }
     var modelPickerOpen by remember(pluginId) { mutableStateOf(false) }
     var availableModels by remember(pluginId) { mutableStateOf<List<ModelConfig>>(emptyList()) }
     var llmOverride by remember(pluginId) { mutableStateOf<PluginLlmModelOverride?>(null) }
@@ -585,10 +586,12 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
             extra = {
                 if (current != null) {
                     PluginDetailOverflowMenu(
+                        isMarkdown = current.sourceKind == PluginSourceKind.MARKDOWN,
                         showClearData = current.manifest.permissions.storage,
                         expanded = menuOpen,
                         enabled = !busy,
                         onExpandedChange = { menuOpen = it },
+                        onExport = { menuOpen = false; exporting = true },
                         onClearData = { menuOpen = false; clearConfirm = true },
                         onUninstall = { menuOpen = false; uninstallConfirm = true },
                     )
@@ -787,6 +790,14 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
         }
     }
 
+    if (exporting && current != null) {
+        PluginExportSheet(
+            plugin = current,
+            rootDir = env.rootDir,
+            onClose = { exporting = false },
+        )
+    }
+
     if (viewingCode && current != null) {
         PluginCodeViewerDialog(
             title = "${current.manifest.name} · 源码",
@@ -861,10 +872,12 @@ internal fun PluginDetailScreen(vm: AppState, pluginId: String) {
 
 @Composable
 private fun PluginDetailOverflowMenu(
+    isMarkdown: Boolean,
     showClearData: Boolean,
     expanded: Boolean,
     enabled: Boolean,
     onExpandedChange: (Boolean) -> Unit,
+    onExport: () -> Unit,
     onClearData: () -> Unit,
     onUninstall: () -> Unit,
 ) {
@@ -878,6 +891,12 @@ private fun PluginDetailOverflowMenu(
             Text("···", style = MaterialTheme.typography.titleMedium, color = Ink, fontWeight = FontWeight.Bold)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+            DropdownMenuItem(
+                text = { Text(if (isMarkdown) "导出技能" else "导出扩展包", color = Ink) },
+                onClick = onExport,
+                modifier = Modifier.testTag("plugin-detail-export"),
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = Line)
             if (showClearData) {
                 DropdownMenuItem(
                     text = { Text("清空数据", color = Ink) },
