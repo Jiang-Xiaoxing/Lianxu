@@ -532,11 +532,12 @@ class V260Beta1AndroidTest {
         val root = PluginStore.rootDir(ctx)
         val reg = PluginRegistry(ProcessingRepository(vm.processing.store), root, PluginVault(ctx, vm.processing.store.databaseName))
 
-        // 1. Open Toolbox -> tap official sample entry -> verify risk warning, unchecked checkbox, disabled install btn.
+        // 1. Open Toolbox -> tap + -> tap official sample entry -> verify risk warning, unchecked checkbox, disabled install btn.
         ui.runOnIdle { vm.tab = 2; vm.open("home") }
         ui.onNodeWithTag("settings-toolbox").performScrollTo().performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("toolbox-add-button").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("toolbox-add-button").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("install-official-daily-diary").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("install-official-daily-diary"))
         ui.onNodeWithTag("install-official-daily-diary").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("plugin-install-sheet").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("plugin-install-warnings", useUnmergedTree = true).assertExists()
@@ -557,8 +558,9 @@ class V260Beta1AndroidTest {
         // Re-open the dialog after night-mode config change (Dialog state is intentionally transient).
         setNightMode(true)
         if (ui.onAllNodesWithTag("plugin-install-sheet").fetchSemanticsNodes().isEmpty()) {
+            ui.waitUntil(10_000) { runCatching { ui.onAllNodesWithTag("toolbox-add-button").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false) }
+            ui.onNodeWithTag("toolbox-add-button").performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithTag("install-official-daily-diary").fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("install-official-daily-diary"))
             ui.onNodeWithTag("install-official-daily-diary").performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithTag("plugin-install-sheet").fetchSemanticsNodes().isNotEmpty() }
         }

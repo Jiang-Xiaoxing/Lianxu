@@ -49,9 +49,21 @@ import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicReference
 
 internal object OfficialPlugins {
+    const val DAILY_DIARY_ID = "official-daily-diary"
     const val DAILY_DIARY_ASSET = "official-plugins/daily-diary.lxplugin.zip"
     const val DAILY_DIARY_DISPLAY_NAME = "daily-diary.lxplugin.zip"
     const val DAILY_DIARY_SHA256 = "ee842dc52523ecc011dd48ac8f8f5c166d9c3b2d1b2142f95b545d3d90a4ece3"
+
+    const val QUOTE_BOOK_ID = "official-quote-book"
+    const val QUOTE_BOOK_ASSET = "official-plugins/quote-book.lxplugin.zip"
+    const val QUOTE_BOOK_DISPLAY_NAME = "quote-book.lxplugin.zip"
+    const val QUOTE_BOOK_SHA256 = "999e1b4203a75464c8737cbd80f297e776552abeb99ad63c86c222564c2a0073"
+
+    const val ANNIVERSARY_ID = "official-anniversary-countdown"
+    const val ANNIVERSARY_ASSET = "official-plugins/anniversary-countdown.lxplugin.zip"
+    const val ANNIVERSARY_DISPLAY_NAME = "anniversary-countdown.lxplugin.zip"
+    const val ANNIVERSARY_SHA256 = "1a620759ce4a5319fb0a06fb11157428ab15fdac8790364f03fcdd7ab8246c07"
+
     const val MAX_SAF_TEXT_BYTES = 2 * 1024 * 1024
     const val MAX_COPY_TEXT_BYTES = 128 * 1024
 }

@@ -61,8 +61,9 @@ class BilibiliPluginLiveUiTest {
         ui.runOnIdle { vm.open("toolbox") }
         val registry = ToolRegistry(vm.processing.store)
         assertTrue(registry.snapshot().plugins.isEmpty())
-        ready("tool-card-network")
-        ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("add-external-tool"))
+        ready("toolbox-add-button")
+        ui.onNodeWithTag("toolbox-add-button").performClick()
+        ready("add-external-tool")
         ui.onNodeWithTag("add-external-tool").performClick()
         ready("external-add-bilibili")
         ui.onNodeWithTag("external-add-bilibili").assertIsEnabled().performClick()
@@ -94,8 +95,9 @@ class BilibiliPluginLiveUiTest {
         ui.onNodeWithText("移除").performClick()
         ui.onNodeWithTag("external-confirm-remove").performClick()
         ui.waitUntil(10000) { registry.snapshot().plugins.isEmpty() }
-        ready("tool-card-network")
-        ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("add-external-tool"))
+        ready("toolbox-add-button")
+        ui.onNodeWithTag("toolbox-add-button").performClick()
+        ready("add-external-tool")
         ui.onNodeWithTag("add-external-tool").performClick()
         ui.onNodeWithTag("external-add-bilibili").assertTextContains("添加 B 站").assertIsEnabled()
     }

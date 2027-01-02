@@ -99,13 +99,15 @@ class PluginEndToEndAndroidTest {
         val mdPlugin = installer.commitInstall(mdPreview.stagingId, mdPreview.digestSha256)
         ui.runOnIdle { vm.bumpPluginRevision() }
 
-        // Ensure Toolbox screen shows 插件与技能 + 开发规范 + both installed items (light & dark).
+        // Ensure Toolbox screen shows 已装扩展 + both installed Bento tiles (light & dark) + add sheet has 开发规范.
         ui.runOnIdle { vm.tab = 2; vm.open("home") }
         ui.onNodeWithTag("settings-toolbox").performScrollTo().performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithTag("open-plugin-card-${notesPlugin.id}").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("open-plugin-card-${notesPlugin.id}"))
-        ui.onNodeWithText("插件与技能").assertExists()
-        ui.onNodeWithTag("open-plugin-dev-guide").assertExists()
+        ui.onNodeWithText("已装扩展").assertExists()
+        ui.onNodeWithTag("toolbox-add-button").assertExists().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("open-plugin-dev-guide").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("关闭").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("toolbox-add-sheet").fetchSemanticsNodes().isEmpty() }
         shot("01-toolbox-light.png")
 
         setNightMode(true)

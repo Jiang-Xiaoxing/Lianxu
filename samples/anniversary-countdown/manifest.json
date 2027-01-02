@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 2,
+  "id": "official-anniversary-countdown",
+  "name": "纪念日倒数",
+  "version": "1.0.0",
+  "description": "纯本地零权限纪念日与倒数日，角色资料页实时摘要",
+  "author": "恋叙",
+  "permissions": {
+    "network": {
+      "domains": [],
+      "allowLan": false,
+      "allowedLocalEndpoints": []
+    },
+    "storage": true,
+    "chatSend": false,
+    "ui": true
+  },
+  "configFields": [],
+  "skills": [],
+  "schedules": [],
+  "tools": [
+    {
+      "type": "js",
+      "name": "list_anniversaries",
+      "title": "看纪念日",
+      "description": "列出当前角色的所有纪念日、已过天数与下次倒数",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "mutating": false,
+      "script": "scripts/anniversary.js",
+      "exportName": "listAnniversaries"
+    },
+    {
+      "type": "js",
+      "name": "upsert_anniversary",
+      "title": "记纪念日",
+      "description": "新增或更新一条纪念日或倒数日（YYYY-MM-DD）",
+      "parameters": {
+        "type": "object",
+        "required": ["title", "date"],
+        "properties": {
+          "title": { "type": "string" },
+          "date": { "type": "string" },
+          "mode": { "type": "string", "enum": ["since", "countdown", "annual"] },
+          "pinned": { "type": "boolean" }
+        }
+      },
+      "mutating": true,
+      "script": "scripts/anniversary.js",
+      "exportName": "upsertAnniversary"
+    }
+  ],
+  "context": null,
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "纪念日倒数",
+    "mode": "sheet",
+    "chatEntry": true,
+    "slots": ["roleDetail", "chatTools", "settings"],
+    "openMode": "dialog",
+    "slotLabel": "纪念日",
+    "roleSummaryKey": "anniversary_summary"
+  }
+}

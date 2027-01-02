@@ -20,6 +20,10 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        248L->listOf(
+            "「扩展包」焕新为 Bento 轻瓷砖工坊：右上角仅留一颗「+」按钮，已装扩展与内置能力（含联网）统一两列排布。",
+            "「添加扩展」暖纸底栏整合导入文件、B 站 / MCP、开发规范与三大官方案例（新增「心动金句本」与纯本地「纪念日倒数」）。"
+        )
         247L->listOf(
             "扩展与技能详情页右上角新增「导出扩展包 / 导出技能」，支持一键分享给好友/群聊或保存到手机。",
             "仅导出纯净扩展原文件，绝不含本机数据、密钥、角色绑定或个人配置。"
@@ -310,6 +314,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        248L->note.changes
         247L->note.changes
         246L->note.changes
         245L->listOf(

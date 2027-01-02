@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>心动金句本</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--lx-bg, #F6F2EE);
+    color: var(--lx-ink, #28231F);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+    font-size: 14px; line-height: 1.55;
+  }
+  .wrap { padding: 12px 16px 28px; max-width: 720px; margin: 0 auto; }
+  .capture {
+    background: var(--lx-surface, #FFFCFA);
+    border: 1px solid var(--lx-primary, #6B5847);
+    border-radius: 18px;
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+  .capture-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .capture-title { font-weight: 600; font-size: 14px; color: var(--lx-ink, #28231F); }
+  .meta { font-size: 11px; color: var(--lx-muted, #756B62); margin-left: auto; font-variant-numeric: tabular-nums; }
+  .capture-quote {
+    font-size: 15px; line-height: 1.65;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--lx-bg, #F6F2EE);
+    margin-bottom: 10px;
+    white-space: pre-wrap;
+  }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .search {
+    flex: 1 1 140px; min-width: 120px;
+    border: 1px solid var(--lx-line, #E5DED7);
+    border-radius: 999px;
+    padding: 7px 14px;
+    background: var(--lx-surface, #FFFCFA);
+    color: var(--lx-ink, #28231F);
+    font-size: 13px;
+    font-family: inherit;
+  }
+  .field {
+    width: 100%;
+    border: 1px solid var(--lx-line, #E5DED7);
+    border-radius: 12px;
+    padding: 9px 12px;
+    background: var(--lx-bg, #F6F2EE);
+    color: var(--lx-ink, #28231F);
+    font-size: 13px;
+    margin-bottom: 10px;
+    font-family: inherit;
+  }
+  .btn {
+    border: 1px solid var(--lx-line, #E5DED7);
+    background: var(--lx-surface, #FFFCFA);
+    color: var(--lx-ink, #28231F);
+    border-radius: 999px;
+    padding: 6px 13px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn.primary {
+    background: var(--lx-primary, #6B5847);
+    border-color: var(--lx-primary, #6B5847);
+    color: var(--lx-bg, #FFFFFF);
+    font-weight: 600;
+    padding: 8px 16px;
+    font-size: 13px;
+  }
+  .btn.mini { padding: 4px 10px; font-size: 11px; }
+  .btn.danger { color: #B4524B; }
+  .status { font-size: 12px; color: var(--lx-muted, #756B62); margin: 0 4px 8px; min-height: 16px; }
+  .count { font-size: 12px; color: var(--lx-muted, #756B62); margin: 0 4px 8px; display: flex; align-items: center; }
+  .card {
+    background: var(--lx-surface, #FFFCFA);
+    border: 1px solid var(--lx-line, #E5DED7);
+    border-radius: 16px;
+    padding: 13px 14px;
+    margin-bottom: 10px;
+  }
+  .card-text { font-size: 15px; line-height: 1.65; white-space: pre-wrap; margin-bottom: 8px; }
+  .card-note {
+    font-size: 12px; color: var(--lx-muted, #756B62);
+    background: var(--lx-accent, #ECE3D8);
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    margin-bottom: 8px;
+  }
+  .card-foot { display: flex; align-items: center; gap: 6px; }
+  .pill {
+    font-size: 11px;
+    background: var(--lx-accent, #ECE3D8);
+    color: var(--lx-ink, #28231F);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .spacer { flex: 1; }
+  .date { font-size: 11px; color: var(--lx-muted, #756B62); font-variant-numeric: tabular-nums; }
+  .empty {
+    text-align: center;
+    padding: 40px 16px;
+    color: var(--lx-muted, #756B62);
+    background: var(--lx-surface, #FFFCFA);
+    border: 1px solid var(--lx-line, #E5DED7);
+    border-radius: 18px;
+  }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="captureBox" class="capture hidden">
+    <div class="capture-head">
+      <span class="capture-title">收藏这句话</span>
+      <span class="pill" id="captureSpeaker"></span>
+      <span class="meta" id="captureTime"></span>
+    </div>
+    <div class="capture-quote" id="captureText"></div>
+    <input class="field" id="captureNote" placeholder="记一句心得（可选）" maxlength="80">
+    <button class="btn primary" id="btnSaveCapture">收进金句本</button>
+  </div>
+
+  <div class="bar">
+    <input class="search" id="searchInput" placeholder="搜索金句或备注">
+    <button class="btn" id="btnExportJson">导出JSON</button>
+    <button class="btn" id="btnExportMd">导出MD</button>
+    <button class="btn" id="btnImport">导入</button>
+  </div>
+  <div class="status" id="statusMsg"></div>
+  <div class="count"><span id="summaryText">共 0 句</span></div>
+  <div id="listBox"></div>
+</div>
+<script src="../scripts/quotes.js"></script>
+<script>
+(function () {
+  var L = window.Lianxu;
+  var H = window.__QuoteHelpers;
+  var state = { list: [], keyword: "", candidate: null };
+
+  function el(id) { return document.getElementById(id); }
+  function setStatus(msg) { el("statusMsg").textContent = msg || ""; }
+
+  function render() {
+    el("summaryText").textContent = H.buildSummary(state.list);
+    var kw = state.keyword.trim().toLowerCase();
+    var shown = kw
+      ? state.list.filter(function (x) {
+          return (x.text || "").toLowerCase().indexOf(kw) >= 0 ||
+            (x.note || "").toLowerCase().indexOf(kw) >= 0 ||
+            (x.speaker || "").toLowerCase().indexOf(kw) >= 0;
+        })
+      : state.list;
+    var box = el("listBox");
+    box.innerHTML = "";
+    if (!shown.length) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = kw ? "没有匹配的金句" : "还没有收藏";
+      box.appendChild(empty);
+      return;
+    }
+    shown.forEach(function (item) {
+      var card = document.createElement("div");
+      card.className = "card";
+      var body = document.createElement("div");
+      body.className = "card-text";
+      body.textContent = item.text;
+      card.appendChild(body);
+      if (item.note) {
+        var note = document.createElement("div");
+        note.className = "card-note";
+        note.textContent = item.note;
+        card.appendChild(note);
+      }
+      var foot = document.createElement("div");
+      foot.className = "card-foot";
+      if (item.speaker) {
+        var sp = document.createElement("span");
+        sp.className = "pill";
+        sp.textContent = item.speaker;
+        foot.appendChild(sp);
+      }
+      var dt = document.createElement("span");
+      dt.className = "date";
+      dt.textContent = H.formatDate(item.created);
+      foot.appendChild(dt);
+      var spc = document.createElement("span");
+      spc.className = "spacer";
+      foot.appendChild(spc);
+      var btnCopy = document.createElement("button");
+      btnCopy.className = "btn mini";
+      btnCopy.textContent = "复制";
+      btnCopy.onclick = async function () {
+        var ok = await L.ui.copyText(item.text);
+        L.ui.toast(ok ? "已复制" : "复制失败");
+      };
+      foot.appendChild(btnCopy);
+      var btnDel = document.createElement("button");
+      btnDel.className = "btn mini danger";
+      btnDel.textContent = "删除";
+      btnDel.onclick = async function () {
+        var res = await H.deleteQuoteAtomic(L, item.id);
+        state.list = res.list;
+        render();
+        setStatus("已移除");
+      };
+      foot.appendChild(btnDel);
+      card.appendChild(foot);
+      box.appendChild(card);
+    });
+  }
+
+  async function refresh() {
+    await L.ready();
+    state.list = H.normalizeList(await L.storage.get(H.LIST_KEY));
+    render();
+    var init = L.initialParams || {};
+    if (init.messageId !== undefined && init.messageId !== null) {
+      var msgId = Number(init.messageId);
+      if (isFinite(msgId)) {
+        try {
+          var msg = await L.data.chatMessage(msgId);
+          var profile = null;
+          try { profile = await L.data.profile(); } catch (e) {}
+          var roleName = (profile && profile.role && profile.role.name) ? profile.role.name : "她";
+          var userName = (profile && profile.user && profile.user.calledName) ? profile.user.calledName : "我";
+          var speaker = msg.mine ? userName : roleName;
+          var text = String(msg.text || "").trim();
+          var ts = Number(msg.created || msg.createdAt || Date.now());
+          if (text) {
+            state.candidate = { messageId: msgId, text: text, speaker: speaker, created: ts };
+            el("captureSpeaker").textContent = speaker;
+            el("captureTime").textContent = H.formatDateTime(ts);
+            el("captureText").textContent = text;
+            el("captureBox").classList.remove("hidden");
+          }
+        } catch (e) {
+          setStatus("未找到该条消息");
+        }
+      }
+    }
+  }
+
+  el("btnSaveCapture").onclick = async function () {
+    if (!state.candidate) return;
+    try {
+      var res = await H.saveQuoteAtomic(L, {
+        messageId: state.candidate.messageId,
+        text: state.candidate.text,
+        speaker: state.candidate.speaker,
+        created: state.candidate.created,
+        note: el("captureNote").value
+      });
+      if (!res.ok) { setStatus(res.error || "保存失败"); return; }
+      state.list = res.list;
+      el("captureBox").classList.add("hidden");
+      el("captureNote").value = "";
+      state.candidate = null;
+      render();
+      setStatus(res.existed ? "已更新这条金句" : "已收进金句本");
+    } catch (e) {
+      setStatus((e && e.message) || "保存失败");
+    }
+  };
+
+  el("searchInput").oninput = function () {
+    state.keyword = el("searchInput").value || "";
+    render();
+  };
+
+  el("btnExportJson").onclick = async function () {
+    var payload = JSON.stringify({ format: "lianxu-quote-book", version: 1, quotes: state.list }, null, 2);
+    await L.ui.exportTextFile("quote-book.json", payload);
+  };
+
+  el("btnExportMd").onclick = async function () {
+    var md = state.list.map(function (q) {
+      var head = (q.speaker ? q.speaker + " · " : "") + H.formatDate(q.created);
+      var note = q.note ? ("\n- 备注：" + q.note) : "";
+      return "> " + q.text.replace(/\n/g, "\n> ") + "\n\n" + head + note;
+    }).join("\n\n---\n\n");
+    await L.ui.exportTextFile("quote-book.md", md || "# 心动金句本\n\n还没有收藏\n");
+  };
+
+  el("btnImport").onclick = async function () {
+    var res = await L.ui.importTextFile();
+    if (!res || !res.content) return;
+    var parsed;
+    try { parsed = JSON.parse(res.content); } catch (e) { setStatus("导入文件不是有效 JSON"); return; }
+    if (!parsed || parsed.format !== "lianxu-quote-book" || !Array.isArray(parsed.quotes)) {
+      setStatus("文件格式不匹配");
+      return;
+    }
+    try {
+      var out = await H.importQuotesAtomic(L, parsed.quotes);
+      if (!out.ok) { setStatus(out.error || "导入失败"); return; }
+      state.list = out.list;
+      render();
+      setStatus("已导入 " + out.count + " 句");
+    } catch (e) {
+      setStatus((e && e.message) || "导入失败");
+    }
+  };
+
+  refresh().catch(function (e) { setStatus((e && e.message) || "加载失败"); });
+})();
+</script>
+</body>
+</html>

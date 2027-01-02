@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 2,
+  "id": "official-quote-book",
+  "name": "心动金句本",
+  "version": "1.0.0",
+  "description": "长按消息收藏暖心金句，暖纸抽屉随时翻看与导出",
+  "author": "恋叙",
+  "permissions": {
+    "network": {
+      "domains": [],
+      "allowLan": false,
+      "allowedLocalEndpoints": []
+    },
+    "storage": true,
+    "chatSend": false,
+    "ui": true,
+    "data.chat": true,
+    "data.profile": true
+  },
+  "configFields": [],
+  "skills": [],
+  "schedules": [],
+  "tools": [
+    {
+      "type": "js",
+      "name": "list_favorite_quotes",
+      "title": "翻金句本",
+      "description": "按关键词或数量翻看当前角色已收藏的金句摘录",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "keyword": { "type": "string" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+        }
+      },
+      "mutating": false,
+      "script": "scripts/quotes.js",
+      "exportName": "listFavoriteQuotes"
+    },
+    {
+      "type": "js",
+      "name": "save_favorite_quote",
+      "title": "收藏金句",
+      "description": "把一段值得留存的话与可选备注收进当前角色的金句本",
+      "parameters": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string" },
+          "note": { "type": "string" },
+          "speaker": { "type": "string" }
+        }
+      },
+      "mutating": true,
+      "script": "scripts/quotes.js",
+      "exportName": "saveFavoriteQuote"
+    }
+  ],
+  "context": null,
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "心动金句本",
+    "mode": "sheet",
+    "chatEntry": true,
+    "slots": ["messageMenu", "roleDetail", "chatTools", "settings"],
+    "openMode": "sheet",
+    "slotLabel": "金句本",
+    "roleSummaryKey": "quote_summary"
+  }
+}

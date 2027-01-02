@@ -117,7 +117,9 @@ class ToolboxStage2UiTest {
         ui.onNodeWithText(target.text).assertExists()
     }
     @Test fun pluginHandshakeBeforeInsertRetryDisableReconnectAndRemove(){
-        scrollList("add-external-tool")
+        ui.waitUntil(10000){ui.onAllNodesWithTag("toolbox-add-button").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("toolbox-add-button").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("add-external-tool").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("add-external-tool").performClick()
         shot("05-plugin-add")
         ui.onNodeWithTag("external-source-url").performClick()
