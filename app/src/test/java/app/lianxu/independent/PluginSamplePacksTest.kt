@@ -136,5 +136,74 @@ class PluginSamplePacksTest {
         val outcomes = engine.runDueSchedules().associateBy { it.roleId }
         assertEquals("skipped_empty", outcomes["empty-role"]?.status)
         assertEquals("done", outcomes["chat-role"]?.status)
+
+        // Round-trip export -> re-stage works for daily-diary.
+        val exp = PluginExporter.exportBytes(diary, root)
+        val reRoot = tmp.newFolder("diary-reimport")
+        val reReg = PluginRegistry(InMemoryPluginPrefsBackend(), reRoot)
+        val reInstaller = PluginInstaller(reRoot, reReg)
+        val rePreview = reInstaller.stageZip(exp.bytes.inputStream(), exp.fileName)
+        assertEquals(diary.id, rePreview.manifest.id)
+    }
+
+    @Test fun officialQuoteBookAndAnniversaryAssetsPassVerifyInstallAndExport() {
+        // 1. Quote book: minimal data.chat + data.profile + storage + ui (no llm/schedules/network).
+        val quoteZip = File("src/main/assets/${OfficialPlugins.QUOTE_BOOK_ASSET}")
+        assertTrue("Missing official quote-book asset: $quoteZip", quoteZip.exists())
+        val qRoot = tmp.newFolder("quote-sample")
+        val qReg = PluginRegistry(InMemoryPluginPrefsBackend(), qRoot)
+        val qInstaller = PluginInstaller(qRoot, qReg)
+        val qPreview = quoteZip.inputStream().use {
+            qInstaller.stageVerifiedAsset(it, OfficialPlugins.QUOTE_BOOK_DISPLAY_NAME, OfficialPlugins.QUOTE_BOOK_SHA256)
+        }
+        assertEquals(2, qPreview.manifest.schemaVersion)
+        assertTrue(qPreview.permissionDiff.requiresRiskConsent)
+        assertFalse(qPreview.manifest.permissions.llm)
+        assertFalse(qPreview.manifest.permissions.schedules)
+        assertFalse(qPreview.manifest.permissions.hasNetwork)
+        val quotes = qInstaller.commitInstall(qPreview.stagingId, qPreview.digestSha256, riskAccepted = true)
+        assertEquals(OfficialPlugins.QUOTE_BOOK_ID, quotes.id)
+        assertEquals("sheet", quotes.manifest.ui?.openMode)
+        assertTrue("messageMenu" in quotes.manifest.ui?.slots.orEmpty())
+        assertEquals("quote_summary", quotes.manifest.ui?.roleSummaryKey)
+        assertEquals(listOf("list_favorite_quotes", "save_favorite_quote"), quotes.manifest.tools.map { it.name })
+        val qJs = File(quotes.versionDir(qRoot), "scripts/quotes.js").readText(Charsets.UTF_8)
+        assertTrue(qJs.contains("item.created || item.createdAt"))
+        assertTrue(qJs.contains("getWithVersion"))
+        assertTrue(qJs.contains("writeBatch"))
+        val qUi = File(quotes.versionDir(qRoot), "ui/index.html").readText(Charsets.UTF_8)
+        assertTrue(qUi.contains("initialParams"))
+        assertTrue(qUi.contains("chatMessage"))
+        assertTrue(qUi.contains("msg.created || msg.createdAt"))
+        val qExp = PluginExporter.exportBytes(quotes, qRoot)
+        assertEquals("心动金句本-v1.0.0.lxplugin.zip", qExp.fileName)
+        val qRe = qInstaller.stageZip(qExp.bytes.inputStream(), qExp.fileName)
+        assertEquals(quotes.id, qRe.manifest.id)
+
+        // 2. Anniversary countdown: zero high-risk permissions, pure local storage + ui dialog.
+        val annZip = File("src/main/assets/${OfficialPlugins.ANNIVERSARY_ASSET}")
+        assertTrue("Missing official anniversary asset: $annZip", annZip.exists())
+        val aRoot = tmp.newFolder("ann-sample")
+        val aReg = PluginRegistry(InMemoryPluginPrefsBackend(), aRoot)
+        val aInstaller = PluginInstaller(aRoot, aReg)
+        val aPreview = annZip.inputStream().use {
+            aInstaller.stageVerifiedAsset(it, OfficialPlugins.ANNIVERSARY_DISPLAY_NAME, OfficialPlugins.ANNIVERSARY_SHA256)
+        }
+        assertEquals(2, aPreview.manifest.schemaVersion)
+        assertFalse("Pure local anniversary plugin must require NO high-risk consent", aPreview.permissionDiff.requiresRiskConsent)
+        val ann = aInstaller.commitInstall(aPreview.stagingId, aPreview.digestSha256, riskAccepted = false)
+        assertEquals(OfficialPlugins.ANNIVERSARY_ID, ann.id)
+        assertEquals("dialog", ann.manifest.ui?.openMode)
+        assertEquals("anniversary_summary", ann.manifest.ui?.roleSummaryKey)
+        assertEquals(listOf("list_anniversaries", "upsert_anniversary"), ann.manifest.tools.map { it.name })
+        val aJs = File(ann.versionDir(aRoot), "scripts/anniversary.js").readText(Charsets.UTF_8)
+        assertTrue(aJs.contains("isLeapYear"))
+        assertTrue(aJs.contains("day === 29 && !isLeapYear(year)"))
+        assertTrue(aJs.contains("getWithVersion"))
+        assertTrue(aJs.contains("writeBatch"))
+        val aExp = PluginExporter.exportBytes(ann, aRoot)
+        assertEquals("纪念日倒数-v1.0.0.lxplugin.zip", aExp.fileName)
+        val aRe = aInstaller.stageZip(aExp.bytes.inputStream(), aExp.fileName)
+        assertEquals(ann.id, aRe.manifest.id)
     }
 }
