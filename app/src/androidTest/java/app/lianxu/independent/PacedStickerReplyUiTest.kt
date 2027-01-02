@@ -112,4 +112,27 @@ class PacedStickerReplyUiTest {
         awaitVisible(2)
         verifySaved(TurnState.COMPLETED,listOf(first,sticker,second))
     }
+
+    @Test fun fourSegmentZeroQuoteReplyStillPacesBubblesOneByOne(){
+        ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
+        ui.waitUntil(15000){vm.ready}
+        ui.runOnIdle{vm.open("chat",role);assertTrue(vm.send("合成会话，四段零引用回复"))}
+        val parts=listOf(
+            ReplyPart("第一句。",false),
+            ReplyPart("第二句稍微长一点点。",false),
+            ReplyPart("第三句接着说完这一段。".repeat(3),false),
+            ReplyPart("第四句收尾。",false),
+        )
+        val segments=JSONArray(parts.map{JSONObject().put("text",it.text)})
+        answer.complete(TextChatResult.Success("",listOf(ChatToolCall("q1",AssistantReplyQuotes.TOOL_NAME,
+            JSONObject().put("segments",segments).toString())),displayReasoning="普通四段接话。"))
+        ui.waitUntil(15000){vm.chatPreview?.let{it.sticker==null&&it.visible==1}==true}
+        val turn=vm.turns.single()
+        ui.onNodeWithTag("bubble-draft-${turn.id}-${turn.attempt}-1",useUnmergedTree=true).assertDoesNotExist()
+        ui.waitUntil(15000){vm.chatPreview?.let{it.sticker==null&&it.visible==2}==true}
+        ui.onNodeWithTag("bubble-draft-${turn.id}-${turn.attempt}-2",useUnmergedTree=true).assertDoesNotExist()
+        ui.waitUntil(15000){vm.chatPreview?.let{it.sticker==null&&it.visible==3}==true}
+        verifySaved(TurnState.COMPLETED,parts)
+        assertTrue(vm.turns.single().assistantQuotes.isEmpty())
+    }
 }

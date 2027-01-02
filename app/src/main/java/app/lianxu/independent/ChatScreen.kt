@@ -44,6 +44,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -126,7 +127,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
 /** 抽离为独立子组件，将 ChatScreenKt::Chat DEX 寄存器压回安全区。 */
 @Composable private fun BackgroundModelAlertBanner(store:Store,onOpenPurposes:()->Unit){
     val bgAlertRev by BackgroundModelAlerts.revision.collectAsState()
-    val bgAlerts=remember(store,bgAlertRev){BackgroundModelAlerts.activeBanner(store)}
+    val bgAlerts by produceState(emptyList<BackgroundModelAlert>(),store,bgAlertRev){
+        value=withContext(Dispatchers.IO){BackgroundModelAlerts.activeBanner(store)}
+    }
+    val alertScope=rememberCoroutineScope()
     if(bgAlerts.isEmpty())return
     val first=bgAlerts.first()
     val shape=RoundedCornerShape(12.dp)
@@ -140,7 +144,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             .testTag("chat-bg-quota-action").padding(horizontal=8.dp,vertical=6.dp),
             style=MaterialTheme.typography.labelMedium,color=ContactTone.Amber.ink,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
         Box(Modifier.size(32.dp).clip(CircleShape).clickable(role=Role.Button){
-            BackgroundModelAlerts.dismiss(store,first.configId,first.failure)
+            alertScope.launch(Dispatchers.IO){BackgroundModelAlerts.dismiss(store,first.configId,first.failure)}
         }.testTag("chat-bg-quota-dismiss").semantics{contentDescription="关闭提示"},contentAlignment=Alignment.Center){
             Text("×",color=ContactTone.Amber.ink,fontSize=17.sp)
         }
@@ -378,13 +382,6 @@ private suspend fun LazyListState.showEndOf(index:Int){
         save={state:ChatDraftState->listOf(state.text.value,state.version.longValue,state.quote.value?.encode().orEmpty())},
         restore={saved->vm.chatDrafts.getOrPut(friend.id){ChatDraftState(saved[0] as String,saved[1] as Long).apply { quote.value=ChatReplyQuote.decode(saved.getOrNull(2) as? String) }}}
     )){vm.chatDrafts.getOrPut(friend.id){ChatDraftState()}}
-    var draft by draftState.text
-    var draftSelection by draftState.selection
-    var draftComposition by draftState.composition
-    var draftVersion by draftState.version
-    var submittedVersion by draftState.submittedVersion
-    var persistedVersion by draftState.persistedVersion
-    var submittedAt by draftState.submittedAt
     var tray by rememberSaveable(friend.id){mutableStateOf(false)}
     var followPanelResize by remember(friend.id){ mutableStateOf<Boolean?>(null) }
     var keyboardHandoff by remember(friend.id){ mutableStateOf(false) }
@@ -392,7 +389,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
         followPanelResize = !list.canScrollForward && !list.isScrollInProgress
         keyboardHandoff = toKeyboard
         tray = open
-        vm.composerChanged(friend.id,open || draft.isNotBlank())
+        vm.composerChanged(friend.id,open || draftState.text.value.isNotBlank())
     }
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect {
@@ -403,8 +400,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
         }
     }
-    val composerPaused=tray || draft.isNotBlank()
-    SideEffect { vm.composerChanged(friend.id,composerPaused) }
+    LaunchedEffect(friend.id,tray,draftState){
+        snapshotFlow{tray || draftState.text.value.isNotBlank()}
+            .distinctUntilChanged()
+            .collect{paused->vm.composerChanged(friend.id,paused)}
+    }
     // 顶栏「工具」面板：开合只影响这一屏，进设置或换角色回来是收起的。
     var toolsOpen by remember(friend.id){mutableStateOf(false)}
     var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
@@ -518,7 +518,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
         selection=if(key in keys)keys-key else keys+key
     }
     LaunchedEffect(deletedIds){
-        if(draftState.quote.value?.messageId in deletedIds){draftState.quote.value=null;draftVersion++}
+        if(draftState.quote.value?.messageId in deletedIds){draftState.quote.value=null;draftState.version.longValue++}
         if(speech.key?.substringBefore(':')?.toLongOrNull() in deletedIds)speech.stop()
         selection=selection?.filterNot{it.messageId in deletedIds}?.toSet()
     }
@@ -610,37 +610,18 @@ private suspend fun LazyListState.showEndOf(index:Int){
     androidx.activity.compose.BackHandler(selecting){leaveSelection()}
     var stickerRows by remember(vm.processing.store,friend.id,vm.page=="chat"){ mutableStateOf<List<StickerEntry>?>(null) }
     var dismissedSuggestionQuery by remember(friend.id){ mutableStateOf<String?>(null) }
-    fun currentField()=chatFieldValue(draft,draftSelection,draftComposition)
-    fun clearField(){draft="";draftSelection=TextRange(0);draftComposition=null}
+    fun clearField(){draftState.text.value="";draftState.selection.value=TextRange(0);draftState.composition.value=null}
     fun updateField(next:TextFieldValue){
         val normalized=normalizeChatField(next)
-        val changed=normalized.text!=draft
-        draft=normalized.text;draftSelection=normalized.selection;draftComposition=normalized.composition
-        if(changed){draftVersion++;dismissedSuggestionQuery=null;vm.composerChanged(friend.id,tray||normalized.text.isNotBlank())}
+        val changed=normalized.text!=draftState.text.value
+        draftState.text.value=normalized.text;draftState.selection.value=normalized.selection;draftState.composition.value=normalized.composition
+        if(changed){draftState.version.longValue++;dismissedSuggestionQuery=null;vm.composerChanged(friend.id,tray||normalized.text.isNotBlank())}
     }
     val summaryRoles by vm.processing.store.memorySummary.roles.collectAsState()
     val catchUps by vm.memory.catchUpRoles.collectAsState()
     val catchingUp = catchUps[friend.id] == true
     val guard = vm.summaryGuard(friend.id, friend.id in summaryRoles || catchingUp, catchingUp)
-    val suggestionEligible = StickerSuggestions.shouldShow(
-        draft=draft,
-        dismissedQuery=dismissedSuggestionQuery,
-        trayOpen=tray,
-        toolsOpen=toolsOpen,
-        selecting=selecting,
-        hasAttachment=draftState.images.value.isNotEmpty(),
-        importingImage=draftState.importing.value,
-        sendBlocked=guard.sendBlocked,
-        inputAvailable=vm.chatInputAvailable,
-        menuOpen=menu!=null,
-    )
-    LaunchedEffect(tray,suggestionEligible,stickerRows==null) {
-        if((tray || suggestionEligible) && stickerRows==null) stickerRows=withContext(Dispatchers.IO){Stickers.list(vm.processing.store.readableDatabase)}
-    }
-    val suggestedStickers = remember(draft,suggestionEligible,stickerRows) {
-        if(!suggestionEligible) emptyList() else StickerSuggestions.match(draft,stickerRows.orEmpty())
-    }
-    val suggestionsVisible = suggestedStickers.isNotEmpty()
+    var suggestionsVisible by remember(friend.id){mutableStateOf(false)}
     var keyboardWasVisible by remember(friend.id){mutableStateOf(false)}
     LaunchedEffect(imeVisible,draftState.images.value.isNotEmpty()){
         if(imeVisible)keyboardWasVisible=true
@@ -689,19 +670,19 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val pacedShownNow=pacedShown
     val viewportNow=viewport
     fun send(){
-        val sentText=draft
-        val version=draftVersion
+        val sentText=draftState.text.value
+        val version=draftState.version.longValue
         val images=draftState.images.value
         if(guard.sendBlocked||draftState.importing.value||vm.isSaving||!vm.chatInputAvailable||sentText.length>2000||(sentText.isBlank()&&images.isEmpty()))return
-        if(!(version>submittedVersion||version==submittedVersion&&!vm.chatSending&&version>persistedVersion))return
+        if(!(version>draftState.submittedVersion.longValue||version==draftState.submittedVersion.longValue&&!vm.chatSending&&version>draftState.persistedVersion.longValue))return
         val sentOriginal=draftState.sendOriginal.value
         ChatPhotoDrawerRules.batchProblem(images,sentOriginal)?.let{photo.error=it;return}
-        val previous=submittedVersion
+        val previous=draftState.submittedVersion.longValue
         val sentQuote=draftState.quote.value
         val sentImages=images
         draftState.images.value=emptyList()
         draftState.quote.value=null
-        submittedVersion=version
+        draftState.submittedVersion.longValue=version
         var restored=false
         val restore={
             if(!restored){
@@ -717,13 +698,13 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
         }
         val accepted=vm.sendImages(sentText,sentImages,sentQuote,sentOriginal,onFailed={restore()},onPersisted={
-            persistedVersion=maxOf(persistedVersion,version)
+            draftState.persistedVersion.longValue=maxOf(draftState.persistedVersion.longValue,version)
             sentImages.forEach{runCatching{it.close()}}
         })
-        if(restored||!accepted){submittedVersion=previous;restore();return}
+        if(restored||!accepted){draftState.submittedVersion.longValue=previous;restore();return}
         draftState.sendOriginal.value=false
-        if(draftVersion==version)clearField()
-        submittedAt=android.os.SystemClock.uptimeMillis()
+        if(draftState.version.longValue==version){clearField();vm.composerChanged(friend.id,tray)}
+        draftState.submittedAt.longValue=android.os.SystemClock.uptimeMillis()
         speech.stop()
         voicePlayback.cancelChain()
         followPanelResize=true
@@ -1283,7 +1264,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         }
                         if(system!=null) Box(receiptBounds(system.message)){ResearchNotice(system,retry)}
                         group.messages.mapNotNull{message->cd.aByUser[message.id]?.takeIf{turn->
-                            turnShowsFallback(turn,typing,cd.aPendingBody,cd.aDeletedIds,cd.aByUser.maxByOrNull{it.key}?.value?.id)
+                            turnShowsFallback(turn,typing,cd.aPendingBody,cd.aDeletedIds,latestTurn?.id)
                         }?.let{it to message.sticker}}.forEach{(turn,sticker)->
                             CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
                             if(turn.state==TurnState.PENDING && typing)ChatReplyDraft(cd.aPreview,turn,friend,Modifier.fillMaxWidth(),bubbleWidth=width,visible=if(cd.aPacedTurn==turn.id)cd.aPacedShownNow else 0,viewport=cd.aViewportNow,loadRecall=recallReader,entrance=cd.aEntrance,store=vm.processing.store,onShown={count,ordered->vm.replyShown(friend.id,turn.id,turn.attempt,count,ordered,cd.aPreview?.responseGen?:0)},reasoningProvider=remember(turn.id,turn.attempt,friend.id,vm){ { vm.chatPreview?.takeIf{it.turnId==turn.id&&it.attempt==turn.attempt}?.reasoning.orEmpty() } })
@@ -1352,7 +1333,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     .testTag("chat-action-toast").padding(horizontal = 16.dp, vertical = 8.dp), color = Ink)
             }
         ChatSuggestionsAndTools(
-            vm=vm,friend=friend,guard=guard,draftState=cd.aDraftState,suggestedStickers=suggestedStickers,
+            vm=vm,friend=friend,guard=guard,draftState=cd.aDraftState,
+            tray=tray,selecting=selecting,menuOpen=menu!=null,
+            onSuggestionsVisibleChanged={ suggestionsVisible=it },
             dismissedSuggestionQuery=dismissedSuggestionQuery,setDismissedSuggestionQuery={ dismissedSuggestionQuery=it },
             blankSticker=blankSticker,setBlankSticker={ blankSticker=it },
             stickerRows=stickerRows,setStickerRows={ stickerRows=it },
@@ -1434,7 +1417,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 null -> Unit
             }
             "transcript" -> item.transcript?.invoke()
-            "quote" -> { draftState.quote.value=ChatReplyQuote(item.message.id,item.message.mine,ChatReplyQuote.shorten(item.text),item.kind);draftVersion++ }
+            "quote" -> { draftState.quote.value=ChatReplyQuote(item.message.id,item.message.mine,ChatReplyQuote.shorten(item.text),item.kind);draftState.version.longValue++ }
             "save" -> item.message.image?.let { ref -> mediaSave.save(ref) }
         }
     }
@@ -1478,7 +1461,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
  */
 @Composable private fun ChatSuggestionsAndTools(
     vm:AppState,friend:Friend,guard:ChatSummaryGuard,draftState:ChatDraftState,
-    suggestedStickers:List<StickerEntry>,
+    tray:Boolean,selecting:Boolean,menuOpen:Boolean,
+    onSuggestionsVisibleChanged:(Boolean)->Unit,
     dismissedSuggestionQuery:String?,setDismissedSuggestionQuery:(String?)->Unit,
     blankSticker:StickerEntry?,setBlankSticker:(StickerEntry?)->Unit,
     stickerRows:List<StickerEntry>?,setStickerRows:(List<StickerEntry>?)->Unit,
@@ -1486,6 +1470,27 @@ private suspend fun LazyListState.showEndOf(index:Int){
     toolsOpen:Boolean,setToolsOpen:(Boolean)->Unit,
     clearField:()->Unit,stopSpeech:()->Unit,modifier:Modifier,
 ){
+    val draft=draftState.text.value
+    val suggestionEligible = StickerSuggestions.shouldShow(
+        draft=draft,
+        dismissedQuery=dismissedSuggestionQuery,
+        trayOpen=tray,
+        toolsOpen=toolsOpen,
+        selecting=selecting,
+        hasAttachment=draftState.images.value.isNotEmpty(),
+        importingImage=draftState.importing.value,
+        sendBlocked=guard.sendBlocked,
+        inputAvailable=vm.chatInputAvailable,
+        menuOpen=menuOpen,
+    )
+    LaunchedEffect(tray,suggestionEligible,stickerRows==null) {
+        if((tray || suggestionEligible) && stickerRows==null) setStickerRows(withContext(Dispatchers.IO){Stickers.list(vm.processing.store.readableDatabase)})
+    }
+    val suggestedStickers = remember(draft,suggestionEligible,stickerRows) {
+        if(!suggestionEligible) emptyList() else StickerSuggestions.match(draft,stickerRows.orEmpty())
+    }
+    val shown=suggestedStickers.isNotEmpty()
+    LaunchedEffect(shown){onSuggestionsVisibleChanged(shown)}
     StickerSuggestionBar(
         store=vm.processing.store,
         items=suggestedStickers,
@@ -1552,6 +1557,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 draftState.selection.value=androidx.compose.ui.text.TextRange(safe.length)
                 draftState.composition.value=null
                 draftState.version.longValue=draftState.version.longValue+1L
+                vm.composerChanged(friend.id,tray || safe.isNotBlank())
             },
         )
     }

@@ -41,10 +41,21 @@ class ModelVault(private val context:Context,private val namespace:String="model
         }
         saved
     }
-    private val directory:File get(){
+    @Volatile private var cachedDirEpoch:Long=Long.MIN_VALUE
+    @Volatile private var cachedDir:File?=null
+    private fun readDirectoryFresh():File {
         val generation=store?.readableDatabase?.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(generationKey))?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
         require(generation.isEmpty()||generation.matches(Regex("[a-f0-9-]{36}")))
         return if(generation.isEmpty())root else File(root,"generations/$generation")
+    }
+    private val directory:File get(){
+        val epoch=AppMutationGate.dataEpoch()
+        val cached=cachedDir
+        if(cached!=null&&cachedDirEpoch==epoch)return cached
+        val resolved=readDirectoryFresh()
+        cachedDir=resolved
+        cachedDirEpoch=epoch
+        return resolved
     }
     private val keyStore=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
     init { AppMutationGate.read {
@@ -264,7 +275,7 @@ class ModelVault(private val context:Context,private val namespace:String="model
         }catch(e:Exception){dir.deleteRecursively();aliases.forEach{keyStore.deleteEntry(it)};throw e}
     }
     internal fun isActive(prepared:Prepared):Boolean? = runCatching{
-        if(store?.readableDatabase?.inTransaction()==true)null else directory.canonicalFile==prepared.directory.canonicalFile
+        if(store?.readableDatabase?.inTransaction()==true)null else readDirectoryFresh().canonicalFile==prepared.directory.canonicalFile
     }.getOrNull()
     internal fun abort(prepared:Prepared){
         check(isActive(prepared)==false){"不能清理已启用或提交状态不确定的密钥记录"}
@@ -272,6 +283,8 @@ class ModelVault(private val context:Context,private val namespace:String="model
     }
     internal fun finishRestore(prepared:Prepared){
         check(isActive(prepared)==true){"密钥记录尚未完成切换"}
+        cachedDirEpoch=Long.MIN_VALUE
+        cachedDir=null
         store?.writableDatabase?.delete("preferences", "key GLOB ?", arrayOf("$ORIGIN_GEN_PREFIX$namespace:*"))
         ModelVaultCache.allConfigsChanged(namespace)
         ModelVaultCache.invalidate(namespace)

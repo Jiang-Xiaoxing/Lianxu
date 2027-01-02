@@ -391,11 +391,12 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(preserveWait && ChatImages.setting(db,ReplyDelay.WAIT_PREFIX+t.friendId).startsWith(t.id+":"))return@atomic false
         val position=parts?.indexOfFirst { it.sticker }?.takeIf { it>=0 && sticker!=null }
         val hasQuotes=parts?.any { it.quoteMessageId != null } == true
+        val hasInternalBreaks=parts?.any { !it.sticker && "\n\n" in it.text } == true
         val message=saveSpoken(db,t,spoken,allowEmpty=position!=null)
         if(position!=null){
             Stickers.attachAssistant(db,t.friendId,requireNotNull(message),position,requireNotNull(sticker))
             OrderedChatReply.save(db,id,OrderedChatReply.encode(requireNotNull(parts)))
-        } else if(message!=null && hasQuotes && parts!=null){
+        } else if(message!=null && (hasQuotes || hasInternalBreaks) && parts!=null){
             OrderedChatReply.save(db,id,OrderedChatReply.encode(parts))
         }
         if(message!=null && parts!=null){

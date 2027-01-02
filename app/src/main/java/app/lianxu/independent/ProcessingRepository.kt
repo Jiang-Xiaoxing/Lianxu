@@ -506,16 +506,17 @@ class ProcessingRepository(val store:Store) {
             PromptReference(if(hit.via==null)"相关回忆" else "关联回忆",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score,associated=hit.via!=null)
         }
         val categorized=MemoryReferenceHistory.retainCategorized(db,friendId,recentMessageIds(db,friendId))
+        val blankInput=input.isBlank()
         val eligibleWritten=categorized.writtenIds.mapNotNull{id->values.firstOrNull{it.id==id&&available(it)}}.distinctBy{it.id}
         val eligibleWrittenIds=eligibleWritten.map{it.id}.filterNot{it in coreIds}.toSet()
         val (adjustedRecalled,slots)=planRetainedSlots(recalled,limit,eligibleWrittenIds,coreIds)
         val alreadyNow=(core+adjustedRecalled).map{it.memoryId}.toSet()
         fun pick(ids:List<String>,excluded:Set<String> = emptySet())=ids.mapNotNull{id->values.firstOrNull{it.id==id&&it.id !in alreadyNow&&it.id !in excluded&&available(it)}}.distinctBy{it.id}
-        val written=pick(eligibleWritten.map{it.id}).take(slots).map{
+        val written=pick(eligibleWritten.map{it.id}).take(if(blankInput)minOf(slots,2) else slots).map{
             PromptReference("近期提到的回忆",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.25,recentWritten=true)
         }
         val selectedWritten=written.map{it.memoryId}.toSet()
-        val retained=pick(categorized.recalledIds,selectedWritten).take((slots-written.size).coerceAtLeast(0)).map{
+        val retained=if(blankInput)emptyList() else pick(categorized.recalledIds,selectedWritten).take((slots-written.size).coerceAtLeast(0)).map{
             PromptReference("近期提到的回忆",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)
         }
         // 自适应模式下只记录最终选中的有效引用（由调用方在 AdaptiveContext.references 之后补记），不把未入选条目算进近期引用历史。

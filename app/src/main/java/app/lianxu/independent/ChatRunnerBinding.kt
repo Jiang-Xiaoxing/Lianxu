@@ -25,7 +25,10 @@ internal class ChatRunnerBinding private constructor(private val key:Pair<String
                     isReadingChat={role -> bindings[key]?.host?.isReadingChat(role) == true},
                     appInForeground={bindings[key]?.host?.chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)==true},onIdle=binding::releaseIfDetached,
                     imageGenAccount=bindings[key]?.host?.imageGenAccount,imageGenRuntime=bindings[key]?.host?.imageGenRuntime,
-                    onImageGenChanged={withContext(Dispatchers.Main.immediate){bindings[key]?.host?.imageGenRuntime?.refresh();bindings[key]?.host?.refreshChat()}})
+                    onImageGenChanged={
+                        withContext(Dispatchers.IO){bindings[key]?.host?.imageGenRuntime?.refresh()}
+                        withContext(Dispatchers.Main.immediate){bindings[key]?.host?.refreshChat()}
+                    })
             }
             return binding
         }

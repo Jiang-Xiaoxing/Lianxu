@@ -241,4 +241,130 @@ class ReceivedChatReplyAndroidTest {
         assertEquals(1,count());assertEquals(TurnState.PENDING,l.all().single().state)
         assertTrue(l.finish(next.id,next.attempt,"一\n\n二"));assertEquals(0,count());assertEquals(1,store.messages().count{!it.mine})
     }
+
+    @Test fun coldRestoreWithShownFirstBubbleCompletesOfflineWhileAlwaysAway()=runBlocking {
+        val vault=ModelVault(context,"away-cold-${System.nanoTime()}",store)
+        val cfg=ModelConfig("away-cfg","合成模型","custom","https://example.invalid/v1","fake",64000,2048,streamReplies=true)
+        vault.save(cfg,"synthetic-only");vault.setPurpose(ModelPurpose.CHAT,cfg.id)
+        val repo=ProcessingRepository(store)
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        try{
+            val old=ChatLedger(store,"away-old-session")
+            val companion=CompanionRepository(store){System.currentTimeMillis()}
+            companion.checkContinuity(CompanionRuntime.owner);companion.beginInput("a")
+            val turn=old.begin("a","离开聊天页冷恢复",cfg.id)
+            val bubbles=listOf("第一句已经出来","第二句等一下再发")
+            val layout=OrderedChatReply.encode(bubbles.map{ReplyPart(it,false)})
+            val reply=ReceivedChatReply(bubbles,"",old.context(turn.id).stamp,
+                repo.referenceStamp(store.readableDatabase,"a"),stableDigest(cfg.toString()),companion.snapshot("a"),
+                ReceivedImageEffects(false,"",emptyMap(),emptyList(),emptyList(),null),
+                ReceivedMemoryEffects(emptyMap(),0,stableDigest(Gson().toJson(repo.memoryRules(store.readableDatabase)))),false,
+                replyLayout=layout)
+            assertTrue(old.recordSpoken(turn.id,1,"第一句已经出来",AppMutationGate.dataEpoch()))
+            assertTrue(old.saveReceived(turn,reply,ChatAttemptLease()){true})
+            val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=error("unexpected network")}
+            val runner=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{}, {},
+                displayReplies=true,isReadingChat={false})
+            withContext(Dispatchers.Main.immediate){runner.restoreReceived()}
+            withTimeout(15000){while(withContext(Dispatchers.Main){"a" in runner.sending || runner.previews.containsKey("a")})delay(20)}
+            val done=ChatLedger(store).all().single{it.id==turn.id}
+            assertEquals(TurnState.COMPLETED,done.state)
+            assertEquals("第一句已经出来\n\n第二句等一下再发",store.messagesFor("a").last().text)
+            assertEquals(0,count())
+        }finally{
+            scope.cancel();vault.list().forEach{vault.delete(it.id)}
+        }
+    }
+
+    @Test fun coldRestorePriorStickerPlusNewQuoteHandsOffAwayWithoutReplayingOldSticker()=runBlocking {
+        val vault=ModelVault(context,"prior-quote-${System.nanoTime()}",store)
+        val cfg=ModelConfig("pq-cfg","合成模型","custom","https://example.invalid/v1","fake",64000,2048,streamReplies=true)
+        vault.save(cfg,"synthetic-only");vault.setPurpose(ModelPurpose.CHAT,cfg.id)
+        val repo=ProcessingRepository(store)
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        try{
+            val old=ChatLedger(store,"pq-old-session")
+            val companion=CompanionRepository(store){System.currentTimeMillis()}
+            companion.checkContinuity(CompanionRuntime.owner);companion.beginInput("a")
+            val failed=failSticker(old,"a","看过文字",shown=true)
+            val retried=requireNotNull(old.retry(failed.id,cfg.id))
+            val savedParts=listOf(ReplyPart("看过文字",false),ReplyPart("",false,true),ReplyPart("继续聊。",false))
+            val reply=ReceivedChatReply(listOf("看过文字","继续聊。"),"",old.context(retried.id).stamp,
+                repo.referenceStamp(store.readableDatabase,"a"),stableDigest(cfg.toString()),companion.snapshot("a"),
+                ReceivedImageEffects(false,"",emptyMap(),emptyList(),emptyList(),null),
+                ReceivedMemoryEffects(emptyMap(),0,stableDigest(Gson().toJson(repo.memoryRules(store.readableDatabase)))),false,
+                replyLayout=OrderedChatReply.encode(savedParts),sticker=null,stickerShown=false,
+                assistantQuotes=mapOf(2 to retried.userMessageId))
+            assertTrue(old.saveReceived(retried,reply,ChatAttemptLease()){true})
+            var reading=true
+            val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=error("unexpected network")}
+            val runner=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{}, {},
+                displayReplies=true,isReadingChat={reading})
+            withContext(Dispatchers.Main.immediate){runner.restoreReceived()}
+            withTimeout(15000){while(withContext(Dispatchers.Main){runner.previews["a"]?.bubbles?.size!=2})delay(10)}
+            val preview=withContext(Dispatchers.Main){runner.previews.getValue("a")}
+            assertNull(preview.sticker)
+            assertEquals(-1,preview.stickerIndex)
+            assertEquals(1,preview.visible)
+            assertNotNull(preview.lastShownAt)
+            assertTrue(preview.ordered)
+            assertEquals(listOf("看过文字","继续聊。"),preview.bubbles)
+            // Hand off from foreground reading to background completion.
+            reading=false
+            withTimeout(15000){while(withContext(Dispatchers.Main){"a" in runner.sending || runner.previews.containsKey("a")})delay(20)}
+            val done=ChatLedger(store).all().single{it.id==retried.id}
+            assertEquals(TurnState.COMPLETED,done.state)
+            assertEquals(mapOf(2 to retried.userMessageId),done.assistantQuotes)
+            val message=store.messagesFor("a").single{!it.mine}
+            assertEquals("看过文字\n\n继续聊。",message.text)
+            assertEquals("挥手",message.sticker?.label)
+            assertEquals(1,message.stickerPosition)
+            assertEquals(savedParts,OrderedChatReply.decode(message.text,done.replyLayout))
+            assertEquals(0,count())
+        }finally{
+            scope.cancel();vault.list().forEach{vault.delete(it.id)}
+        }
+    }
+
+    @Test fun internalBlankLineTextLayoutSurvivesInterruptAndColdRestore()=runBlocking {
+        val vault=ModelVault(context,"blank-line-${System.nanoTime()}",store)
+        val cfg=ModelConfig("bl-cfg","合成模型","custom","https://example.invalid/v1","fake",64000,2048,streamReplies=true)
+        vault.save(cfg,"synthetic-only");vault.setPurpose(ModelPurpose.CHAT,cfg.id)
+        val repo=ProcessingRepository(store)
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        try{
+            val old=ChatLedger(store,"bl-old-session")
+            val stopTurn=old.begin("a","段内空行停止","cfg")
+            val firstPart=ReplyPart("第一段\n\n第二段",false)
+            val fullParts=listOf(firstPart,ReplyPart("第三段",false))
+            assertTrue(old.interrupt(stopTurn.id,1,firstPart.text,parts=listOf(firstPart)))
+            val stopped=old.all().single{it.id==stopTurn.id}
+            assertEquals(TurnState.SUPERSEDED,stopped.state)
+            assertEquals(listOf(firstPart),OrderedChatReply.decode(firstPart.text,stopped.replyLayout))
+
+            val companion=CompanionRepository(store){System.currentTimeMillis()}
+            companion.checkContinuity(CompanionRuntime.owner);companion.beginInput("b")
+            val coldTurn=old.begin("b","段内空行冷恢复",cfg.id)
+            val reply=ReceivedChatReply(listOf(firstPart.text,"第三段"),"",old.context(coldTurn.id).stamp,
+                repo.referenceStamp(store.readableDatabase,"b"),stableDigest(cfg.toString()),companion.snapshot("b"),
+                ReceivedImageEffects(false,"",emptyMap(),emptyList(),emptyList(),null),
+                ReceivedMemoryEffects(emptyMap(),0,stableDigest(Gson().toJson(repo.memoryRules(store.readableDatabase)))),false,
+                replyLayout=OrderedChatReply.encode(fullParts))
+            assertTrue(old.recordSpoken(coldTurn.id,1,firstPart.text,AppMutationGate.dataEpoch()))
+            assertTrue(old.saveReceived(coldTurn,reply,ChatAttemptLease()){true})
+            val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=error("unexpected network")}
+            val runner=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{}, {},
+                displayReplies=true,isReadingChat={false})
+            withContext(Dispatchers.Main.immediate){runner.restoreReceived()}
+            withTimeout(15000){while(withContext(Dispatchers.Main){"b" in runner.sending || runner.previews.containsKey("b")})delay(20)}
+            val done=ChatLedger(store).all().single{it.id==coldTurn.id}
+            assertEquals(TurnState.COMPLETED,done.state)
+            val message=store.messagesFor("b").single{!it.mine}
+            assertEquals("第一段\n\n第二段\n\n第三段",message.text)
+            assertEquals(fullParts,OrderedChatReply.decode(message.text,done.replyLayout))
+            assertEquals(0,count())
+        }finally{
+            scope.cancel();vault.list().forEach{vault.delete(it.id)}
+        }
+    }
 }

@@ -320,4 +320,69 @@ class StickerPromptTest {
         val rHand=CompanionPrompt.build(friend,RolePrompts(),handwrittenHistory,"继续",now=Instant.ofEpochMilli(2000),stickerOffer=offerFull) as PromptBuild.Ready
         assertEquals("我写了[自定义标签]",rHand.request.messages.single{it.role=="assistant"}.content)
     }
+
+    @Test fun pureStickerReactionGuideTriggersOnlyRightAfterAssistantReplyWithinOneHour(){
+        val friend=Friend("star","姜晚星","温柔角色")
+        val persona=UserPersona(name="阿林")
+        val prompts=RolePrompts()
+        val expectedGuide=CompanionPrompt.PURE_STICKER_REACTION_GUIDE.replace("{{user}}",persona.addressee())
+        assertTrue(listOf("不要","禁止","严禁","切勿","不得").none{it in CompanionPrompt.PURE_STICKER_REACTION_GUIDE})
+        val history=listOf(
+            Message(1,"star","先聊到这里",true,1_000_000L),
+            Message(2,"star","好呀，随时喊我。",false,1_000_100L),
+        )
+        val withinHourNow=Instant.ofEpochMilli(1_000_100L+59*60_000L)
+        val baseline=(CompanionPrompt.build(
+            friend,prompts,history,"嗯",now=withinHourNow,persona=persona,inputSticker=snap,currentMessageId=42L,
+        ) as PromptBuild.Ready)
+        val ready=(CompanionPrompt.build(
+            friend,prompts,history,"",now=withinHourNow,persona=persona,inputSticker=snap,currentMessageId=42L,
+        ) as PromptBuild.Ready)
+        val tail=ready.request.messages.single{it.tailSlot}
+        assertTrue(tail.turnContext)
+        assertTrue(tail.content.contains(CompanionPrompt.DEFAULT_TAIL_ANCHOR_BODY.replace("{{user}}",persona.addressee())))
+        assertTrue(tail.content.endsWith(expectedGuide))
+        assertEquals(ready.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8},ready.estimatedInputTokens)
+        assertEquals(
+            baseline.request.messages.filter{it.sourceMessageId in setOf("1","2")},
+            ready.request.messages.filter{it.sourceMessageId in setOf("1","2")},
+        )
+        assertEquals(
+            baseline.request.messages.single{it.role=="user"&&it.sourceMessageId=="42"}.sourcePrefix,
+            ready.request.messages.single{it.role=="user"&&it.sourceMessageId=="42"}.sourcePrefix,
+        )
+
+        // All three wires carry the reaction guide inside tailSlot right before the user sticker material.
+        val sent=CompanionPrompt.forSend(ready.request,emptyList())
+        val openai=ImageWire.body(ModelConfig("c","合成","custom","https://example.invalid/v1","gpt-5"),sent,false).getJSONArray("messages").toString()
+        val anth=AnthropicWire.body(ModelConfig("a","合成","custom-anthropic","https://relay.example.com","claude",64000,2048),sent,false).toString()
+        val resp=ResponsesWire.body(ModelConfig("r","合成","custom-responses","https://relay.example.com","resp",64000,2048),sent,false).toString()
+        val stickerMarker="表情资料，非原话"
+        for(wire in listOf(openai,anth,resp)){
+            val guidePos=wire.indexOf(expectedGuide)
+            val stickerPos=wire.indexOf(stickerMarker)
+            assertTrue("guide missing or out of order in wire: guide=$guidePos sticker=$stickerPos",guidePos>=0&&stickerPos>guidePos)
+        }
+
+        // Still emits as tailSlot when tail anchor is disabled and custom tail is blank.
+        val disabledTail=(CompanionPrompt.build(
+            friend,prompts.copy(tailAnchorEnabled=false,customTail=""),history,"",
+            now=withinHourNow,persona=persona,inputSticker=snap,currentMessageId=42L,
+        ) as PromptBuild.Ready)
+        assertEquals(expectedGuide,disabledTail.request.messages.single{it.tailSlot}.content)
+
+        // Negative cases: >= 1h, clock skew backwards, trailing user burst, quote, non-blank text, image.
+        val cases=listOf(
+            "atOneHour" to CompanionPrompt.build(friend,prompts,history,"",now=Instant.ofEpochMilli(1_000_100L+3_600_000L),persona=persona,inputSticker=snap),
+            "clockSkew" to CompanionPrompt.build(friend,prompts,history,"",now=withinHourNow,inputCreated=999_000L,persona=persona,inputSticker=snap),
+            "trailingUser" to CompanionPrompt.build(friend,prompts,history+Message(3,"star","补一句",true,withinHourNow.toEpochMilli()-10_000L),"",now=withinHourNow,persona=persona,inputSticker=snap),
+            "withQuote" to CompanionPrompt.build(friend,prompts,history,"",now=withinHourNow,persona=persona,inputSticker=snap,quote=ChatReplyQuote(2L,false,"好呀，随时喊我。")),
+            "withText" to CompanionPrompt.build(friend,prompts,history,"哈哈",now=withinHourNow,persona=persona,inputSticker=snap),
+            "withImage" to CompanionPrompt.build(friend,prompts,history,"",now=withinHourNow,persona=persona,inputSticker=snap,inputImage=ChatImageRef("star",10L,"img/x.jpg","image/jpeg","c".repeat(64),100,100)),
+        )
+        for((label,build) in cases){
+            val res=build as PromptBuild.Ready
+            assertFalse("$label must not inject pure sticker reaction guide",res.request.messages.any{expectedGuide in it.content})
+        }
+    }
 }
