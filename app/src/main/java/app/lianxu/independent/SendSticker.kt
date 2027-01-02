@@ -36,6 +36,44 @@ internal object SendSticker {
         }
     }
     data class Selection(val parts:List<ReplyPart>,val snapshot:StickerSnapshot?,val followMinutes:Int?,val stickerOnly:Boolean=false)
+    /** Normalized presentation plan preserving original tool-call IDs for protocol receipts. */
+    data class PresentationPlan(val rawCallIds:Set<String>,val merged:ChatToolCall,val voiceStickerFallback:Boolean=false)
+
+    private fun voiceCallCarriesSticker(call:ChatToolCall):Boolean {
+        if(call.name!=OrderedChatReply.TOOL_NAME)return false
+        return runCatching{
+            val raw=call.arguments
+            require(raw.length<=32000 && Charsets.UTF_8.newEncoder().canEncode(raw))
+            val obj=RoleArchive.parse(raw.toByteArray(Charsets.UTF_8))
+            if(obj.has("sticker_only"))return@runCatching false
+            val arr=obj.get("segments")?.takeIf{it.isJsonArray}?.asJsonArray ?: return@runCatching false
+            arr.any{ seg ->
+                seg.isJsonObject &&
+                    seg.asJsonObject.get("type")?.takeIf{it.isJsonPrimitive&&it.asJsonPrimitive.isString}?.asString=="sticker"
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Build a presentation plan with optional send_short_voice(type=sticker) fallback strictly gated on
+     * both send_sticker and send_short_voice being offered in this hop. Never mutates caller's calls.
+     */
+    fun presentationPlan(calls:List<ChatToolCall>,stickers:Boolean,voice:Boolean,quotes:Boolean=false):PresentationPlan? {
+        if(calls.isEmpty()||calls.size>8)return null
+        val anyVoiceSticker=calls.any(::voiceCallCarriesSticker)
+        if(anyVoiceSticker && (!stickers || !voice))return null
+        val effective=if(anyVoiceSticker && calls.none{it.name==NAME}){
+            var promoted=false
+            calls.map{ c ->
+                if(!promoted && voiceCallCarriesSticker(c)){
+                    promoted=true
+                    c.copy(name=NAME)
+                }else c
+            }
+        }else calls
+        val merged=presentation(effective,stickers,voice,quotes) ?: return null
+        return PresentationPlan(calls.map{it.id}.toSet(),merged,voiceStickerFallback=anyVoiceSticker)
+    }
 
     /** 有的模型把同一组气泡拆成多次发送。仅合并本次提供的表达工具，按服务端顺序过原有整组校验。 */
     fun presentation(calls: List<ChatToolCall>, stickers: Boolean, voice: Boolean, quotes: Boolean = false): ChatToolCall? {
@@ -49,7 +87,13 @@ internal object SendSticker {
         }) return null
         if (calls.size == 1) {
             val only=calls.first()
-            if(only.name!=NAME)return only
+            if(only.name!=NAME){
+                if(only.name==OrderedChatReply.TOOL_NAME && runCatching{
+                        Charsets.UTF_8.newEncoder().canEncode(only.arguments) &&
+                            RoleArchive.parse(only.arguments.toByteArray(Charsets.UTF_8)).has("sticker_only")
+                    }.getOrDefault(false))return null
+                return only
+            }
             return runCatching{
                 val raw=only.arguments
                 require(Charsets.UTF_8.newEncoder().canEncode(raw))
