@@ -42,7 +42,9 @@ class ToolboxStage3UiTest {
     }
 
     private fun openAdd() {
-        ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("add-external-tool"))
+        ready("toolbox-add-button")
+        ui.onNodeWithTag("toolbox-add-button").performClick()
+        ready("add-external-tool")
         ui.onNodeWithTag("add-external-tool").performClick()
         ready("external-add-bilibili")
     }

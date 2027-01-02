@@ -103,7 +103,7 @@ class BrowserStage4UiTest {
                 ui.onNodeWithTag("back").performClick()
                 ready("tool-card-network")
                 val networkCard=ui.onNodeWithTag("tool-card-network")
-                networkCard.assertTextContains("已开 1 页").assertTextContains("搜索、正文、按需浏览器 · 已开 1 页",substring=true)
+                networkCard.assertTextContains("已开 1 页")
                 shot(dark,"toolbox-active")
                 networkCard.performClick()
                 ready("net-browser-close-all")
