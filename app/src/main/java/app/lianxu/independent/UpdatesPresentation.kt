@@ -20,6 +20,12 @@ internal object UpdatesPresentation {
     fun experienceFor(installedCode:Long)=experienceChanges.takeIf{installedCode==60L}
     /** Startup highlights only; the updates page keeps the complete facts and limitations. */
     fun noticeSummary(note:LocalReleaseNote):List<String> = when(note.code){
+        246L->listOf(
+            "插件底座升级至 Schema v2：新增只读数据桥、隔离零重试模型代理、每日定时结算、四插槽三容器与安装预览查源码/风险自查勾选。",
+            "内置官方样板「每日日记」（扩展包中一键走标准审核流程安装），支持按月手账、手动补写、角色按需翻阅与 SAF 导入导出。",
+            "「补跑记忆总结」四种状态统一焕新为居中悬浮轻胶囊，超限底部改为输入框顶缘单行轻提示。",
+            "补齐语音工具夹带表情标签时的安全兜底，保留原始工具名与调用编号配对。"
+        )
         245L->listOf(
             "修复无语音、零引用工具回复误跳过逐条节奏导致多条气泡瞬间一起弹出的问题，恢复自然逐条冒气泡。",
             "修复部分气泡已展示后切后台重启恢复可能卡住不续发尾段的隐患，并加固中途停止排版对齐。",
@@ -300,6 +306,7 @@ internal object UpdatesPresentation {
         else->summary(note)
     }
     fun summary(note:LocalReleaseNote):List<String> = when(note.code){
+        246L->note.changes
         245L->listOf(
             "修复角色调用引用回复或语音工具却未实际附带引用/语音时，误跳过逐条气泡节奏导致多条文字一次性全部弹出的问题；现只要回复不含语音，实时与重启恢复均按正常节奏逐条冒出，并优化工具说明引导纯文字直接流式回复。",
             "修复已显示部分气泡后发生崩溃恢复或重试、且当时不在聊天页时，因后台计时未初始化导致后续气泡卡住无法继续送达与落库的隐患，并完善含段落空行文字气泡在中途停止与恢复时的排版对齐。",
