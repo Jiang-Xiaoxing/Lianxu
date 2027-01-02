@@ -814,7 +814,7 @@ class PluginV2EngineTest {
         assertEquals("failed", outcomes[pNoChat.id]?.status)
         assertEquals("done", outcomes[pOther.id]?.status)
 
-        val schedSrc = File("src/main/java/app/lianxu/independent/PluginScheduler.kt").readText(Charsets.UTF_8)
+        val schedSrc = File("src/main/java/app/lianxu/independent/PluginScheduler.kt").readText(Charsets.UTF_8).replace("\r\n", "\n")
         assertTrue(schedSrc.contains("finally {\n            if (!shouldRetry)"))
         assertTrue(schedSrc.contains("enqueueNextMorning"))
     }
